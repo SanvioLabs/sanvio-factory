@@ -44,7 +44,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-11-28: The evaluator's leftovers are ended
 
-When the evaluator's session ends, in any project, the loop now ends what it left running, such as the browser server and its browser, before it throws away the evaluator's changes and runs its own git in the worktree, as it already did for a caller's agents; a process that started a session of its own still isn't found.
+When the evaluator's session ends, in a project that isn't a caller, the only kind it runs in, the loop now ends what it left running, such as the browser server and its browser, before it throws away the evaluator's changes and runs its own git in the worktree, as it already did for a caller's agents; a process that started a session of its own still isn't found.
 
 **Needs:** 2026-11-27: An evaluator checks the issue in the running app; 2026-11-18: A caller's checkout can't change what the loop's own git runs
 

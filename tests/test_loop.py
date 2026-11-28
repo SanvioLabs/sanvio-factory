@@ -11714,7 +11714,10 @@ class TestEvaluator(unittest.TestCase):
 
         def ended_for(step, caller=False, windows=False):
             ended = []
+            # agents_env() reads a caller's git config through subprocess.run, which would get the fake Proc too:
+            # only the agent's own start is faked here.
             with mock.patch.object(loop.subprocess, "Popen", lambda cmd, **kwargs: Proc()), \
+                    mock.patch.object(lp, "agents_env", return_value=dict(os.environ)), \
                     mock.patch.object(loop, "end_session", ended.append), \
                     mock.patch.object(loop, "on_windows", return_value=windows), \
                     mock.patch.object(lp, "caller", return_value=caller):
