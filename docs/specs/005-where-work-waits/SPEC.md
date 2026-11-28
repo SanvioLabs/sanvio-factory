@@ -172,9 +172,9 @@ Not Affected:
 
 | ID | Pattern | Requirement |
 |---|---|---|
-| REQ-001 | Event-Driven | When the loop first lists an issue in its queue, it shall record `first_seen` on the queue row, and keep it across discovers until the issue leaves the queue. |
-| REQ-002 | Event-Driven | When the loop holds a queued issue, it shall record the hold's reason, one of `workers_busy`, `scope_overlap`, `not_accepted` or `dependency`, and when it started; when the hold ends, it shall add its seconds to that reason's total on the row. |
-| REQ-003 | Ubiquitous | The loop's `history.jsonl` line shall be `v: 2`, adding `ready_at` (the time the ready label was last added before `started`, from the label event the loop already reads), `held_seconds` (seconds by reason), `round_ends` (the time each round's Validate ended) and `pr_opened_at`. A v1 reader's fields are unchanged. |
+| REQ-001 | Event-Driven | When the loop first lists an issue in its queue, it shall record `first_seen` in `status.json` `queue_times`, keyed by issue beside the queue's rows, and keep it across discovers until the issue leaves the queue or is picked. |
+| REQ-002 | Event-Driven | When the loop holds a queued issue, it shall record the hold's reason, one of `workers_busy`, `scope_overlap`, `not_accepted` or `dependency`, and when it started; when the hold ends, it shall add its seconds to that reason's total in the issue's `queue_times` entry. |
+| REQ-003 | Ubiquitous | The loop's `history.jsonl` line shall be `v: 2`, adding `ready_at` (the time the ready label was last added before `started`, from the label event the loop already reads), `first_seen` (when the loop first queued it), `held_seconds` (seconds by reason), `round_ends` (the time each round's Validate ended) and `pr_opened_at`. A v1 reader's fields are unchanged. |
 | REQ-004 | Ubiquitous | `scripts/wait_times.py` shall compute the spans in *The spans* for each history line with a pull request, in this repo or a project's (the project's own repo, from its clone's origin, and the base its `loop.json` sets), reading that pull request's heads, check runs, reviews, ready-for-review event and merge or close from `gh`, and shall return `null` for a span whose ending moment didn't happen. |
 | REQ-005 | Ubiquitous | The spans for an issue shall add up to its time from `ready_at` to merged or closed, to the second: `held` inside `pickup`, and each second after the pull request opened assigned to one span in the order *The spans* gives, with `other` for the rest. |
 | REQ-006 | Unwanted Behavior | If a `gh` read for a pull request fails, then `wait_times.py` shall mark that issue's GitHub spans unknown, keep its loop spans, and count it as unread, never as zero. |
@@ -192,7 +192,7 @@ Not Affected:
 
 | ID | Requirement | Criteria | Verification |
 |---|---|---|---|
-| AC-001 | REQ-001, REQ-002 | A queued issue keeps its `first_seen` over several discovers; a hold for scope overlap followed by one for busy workers leaves both totals on the row | Unit test with a fixed clock |
+| AC-001 | REQ-001, REQ-002 | A queued issue keeps its `first_seen` over several discovers; a hold for scope overlap followed by one for busy workers leaves both totals in its `queue_times` entry | Unit test with a fixed clock |
 | AC-002 | REQ-003 | A run's v2 line carries the four new fields; a v1 line still reads in `loop_history` and `stage_times` unchanged | Unit test |
 | AC-003 | REQ-004, REQ-005 | For a recorded timeline with two heads, a draft marked ready, CI running during a review wait, a review asking for changes and one loop rework round, every span matches a hand-worked answer and the spans add up to ready-to-merged | Unit test against a fixture of `gh` output |
 | AC-004 | REQ-006, REQ-007 | A `gh` failure gives unknown GitHub spans and an `unread` count; a pull request from no loop run is `left_out` | Unit test |

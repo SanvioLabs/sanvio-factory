@@ -582,6 +582,48 @@ def seconds_between(start, end):
         return None
 
 
+def local_stamp(text):
+    """A GitHub time, 2026-11-28T10:00:00Z, as now_stamp() writes one: local, to the second, with no zone. None
+    when it can't be read. Python 3.9's fromisoformat() doesn't take the Z, so it's spelt +00:00 first."""
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone().replace(tzinfo=None).isoformat(
+            timespec="seconds")
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+# Why a queued issue isn't being worked, as queue_times records it (SPEC-005 REQ-002). workers_busy is one
+# that's free but wasn't picked; while every worker is busy no pass runs, and wait_times.py counts that too.
+HOLD_REASONS = ("workers_busy", "scope_overlap", "not_accepted", "dependency")
+
+
+def close_hold(entry, now):
+    """Add the seconds of entry's running hold to its total for that reason, and clear it."""
+    reason, since = entry.get("hold"), entry.get("hold_since")
+    if reason in HOLD_REASONS and since:
+        seconds = seconds_between(since, now)
+        if seconds is not None:
+            entry["holds"][reason] = entry["holds"].get(reason, 0) + seconds
+    entry["hold"], entry["hold_since"] = None, None
+
+
+def queue_entry(found, now):
+    """A queue_times entry as status.json had it, with only fields of the right type, or a new one first seen now."""
+    found = found if isinstance(found, dict) else {}
+    holds = found.get("holds") if isinstance(found.get("holds"), dict) else {}
+    return {"first_seen": found["first_seen"] if isinstance(found.get("first_seen"), str) else now,
+            "holds": {k: v for k, v in holds.items() if k in HOLD_REASONS and type(v) is int and v >= 0},
+            "hold": found.get("hold") if found.get("hold") in HOLD_REASONS else None,
+            "hold_since": found["hold_since"] if isinstance(found.get("hold_since"), str) else None}
+
+
+def ready_since(data, label):
+    """When label was last added to the issue ISSUE_QUERY read, as a local stamp, or None."""
+    stamps = [local_stamp(e.get("createdAt")) for e in label_events(data, label)]
+    stamps = [s for s in stamps if s]
+    return max(stamps) if stamps else None
+
+
 def fingerprint():
     """The SHA-256 of this file as it is on disk now, or None if it can't be read."""
     try:
@@ -3589,6 +3631,8 @@ class Loop:
             if row["state"] in ("pr", "blocked", "skipped"):
                 # Off the queue the moment it ends, as its label is: the next look at GitHub agrees.
                 self.status["queue"] = [q for q in self.status["queue"] if q["number"] != number]
+                if isinstance(self.status.get("queue_times"), dict):
+                    self.status["queue_times"].pop(str(number), None)
             self.save_status()
             if ended and row.get("started"):
                 self.record_run(row)
@@ -3625,11 +3669,15 @@ class Loop:
         the path, and the run's outcome stands.
         """
         number, started = row["number"], row["started"]
-        rounds = self.rounds.pop(number, {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": []})
+        rounds = self.rounds.pop(number, {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [],
+                                          "round_ends": []})
         with self.write_lock:
             try:
                 tokens, cost = usage_totals([e for e in self.usage(number) if e.get("run_started") == started])
-                line = {"v": 1, "run": "{}-{}".format(number, started), "issue": number,
+                # v 2 (SPEC-005) adds when it was ready, first queued, held by reason, each round's end and when
+                # its pull request opened: times and counts, no text.
+                held = row.get("held_seconds") if isinstance(row.get("held_seconds"), dict) else {}
+                line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
                         "started": started, "ended": datetime.now().isoformat(timespec="seconds"),
                         "outcome": row["state"], "rounds": row.get("round", 0),
@@ -3637,7 +3685,11 @@ class Loop:
                         "fix_reasons": rounds.get("fix_reasons", []), "tests_changed": rounds.get("tests_changed", []),
                         "tokens": tokens, "cost_usd": cost,
                         "agent": command_name(self.cfg.get("agent")),
-                        "reviewer": command_name(self.cfg.get(self.reviewer()))}
+                        "reviewer": command_name(self.cfg.get(self.reviewer())),
+                        "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
+                        "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
+                        "round_ends": list(rounds.get("round_ends", [])),
+                        "pr_opened_at": row.get("pr_opened_at") if row["state"] == "pr" else None}
                 with open(self.dir / "history.jsonl", "a", encoding="utf-8") as handle:
                     handle.write(json.dumps(line) + "\n")
             except (OSError, ValueError) as err:
@@ -4807,13 +4859,34 @@ class Loop:
         # An issue whose block GitHub didn't get still looks ready there: it's neither queued nor picked (#739).
         unsent = self.unsent_blocks()
         waiting = ready([i for i in json.loads(out or "[]") if i.get("number") not in unsent], self.whoami(), self.cfg)
+        now = now_stamp()
         self.save_status(queue=[{"number": i["number"], "title": i["title"]} for i in waiting])
         # Only an issue with nothing left to wait for may be picked; the queue still shows the rest.
         # Acceptance first: an issue no one here has accepted gets nothing else, not even a dependency's block.
-        free = [i for i in waiting if i["number"] not in busy and self.accepted(i)
-                and self.held(i, dry_run, busy) == "ok"]
-        free = [i for i in free if not self.hold(i, self.claims)]
+        # Each one held says why in reasons, for queue_times.
+        free, reasons = [], {}
+        for i in waiting:
+            if i["number"] in busy:
+                continue
+            if not self.accepted(i):
+                reasons[i["number"]] = "not_accepted"
+                continue
+            verdict = self.held(i, dry_run, busy)
+            if verdict != "ok":
+                if verdict == "wait":
+                    reasons[i["number"]] = "dependency"
+                continue
+            free.append(i)
+        for i in list(free):
+            if self.hold(i, self.claims):
+                reasons[i["number"]] = "scope_overlap"
+                free.remove(i)
         issue = pick(free, self.whoami(), self.cfg, only)
+        for i in free:
+            if issue is None or i["number"] != issue["number"]:
+                reasons[i["number"]] = "workers_busy"
+        if not dry_run:
+            self.time_queue([i["number"] for i in waiting], reasons, now, busy)
         if dry_run and issue and only is None and (workers(self.cfg) or 1) > 1:
             # A dry run starts nothing, so nothing is claimed: its pick stands in for the running issue.
             claim = {issue["number"]: scope_paths(issue.get("body"))}
@@ -4830,6 +4903,42 @@ class Loop:
         """Whether the loop's own git in this project's worktrees runs as ran() says for sandbox_strict (#714):
         sandbox_strict true, for a project that isn't a caller's, whose git has its own settings."""
         return self.cfg.get("sandbox_strict") is True and not self.caller()
+
+    def time_queue(self, numbers, reasons, now, busy=()):
+        """Keep status.json's queue_times (SPEC-005): for each issue in the queue, when the loop first saw it there,
+        the hold now running and since when, and the seconds each earlier hold took, by reason. reasons maps an
+        issue to why it's held; one it doesn't name is held by nothing, and its hold ends now. An issue that left
+        the queue loses its entry. One in busy is running: it keeps an entry its worker hasn't taken yet, and never
+        gets a new one, so a second run of it is timed from its own queueing, not the first's."""
+        with self.write_lock:
+            old = self.status.get("queue_times") if isinstance(self.status.get("queue_times"), dict) else {}
+            times = {}
+            for number in numbers:
+                if number in busy:
+                    if str(number) in old:
+                        times[str(number)] = old[str(number)]
+                    continue
+                entry = queue_entry(old.get(str(number)), now)
+                reason = reasons.get(number)
+                if entry["hold"] != reason:
+                    close_hold(entry, now)
+                    if reason:
+                        entry["hold"], entry["hold_since"] = reason, now
+                times[str(number)] = entry
+            self.status["queue_times"] = times
+            self.save_status()
+
+    def pickup_times(self, number, now):
+        """(first_seen, held seconds by reason) for an issue being picked, from its queue_times entry, which this
+        takes off, with any hold still running ended now. (None, {}) when the queue never timed it."""
+        with self.write_lock:
+            times = self.status.get("queue_times") if isinstance(self.status.get("queue_times"), dict) else {}
+            if str(number) not in times:
+                return None, {}
+            entry = queue_entry(times.pop(str(number)), now)
+            self.save_status()
+            close_hold(entry, now)
+            return entry["first_seen"], entry["holds"]
 
     def accepted(self, issue):
         """Whether discover may go on with an issue: always outside caller mode, and in it only once a person here
@@ -4927,7 +5036,8 @@ class Loop:
         if why:
             self.block(number, "not taken: " + why)
             return None
-        return dict(issue, title=data.get("title") or issue["title"], body=data.get("body") or "")
+        return dict(issue, title=data.get("title") or issue["title"], body=data.get("body") or "",
+                    ready_at=ready_since(data, self.cfg["ready_label"]))
 
     def dependencies(self, number, body, busy=()):
         """What this issue waits on, from its "Depends on" lines and the issues GitHub lists as blocking it.
@@ -5460,11 +5570,14 @@ class Loop:
         self.log("DISCOVER", 'picked "{}"'.format(issue["title"]), number)
         # started: when this run of the issue began, for the pane's clock. A relabelled issue starts again.
         # window: the tmux window following its agent.log, None outside tmux.
-        self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": []}
+        self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": []}
         self.outcomes[number] = {}
+        started = datetime.now().isoformat(timespec="seconds")
+        first_seen, held = self.pickup_times(number, started)
         self.mark(number, title=issue["title"], step="SHAPE", state="working", round=0,
                   tests=None, review=None, pr=None, note="", max_rounds=self.cfg["max_rounds"],
-                  started=datetime.now().isoformat(timespec="seconds"), window=self.windows.get(number))
+                  started=started, window=self.windows.get(number),
+                  ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
         # Before the worktree and any agent: a fork the loop may not push to stops the issue with nothing done.
         why = self.fork_problem()
@@ -5683,6 +5796,7 @@ class Loop:
             self.rounds[number]["verdicts"].append(verdict)
             self.rounds[number]["fix_reasons"].append(reasons)
             self.rounds[number]["tests_changed"].append(tests_changed)
+            self.rounds[number].setdefault("round_ends", []).append(now_stamp())
             self.outcomes[number][round_no] = {"tests": "passed" if tcode == 0 else "failed", "verdict": verdict}
             self.mark(number, tests="passed" if tcode == 0 else "failed ({})".format(tcode), review=verdict)
             # Only once the tests pass and the review says PASS: an app that doesn't answer sends the round back to
@@ -5946,7 +6060,7 @@ class Loop:
         url = out.strip().splitlines()[-1]
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
-        self.mark(number, state="pr", pr=url)
+        self.mark(number, state="pr", pr=url, pr_opened_at=now_stamp())
         self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
