@@ -18,28 +18,28 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 1: The loop's records
 
-- [ ] T001 `discover()` merges the last pass's queue into the new one: each row keeps `first_seen` until the issue leaves the queue
+- [x] T001 `discover()` merges the last pass's queue into the new one: each row keeps `first_seen` until the issue leaves the queue
   - Requirements: REQ-001
   - Acceptance: AC-001
   - Depends on: None
   - Verification: `TESTS`, a fixed clock across three discovers
-- [ ] T002 Record hold reasons on the queue row where `discover()` already decides them (`not_accepted`, `dependency`, `scope_overlap`, `workers_busy`), with the running hold's start and the totals by reason
+- [x] T002 Record hold reasons on the queue row where `discover()` already decides them (`not_accepted`, `dependency`, `scope_overlap`, `workers_busy`), with the running hold's start and the totals by reason
   - Requirements: REQ-002
   - Acceptance: AC-001
   - Depends on: T001
   - Verification: `TESTS`; a scope hold then a busy-workers hold leaves both totals
-- [ ] T003 At pickup, copy `first_seen` and the hold totals onto the issue's row, and set `ready_at` from the newest ready-label event in the data `fresh()` read
+- [x] T003 At pickup, copy `first_seen` and the hold totals onto the issue's row, and set `ready_at` from the newest ready-label event in the data `fresh()` read
   - Requirements: REQ-003
   - Acceptance: AC-002
   - Depends on: T002
   - Verification: `TESTS`
-- [ ] T004 Time each round's end into `self.rounds[number]["round_ends"]`, record `pr_opened_at`, and write history `v: 2` with the four new fields. `dashboard_data.history_line()` and `export.loop_runs()` accept v1 and v2
+- [x] T004 Time each round's end into `self.rounds[number]["round_ends"]`, record `pr_opened_at`, and write history `v: 2` with the four new fields. `dashboard_data.history_line()` and `export.loop_runs()` accept v1 and v2
   - Requirements: REQ-003
   - Acceptance: AC-002
   - Security: SEC-002
   - Depends on: T003
   - Verification: `TESTS`; a v1 line still reads in `loop_history` and `stage_times`
-- [ ] T005 Phase 1's CHANGELOG entry, and open the pull request
+- [x] T005 Phase 1's CHANGELOG entry, and open the pull request
   - Depends on: T001 to T004
   - Verification: `python3 -m unittest discover -s tests`
 
@@ -132,9 +132,9 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 | Requirement | Task | Status |
 |---|---|---|
-| REQ-001 | T001 | NOT STARTED |
-| REQ-002 | T002 | NOT STARTED |
-| REQ-003 | T003, T004 | NOT STARTED |
+| REQ-001 | T001 | PASS: [`scripts/loop.py`](../../../scripts/loop.py) `time_queue()`; `test_a_queued_issue_keeps_when_it_was_first_seen_over_several_discovers` |
+| REQ-002 | T002 | PASS: `time_queue()`, `close_hold()`; `test_each_hold_is_timed_by_its_reason_and_the_one_now_running_is_kept`, `test_a_dependency_and_an_unaccepted_issue_are_held_under_their_own_reasons` |
+| REQ-003 | T003, T004 | PASS: `record_run()`, `ready_since()`; `test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended`, `test_a_version_2_line_reads_with_the_same_fields_as_version_1` |
 | REQ-004 | T007, T008 | NOT STARTED |
 | REQ-005 | T007 | NOT STARTED |
 | REQ-006 | T008 | NOT STARTED |
@@ -147,8 +147,8 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-013 | T014 | NOT STARTED |
 | REQ-014 | T007, T017 | NOT STARTED |
 | REQ-015 | T010 | NOT STARTED |
-| AC-001 | T001, T002 | NOT STARTED |
-| AC-002 | T003, T004 | NOT STARTED |
+| AC-001 | T001, T002 | PASS: the REQ-001 and REQ-002 tests |
+| AC-002 | T003, T004 | PASS: [`tests/test_loop.py`](../../../tests/test_loop.py) `test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended` |
 | AC-003 | T006, T007 | NOT STARTED |
 | AC-004 | T008 | NOT STARTED |
 | AC-005 | T010, T011 | NOT STARTED |
@@ -157,7 +157,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | AC-008 | T007 | NOT STARTED |
 | AC-009 | T008, T010 | NOT STARTED |
 | SEC-001 | T008 | NOT STARTED |
-| SEC-002 | T004 | NOT STARTED |
+| SEC-002 | T004 | PASS: the new fields are times, counts and a fixed set of reasons; `test_no_title_review_or_block_reason_reaches_the_history` still passes |
 | PRIV-001 | T010, T017 | NOT STARTED |
 | PRIV-002 | T017 | NOT STARTED |
 | OBS-001 | T010 | NOT STARTED |
@@ -167,8 +167,13 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Verification Evidence
 
-None yet.
+- 2026-11-28, T001 to T004: `python3 -m unittest discover -s tests` ran 3447 tests, OK (skipped=23), exit 0, before the fix for finding 1.
+- 2026-11-28, after the fix for finding 1: `python3 -m unittest discover -s tests` ran 3448 tests, OK (skipped=23), exit 0.
 
 ## Review Findings
 
-None yet.
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 1 | HIGH | A run that ended `stopped`, or a killed loop, kept the issue's `queue_times` entry, so its next run would have repeated the first run's holds and an old `first_seen` | Fixed in T001 to T004: pickup takes the entry off, and a pass never gives a running issue a new one. `test_a_second_run_of_the_same_issue_starts_its_times_again` |
+| 2 | MEDIUM | Spec drift: REQ-001, REQ-002 and AC-001 put `first_seen` and the holds on the queue row; they're in `status.json` `queue_times`, keyed by issue, because the queue's readers (the factory-floor mod, `send_usage.py`, nine loop tests) compare its rows exactly. And the v2 line adds `first_seen`, which REQ-003's list doesn't name | Resolved, Pat 2026-11-28: keep `queue_times` and `first_seen`; REQ-001, REQ-002, REQ-003 and AC-001 amended to say so |
+| 3 | LOW | Time the loop isn't running (stopped, off hours) counts toward whichever hold was running when it stopped, not only `workers_busy` as PLAN.md's Risks and T020 say | Open: for Phase 2's spans and T020's README line |

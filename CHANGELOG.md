@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The loop records when an issue was ready and held
+
+First part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md), where work waits. Each history line is now version 2: when the issue's ready label went on, when the loop first queued it, how long it was held and why (busy workers, a Scope overlap, not accepted, a dependency), when each round ended and when its pull request opened. `status.json` keeps the holds of each queued issue under `queue_times`. Nothing reads the new fields yet; the spans that use them come next. The dashboard reads version 1 and 2 lines alike.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/`](tests/), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. Runs from before keep their version 1 lines.
+
 ## 2026-11-27: Only a loop that died raises the stopped-loop alert
 
 The usage store's stopped-loop alert now fires only for a loop that died: killed with no chance to clean up, or ended on an `ERROR` or an exception. A loop someone stopped with `loop.py stop` or Ctrl-C, one whose `--for` ran out, or one that never ran on that machine, such as a project's old folder after its loop moved to another machine, still shows as stopped in RQ-5 and sends nothing. [`scripts/loop.py`](scripts/loop.py) records why each run ended as `ended` in its `status.json`, and each heartbeat's loop carries a new `on_purpose`, which the shape lets be absent so an older sender still passes. RQ-5 counts `loops_stopped_on_purpose`.

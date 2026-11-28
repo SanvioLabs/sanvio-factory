@@ -88,6 +88,12 @@ def issue(number, labels=("loop-ready",), assignees=(), title="Add the thing"):
             "assignees": [{"login": a} for a in assignees]}
 
 
+def local_stamp(utc):
+    """A GitHub time, 2026-11-28T10:00:00Z, as status.json writes a time: local, to the second, no zone."""
+    return datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone().replace(tzinfo=None).isoformat(
+        timespec="seconds")
+
+
 def scoped(number, *paths):
     """issue(number) whose Scope names these paths under **In:**, and one no test claims under **Out:**."""
     named = " ".join("`{}`".format(p) for p in paths)
@@ -2632,7 +2638,8 @@ class TestAPass(unittest.TestCase):
     # -- the history of runs ----------------------------------------------
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
-                    "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer"}
+                    "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
+                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -2645,7 +2652,7 @@ class TestAPass(unittest.TestCase):
         line = lines[0]
         self.assertEqual(set(line), self.HISTORY_KEYS)
         self.assertEqual((line["v"], line["issue"], line["project"], line["outcome"], line["rounds"]),
-                         (1, 12, None, "pr", 1))
+                         (2, 12, None, "pr", 1))
         self.assertEqual((line["tests"], line["verdicts"]), (["passed"], ["PASS"]))
         self.assertEqual(line["started"], self.status()["issues"][0]["started"])
         self.assertEqual(line["run"], "12-" + line["started"])
@@ -2654,6 +2661,50 @@ class TestAPass(unittest.TestCase):
         for key in ("agent", "reviewer"):
             self.assertTrue(line[key], key)
             self.assertNotIn("/", line[key], key)
+
+    def test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended(self):
+        (self.state / "graphql.json").write_text(json.dumps({
+            "title": "Add the thing", "body": "body", "authorAssociation": "OWNER", "lastEditedAt": None,
+            "timelineItems": {"nodes": [
+                {"__typename": "LabeledEvent", "createdAt": "2026-01-01T09:00:00Z", "label": {"name": "loop-ready"}},
+                {"__typename": "LabeledEvent", "createdAt": "2026-01-02T08:00:00Z", "label": {"name": "other"}},
+                {"__typename": "LabeledEvent", "createdAt": "2026-01-01T10:00:00Z", "label": {"name": "loop-ready"}}]}}))
+        (self.work / ".loop").mkdir(exist_ok=True)
+        (self.work / ".loop" / "status.json").write_text(json.dumps({
+            "queue": [], "issues": [], "reviews": {},
+            "queue_times": {"12": {"first_seen": "2026-01-01T10:01:00", "holds": {"dependency": 300},
+                                   "hold": "workers_busy", "hold_since": "2026-01-01T10:06:00"}}}))
+        (self.state / "fix-once").write_text("")
+        self.go()
+        line = self.history()[0]
+        # The newest time the ready label went on, whatever order GitHub lists them in.
+        self.assertEqual(line["ready_at"], local_stamp("2026-01-01T10:00:00Z"))
+        self.assertEqual(line["first_seen"], "2026-01-01T10:01:00")
+        self.assertEqual(line["held_seconds"]["dependency"], 300)
+        # The hold running at pickup ends there: its seconds run to the moment the loop picked it.
+        to_start = loop.seconds_between("2026-01-01T10:06:00", line["started"])
+        self.assertIn(line["held_seconds"]["workers_busy"], (to_start - 1, to_start))
+        self.assertEqual(line["rounds"], 2)
+        self.assertEqual(len(line["round_ends"]), line["rounds"])
+        self.assertTrue(line["started"] <= line["round_ends"][0] <= line["pr_opened_at"] <= line["ended"])
+
+    def test_a_run_that_ends_without_a_pull_request_has_none_and_keeps_no_earlier_ones(self):
+        self.go()
+        self.assertIsNotNone(self.history()[0]["pr_opened_at"])
+        (self.state / "verdict").write_text("FIX")
+        self.cfg["max_rounds"] = 1
+        (self.state / "issues.json").write_text(json.dumps([issue(12)]))
+        self.go()
+        last = self.history()[-1]
+        self.assertEqual(last["outcome"], "blocked")
+        self.assertIsNone(last["pr_opened_at"])
+
+    def test_an_issue_picked_on_its_first_pass_was_held_by_nothing(self):
+        self.go()
+        line = self.history()[0]
+        # No ready-label event in what GitHub said, so no ready time; the pass that saw it first picked it.
+        self.assertEqual((line["ready_at"], line["held_seconds"]), (None, {}))
+        self.assertLessEqual(line["first_seen"], line["started"])
 
     def test_a_history_line_counts_only_this_runs_tokens(self):
         self.report_usage()
@@ -4587,6 +4638,75 @@ class TestAPass(unittest.TestCase):
             runner.claims = {}
             self.assertEqual(runner.discover()["number"], 13)
         self.assertEqual(self.status()["queue"], [{"number": 13, "title": "Add the thing"}])
+
+    def discover_at(self, runner, stamp, **kwargs):
+        """runner.discover(**kwargs) with now_stamp() reading stamp."""
+        with mock.patch.object(loop, "now_stamp", return_value=stamp), contextlib.redirect_stdout(io.StringIO()):
+            return runner.discover(**kwargs)
+
+    def test_a_queued_issue_keeps_when_it_was_first_seen_over_several_discovers(self):
+        (self.state / "issues.json").write_text(json.dumps([scoped(13, "scripts/")]))
+        runner = loop.Loop(self.work, self.cfg)
+        runner.claims = {12: ["scripts/loop.py"]}
+        for stamp in ("2026-11-28T09:00:00", "2026-11-28T09:05:00", "2026-11-28T09:10:00"):
+            self.assertIsNone(self.discover_at(runner, stamp, busy={12}))
+        self.assertEqual(self.status()["queue_times"]["13"]["first_seen"], "2026-11-28T09:00:00")
+        # The queue's rows stay as they were: the times live beside them.
+        self.assertEqual(self.status()["queue"], [{"number": 13, "title": "Add the thing",
+                                                   "waiting_on": [12], "held_path": "scripts"}])
+
+    def test_an_issue_that_leaves_the_queue_loses_its_times(self):
+        runner = loop.Loop(self.work, self.cfg)
+        (self.state / "issues.json").write_text(json.dumps([issue(13), issue(14)]))
+        self.discover_at(runner, "2026-11-28T09:00:00", busy={12})
+        self.assertEqual(set(self.status()["queue_times"]), {"13", "14"})
+        (self.state / "issues.json").write_text(json.dumps([issue(13)]))
+        self.discover_at(runner, "2026-11-28T09:05:00", busy={12})
+        self.assertEqual(set(self.status()["queue_times"]), {"13"})
+
+    def test_each_hold_is_timed_by_its_reason_and_the_one_now_running_is_kept(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(13), scoped(14, "scripts/")]))
+        runner = loop.Loop(self.work, self.cfg)
+        runner.claims = {12: ["scripts/loop.py"]}
+        self.assertEqual(self.discover_at(runner, "2026-11-28T09:00:00", busy={12})["number"], 13)
+        runner.claims = {}
+        self.discover_at(runner, "2026-11-28T09:01:00", busy={12})  # 14 is free now, and 13 is picked again
+        self.discover_at(runner, "2026-11-28T09:01:30", busy={12})
+        times = self.status()["queue_times"]
+        self.assertEqual(times["14"]["holds"], {"scope_overlap": 60})
+        self.assertEqual((times["14"]["hold"], times["14"]["hold_since"]), ("workers_busy", "2026-11-28T09:01:00"))
+        # The picked issue waits on nothing.
+        self.assertEqual((times["13"]["holds"], times["13"]["hold"]), ({}, None))
+
+    def test_a_dependency_and_an_unaccepted_issue_are_held_under_their_own_reasons(self):
+        self.with_dependencies([dict(issue(2), body="Depends on #3")], deps={"3": {"state": "open", "body": ""}})
+        runner = loop.Loop(self.work, self.cfg)
+        self.discover_at(runner, "2026-11-28T09:00:00")
+        self.assertEqual(self.status()["queue_times"]["2"]["hold"], "dependency")
+        with mock.patch.object(loop.Loop, "accepted", return_value=False):
+            self.discover_at(runner, "2026-11-28T09:02:00")
+        times = self.status()["queue_times"]["2"]
+        self.assertEqual((times["holds"], times["hold"]), ({"dependency": 120}, "not_accepted"))
+
+    def test_a_second_run_of_the_same_issue_starts_its_times_again(self):
+        # A run that ended stopped, or a killed loop, leaves the issue labelled: its next run is timed afresh.
+        (self.state / "issues.json").write_text(json.dumps([issue(13), issue(14)]))
+        runner = loop.Loop(self.work, self.cfg)
+        self.discover_at(runner, "2026-11-28T09:00:00")  # 13 is picked, 14 waits on a worker
+        first = runner.pickup_times(14, "2026-11-28T09:03:00")
+        self.assertEqual(first, ("2026-11-28T09:00:00", {"workers_busy": 180}))
+        # While it runs, no pass gives it times back.
+        self.discover_at(runner, "2026-11-28T09:04:00", busy={13, 14})
+        self.assertNotIn("14", self.status()["queue_times"])
+        # Its run ends with the label still on, and it queues again.
+        self.discover_at(runner, "2026-11-28T10:00:00", busy={13})
+        self.assertEqual(runner.pickup_times(14, "2026-11-28T10:00:00"), ("2026-11-28T10:00:00", {}))
+
+    def test_a_dry_run_times_nothing(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(13), issue(14)]))
+        runner = loop.Loop(self.work, self.cfg)
+        self.discover_at(runner, "2026-11-28T09:00:00", dry_run=True)
+        self.assertNotIn("queue_times", self.status())
 
     def test_tickets_with_no_path_in_scope_run_at_the_same_time(self):
         prose = "Changes `scripts/loop.py`, as a mention outside any Scope."

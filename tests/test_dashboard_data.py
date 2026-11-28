@@ -1968,6 +1968,15 @@ class LoopHistory(Factory):
             dict(pr, issue="issue-8", ended="2026-10-22T11:00:00", outcome="blocked", rounds=2,
                  tests=["failed", "failed"], verdicts=["FIX", "FIX"], tokens=200, cost_usd=2.5)])
 
+    def test_a_version_2_line_reads_with_the_same_fields_as_version_1(self):
+        two = dict(finished(7, "2026-10-20T10:00:00"), v=2, ready_at="2026-10-20T08:00:00",
+                   first_seen="2026-10-20T08:01:00", held_seconds={"workers_busy": 60},
+                   round_ends=["2026-10-20T09:30:00"], pr_opened_at="2026-10-20T09:59:00")
+        lines(self.root, ".loop/history.jsonl", [finished(7, "2026-10-20T10:00:00"), two])
+        runs = self.history()["runs"]
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[0], runs[1])
+
     def test_the_sections_keys_and_each_runs_fields_in_order(self):
         self.fill_history()
         found = self.history()
@@ -2019,7 +2028,7 @@ class LoopHistory(Factory):
     def test_each_kind_of_bad_line_is_skipped(self):
         good = finished(7, "2026-10-20T10:00:00")
         for raw in ("not json", "[1, 2]", "3", "null", "",
-                    json.dumps(dict(good, v=2)), json.dumps(dict(good, v=True)), json.dumps(dict(good, v=1.0)),
+                    json.dumps(dict(good, v=3)), json.dumps(dict(good, v=True)), json.dumps(dict(good, v=1.0)),
                     json.dumps({k: v for k, v in good.items() if k != "v"}),
                     json.dumps({k: v for k, v in good.items() if k != "ended"}),
                     json.dumps(dict(good, ended="2026-10-2")), json.dumps(dict(good, ended=20261020101010)),
@@ -2033,7 +2042,7 @@ class LoopHistory(Factory):
                 self.assertEqual(len(found["runs"]), 2)
 
     def test_skipped_lines_are_summed_across_files_whatever_their_date(self):
-        old = dict(self.harness[0], v=2)  # before SINCE, and still a bad line
+        old = dict(self.harness[0], v=3)  # before SINCE, and still a bad line
         write(self.root, ".loop/history.jsonl", "not json\n" + json.dumps(old) + "\n")
         write(self.root, ".loop/projects/app/history.jsonl", json.dumps(dict(self.app[0], v=True)) + "\n")
         self.assertEqual(self.history()["skipped_lines"], 3)
