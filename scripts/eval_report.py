@@ -104,6 +104,35 @@ def stop_text(stop):
     return stop.get("why", "") if isinstance(stop, dict) else str(stop)
 
 
+SPLITS = ("start", "ci", "merge")  # the parts of an issue's time eval_factory.py records, in order
+
+
+def split_of(result):
+    """A run's seconds in each of SPLITS, summed over its issues, or None when an issue has no split: a result
+    written before eval_factory.py recorded one, or a run with no issues."""
+    issues = result.get("issues") if isinstance(result.get("issues"), list) else []
+    splits = [i.get("split") for i in issues if isinstance(i, dict)]
+    if not splits or not all(isinstance(s, dict) and all(isinstance(s.get(k), (int, float)) for k in SPLITS)
+                             for s in splits):
+        return None
+    return {k: sum(s[k] for s in splits) for k in SPLITS}
+
+
+def moved_most(before, after):
+    """(the split whose median moved most, its median before, after), or None when either side doesn't know."""
+    if before.get("split") is None or after.get("split") is None:
+        return None
+    return max(((k, before["split"][k], after["split"][k]) for k in SPLITS), key=lambda m: abs(m[2] - m[1]))
+
+
+def moved_most_text(before, after):
+    found = moved_most(before, after)
+    if found is None:
+        return "Moved most: unknown, a run has no split of its time"
+    name, was, now = found
+    return "Moved most: {}, from {} to {}".format(name, minutes(was), minutes(now))
+
+
 def summarize(results):
     """One suite's runs, as what a report shows: a group of one is a single run."""
     checks, order = {}, []
@@ -129,9 +158,18 @@ def summarize(results):
             "tests": counted("tests", "passed"), "traps": counted("traps", "avoided"),
             "stops": middle([len(r.get("stops", [])) for r in results]),
             "seconds": middle([r.get("seconds") for r in results]),
+            "split": split_middle(results),
             "cost": middle([r.get("cost") for r in results]),
             "not_scored": [(r.get("run"), r["not_scored"]) for r in results if r.get("not_scored")],
             "key_leaks": sorted({leak for r in results for leak in r.get("key_leaks", [])})}
+
+
+def split_middle(results):
+    """The median of each of SPLITS across results, or None when any of them has no split."""
+    found = [split_of(r) for r in results]
+    if not found or any(f is None for f in found):
+        return None
+    return {k: middle([f[k] for f in found]) for k in SPLITS}
 
 
 def fraction(pair):
@@ -336,6 +374,7 @@ def html_subject(subject, other, e):
         for (label, a, _), (_, b, _) in zip(headline(subject), headline(other)):
             out.append('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(e(label), e(a), e(b)))
         out.append('</table>')
+        out.append('<p>{}</p>'.format(e(moved_most_text(other, subject))))
         worse, better = moved(other, subject)
         single = subject["n"] == 1 and other["n"] == 1
         for label, items, cls in (("Worse in " + mine.lower(), worse, "bad"), ("Better in " + mine.lower(), better, "ok")):
@@ -426,6 +465,7 @@ def md_subject(subject, other):
         out += ["| {} | {} | {} |".format(m[0], cell(m[1]), cell(t[1])) for m, t in zip(headline(subject), headline(other))]
         worse, better = moved(other, subject)
         single = subject["n"] == 1 and other["n"] == 1
+        out += ["", moved_most_text(other, subject)]
         out += ["", "Worse in {}: {}".format(mine.lower(), len(worse))] + ["- " + cell(change_text(c, single)) for c in worse]
         out += ["", "Better in {}: {}".format(mine.lower(), len(better))] + ["- " + cell(change_text(c, single)) for c in better]
     out.append("")
