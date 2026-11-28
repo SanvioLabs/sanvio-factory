@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: Where an issue's time went, ready to merged
+
+Second part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). [`scripts/wait_times.py`](scripts/wait_times.py) splits each loop issue's time, from its ready label to its pull request merging or closing, into spans with no gap and no overlap: waiting to be picked (with the time held inside it, by reason), the loop's first pass, its rework, then CI, waiting for review, changes asked for, waiting to merge, and anything else. It reads each pull request once with `gh`, read-only, in the repo the issue belongs to, this one or a project's, and keeps merged ones in `.sanvio/cache/waits.json`, which holds no login or text. `python3 scripts/wait_times.py --project NAME` prints one project's.
+
+Files: [`scripts/wait_times.py`](scripts/wait_times.py), [`tests/test_wait_times.py`](tests/test_wait_times.py), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. It reads only the history lines the loop now writes, so it has numbers once your loops have run on the last change.
+
 ## 2026-11-28: The cloud Grafana keeps reading after its credentials renew
 
 The cloud usage store's DuckDB secret took the task role's credentials once and kept them. When they expired, every panel and alert rule failed with `ExpiredToken`, for an hour or more at a time, until Grafana restarted, and an alert rule that errors can't fire. The secret now has `REFRESH auto`, so DuckDB fetches the role's new credentials and retries when S3 says the old ones expired. A folder store isn't affected. This fixes SPEC-004's F25.
@@ -362,6 +370,7 @@ Files: [`INSTALL.md`](INSTALL.md), [`README.md`](README.md), [`skills/orientatio
 Files: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** If a project has `sandbox_strict` on and runs commands or branches you don't trust, run its loop as a separate user or on a machine with nothing you'd mind them reaching. Leave `sandbox_strict` on: off, those commands can write anywhere.
+
 ## 2026-11-23: The loop's review blocks on review-pr's list
 
 Step 5 of the review-pr skill now lists what blocks and what is a nit, one entry per line. The loop's reviewer gets that list from the factory's own copy of the skill, never from the worktree under review. It sends a build back for any Blocks entry except the one marked `(loop lists)`, behaviour the plan didn't ask for, which it lists for the person who merges, as it does every Nit. A silent skip of required money data blocks in code the diff changes or newly calls, and is a Nit elsewhere. If the list is missing, or has no Blocks entry, `run` logs one ERROR and takes no issue. The review watcher and `review --pr` start as before.
@@ -2192,6 +2201,7 @@ The harness checkout in [`.github/workflows/review-pr.yml`](.github/workflows/re
 Files: [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
+
 ## 2026-11-05: The CI review skips draft pull requests
 
 The review that product repos call from [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) now skips a draft pull request with a notice, and runs nothing after that check. The pull request is reviewed once it's marked ready for review, as long as the caller listens for `ready_for_review`, which the caller in [`examples/ci/README.md`](examples/ci/README.md) now does.
@@ -2388,6 +2398,7 @@ Files: [`examples/mods/loop-crew/`](examples/mods/loop-crew/), [`.claude-plugin/
 Files: [`scripts/eval_harness.py`](scripts/eval_harness.py), [`tests/test_eval_harness.py`](tests/test_eval_harness.py), [`examples/eval-suite/`](examples/eval-suite/), [`docs/specs/002-harness-evals/SPEC.md`](docs/specs/002-harness-evals/SPEC.md), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. To try it, read [`examples/eval-suite/README.md`](examples/eval-suite/README.md).
+
 ## 2026-11-01: Loop crew map
 
 `/loop-crew`'s pane now draws a map of a work floor with a station for each loop step: a door, a planning table, a test bench, a workbench, a review desk and a loading dock. Each issue being worked on is a small figure that walks to its step's station when the step changes and acts out the work there, and walks back to the door when its pull request opens. A legend under the floor lists the issues. The terminal paints the floor in place, wide or compact to fit, and the other surfaces animate an Svg. It hasn't yet been tried on any surface.
@@ -2478,6 +2489,7 @@ Files: [`skills/starter-updates/SKILL.md`](skills/starter-updates/SKILL.md), [`s
 Files: [`skills/check-starter/SKILL.md`](skills/check-starter/SKILL.md), [`skills/check-starter/capabilities.md`](skills/check-starter/capabilities.md), [`tests/test_skills.py`](tests/test_skills.py), [`tests/test_changelog.py`](tests/test_changelog.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
+
 ## 2026-10-30: Loop plans carry the ticket's exact content
 
 The loop's planner is now told that the build agent gets only the plan, so what a ticket gives exactly, such as a table's rows, paths, command text or required wording, goes in the plan word for word and marked as content. The 40-line limit now covers only the planner's own words. The ticket's wording now reaches the agent that writes files, as the planner's copy, with no cap on its length.
@@ -2498,12 +2510,14 @@ With `max_workers` above 1, the loop no longer starts an issue whose ticket name
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** name exact files in backticks in a ticket's Scope **In**, with folders as `dir/` or `a/b`. A running loop needs `python3 scripts/loop.py stop`, then starting again, to pick this up.
+
 ## 2026-10-30: Loop retro classifies its lessons
 
 With `"retro": true` in `loop.json`, each entry the loop writes to `.loop/lessons.md` also gets findings on why the lesson reached the agent late, `ABSENT`, `IGNORED`, `UNLOADED`, `WRONG` or `INHERENT`, each citing a record in the run's session logs and checked against them. `usage.json` entries now hold a `session_id` when the agent names one. [`skills/learn/`](skills/learn/) says where each cause's fix goes. With it unset, the loop does what it did. The log checks come from a made-up session log, so run one real retro before relying on the `(unverified)` marks.
 Files: [`scripts/loop.py`](scripts/loop.py), [`skills/learn/SKILL.md`](skills/learn/SKILL.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_skills.py`](tests/test_skills.py), [`tests/fixtures/retro_session.jsonl`](tests/fixtures/retro_session.jsonl), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, and set `retro` to use it.
+
 ## 2026-10-30: Loop pane dropdown past four loops
 
 Past four loops, the loop pane's row of loop buttons becomes a dropdown in the terminal, VS Code and Claude Desktop, with the loops working a job first and, beside it, how many other loops are working. Four or fewer keep their buttons, and so does the mobile app, which draws no dropdown.
@@ -3245,7 +3259,6 @@ Files: [`skills/learn/SKILL.md`](skills/learn/SKILL.md), [`tests/test_skills.py`
 
 **Do:** nothing.
 
-
 ## 2026-10-24: Loop-control shows the issue and describes stop
 
 The `loop-control` skill now shows the person the issue's body and comments
@@ -3602,6 +3615,7 @@ question for the starter check, not this skill.
 Files: [`skills/whats-new/`](skills/whats-new/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md)
 
 **Do:** nothing
+
 ## 2026-10-22: Loop runs for a set time
 
 `loop.py run --for 8h` and `loop.py review --for 8h` (or `90m`, `2d`) start
@@ -3613,6 +3627,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
 
 **Do:** nothing. Add `--for` when you start the loop to give it an end time.
+
 ## 2026-10-22: The loop says when its own code changed
 
 A running loop, or `loop.py review`, now logs one `STALE` line on an idle poll
@@ -3623,6 +3638,7 @@ reload itself.
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** stop the loop and start it again after pulling a change to [`scripts/loop.py`](scripts/loop.py).
+
 ## 2026-10-22: Orientation starts the company record from your pages
 
 Orientation can now draft four sections of a local company record from up to
@@ -3632,6 +3648,7 @@ still asks you what you won't do and who decides.
 Files: [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_steering.py`](tests/test_steering.py)
 
 **Do:** nothing
+
 ## 2026-10-22: Token report
 
 [`scripts/token_report.py`](scripts/token_report.py) counts the Claude Code tokens spent under this
@@ -3645,6 +3662,7 @@ section.
 Files: [`scripts/token_report.py`](scripts/token_report.py), [`tests/test_token_report.py`](tests/test_token_report.py), [`skills/harness-report/SKILL.md`](skills/harness-report/SKILL.md), [`AGENTS.md`](AGENTS.md)
 
 **Do:** nothing. Run `python3 scripts/token_report.py` to see the last 14 days.
+
 ## 2026-10-22: Loop pull requests describe themselves
 
 A pull request the loop opens now carries what a reviewer on GitHub needs: the

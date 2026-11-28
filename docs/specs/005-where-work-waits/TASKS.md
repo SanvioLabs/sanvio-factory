@@ -45,23 +45,23 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 2: Spans
 
-- [ ] T006 Write AC-003's fixture first: a v2 line and a pull request timeline with two heads, a draft marked ready, CI running during a review wait, a review asking for changes and one loop rework round, with the spans worked by hand. Watch `spans()` fail
+- [x] T006 Write AC-003's fixture first: a v2 line and a pull request timeline with two heads, a draft marked ready, CI running during a review wait, a review asking for changes and one loop rework round, with the spans worked by hand. Watch `spans()` fail
   - Requirements: REQ-004, REQ-005
   - Acceptance: AC-003
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_wait_times` fails for the missing module
-- [ ] T007 Add [`scripts/wait_times.py`](../../../scripts/wait_times.py) `spans()`: pickup, held inside it, first pass, rework, then each second after opening to one of `ci`, `review_wait`, `changes`, `merge_wait`, `other`; `ended_hour` per span
+- [x] T007 Add [`scripts/wait_times.py`](../../../scripts/wait_times.py) `spans()`: pickup, held inside it, first pass, rework, then each second after opening to one of `ci`, `review_wait`, `changes`, `merge_wait`, `other`; `ended_hour` per span
   - Requirements: REQ-004, REQ-005, REQ-014
   - Acceptance: AC-003, AC-008
   - Depends on: T006
   - Verification: `TESTS`; the spans add up to ready-to-merged to the second
-- [ ] T008 `read_timeline()` with one GraphQL call in the history line's own repo (a project's from its clone's origin, its base from the project's `loop.json`), required checks from `factory_checks.required_checks(repo, base)`, merged or closed timelines cached in `.sanvio/cache/waits.json`; `waits()` joins history to timelines with `unread` and `left_out`
+- [x] T008 `read_timeline()` with one GraphQL call in the history line's own repo (a project's from its clone's origin, its base from the project's `loop.json`), required checks from `factory_checks.required_checks(repo, base)`, merged or closed timelines cached in `.sanvio/cache/waits.json`; `waits()` joins history to timelines with `unread` and `left_out`
   - Requirements: REQ-004, REQ-006, REQ-007
   - Acceptance: AC-004, AC-009
   - Security: SEC-001
   - Depends on: T007
   - Verification: `TESTS` with a fake `gh`; a second call reads the cache, not `gh`
-- [ ] T009 Phase 2's CHANGELOG entry, and open the pull request
+- [x] T009 Phase 2's CHANGELOG entry, and open the pull request
   - Depends on: T006 to T008
   - Verification: `python3 -m unittest discover -s tests`; Bandit as CI runs it
 
@@ -135,10 +135,10 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-001 | T001 | PASS: [`scripts/loop.py`](../../../scripts/loop.py) `time_queue()`; `test_a_queued_issue_keeps_when_it_was_first_seen_over_several_discovers` |
 | REQ-002 | T002 | PASS: `time_queue()`, `close_hold()`; `test_each_hold_is_timed_by_its_reason_and_the_one_now_running_is_kept`, `test_a_dependency_and_an_unaccepted_issue_are_held_under_their_own_reasons` |
 | REQ-003 | T003, T004 | PASS: `record_run()`, `ready_since()`; `test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended`, `test_a_version_2_line_reads_with_the_same_fields_as_version_1` |
-| REQ-004 | T007, T008 | NOT STARTED |
-| REQ-005 | T007 | NOT STARTED |
-| REQ-006 | T008 | NOT STARTED |
-| REQ-007 | T008 | NOT STARTED |
+| REQ-004 | T007, T008 | PASS: [`scripts/wait_times.py`](../../../scripts/wait_times.py) `spans()`, `read_timeline()`; [`tests/test_wait_times.py`](../../../tests/test_wait_times.py) `Spans`, `test_a_project_reads_its_own_repo_and_its_own_bases_required_checks` |
+| REQ-005 | T007 | PASS: `github_spans()` gives each second to one span; `test_the_spans_add_up_to_ready_to_merged_to_the_second` |
+| REQ-006 | T008 | PASS: `test_a_failed_read_keeps_the_loop_spans_and_counts_it_unread` |
+| REQ-007 | T008 | PASS: `test_a_merged_pull_request_no_loop_run_opened_is_left_out` |
 | REQ-008 | T010 | NOT STARTED |
 | REQ-009 | T011 | NOT STARTED |
 | REQ-010 | T017 | NOT STARTED |
@@ -149,26 +149,30 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-015 | T010 | NOT STARTED |
 | AC-001 | T001, T002 | PASS: the REQ-001 and REQ-002 tests |
 | AC-002 | T003, T004 | PASS: [`tests/test_loop.py`](../../../tests/test_loop.py) `test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended` |
-| AC-003 | T006, T007 | NOT STARTED |
-| AC-004 | T008 | NOT STARTED |
+| AC-003 | T006, T007 | PASS: `Spans.test_every_span_matches_the_hand_worked_answer` |
+| AC-004 | T008 | PASS: the REQ-006 and REQ-007 tests |
 | AC-005 | T010, T011 | NOT STARTED |
 | AC-006 | T017, T018 | NOT STARTED |
 | AC-007 | T013, T014 | NOT STARTED |
-| AC-008 | T007 | NOT STARTED |
+| AC-008 | T007 | PASS: `test_a_span_ending_at_18_30_local_says_18`, `test_a_span_that_never_ended_is_null_with_a_null_hour_and_the_rest_still_add_up` |
 | AC-009 | T008, T010 | NOT STARTED |
-| SEC-001 | T008 | NOT STARTED |
+| SEC-001 | T008 | PASS: `gh api graphql` and `gh pr list` only, both reads |
 | SEC-002 | T004 | PASS: the new fields are times, counts and a fixed set of reasons; `test_no_title_review_or_block_reason_reaches_the_history` still passes |
 | PRIV-001 | T010, T017 | NOT STARTED |
 | PRIV-002 | T017 | NOT STARTED |
 | OBS-001 | T010 | NOT STARTED |
 | NFR-001 | every task | NOT STARTED |
-| NFR-002 | T008 | NOT STARTED |
+| NFR-002 | T008 | PASS: `test_a_merged_pull_request_is_read_from_gh_once` |
 | NFR-003 | T004, T013 | NOT STARTED |
 
 ## Verification Evidence
 
 - 2026-11-28, T001 to T004: `python3 -m unittest discover -s tests` ran 3447 tests, OK (skipped=23), exit 0, before the fix for finding 1.
 - 2026-11-28, after the fix for finding 1: `python3 -m unittest discover -s tests` ran 3448 tests, OK (skipped=23), exit 0.
+
+- 2026-11-28, T006: `python3 -m unittest tests.test_wait_times` failed with `ModuleNotFoundError: No module named 'wait_times'` before the module existed.
+- 2026-11-28, T007 and T008: `python3 -m unittest tests.test_wait_times`, 21 tests OK. `uvx bandit==1.9.4 -q -r scripts/wait_times.py --severity-level medium --confidence-level medium`, no findings.
+- 2026-11-28, T008 against GitHub: the query read a real merged loop pull request in this repo and its base's three required checks; its spans (`ci` 534 s, `merge_wait` 36 s, `other` 3 s, no review) added up to its 573 s from opened to merged. The first version of the query asked for up to 1,000,000 nodes and GitHub refused it; it's now 75,000.
 
 ## Review Findings
 
