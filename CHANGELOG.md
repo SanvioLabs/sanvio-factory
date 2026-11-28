@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The loop refuses a link at its unattended marker's path
+
+The loop now creates its `sanvio-unattended-*` marker with `O_CREAT | O_EXCL | O_NOFOLLOW`, so a link or file a `sandbox_strict` command planted at the marker's predictable path is refused, not written through, and left as it was. The loop logs its existing `WARN`, and the agent still runs with `SANVIO_UNATTENDED`.
+
+**Needs:** 2026-11-21: A loop agent can't switch off the guard's unattended check
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing. Pull it and restart your loops.
+
 ## 2026-11-28: The cloud Grafana keeps reading after its credentials renew
 
 The cloud usage store's DuckDB secret took the task role's credentials once and kept them. When they expired, every panel and alert rule failed with `ExpiredToken`, for an hour or more at a time, until Grafana restarted, and an alert rule that errors can't fire. The secret now has `REFRESH auto`, so DuckDB fetches the role's new credentials and retries when S3 says the old ones expired. A folder store isn't affected. This fixes SPEC-004's F25.
