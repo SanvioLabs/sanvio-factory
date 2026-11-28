@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The store keeps one heartbeat a node
+
+The usage store's validator now keeps only each node's latest heartbeat, at `accepted/<node>/heartbeat/latest.json`, and drops an older one that arrives late. The heartbeats view reads only those. Before, it read every heartbeat ever accepted, one request each, so with a few machines sending every 10 minutes a query passed 30 seconds within a day, and Grafana cancelled every panel and alert rule. Heartbeats already in `accepted/` are left unread to expire. This fixes SPEC-004's F26.
+
+Files: [`examples/usage-store/validator.py`](examples/usage-store/validator.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/cloud/main.tf`](examples/usage-store/cloud/main.tf), [`examples/usage-store/grafana/`](examples/usage-store/grafana/), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, apply it again in the cloud, or rebuild the local image and run `validator.py --folder` once. A node shows in RQ-5 again with its next heartbeat, within 10 minutes.
+
 ## 2026-11-28: Factory evals split each issue's time
 
 Fourth part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `eval_factory.py` records each issue's time as `split`: `start` (the start command and finding its pull request), `ci` (waiting on its required checks) and `merge` (the rest), adding up to its `seconds`. `compare` and `report` add a **Moved most:** line naming the part whose median changed most between two runs or groups, so a change that made runs slower says where. A result from before reads as unknown.

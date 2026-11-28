@@ -89,6 +89,25 @@ class Validator(Fixture):
         for key in validator.SHAPE_FILES:
             self.assertTrue((self.store / key).is_file(), key)
 
+    def test_only_a_nodes_latest_heartbeat_is_kept(self):
+        def beat(ts, name):
+            obj = send_usage.heartbeat(self.repo)
+            obj["ts"] = ts
+            path = self.store / "incoming" / "bench" / "heartbeat" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(obj))
+        store = validator.FolderStore(self.store)
+        beat("2026-11-28T10:00:00Z", "a.json")
+        beat("2026-11-28T10:10:00Z", "b.json")
+        self.assertEqual({dest for dest, _ in validator.sort_all(store)}, {"accepted/bench/heartbeat/latest.json"})
+        beat("2026-11-28T09:50:00Z", "late.json")  # an older one arriving late doesn't replace it
+        validator.sort_all(store)
+        kept = sorted(p.name for p in (self.store / "accepted" / "bench" / "heartbeat").iterdir())
+        self.assertEqual(kept, ["latest.json"])
+        latest = json.loads((self.store / "accepted" / "bench" / "heartbeat" / "latest.json").read_text())
+        self.assertEqual(latest["ts"], "2026-11-28T10:10:00Z")
+        self.assertEqual(list((self.store / "incoming").rglob("*.json")), [])
+
     def test_an_object_off_the_shape_is_rejected_with_its_reason(self):
         self.send_days()
         bad = self.store / "incoming" / "bench" / "someone" / "general" / "x.json"
