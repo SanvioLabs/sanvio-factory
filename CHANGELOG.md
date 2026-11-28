@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-11-27: The evaluator's report in the loop's pull request
+## 2026-11-28: The evaluator's report in the loop's pull request
 
 With `app_browser_command` set, the pull request the loop opens carries the evaluator's report under `## Evaluation`, straight after the review and before the plan's Decisions, with its mentions made harmless. When the description is over its cap, the report is cut after the plan and before the review, with a line saying where the full `evaluation.md` is. A report left over from a run with the browser on is ignored once it's off, and a blank one adds no heading, so with the key unset the description is the same as before, with one change: in a description over its cap, a short plan, review or Decisions section is now left whole, where before it was replaced by a cut note longer than itself. The comment on the issue doesn't change.
 
@@ -53,6 +53,14 @@ With `app_browser_command` set, the pull request the loop opens carries the eval
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
+
+## 2026-11-28: The loop records when an issue was ready and held
+
+First part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md), where work waits. Each history line is now version 2: when the issue's ready label went on, when the loop first queued it, how long it was held and why (busy workers, a Scope overlap, not accepted, a dependency), when each round ended and when its pull request opened. `status.json` keeps the holds of each queued issue under `queue_times`. Nothing reads the new fields yet; the spans that use them come next. The dashboard reads version 1 and 2 lines alike.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/`](tests/), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. Runs from before keep their version 1 lines.
 
 ## 2026-11-27: Only a loop that died raises the stopped-loop alert
 

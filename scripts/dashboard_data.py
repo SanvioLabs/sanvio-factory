@@ -971,7 +971,8 @@ def history_line(raw):
         line = json.loads(raw, parse_constant=finite, parse_float=finite)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(line, dict) or type(line.get("v")) is not int or line["v"] != 1:
+    # v 2 (SPEC-005) only adds fields this doesn't print, so both read alike.
+    if not isinstance(line, dict) or type(line.get("v")) is not int or line["v"] not in (1, 2):
         return None
     return line if isinstance(line.get("ended"), str) and len(line["ended"]) >= 10 else None
 

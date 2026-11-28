@@ -219,7 +219,7 @@ column. Entries written before this read as `unknown`.
 **A history of runs.** Each run of an issue that ends (`pr`, `blocked`,
 `stopped` or `skipped`) adds one line to `.loop/history.jsonl`, under
 `--project` `.loop/projects/<name>/history.jsonl`. The line is JSON with
-numbers and labels only: `v` (1), `run` (the issue and when the run started),
+numbers and labels only: `v` (2), `run` (the issue and when the run started),
 `issue`, `project` (`null` for this repo), `started`, `ended`, `outcome`,
 `rounds`, `tests` and `verdicts` (one per round that reached its review), the
 same rounds' `fix_reasons` and `tests_changed`, the run's `tokens` and
@@ -230,8 +230,17 @@ review's `REASONS:` line gave for a FIX, from `tests-failed`,
 `[]` for a PASS and `["unstated"]` for a FIX that named none of them. Its
 `tests_changed` says whether the branch changed or deleted a file under
 `test_paths` that its base already had, a file it added doesn't count, and is
-`null` when git or `test_paths` can't say. No title, note, link or review text
-goes in it. Lines are only ever added, never changed, so a relabelled issue's
+`null` when git or `test_paths` can't say. Version 2 adds the times
+[SPEC-005](docs/specs/005-where-work-waits/SPEC.md) measures waiting from:
+`ready_at` (when the ready label last went on, `null` when GitHub listed no
+such event), `first_seen` (when the loop first queued it), `held_seconds` (the
+seconds it was held, by reason), `round_ends` (when each round's review ended)
+and `pr_opened_at` (`null` unless it ended at a pull request). The queue's
+`status.json` keeps those holds while an issue waits, under `queue_times`, keyed
+by issue: `first_seen`, the hold now running and since when, and the seconds of
+each earlier one by reason (`workers_busy`, `scope_overlap`, `not_accepted`,
+`dependency`). A reader of version 1 reads version 2 the same way. No title,
+note, link or review text goes in it. Lines are only ever added, never changed, so a relabelled issue's
 second run is a second line. A worker that fails is recorded as `blocked`. A
 run cut short by a Ctrl-C, or by the loop itself being killed, leaves none.
 It stays on this machine, because `.loop/` is gitignored. If the line can't be
