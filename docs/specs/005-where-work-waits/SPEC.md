@@ -22,8 +22,9 @@ merging, an issue waits for the loop to pick it up, waits on CI, waits for a
 review and waits for someone to merge it, and none of those waits is recorded
 as a wait.
 
-This spec records a timeline for each issue the loop takes, from the moment it
-was labelled ready to the moment its pull request merged or closed, and splits
+This spec records a timeline for each issue the loop takes, in this repo and in
+every project it works, each in that project's own repo and against its own base
+branch and required checks, from the moment it was labelled ready to the moment its pull request merged or closed, and splits
 that time into the spans that matter: waiting to be picked up, the loop's own
 work, rework rounds, CI, waiting for review, changes asked for in review, and
 waiting to merge. The dashboard
@@ -37,6 +38,10 @@ decided from what the numbers show (Open Question Q3).
 
 ## Problem
 
+- **Projects stop at the pull request.** `stage_pull_requests()` reads only
+  this repo's pull requests. A project the loop works, in another repo and
+  often against a base other than `main`, gets step times and nothing after its
+  pull request opens.
 - **Waiting looks like nothing.** [`scripts/dashboard_data.py`](../../../scripts/dashboard_data.py)'s `stage_times`
   reports the median minutes the loop spends in Shape, Build, Validate and Scale,
   and the median hours from a pull request opening to its first review and to its
@@ -57,12 +62,14 @@ decided from what the numbers show (Open Question Q3).
 
 ## Goals
 
-1. For each issue the loop takes, record when it became ready, when the loop
+1. For each issue the loop takes, in this repo or a project, record when it became ready, when the loop
    picked it up, each round, when its pull request opened, when its checks
    finished, when it was first reviewed, approved and merged or closed.
 2. Split each issue's elapsed time into named spans that add up to the whole,
    so the biggest one is visible.
-3. Show the spans on the dashboard, and the slowest span across issues.
+3. Show the spans on the dashboard, and the slowest span across issues, for the
+   whole factory and for each project, so a tool that drives one project can
+   read that project's spans alone.
 4. Carry the spans to the team's store as a new question, RQ-8, in the shape the
    usage export already gates.
 5. Split an eval run's per-issue time the same way, so `compare` shows which
@@ -144,6 +151,8 @@ Affected:
   span that moved
 - docs/factory-evals.md, HOW-IT-WORKS.md (Measuring it), CHANGELOG.md
 
+- scripts/dashboard_data.py: by_project in waits, and --project
+
 Not Affected:
 - what the loop does, picks or merges; its required checks and approvals
 - the PR body
@@ -166,17 +175,18 @@ Not Affected:
 | REQ-001 | Event-Driven | When the loop first lists an issue in its queue, it shall record `first_seen` on the queue row, and keep it across discovers until the issue leaves the queue. |
 | REQ-002 | Event-Driven | When the loop holds a queued issue, it shall record the hold's reason, one of `workers_busy`, `scope_overlap`, `not_accepted` or `dependency`, and when it started; when the hold ends, it shall add its seconds to that reason's total on the row. |
 | REQ-003 | Ubiquitous | The loop's `history.jsonl` line shall be `v: 2`, adding `ready_at` (the time the ready label was last added before `started`, from the label event the loop already reads), `held_seconds` (seconds by reason), `round_ends` (the time each round's Validate ended) and `pr_opened_at`. A v1 reader's fields are unchanged. |
-| REQ-004 | Ubiquitous | `scripts/wait_times.py` shall compute the spans in *The spans* for each history line with a pull request, reading that pull request's heads, check runs, reviews, ready-for-review event and merge or close from `gh`, and shall return `null` for a span whose ending moment didn't happen. |
+| REQ-004 | Ubiquitous | `scripts/wait_times.py` shall compute the spans in *The spans* for each history line with a pull request, in this repo or a project's (the project's own repo, from its clone's origin, and the base its `loop.json` sets), reading that pull request's heads, check runs, reviews, ready-for-review event and merge or close from `gh`, and shall return `null` for a span whose ending moment didn't happen. |
 | REQ-005 | Ubiquitous | The spans for an issue shall add up to its time from `ready_at` to merged or closed, to the second: `held` inside `pickup`, and each second after the pull request opened assigned to one span in the order *The spans* gives, with `other` for the rest. |
 | REQ-006 | Unwanted Behavior | If a `gh` read for a pull request fails, then `wait_times.py` shall mark that issue's GitHub spans unknown, keep its loop spans, and count it as unread, never as zero. |
 | REQ-007 | Unwanted Behavior | If an issue has no loop run (another factory's, or a person's pull request), then it shall be left out and counted under `left_out`. |
-| REQ-008 | Ubiquitous | `dashboard_data.py` shall add `waits`: for each span, the median and 90th percentile in hours to 1 decimal and how many issues it covers, the held totals by reason, `unread`, `left_out`, and `slowest`, the span with the largest median among those covering 3 or more issues. |
+| REQ-008 | Ubiquitous | `dashboard_data.py` shall add `waits`: for each span, the median and 90th percentile in hours to 1 decimal and how many issues it covers, the held totals by reason, `unread`, `left_out`, and `slowest`, the span with the largest median among those covering 3 or more issues, for the whole factory and again under `by_project`, keyed by project folder name. |
 | REQ-009 | Ubiquitous | The dashboard pane shall show the spans for the period as one row, with the slowest marked, and reserve the row's space whether or not there's data. |
 | REQ-010 | Ubiquitous | `export.py` shall add a `waits` list to the bundle: per issue, the project label, factory version, and each span's seconds and the held seconds by reason. No title, login, branch or note. `usage_shape.py` shall map each field to RQ-8. |
 | REQ-011 | Ubiquitous | `examples/usage-store/queries/rq-8.sql` shall answer RQ-8 by project and factory version, on both the local and the cloud store. |
 | REQ-012 | Ubiquitous | `eval_factory.py` shall record each issue's seconds as `start` (the `--start` command), `ci` (from the pull request's head being pushed to its required checks finishing) and `merge` (the rest), with `seconds` still their sum. |
 | REQ-013 | Event-Driven | When `compare` or `report` reads two runs or groups, it shall name the span whose median moved most, and by how much, beside the existing scores. |
 | REQ-014 | Ubiquitous | Each span `wait_times.py` returns shall carry `ended_hour`, the local hour (0 to 23) of its ending moment, `null` where the span is. The bundle's `waits` carries it with the span. |
+| REQ-015 | Optional | Where `dashboard_data.py` is given `--project NAME`, it shall print `waits` for that project's issues alone, so another tool can read one project's spans without the rest. |
 
 ## Acceptance Criteria
 
@@ -190,6 +200,7 @@ Not Affected:
 | AC-006 | REQ-010, REQ-011 | A bundle's `waits` passes `usage_shape.py` and carries no text field but the project label; `rq-8.sql` returns the spans for a sample bundle | Unit test, store query test |
 | AC-007 | REQ-012, REQ-013 | On the tiny example with a fake `gh`, an issue's `start + ci + merge` equals its `seconds`, and `compare` of two runs whose CI waits differ names `ci` as the span that moved | Unit test |
 | AC-008 | REQ-014 | A span ending at 18:30 local carries `ended_hour: 18`; a null span carries a null hour | Unit test with a fixed time zone |
+| AC-009 | REQ-004, REQ-015 | An issue in a project whose repo and base differ from this repo's gets its spans from that repo's pull request and that base's required checks; `--project` prints only that project's spans | Unit test with a fake `gh` and two repos |
 
 ## Security Requirements
 

@@ -35,7 +35,7 @@ Read for this plan:
   - The run loop times each issue with `time.monotonic()` around `start_issue()` plus `merge_pull_request()`, and adds the total to `issue["seconds"]`.
   - `merge_pull_request()` polls `gh pr checks` until every required check passes, so the CI wait has a clear start and end there.
   - `compare_groups()` and `cmd_compare()` print `Better:` and `Worse:` lines from [`scripts/eval_report.py`](../../../scripts/eval_report.py)'s `moved()`.
-- [`examples/mods/factory-dashboard/hooks/logic.ts`](../../../examples/mods/factory-dashboard/hooks/logic.ts): `stageTimes()` turns `doc.stage_times` into a table with the slowest stage marked. Its tests are in `logic.test.ts`, run by `claude plugin test factory-dashboard`. `scripts/check_mod_versions.py` in CI wants the mod's version raised.
+- [`examples/mods/factory-dashboard/hooks/logic.ts`](../../../examples/mods/factory-dashboard/hooks/logic.ts): `stageTimes()` turns `doc.stage_times` into a table with the slowest stage marked. Its tests are in `logic.test.ts`, run by `claude plugin test factory-dashboard`. [`scripts/check_mod_versions.py`](../../../scripts/check_mod_versions.py) in CI wants the mod's version raised.
 - Tests:
   - [`tests/test_loop.py`](../../../tests/test_loop.py), with fixed clocks and a fake `gh`.
   - [`tests/test_dashboard_data.py`](../../../tests/test_dashboard_data.py), whose `StageTimes` and `Rework` classes are the fixture pattern.
@@ -74,7 +74,7 @@ One module, standard library, with three parts:
 - **`spans(line, timeline, required, tz)`** is a pure function. It takes a v2 history line, the pull request's timeline and its required check names, and returns each span's seconds and `ended_hour`.
   - From pickup to the pull request opening, it works from the history line alone.
   - From opening to merge or close, it walks the timeline in time order and gives each second to `ci`, `review_wait`, `changes` or `merge_wait`, in that order, with anything left over going to `other`.
-- **`read_timeline(root, pr)`** makes one `gh api graphql` call for the pull request. It reads:
+- **`read_timeline(root, repo, pr)`** makes one `gh api graphql` call for the pull request, in the repo the history line belongs to: this repo for `.loop/history.jsonl`, and for `.loop/projects/<name>/history.jsonl` the repo `loop.origin_slug()` reads from that project's clone. Required checks come from `factory_checks.required_checks(repo, base)` with the base from the project's `loop.json`. It reads:
   - created, ready-for-review, merged and closed times;
   - each commit's oid with its check runs (name, `startedAt`, `completedAt`, conclusion);
   - reviews (author, state, `submittedAt`).
@@ -86,7 +86,7 @@ One module, standard library, with three parts:
 
 ### Dashboard and pane
 
-- `dashboard_data.py` adds a `waits` section built from `wait_times.waits()`: per span, median and 90th percentile in hours to 1 decimal and a count; held totals by reason; `unread`; `left_out`; and `slowest`, using the same rule as `slowest()` with 3 or more issues behind it.
+- `dashboard_data.py` adds a `waits` section built from `wait_times.waits()`: per span, median and 90th percentile in hours to 1 decimal and a count; held totals by reason; `unread`; `left_out`; and `slowest`, using the same rule as `slowest()` with 3 or more issues behind it. The same again under `by_project`, and `--project NAME` prints one project's alone (REQ-015). `loop_steps()` already reads each project's `status.json`; `waits` follows it.
 - `logic.ts` adds `waits()` beside `stageTimes()`: one table row per span, the slowest marked, and the same row count whether it has data or not, following the no-layout-shift rule.
 
 ### Eval runner
@@ -111,14 +111,21 @@ One module, standard library, with three parts:
 | Phase | Covers | Ends with |
 |---|---|---|
 | 1. The loop's records | REQ-001, REQ-002, REQ-003 | v2 history lines on real runs; a PR with its CHANGELOG entry |
-| 2. Spans | REQ-004 to REQ-007, REQ-014, SEC-001, SEC-002, NFR-002 | `wait_times.py` passing AC-003, AC-004 and AC-008 against fixtures |
-| 3. Dashboard | REQ-008, REQ-009, OBS-001, PRIV-001 | `waits` in `dashboard_data.py` and the pane; a PR |
+| 2. Spans | REQ-004 to REQ-007, REQ-014, SEC-001, SEC-002, NFR-002, every project's repo | `wait_times.py` passing AC-003, AC-004 and AC-008 against fixtures |
+| 3. Dashboard | REQ-008, REQ-009, REQ-015, OBS-001, PRIV-001 | `waits` in `dashboard_data.py` and the pane; a PR |
 | 4. Eval runner | REQ-012, REQ-013 | `split` and `Moved most:`; a PR |
 | 5. Hand check | Q2's gate | The dashboard's spans for 3 or more real merged issues worked by hand from GitHub, recorded in TASKS.md |
 | 6. Export and store | REQ-010, REQ-011, PRIV-002 | RQ-8 in the bundle and `rq-8.sql`; a PR |
-| 7. Docs | none new | HOW-IT-WORKS *Measuring it*, `docs/factory-evals.md`, the dashboard README |
+| 7. Docs | none new | HOW-IT-WORKS *Measuring it*, [`docs/factory-evals.md`](../../factory-evals.md), the dashboard README |
 
 Phases 3 and 4 depend only on 1 and 2, so they can go in either order. Phase 6 waits for phase 5.
+
+## Outside this repo
+
+A harness that drives the factory for one of its projects can read that
+project's spans with `dashboard_data.py --json --project NAME`. Showing them in
+that harness's own status and standup views is that harness's change, made once
+Phase 3 lands; nothing here depends on it.
 
 ## Risks
 

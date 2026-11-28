@@ -55,9 +55,9 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
   - Acceptance: AC-003, AC-008
   - Depends on: T006
   - Verification: `TESTS`; the spans add up to ready-to-merged to the second
-- [ ] T008 `read_timeline()` with one GraphQL call, required checks from `factory_checks.required_checks()`, merged or closed timelines cached in `.sanvio/cache/waits.json`; `waits()` joins history to timelines with `unread` and `left_out`
+- [ ] T008 `read_timeline()` with one GraphQL call in the history line's own repo (a project's from its clone's origin, its base from the project's `loop.json`), required checks from `factory_checks.required_checks(repo, base)`, merged or closed timelines cached in `.sanvio/cache/waits.json`; `waits()` joins history to timelines with `unread` and `left_out`
   - Requirements: REQ-004, REQ-006, REQ-007
-  - Acceptance: AC-004
+  - Acceptance: AC-004, AC-009
   - Security: SEC-001
   - Depends on: T007
   - Verification: `TESTS` with a fake `gh`; a second call reads the cache, not `gh`
@@ -67,9 +67,9 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 3: Dashboard
 
-- [ ] T010 `dashboard_data.py` adds `waits`: per span median, 90th percentile and count; held by reason; `unread`; `left_out`; `slowest` at 3 or more issues. Help text in the module's docstring
-  - Requirements: REQ-008
-  - Acceptance: AC-005
+- [ ] T010 `dashboard_data.py` adds `waits`: per span median, 90th percentile and count; held by reason; `unread`; `left_out`; `slowest` at 3 or more issues; the same under `by_project`; `--project NAME` for one project. Help text in the module's docstring
+  - Requirements: REQ-008, REQ-015
+  - Acceptance: AC-005, AC-009
   - Observability: OBS-001
   - Privacy: PRIV-001
   - Depends on: T008
@@ -146,6 +146,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-012 | T013 | NOT STARTED |
 | REQ-013 | T014 | NOT STARTED |
 | REQ-014 | T007, T017 | NOT STARTED |
+| REQ-015 | T010 | NOT STARTED |
 | AC-001 | T001, T002 | NOT STARTED |
 | AC-002 | T003, T004 | NOT STARTED |
 | AC-003 | T006, T007 | NOT STARTED |
@@ -154,6 +155,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | AC-006 | T017, T018 | NOT STARTED |
 | AC-007 | T013, T014 | NOT STARTED |
 | AC-008 | T007 | NOT STARTED |
+| AC-009 | T008, T010 | NOT STARTED |
 | SEC-001 | T008 | NOT STARTED |
 | SEC-002 | T004 | NOT STARTED |
 | PRIV-001 | T010, T017 | NOT STARTED |
