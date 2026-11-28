@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The dashboard shows where issues waited
+
+Third part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `dashboard_data.py` gains `waits`: for each span from ready to merged, its median and 90th percentile in hours and how many issues it covers, the hours held by reason, the slowest span, and how many issues it couldn't read, left out or found still open, for the whole factory and under `by_project`. `dashboard_data.py --json --project NAME` prints one project's alone, for a tool that drives that project. The Factory dashboard pane shows it as a **Where it waited** table under the stage times, the same height empty or full.
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`scripts/wait_times.py`](scripts/wait_times.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), [`tests/`](tests/), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** update the factory-dashboard mod to 0.11.0. The table fills in as your loops finish issues they recorded ready times for.
+
 ## 2026-11-28: Where an issue's time went, ready to merged
 
 Second part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). [`scripts/wait_times.py`](scripts/wait_times.py) splits each loop issue's time, from its ready label to its pull request merging or closing, into spans with no gap and no overlap: waiting to be picked (with the time held inside it, by reason), the loop's first pass, its rework, then CI, waiting for review, changes asked for, waiting to merge, and anything else. It reads each pull request once with `gh`, read-only, in the repo the issue belongs to, this one or a project's, and keeps merged ones in `.sanvio/cache/waits.json`, which holds no login or text. `python3 scripts/wait_times.py --project NAME` prints one project's.

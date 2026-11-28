@@ -67,19 +67,19 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 3: Dashboard
 
-- [ ] T010 `dashboard_data.py` adds `waits`: per span median, 90th percentile and count; held by reason; `unread`; `left_out`; `slowest` at 3 or more issues; the same under `by_project`; `--project NAME` for one project. Help text in the module's docstring
+- [x] T010 `dashboard_data.py` adds `waits`: per span median, 90th percentile and count; held by reason; `unread`; `left_out`; `slowest` at 3 or more issues; the same under `by_project`; `--project NAME` for one project. Help text in the module's docstring
   - Requirements: REQ-008, REQ-015
   - Acceptance: AC-005, AC-009
   - Observability: OBS-001
   - Privacy: PRIV-001
   - Depends on: T008
   - Verification: `TESTS`
-- [ ] T011 The pane: `waits()` in `logic.ts`, one row per span, slowest marked, the same rows empty or full. Raise the mod's version
+- [x] T011 The pane: `waits()` in `logic.ts`, one row per span, slowest marked, the same rows empty or full. Raise the mod's version
   - Requirements: REQ-009
   - Acceptance: AC-005
   - Depends on: T010
   - Verification: `claude plugin test factory-dashboard`; `python3 scripts/check_mod_versions.py origin/main`
-- [ ] T012 Phase 3's CHANGELOG entry, and open the pull request
+- [x] T012 Phase 3's CHANGELOG entry, and open the pull request
   - Depends on: T010, T011
   - Verification: `python3 -m unittest discover -s tests`
 
@@ -139,28 +139,28 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-005 | T007 | PASS: `github_spans()` gives each second to one span; `test_the_spans_add_up_to_ready_to_merged_to_the_second` |
 | REQ-006 | T008 | PASS: `test_a_failed_read_keeps_the_loop_spans_and_counts_it_unread` |
 | REQ-007 | T008 | PASS: `test_a_merged_pull_request_no_loop_run_opened_is_left_out` |
-| REQ-008 | T010 | NOT STARTED |
-| REQ-009 | T011 | NOT STARTED |
+| REQ-008 | T010 | PASS: [`scripts/dashboard_data.py`](../../../scripts/dashboard_data.py) `waits()`, `wait_summary()`; [`tests/test_dashboard_data.py`](../../../tests/test_dashboard_data.py) `Waits` |
+| REQ-009 | T011 | PASS: `logic.ts` `waits()`; `logic.test.ts` *wait times* |
 | REQ-010 | T017 | NOT STARTED |
 | REQ-011 | T018 | NOT STARTED |
 | REQ-012 | T013 | NOT STARTED |
 | REQ-013 | T014 | NOT STARTED |
 | REQ-014 | T007, T017 | NOT STARTED |
-| REQ-015 | T010 | NOT STARTED |
+| REQ-015 | T010 | PASS: `test_project_prints_that_projects_waits_alone` |
 | AC-001 | T001, T002 | PASS: the REQ-001 and REQ-002 tests |
 | AC-002 | T003, T004 | PASS: [`tests/test_loop.py`](../../../tests/test_loop.py) `test_a_history_line_says_when_the_issue_was_ready_queued_held_and_each_round_ended` |
 | AC-003 | T006, T007 | PASS: `Spans.test_every_span_matches_the_hand_worked_answer` |
 | AC-004 | T008 | PASS: the REQ-006 and REQ-007 tests |
-| AC-005 | T010, T011 | NOT STARTED |
+| AC-005 | T010, T011 | PASS: `Waits` and the pane's *the same rows and lines empty or full* |
 | AC-006 | T017, T018 | NOT STARTED |
 | AC-007 | T013, T014 | NOT STARTED |
 | AC-008 | T007 | PASS: `test_a_span_ending_at_18_30_local_says_18`, `test_a_span_that_never_ended_is_null_with_a_null_hour_and_the_rest_still_add_up` |
-| AC-009 | T008, T010 | NOT STARTED |
+| AC-009 | T008, T010 | PASS: `test_a_project_reads_its_own_repo_and_its_own_bases_required_checks`, `test_project_prints_that_projects_waits_alone` |
 | SEC-001 | T008 | PASS: `gh api graphql` and `gh pr list` only, both reads |
 | SEC-002 | T004 | PASS: the new fields are times, counts and a fixed set of reasons; `test_no_title_review_or_block_reason_reaches_the_history` still passes |
-| PRIV-001 | T010, T017 | NOT STARTED |
+| PRIV-001 | T010, T017 | PARTIAL: the dashboard and the cache carry no login (`test_it_is_in_the_whole_document_and_carries_no_login`, `test_a_merged_pull_request_is_read_from_gh_once`); the bundle is T017 |
 | PRIV-002 | T017 | NOT STARTED |
-| OBS-001 | T010 | NOT STARTED |
+| OBS-001 | T010 | PASS: `issues`, `unread`, `left_out` and `open` in `waits` and on the pane's line |
 | NFR-001 | every task | NOT STARTED |
 | NFR-002 | T008 | PASS: `test_a_merged_pull_request_is_read_from_gh_once` |
 | NFR-003 | T004, T013 | NOT STARTED |
@@ -173,6 +173,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 - 2026-11-28, T006: `python3 -m unittest tests.test_wait_times` failed with `ModuleNotFoundError: No module named 'wait_times'` before the module existed.
 - 2026-11-28, T007 and T008: `python3 -m unittest tests.test_wait_times`, 21 tests OK. `uvx bandit==1.9.4 -q -r scripts/wait_times.py --severity-level medium --confidence-level medium`, no findings.
 - 2026-11-28, T008 against GitHub: the query read a real merged loop pull request in this repo and its base's three required checks; its spans (`ci` 534 s, `merge_wait` 36 s, `other` 3 s, no review) added up to its 573 s from opened to merged. The first version of the query asked for up to 1,000,000 nodes and GitHub refused it; it's now 75,000.
+- 2026-11-28, T010 and T011: `python3 -m unittest tests.test_dashboard_data tests.test_wait_times tests.test_mod_versions` OK; `claude plugin test factory-dashboard` 144 pass, 0 fail; `python3 scripts/check_mod_versions.py origin/main` exit 0 (factory-dashboard 0.10.0 to 0.11.0). The dashboard's corrupt-history tests caught `wait_times.history()` failing on a file that isn't UTF-8 or nests too deep; it now skips both.
 
 ## Review Findings
 
