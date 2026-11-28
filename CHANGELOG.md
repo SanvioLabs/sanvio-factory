@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: Factory evals split each issue's time
+
+Fourth part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `eval_factory.py` records each issue's time as `split`: `start` (the start command and finding its pull request), `ci` (waiting on its required checks) and `merge` (the rest), adding up to its `seconds`. `compare` and `report` add a **Moved most:** line naming the part whose median changed most between two runs or groups, so a change that made runs slower says where. A result from before reads as unknown.
+
+Files: [`scripts/eval_factory.py`](scripts/eval_factory.py), [`scripts/eval_report.py`](scripts/eval_report.py), [`tests/test_eval_factory.py`](tests/test_eval_factory.py), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. New runs record it.
+
 ## 2026-11-28: The dashboard shows where issues waited
 
 Third part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `dashboard_data.py` gains `waits`: for each span from ready to merged, its median and 90th percentile in hours and how many issues it covers, the hours held by reason, the slowest span, and how many issues it couldn't read, left out or found still open, for the whole factory and under `by_project`. `dashboard_data.py --json --project NAME` prints one project's alone, for a tool that drives that project. The Factory dashboard pane shows it as a **Where it waited** table under the stage times, the same height empty or full.

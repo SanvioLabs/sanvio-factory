@@ -85,17 +85,17 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 4: Eval runner
 
-- [ ] T013 Record `issue["split"]` (`start`, `ci`, `merge`) beside `seconds`; an older result reads as unknown
+- [x] T013 Record `issue["split"]` (`start`, `ci`, `merge`) beside `seconds`; an older result reads as unknown
   - Requirements: REQ-012
   - Acceptance: AC-007
   - Depends on: T004
   - Verification: `TESTS`; on the tiny example `start + ci + merge` equals `seconds`
-- [ ] T014 `summarize()` gives each split's median; `compare` and `report` print `Moved most:` with the span and the change
+- [x] T014 `summarize()` gives each split's median; `compare` and `report` print `Moved most:` with the span and the change
   - Requirements: REQ-013
   - Acceptance: AC-007
   - Depends on: T013
   - Verification: `TESTS`; two runs whose CI waits differ name `ci`
-- [ ] T015 Phase 4's CHANGELOG entry, and open the pull request
+- [x] T015 Phase 4's CHANGELOG entry, and open the pull request
   - Depends on: T013, T014
   - Verification: `python3 -m unittest discover -s tests`
 
@@ -143,8 +143,8 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | REQ-009 | T011 | PASS: `logic.ts` `waits()`; `logic.test.ts` *wait times* |
 | REQ-010 | T017 | NOT STARTED |
 | REQ-011 | T018 | NOT STARTED |
-| REQ-012 | T013 | NOT STARTED |
-| REQ-013 | T014 | NOT STARTED |
+| REQ-012 | T013 | PASS: [`scripts/eval_factory.py`](../../../scripts/eval_factory.py) `work()`, `merge_pull_request()`; `test_each_issues_time_is_split_into_start_ci_and_merge_adding_up_to_its_seconds`, `test_the_ci_part_is_the_wait_for_the_required_checks` |
+| REQ-013 | T014 | PASS: [`scripts/eval_report.py`](../../../scripts/eval_report.py) `moved_most()`; `test_compare_names_the_part_of_the_time_that_moved_most`, `test_compare_of_two_single_runs_names_it_too`, `test_the_report_says_what_moved_most` |
 | REQ-014 | T007, T017 | NOT STARTED |
 | REQ-015 | T010 | PASS: `test_project_prints_that_projects_waits_alone` |
 | AC-001 | T001, T002 | PASS: the REQ-001 and REQ-002 tests |
@@ -153,7 +153,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | AC-004 | T008 | PASS: the REQ-006 and REQ-007 tests |
 | AC-005 | T010, T011 | PASS: `Waits` and the pane's *the same rows and lines empty or full* |
 | AC-006 | T017, T018 | NOT STARTED |
-| AC-007 | T013, T014 | NOT STARTED |
+| AC-007 | T013, T014 | PASS: the REQ-012 and REQ-013 tests; an older result reads as unknown (`test_an_older_result_with_no_split_moves_nothing`) |
 | AC-008 | T007 | PASS: `test_a_span_ending_at_18_30_local_says_18`, `test_a_span_that_never_ended_is_null_with_a_null_hour_and_the_rest_still_add_up` |
 | AC-009 | T008, T010 | PASS: `test_a_project_reads_its_own_repo_and_its_own_bases_required_checks`, `test_project_prints_that_projects_waits_alone` |
 | SEC-001 | T008 | PASS: `gh api graphql` and `gh pr list` only, both reads |
@@ -163,7 +163,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 | OBS-001 | T010 | PASS: `issues`, `unread`, `left_out` and `open` in `waits` and on the pane's line |
 | NFR-001 | every task | NOT STARTED |
 | NFR-002 | T008 | PASS: `test_a_merged_pull_request_is_read_from_gh_once` |
-| NFR-003 | T004, T013 | NOT STARTED |
+| NFR-003 | T004, T013 | PASS: every existing test passes unchanged but three that list a document's keys or compare its sections, each now naming `waits` |
 
 ## Verification Evidence
 
@@ -174,6 +174,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 - 2026-11-28, T007 and T008: `python3 -m unittest tests.test_wait_times`, 21 tests OK. `uvx bandit==1.9.4 -q -r scripts/wait_times.py --severity-level medium --confidence-level medium`, no findings.
 - 2026-11-28, T008 against GitHub: the query read a real merged loop pull request in this repo and its base's three required checks; its spans (`ci` 534 s, `merge_wait` 36 s, `other` 3 s, no review) added up to its 573 s from opened to merged. The first version of the query asked for up to 1,000,000 nodes and GitHub refused it; it's now 75,000.
 - 2026-11-28, T010 and T011: `python3 -m unittest tests.test_dashboard_data tests.test_wait_times tests.test_mod_versions` OK; `claude plugin test factory-dashboard` 144 pass, 0 fail; `python3 scripts/check_mod_versions.py origin/main` exit 0 (factory-dashboard 0.10.0 to 0.11.0). The dashboard's corrupt-history tests caught `wait_times.history()` failing on a file that isn't UTF-8 or nests too deep; it now skips both.
+- 2026-11-28, T013 and T014: `python3 -m unittest tests.test_eval_factory`, 168 tests OK. The CI part is measured against a real quarter-second poll: the issue whose checks were pending for one poll has `ci` of 0.25 s or more, the one that passed at once less.
 
 ## Review Findings
 
