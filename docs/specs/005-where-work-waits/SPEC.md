@@ -75,12 +75,15 @@ decided from what the numbers show (Open Question Q3).
 - **Measuring how long a person spends reviewing.** GitHub records when a review
   was submitted, not how long someone looked at it. This spec measures how long
   a pull request waited for a review, not the reviewer's minutes (Q1).
+- **Choosing or testing the first change.** That follows two weeks of spans,
+  as its own piece of work (Q3).
 - **Changing required checks or approvals.** They stay as they are; this spec
   only reads them.
 - **Work the loop didn't do.** An issue handed to another factory, or a pull
   request a person opened, has no loop run to start the timeline from. They're
   left out, and counted as left out.
-- **Business hours.** Spans are wall-clock time (Q4).
+- **Working hours.** Spans are wall-clock time; REQ-014 keeps the hour so a
+  working-hours view can be added later (Q4).
 
 ## The question the store answers
 
@@ -173,6 +176,7 @@ Not Affected:
 | REQ-011 | Ubiquitous | `examples/usage-store/queries/rq-8.sql` shall answer RQ-8 by project and factory version, on both the local and the cloud store. |
 | REQ-012 | Ubiquitous | `eval_factory.py` shall record each issue's seconds as `start` (the `--start` command), `ci` (from the pull request's head being pushed to its required checks finishing) and `merge` (the rest), with `seconds` still their sum. |
 | REQ-013 | Event-Driven | When `compare` or `report` reads two runs or groups, it shall name the span whose median moved most, and by how much, beside the existing scores. |
+| REQ-014 | Ubiquitous | Each span `wait_times.py` returns shall carry `ended_hour`, the local hour (0 to 23) of its ending moment, `null` where the span is. The bundle's `waits` carries it with the span. |
 
 ## Acceptance Criteria
 
@@ -185,6 +189,7 @@ Not Affected:
 | AC-005 | REQ-008, REQ-009 | `dashboard_data.py --since` prints `waits` with medians, 90th percentiles, counts and `slowest`; with fewer than 3 issues `slowest` is null, and the pane's row keeps its height empty or full | Unit test, pane test |
 | AC-006 | REQ-010, REQ-011 | A bundle's `waits` passes `usage_shape.py` and carries no text field but the project label; `rq-8.sql` returns the spans for a sample bundle | Unit test, store query test |
 | AC-007 | REQ-012, REQ-013 | On the tiny example with a fake `gh`, an issue's `start + ci + merge` equals its `seconds`, and `compare` of two runs whose CI waits differ names `ci` as the span that moved | Unit test |
+| AC-008 | REQ-014 | A span ending at 18:30 local carries `ended_hour: 18`; a null span carries a null hour | Unit test with a fixed time zone |
 
 ## Security Requirements
 
@@ -220,24 +225,23 @@ Not Affected:
 - **Public repo.** Fixtures use made-up issues and logins.
 - **SPEC-004 is the only way out.** The spans leave the machine only in the
   bundle `export.py` writes and `usage_shape.py` checks.
+- **Dashboard before export.** REQ-010 and REQ-011 are the last phase, built
+  after the dashboard's spans have been checked by hand on real issues (Q2).
 
 ## Open Questions
 
-- [ ] Q1: Is time waiting for a review enough, or does the owner want the
-  reviewer's own minutes? GitHub doesn't record them, so it would take a
-  self-reported field or a timer in the `review-pr` skill. Recommendation:
-  waiting time only for now.
-- [ ] Q2: Do the spans go to the team store in the first release, or does the
-  dashboard come first and the bundle follow once the numbers look right?
-  Recommendation: dashboard first, bundle in the same spec's last phase.
-- [ ] Q3: Which change is tested first, once two weeks of spans are in?
-  Candidates: a second worker (`max_workers: 2`) if `pickup` dominates, running
-  independent test suites at the same time if `ci` does, or a shorter pull
-  request summary if `review_wait` does. Recommendation: decide from the data,
-  test one change at a time with `eval_factory.py --repeat 3`, and compare time
-  to merge, rework, and cost per merged pull request with the required checks
-  and approvals unchanged.
-- [ ] Q4: Wall-clock or working hours? A pull request opened at 6 pm and
-  reviewed at 9 am reads as a 15-hour wait. Recommendation: wall clock, with the
-  hour of day each wait ended kept so a working-hours view can be added later
+Resolved by Pat on 2026-11-28, each as recommended:
+
+- [x] Q1: Review is measured as waiting time only: how long a pull request
+  waits for its first review, and for changes after one. No reviewer minutes.
+- [x] Q2: The dashboard comes first. The spans join the bundle (REQ-010,
+  REQ-011) in this spec's last phase, once the dashboard's numbers have been
+  checked against a few issues by hand.
+- [x] Q3: No change is chosen yet. After two weeks of spans, the change that
+  attacks the slowest span is tested alone with `eval_factory.py --repeat 3`,
+  comparing time to merge, rework and cost per merged pull request, with the
+  required checks and approvals unchanged. That test is its own piece of work,
+  not part of this spec.
+- [x] Q4: Spans are wall-clock time. Each span also keeps the local hour its
+  ending moment fell in (REQ-014), so a working-hours view can come later
   without a new field.
