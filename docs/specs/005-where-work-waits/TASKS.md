@@ -124,7 +124,7 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 7: Docs
 
-- [ ] T020 HOW-IT-WORKS *Measuring it*, [`docs/factory-evals.md`](../../../docs/factory-evals.md) (the split and `Moved most:`), the dashboard README (the spans, and that `workers_busy` includes time the loop was stopped), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) (the waits cache in the retention table)
+- [x] T020 HOW-IT-WORKS *Measuring it*, [`docs/factory-evals.md`](../../../docs/factory-evals.md) (the split and `Moved most:`), the dashboard README (the spans, and that `workers_busy` includes time the loop was stopped), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) (the waits cache in the retention table)
   - Depends on: T019
   - Verification: `python3 scripts/link_files.py --check`; `TESTS`
 
@@ -174,7 +174,8 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 - 2026-11-28, T007 and T008: `python3 -m unittest tests.test_wait_times`, 21 tests OK. `uvx bandit==1.9.4 -q -r scripts/wait_times.py --severity-level medium --confidence-level medium`, no findings.
 - 2026-11-28, T008 against GitHub: the query read a real merged loop pull request in this repo and its base's three required checks; its spans (`ci` 534 s, `merge_wait` 36 s, `other` 3 s, no review) added up to its 573 s from opened to merged. The first version of the query asked for up to 1,000,000 nodes and GitHub refused it; it's now 75,000.
 - 2026-11-28, T010 and T011: `python3 -m unittest tests.test_dashboard_data tests.test_wait_times tests.test_mod_versions` OK; `claude plugin test factory-dashboard` 144 pass, 0 fail; `python3 scripts/check_mod_versions.py origin/main` exit 0 (factory-dashboard 0.10.0 to 0.11.0). The dashboard's corrupt-history tests caught `wait_times.history()` failing on a file that isn't UTF-8 or nests too deep; it now skips both.
-- 2026-11-28, T013 and T014: `python3 -m unittest tests.test_eval_factory`, 168 tests OK. The CI part is measured against a real quarter-second poll: the issue whose checks were pending for one poll has `ci` of 0.25 s or more, the one that passed at once less.
+- 2026-11-28, T013 and T014: `python3 -m unittest tests.test_eval_factory` OK, exit 0. The CI part is measured against a real quarter-second poll: the issue whose checks were pending for one poll has `ci` of 0.25 s or more, the one that passed at once less.
+- 2026-11-28, T020: written before Phase 5 and 6, since every doc it names describes Phases 1 to 4; Phase 6's export and store docs go with T019. `python3 scripts/link_files.py --check`, 0 to link.
 
 ## Review Findings
 
@@ -182,4 +183,4 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 |---|---|---|---|
 | 1 | HIGH | A run that ended `stopped`, or a killed loop, kept the issue's `queue_times` entry, so its next run would have repeated the first run's holds and an old `first_seen` | Fixed in T001 to T004: pickup takes the entry off, and a pass never gives a running issue a new one. `test_a_second_run_of_the_same_issue_starts_its_times_again` |
 | 2 | MEDIUM | Spec drift: REQ-001, REQ-002 and AC-001 put `first_seen` and the holds on the queue row; they're in `status.json` `queue_times`, keyed by issue, because the queue's readers (the factory-floor mod, `send_usage.py`, nine loop tests) compare its rows exactly. And the v2 line adds `first_seen`, which REQ-003's list doesn't name | Resolved, Pat 2026-11-28: keep `queue_times` and `first_seen`; REQ-001, REQ-002, REQ-003 and AC-001 amended to say so |
-| 3 | LOW | Time the loop isn't running (stopped, off hours) counts toward whichever hold was running when it stopped, not only `workers_busy` as PLAN.md's Risks and T020 say | Open: for Phase 2's spans and T020's README line |
+| 3 | LOW | Time the loop isn't running (stopped, off hours) counts toward whichever hold was running when it stopped, not only `workers_busy` as PLAN.md's Risks and T020 say | Documented, not fixed: the dashboard README says so. Fix only if the hand check (T016) shows it matters |

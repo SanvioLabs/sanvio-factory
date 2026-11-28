@@ -1274,6 +1274,19 @@ command, and [`docs/writing-eval-suites.md`](docs/writing-eval-suites.md) is how
 to build a suite of your own. None of it runs in CI or the gate: a person starts
 each run.
 
+**Where the time goes.** Each issue's time in an eval run is split into `start`
+(the factory working it), `ci` (waiting on its required checks) and `merge`,
+and `compare` names the part that moved most. On real work,
+[`scripts/wait_times.py`](scripts/wait_times.py) does the same for every issue
+the loop takes, in this repo and each project: from its ready label to its
+pull request merging, how long it waited to be picked and why, the loop's first
+pass and rework, then CI, waiting for review, changes asked for and waiting to
+merge, with every second in exactly one span. The dashboard shows the medians
+as **Where it waited**, and `python3 scripts/dashboard_data.py --json --project
+NAME` prints one project's. Find the slowest span before changing anything,
+then test one change against it with `eval_factory.py --repeat 3`
+([SPEC-005](docs/specs/005-where-work-waits/SPEC.md)).
+
 ## Context: who remembers what
 
 - **Each agent has its own context.** A review agent, or any subagent, starts
