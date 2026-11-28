@@ -50,7 +50,7 @@ The loop now creates its `sanvio-unattended-*` marker with `O_CREAT | O_EXCL | O
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
 
 **Do:** nothing. Pull it and restart your loops.
 

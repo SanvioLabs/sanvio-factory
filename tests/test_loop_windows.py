@@ -354,12 +354,16 @@ BINARY_MODE = re.compile(r"^[rwxat+]*b[rwxat+]*$")
 
 def missing_encoding(source):
     """The line of each open, read_text or write_text call in source that doesn't pass encoding="utf-8".
-    An open in a binary mode can't take one, so it's left out."""
+    An open in a binary mode can't take one, so it's left out. So is os.open: it returns a descriptor and takes no
+    encoding, and the text file opened on that descriptor is checked where it's opened (#786)."""
     found = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
+        if (isinstance(func, ast.Attribute) and func.attr == "open" and isinstance(func.value, ast.Name)
+                and func.value.id == "os"):
+            continue
         name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
         if name not in ("open", "read_text", "write_text"):
             continue
@@ -388,6 +392,10 @@ class Encodings(unittest.TestCase):
         self.assertEqual(missing_encoding('open(p, "rb")\nopen(p, mode="wb")\n'), [])
         self.assertEqual(missing_encoding('open(p, "a", encoding="utf-8")\np.read_text(encoding="utf-8")\n'), [])
         self.assertEqual(missing_encoding('p.read_text(encoding="latin-1")\n'), [1])
+
+    def test_the_check_skips_os_open_and_still_reports_every_other_text_open(self):
+        self.assertEqual(missing_encoding('os.open(p, flags, 0o644)\n'), [])
+        self.assertEqual(missing_encoding('p.open("w")\nio.open(p, "w")\nopen(fd, "w")\n'), [1, 2, 3])
 
 
 def pipes_without_encoding(source):
