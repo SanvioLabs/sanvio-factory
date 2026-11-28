@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The cloud Grafana keeps reading after its credentials renew
+
+The cloud usage store's DuckDB secret took the task role's credentials once and kept them. When they expired, every panel and alert rule failed with `ExpiredToken`, for an hour or more at a time, until Grafana restarted, and an alert rule that errors can't fire. The secret now has `REFRESH auto`, so DuckDB fetches the role's new credentials and retries when S3 says the old ones expired. A folder store isn't affected. This fixes SPEC-004's F25.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
+
 ## 2026-11-28: The loop records when an issue was ready and held
 
 First part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md), where work waits. Each history line is now version 2: when the issue's ready label went on, when the loop first queued it, how long it was held and why (busy workers, a Scope overlap, not accepted, a dependency), when each round ended and when its pull request opened. `status.json` keeps the holds of each queued issue under `queue_times`. Nothing reads the new fields yet; the spans that use them come next. The dashboard reads version 1 and 2 lines alike.
