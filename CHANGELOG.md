@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The evaluator's leftovers are ended
+
+When the evaluator's session ends, in any project, the loop now ends what it left running, such as the browser server and its browser, before it throws away the evaluator's changes and runs its own git in the worktree, as it already did for a caller's agents; a process that started a session of its own still isn't found.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
 ## 2026-11-28: The loop records when an issue was ready and held
 
 First part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md), where work waits. Each history line is now version 2: when the issue's ready label went on, when the loop first queued it, how long it was held and why (busy workers, a Scope overlap, not accepted, a dependency), when each round ended and when its pull request opened. `status.json` keeps the holds of each queued issue under `queue_times`. Nothing reads the new fields yet; the spans that use them come next. The dashboard reads version 1 and 2 lines alike.
