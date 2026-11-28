@@ -101,6 +101,11 @@ python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_d
 
 ## Phase 5: Hand check
 
+Waiting on real runs (Pat, 2026-11-28: keep the gate). On that day no history
+file had a version 2 line: the loops last ran before Phase 1 merged. Restart
+them on the merged code; once 3 or more of their issues have merged, run T016,
+then Phase 6.
+
 - [ ] T016 Once Phase 3 has run on real issues: for 3 or more merged loop issues, work the spans by hand from GitHub and compare with the dashboard. Record each issue, both answers and any difference here
   - Depends on: T012
   - Verification: every span agrees to the minute, or the difference is a finding fixed before Phase 6
