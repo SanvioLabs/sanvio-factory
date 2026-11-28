@@ -1,0 +1,174 @@
+---
+spec: SPEC-005
+status: ready
+created: 2026-11-28
+updated: 2026-11-28
+---
+
+# Tasks: SPEC-005
+
+Execution state for this spec. A fresh session resumes from this file's
+checkboxes and the Requirement Traceability table. Task IDs run across the whole
+spec. Built by hand, never on the loop (the spec's Constraints). `TESTS` below
+means:
+
+```
+python3 -m unittest tests.test_loop tests.test_wait_times tests.test_dashboard_data tests.test_export tests.test_usage_shape tests.test_eval_factory tests.test_link_files tests.test_changelog
+```
+
+## Phase 1: The loop's records
+
+- [ ] T001 `discover()` merges the last pass's queue into the new one: each row keeps `first_seen` until the issue leaves the queue
+  - Requirements: REQ-001
+  - Acceptance: AC-001
+  - Depends on: None
+  - Verification: `TESTS`, a fixed clock across three discovers
+- [ ] T002 Record hold reasons on the queue row where `discover()` already decides them (`not_accepted`, `dependency`, `scope_overlap`, `workers_busy`), with the running hold's start and the totals by reason
+  - Requirements: REQ-002
+  - Acceptance: AC-001
+  - Depends on: T001
+  - Verification: `TESTS`; a scope hold then a busy-workers hold leaves both totals
+- [ ] T003 At pickup, copy `first_seen` and the hold totals onto the issue's row, and set `ready_at` from the newest ready-label event in the data `fresh()` read
+  - Requirements: REQ-003
+  - Acceptance: AC-002
+  - Depends on: T002
+  - Verification: `TESTS`
+- [ ] T004 Time each round's end into `self.rounds[number]["round_ends"]`, record `pr_opened_at`, and write history `v: 2` with the four new fields. `dashboard_data.history_line()` and `export.loop_runs()` accept v1 and v2
+  - Requirements: REQ-003
+  - Acceptance: AC-002
+  - Security: SEC-002
+  - Depends on: T003
+  - Verification: `TESTS`; a v1 line still reads in `loop_history` and `stage_times`
+- [ ] T005 Phase 1's CHANGELOG entry, and open the pull request
+  - Depends on: T001 to T004
+  - Verification: `python3 -m unittest discover -s tests`
+
+## Phase 2: Spans
+
+- [ ] T006 Write AC-003's fixture first: a v2 line and a pull request timeline with two heads, a draft marked ready, CI running during a review wait, a review asking for changes and one loop rework round, with the spans worked by hand. Watch `spans()` fail
+  - Requirements: REQ-004, REQ-005
+  - Acceptance: AC-003
+  - Depends on: T004
+  - Verification: `python3 -m unittest tests.test_wait_times` fails for the missing module
+- [ ] T007 Add [`scripts/wait_times.py`](../../../scripts/wait_times.py) `spans()`: pickup, held inside it, first pass, rework, then each second after opening to one of `ci`, `review_wait`, `changes`, `merge_wait`, `other`; `ended_hour` per span
+  - Requirements: REQ-004, REQ-005, REQ-014
+  - Acceptance: AC-003, AC-008
+  - Depends on: T006
+  - Verification: `TESTS`; the spans add up to ready-to-merged to the second
+- [ ] T008 `read_timeline()` with one GraphQL call in the history line's own repo (a project's from its clone's origin, its base from the project's `loop.json`), required checks from `factory_checks.required_checks(repo, base)`, merged or closed timelines cached in `.sanvio/cache/waits.json`; `waits()` joins history to timelines with `unread` and `left_out`
+  - Requirements: REQ-004, REQ-006, REQ-007
+  - Acceptance: AC-004, AC-009
+  - Security: SEC-001
+  - Depends on: T007
+  - Verification: `TESTS` with a fake `gh`; a second call reads the cache, not `gh`
+- [ ] T009 Phase 2's CHANGELOG entry, and open the pull request
+  - Depends on: T006 to T008
+  - Verification: `python3 -m unittest discover -s tests`; Bandit as CI runs it
+
+## Phase 3: Dashboard
+
+- [ ] T010 `dashboard_data.py` adds `waits`: per span median, 90th percentile and count; held by reason; `unread`; `left_out`; `slowest` at 3 or more issues; the same under `by_project`; `--project NAME` for one project. Help text in the module's docstring
+  - Requirements: REQ-008, REQ-015
+  - Acceptance: AC-005, AC-009
+  - Observability: OBS-001
+  - Privacy: PRIV-001
+  - Depends on: T008
+  - Verification: `TESTS`
+- [ ] T011 The pane: `waits()` in `logic.ts`, one row per span, slowest marked, the same rows empty or full. Raise the mod's version
+  - Requirements: REQ-009
+  - Acceptance: AC-005
+  - Depends on: T010
+  - Verification: `claude plugin test factory-dashboard`; `python3 scripts/check_mod_versions.py origin/main`
+- [ ] T012 Phase 3's CHANGELOG entry, and open the pull request
+  - Depends on: T010, T011
+  - Verification: `python3 -m unittest discover -s tests`
+
+## Phase 4: Eval runner
+
+- [ ] T013 Record `issue["split"]` (`start`, `ci`, `merge`) beside `seconds`; an older result reads as unknown
+  - Requirements: REQ-012
+  - Acceptance: AC-007
+  - Depends on: T004
+  - Verification: `TESTS`; on the tiny example `start + ci + merge` equals `seconds`
+- [ ] T014 `summarize()` gives each split's median; `compare` and `report` print `Moved most:` with the span and the change
+  - Requirements: REQ-013
+  - Acceptance: AC-007
+  - Depends on: T013
+  - Verification: `TESTS`; two runs whose CI waits differ name `ci`
+- [ ] T015 Phase 4's CHANGELOG entry, and open the pull request
+  - Depends on: T013, T014
+  - Verification: `python3 -m unittest discover -s tests`
+
+## Phase 5: Hand check
+
+- [ ] T016 Once Phase 3 has run on real issues: for 3 or more merged loop issues, work the spans by hand from GitHub and compare with the dashboard. Record each issue, both answers and any difference here
+  - Depends on: T012
+  - Verification: every span agrees to the minute, or the difference is a finding fixed before Phase 6
+
+## Phase 6: Export and store
+
+- [ ] T017 `usage_shape.py` adds RQ-8 and the `waits` keys with their `SERVES` entries; `export.py` adds `waits` from `.sanvio/cache/waits.json`, listed projects only, no `gh` call
+  - Requirements: REQ-010, REQ-014
+  - Acceptance: AC-006
+  - Privacy: PRIV-001, PRIV-002
+  - Depends on: T016
+  - Verification: `TESTS`; a key with no RQ fails the shape test
+- [ ] T018 `views.sql` gets a `waits` view and [`examples/usage-store/queries/rq-8.sql`](../../../examples/usage-store/queries/rq-8.sql) answers RQ-8 by project and factory version
+  - Requirements: REQ-011
+  - Acceptance: AC-006
+  - Depends on: T017
+  - Verification: `uv run --no-project --with duckdb==1.5.6 --with pytz python3 -m unittest tests.test_usage_store`
+- [ ] T019 Phase 6's CHANGELOG entry, and open the pull request
+  - Depends on: T017, T018
+  - Verification: `python3 -m unittest discover -s tests`
+
+## Phase 7: Docs
+
+- [ ] T020 HOW-IT-WORKS *Measuring it*, [`docs/factory-evals.md`](../../../docs/factory-evals.md) (the split and `Moved most:`), the dashboard README (the spans, and that `workers_busy` includes time the loop was stopped), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) (the waits cache in the retention table)
+  - Depends on: T019
+  - Verification: `python3 scripts/link_files.py --check`; `TESTS`
+
+## Requirement Traceability
+
+| Requirement | Task | Status |
+|---|---|---|
+| REQ-001 | T001 | NOT STARTED |
+| REQ-002 | T002 | NOT STARTED |
+| REQ-003 | T003, T004 | NOT STARTED |
+| REQ-004 | T007, T008 | NOT STARTED |
+| REQ-005 | T007 | NOT STARTED |
+| REQ-006 | T008 | NOT STARTED |
+| REQ-007 | T008 | NOT STARTED |
+| REQ-008 | T010 | NOT STARTED |
+| REQ-009 | T011 | NOT STARTED |
+| REQ-010 | T017 | NOT STARTED |
+| REQ-011 | T018 | NOT STARTED |
+| REQ-012 | T013 | NOT STARTED |
+| REQ-013 | T014 | NOT STARTED |
+| REQ-014 | T007, T017 | NOT STARTED |
+| REQ-015 | T010 | NOT STARTED |
+| AC-001 | T001, T002 | NOT STARTED |
+| AC-002 | T003, T004 | NOT STARTED |
+| AC-003 | T006, T007 | NOT STARTED |
+| AC-004 | T008 | NOT STARTED |
+| AC-005 | T010, T011 | NOT STARTED |
+| AC-006 | T017, T018 | NOT STARTED |
+| AC-007 | T013, T014 | NOT STARTED |
+| AC-008 | T007 | NOT STARTED |
+| AC-009 | T008, T010 | NOT STARTED |
+| SEC-001 | T008 | NOT STARTED |
+| SEC-002 | T004 | NOT STARTED |
+| PRIV-001 | T010, T017 | NOT STARTED |
+| PRIV-002 | T017 | NOT STARTED |
+| OBS-001 | T010 | NOT STARTED |
+| NFR-001 | every task | NOT STARTED |
+| NFR-002 | T008 | NOT STARTED |
+| NFR-003 | T004, T013 | NOT STARTED |
+
+## Verification Evidence
+
+None yet.
+
+## Review Findings
+
+None yet.
