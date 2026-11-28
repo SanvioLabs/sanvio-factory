@@ -204,7 +204,7 @@ class Layout(Factory):
         found = json.loads(out)
         self.assertEqual(list(found), ["schema", "generated", "since", "loop_spend", "loop_throughput", "activity",
                                        "evals", "conversations", "bill", "waiting", "loop_rework", "stage_times",
-                                       "loop_history", "work_by_type", "all_in", "last_review",
+                                       "waits", "loop_history", "work_by_type", "all_in", "last_review",
                                        "last_send"])
         self.assertEqual(found["schema"], 2)
         self.assertEqual(found["since"], SINCE)
@@ -681,6 +681,88 @@ def merged_pr(number, branch, created, merged, reviews=()):
 
 
 OTHER = "person-" + LEAK  # a reviewer who isn't the pull request's author
+
+
+def waited(project=None, unread=False, **seconds):
+    """One issue as wait_times.waits() gives it, with the spans named in seconds and every other one null."""
+    spans = {name: {"seconds": seconds.get(name), "ended_hour": None if seconds.get(name) is None else 10}
+             for name in dashboard_data.wait_times.SPANS}
+    held = seconds.get("held", {})
+    return {"issue": "issue-1", "project": project, "unread": unread, "spans": spans, "held": held}
+
+
+class Waits(Factory):
+    """REQ-008, REQ-015, OBS-001 and AC-005: the dashboard's summary of wait_times.waits()."""
+
+    def setUp(self):
+        super().setUp()
+        hours = 3600
+        self.issues = [
+            waited(pickup=1 * hours, ci=2 * hours, merge_wait=4 * hours, held={"workers_busy": 1800}),
+            waited(pickup=3 * hours, ci=1 * hours, merge_wait=2 * hours, held={"scope_overlap": 3600}),
+            waited(pickup=2 * hours, ci=3 * hours, merge_wait=10 * hours),
+            waited(project="app", pickup=5 * hours, ci=6 * hours, held={"workers_busy": 3600}),
+            waited(project="app", unread=True, pickup=1 * hours)]
+        self.answer = {"issues": self.issues, "unread": 1, "left_out": 2, "open": 1}
+        self.asked = []
+
+        def fake(root, since, tz=None, project=None):
+            self.asked.append(project)
+            found = [i for i in self.issues if project is None or i["project"] == project]
+            return dict(self.answer, issues=found)
+
+        patch = mock.patch.object(dashboard_data.wait_times, "waits", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def waits(self, **kwargs):
+        return dashboard_data.waits(self.root, SINCE, **kwargs)
+
+    def test_each_span_has_its_median_90th_percentile_and_count(self):
+        spans = self.waits()["spans"]
+        self.assertEqual(list(spans), list(dashboard_data.wait_times.SPANS))
+        self.assertEqual(spans["pickup"], {"median_hours": 2.0, "p90_hours": 5.0, "issues": 5})
+        self.assertEqual(spans["ci"], {"median_hours": 2.5, "p90_hours": 6.0, "issues": 4})
+        self.assertEqual(spans["changes"], {"median_hours": None, "p90_hours": None, "issues": 0})
+
+    def test_the_slowest_span_needs_three_issues_behind_it(self):
+        # merge_wait has the largest median (4 hours) and three issues; ci's 2.5 has four.
+        self.assertEqual(self.waits()["slowest"], "merge_wait")
+        self.issues[:] = self.issues[:2]
+        self.assertIsNone(self.waits()["slowest"])
+
+    def test_held_hours_by_reason_and_the_counts_that_say_how_much_it_rests_on(self):
+        found = self.waits()
+        self.assertEqual(found["held_hours"], {"workers_busy": 1.5, "scope_overlap": 1.0, "not_accepted": 0.0,
+                                               "dependency": 0.0})
+        self.assertEqual((found["issues"], found["unread"], found["left_out"], found["open"]), (5, 1, 2, 1))
+
+    def test_each_project_again_by_its_folder_name(self):
+        app = self.waits()["by_project"]["app"]
+        self.assertEqual((app["issues"], app["unread"]), (2, 1))
+        self.assertEqual(app["spans"]["ci"], {"median_hours": 6.0, "p90_hours": 6.0, "issues": 1})
+        self.assertEqual(list(self.waits()["by_project"]), ["app"])
+
+    def test_project_prints_that_projects_waits_alone(self):
+        code, out = self.main("--project", "app")
+        found = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(found), ["schema", "generated", "since", "project", "waits"])
+        self.assertEqual((found["project"], found["waits"]["issues"]), ("app", 2))
+        self.assertNotIn("by_project", found["waits"])
+        self.assertEqual(self.asked, ["app"])
+
+    def test_nothing_waited_is_empty_counts_not_a_missing_section(self):
+        self.issues[:] = []
+        found = self.waits()
+        self.assertEqual((found["issues"], found["slowest"], found["by_project"]), (0, None, {}))
+        self.assertEqual(found["spans"]["ci"], {"median_hours": None, "p90_hours": None, "issues": 0})
+
+    def test_it_is_in_the_whole_document_and_carries_no_login(self):
+        self.fill()
+        code, out = self.main()
+        self.assertEqual(json.loads(out)["waits"]["issues"], 5)
+        self.assertNotIn(LEAK, json.dumps(json.loads(out)["waits"]))
 
 
 class StageTimes(Factory):
@@ -2175,6 +2257,8 @@ class LoopHistory(Factory):
         after = self.build()
         self.assertEqual(before.pop("loop_history"), {"value": None, "why": "no run history"})
         self.assertEqual(len(after.pop("loop_history")["runs"]), 6)
+        # waits reads the history too: these are all version 1 lines, with no ready time, so all left out.
+        self.assertEqual((before.pop("waits")["left_out"], after.pop("waits")["left_out"]), (0, 6))
         self.assertEqual(before, after)
 
 

@@ -292,13 +292,13 @@ def history(path, since):
     """The history lines in path that ended on or after since, skipping any that can't be read."""
     try:
         raw = Path(path).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: not UTF-8. The dashboard's loop_history says it's unreadable
         return []
     out = []
     for text_line in raw:
         try:
             found = json.loads(text_line)
-        except ValueError:
+        except (ValueError, RecursionError):  # a list nested too deep to read is a line that can't be read
             continue
         if isinstance(found, dict) and isinstance(found.get("ended"), str) and found["ended"][:10] >= since:
             out.append(found)

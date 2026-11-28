@@ -282,6 +282,15 @@ class Waits(unittest.TestCase):
         self.assertEqual(self.waits()["issues"], [])
         self.assertEqual(self.calls, [c for c in self.calls if c[:2] == ["pr", "list"]])
 
+    def test_a_history_that_cant_be_read_is_skipped(self):
+        folder = self.root / ".loop"
+        folder.mkdir()
+        (folder / "history.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
+        self.assertEqual(self.waits()["issues"], [])
+        (folder / "history.jsonl").write_text("[" * 100_000 + "\n" + json.dumps(line()) + "\n")
+        self.prs[("acme/factory", "loop/issue-7")] = [raw_pr()]
+        self.assertEqual(len(self.waits()["issues"]), 1)
+
     def test_no_history_reads_nothing_from_gh(self):
         found = self.waits()
         self.assertEqual((found["issues"], found["unread"], found["left_out"]), ([], 0, 0))
