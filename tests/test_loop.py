@@ -1188,6 +1188,12 @@ elif step == "evaluate":
     # The evaluator (#757): its MCP config, which the loop passes as JSON text, kept for the tests to read.
     if "--mcp-config" in sys.argv:
         open(os.path.join(state, "evaluate-mcp.json"), "w").write(sys.argv[sys.argv.index("--mcp-config") + 1])
+    if os.path.exists(os.path.join(state, "evaluator-leaves-child")):
+        # As its browser server and browser would be: started in its session and left running when it ends (#785).
+        import subprocess
+        child = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        open(os.path.join(state, "evaluate-child.pid"), "w").write(str(child.pid))
     if os.path.exists(os.path.join(state, "evaluator-edits")):
         open("eval-sneaky.txt", "w").write("x")
     if os.path.exists(os.path.join(state, "evaluator-then-review-fix")):  # every later review says FIX
@@ -11790,6 +11796,76 @@ class TestEvaluator(unittest.TestCase):
         self.assertEqual(len(self.eval_lines()), 1, self.eval_lines())
         self.assertIn("round 1 evaluator PASS", self.eval_lines()[0])
         self.assert_gone(self.app_pids())
+
+    def test_what_the_evaluator_left_running_is_ended_before_its_edits_are_discarded(self):
+        # Outside a caller project, as the evaluator only runs there: its browser server and browser, which claude
+        # started in its session and left running, could still write the tree as the loop's git reads it (#785).
+        (self.state / "evaluator-leaves-child").write_text("")
+        pid_file = self.state / "evaluate-child.pid"
+
+        def kill_it():
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+        self.addCleanup(kill_it)
+        alive, real_discard = [], loop.Loop.discard_edits
+
+        def discard(this, tree, step, *args, **kwargs):
+            if step == "EVAL":
+                pid = int(pid_file.read_text())
+                # Killed, it may stay a zombie a moment until init reaps it, and kill(pid, 0) still finds one.
+                deadline = time.monotonic() + 5
+                while loop.pid_alive(pid) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                alive.append(loop.pid_alive(pid))
+            return real_discard(this, tree, step, *args, **kwargs)
+
+        self.assertFalse(self.cfg.get("caller"))
+        with self.app_answers(), mock.patch.object(loop.Loop, "discard_edits", discard):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps().count("evaluate"), 1)
+        self.assertEqual(alive, [False], "the evaluator's child was still running when its edits were discarded")
+
+    def test_stream_ends_the_session_of_the_evaluator_and_a_callers_agents_alone(self):
+        lp = loop.Loop(self.work, self.cfg)
+        log = Path(self.tmp.name) / "stream.log"
+
+        class Proc:
+            pid, returncode = 424242, 0
+
+            def __init__(self):
+                self.stdin, self.stdout = io.StringIO(), iter(())
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def wait(self, timeout=None):
+                return 0
+
+        def ended_for(step, caller=False, windows=False):
+            ended = []
+            # agents_env() reads a caller's git config through subprocess.run, which would get the fake Proc too:
+            # only the agent's own start is faked here.
+            with mock.patch.object(loop.subprocess, "Popen", lambda cmd, **kwargs: Proc()), \
+                    mock.patch.object(lp, "agents_env", return_value=dict(os.environ)), \
+                    mock.patch.object(loop, "end_session", ended.append), \
+                    mock.patch.object(loop, "on_windows", return_value=windows), \
+                    mock.patch.object(lp, "caller", return_value=caller):
+                self.assertEqual(lp.stream(["agent"], self.work, "prompt", log, "reader_agent", step=step), (0, ""))
+            return ended
+
+        for step in ("build", "test", "plan", "review"):
+            with self.subTest(step=step):
+                self.assertEqual(ended_for(step), [])
+        self.assertEqual(ended_for("evaluate"), [424242])
+        self.assertEqual(ended_for("evaluate", windows=True), [])
+        self.assertEqual(ended_for("build", caller=True), [424242])  # #640, as it was
 
     def test_unset_the_agents_and_the_reviewers_argv_are_as_without_it(self):
         self.cfg["app_browser_command"] = ""
