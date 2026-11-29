@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-11-28: The evaluator has no file tools
+## 2026-11-29: The evaluator has no file tools
 
 With `app_browser_command` set, the evaluator now runs with `--tools ""`, so it gets none of Claude Code's built-in tools and can't read the worktree. It keeps its fourteen browser tools. The planner, the reviewer and every other reader keep Read, Grep and Glob. Its prompt now says "Do not edit anything." in place of "Do not edit any file."
 
@@ -53,6 +53,22 @@ With `app_browser_command` set, the evaluator now runs with `--tools ""`, so it 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. After you update, run one evaluator with a real `claude` and check that `--restricted --tools ""` still loads the browser server and its tools.
+
+## 2026-11-29: The cloud Grafana reads the store eight files at a time
+
+The cloud usage store's data source now sets DuckDB to eight threads. It started one a CPU, and the task has half of one, so every query read the store's files one S3 request at a time, and a query's time grew with every daily bundle. The work is waiting on S3, so eight threads read at once. A folder store isn't affected. This fixes SPEC-004's F27.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
+
+## 2026-11-28: Factory activity shows the project
+
+The usage store's *Factory activity* dashboard now splits runs each hour and tokens each day by project, and adds *Work done*: each run, newest first, with its machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its machine's `export_projects` gives it, and the factory's own loop as `factory`. The last week's chart stays by node. Its SQL is the new `queries/activity-work-done.sql` and the changed `activity-runs-per-hour.sql` and `activity-tokens-per-day.sql`.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), `examples/usage-store/queries/activity-*.sql`, [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), `CHANGELOG.md`.
+
+**Do:** in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image.
 
 ## 2026-11-28: The evaluator's report in the loop's pull request
 

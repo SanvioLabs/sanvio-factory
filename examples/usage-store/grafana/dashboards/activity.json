@@ -12,7 +12,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Loop runs started each hour",
+      "title": "Loop runs started each hour, by project",
       "description": "Times are each node's own clock, as the loop wrote them.",
       "gridPos": {
         "h": 9,
@@ -31,8 +31,8 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: loop runs started each hour, every node together. A run's start is its node's own clock, as the\n-- loop writes it, with no time zone.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, count(*) AS runs\nFROM loop_runs\nGROUP BY 1\nORDER BY 1;",
-          "format": 1,
+          "rawSql": "-- Activity: loop runs started each hour, a series for each project (\"factory\" for the factory's own loop). A\n-- run's start is its node's own clock, as the loop writes it, with no time zone.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project, count(*) AS runs\nFROM loop_runs\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "format": 0,
           "editorMode": "code",
           "rawQuery": true
         }
@@ -47,20 +47,33 @@
             "barAlignment": 0,
             "showPoints": "never",
             "stacking": {
-              "mode": "none",
+              "mode": "normal",
               "group": "A"
             }
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "number"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "${__field.labels.project}"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
-          "showLegend": false,
+          "showLegend": true,
           "placement": "bottom"
         },
         "tooltip": {
-          "mode": "single"
+          "mode": "multi"
         }
       }
     },
@@ -114,7 +127,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Tokens each day, by node",
+      "title": "Tokens each day, by project",
       "description": "Times are each node's own clock, as the loop wrote them.",
       "gridPos": {
         "h": 9,
@@ -133,7 +146,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: the loop's tokens each day, a series for each node.\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, node, CAST(sum(tokens) AS DOUBLE) AS tokens\nFROM loop_runs\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "rawSql": "-- Activity: the loop's tokens each day, a series for each project (\"factory\" for the factory's own loop).\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project,\n       CAST(sum(tokens) AS DOUBLE) AS tokens\nFROM loop_runs\nGROUP BY 1, 2\nORDER BY 1, 2;",
           "format": 0,
           "editorMode": "code",
           "rawQuery": true
@@ -163,7 +176,7 @@
             "properties": [
               {
                 "id": "displayName",
-                "value": "${__field.labels.node}"
+                "value": "${__field.labels.project}"
               }
             ]
           }
@@ -247,6 +260,43 @@
         }
       },
       "timeFrom": "7d"
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Work done: each run, newest first",
+      "description": "Times are each node's own clock, as the loop wrote them.",
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "usage"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "usage"
+          },
+          "rawSql": "-- Activity: each loop run, newest first: when, on which machine, which project and issue, how it ended, and\n-- what it took. The project is the label the machine's export_projects gives it, \"factory\" for the factory's\n-- own loop. No title or text: the bundle carries none.\nSELECT CAST(started AS TIMESTAMP) AS started, node, coalesce(project, 'factory') AS project, issue, outcome,\n       rounds, tokens, round(cost_usd, 2) AS cost_usd,\n       date_diff('minute', CAST(started AS TIMESTAMP), CAST(ended AS TIMESTAMP)) AS minutes\nFROM loop_runs\nORDER BY started DESC\nLIMIT 500;",
+          "format": 1,
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
     }
   ],
   "tags": [
