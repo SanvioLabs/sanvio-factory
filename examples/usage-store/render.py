@@ -34,16 +34,19 @@ PANELS = [
 ]
 DETAILED_PANELS = [("rq-6.sql", "RQ-6 Shell commands agents ran", DETAILED)]
 
-# The activity dashboard: when the loop works, as bar charts. Each is (query file, title, panel type, query
-# format, stacked bars, x, y, width, height, extra panel settings). The loop writes a run's start in its
-# node's own clock with no time zone, so the dashboard shows times in UTC, which leaves them as written.
+# The activity dashboard: when the loop works, and on what, as bar charts and a list of runs. Each is (query file,
+# title, panel type, the label that splits its bars into stacked series or None, x, y, width, height, extra
+# panel settings). The loop writes a run's start in its node's own clock with no time zone, so the dashboard
+# shows times in UTC, which leaves them as written.
 ACTIVITY_PANELS = [
-    ("activity-runs-per-hour.sql", "Loop runs started each hour", "timeseries", TABLE, False, 0, 0, 24, 9, {}),
-    ("activity-hour-of-day.sql", "Average loop runs by hour of day, on each node's clock", "barchart", TABLE,
-     False, 0, 9, 14, 9, {}),
-    ("activity-tokens-per-day.sql", "Tokens each day, by node", "timeseries", SERIES, True, 14, 9, 10, 9, {}),
-    ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", SERIES, True, 0, 18,
-     24, 8, {"timeFrom": "7d"}),
+    ("activity-runs-per-hour.sql", "Loop runs started each hour, by project", "timeseries", "project",
+     0, 0, 24, 9, {}),
+    ("activity-hour-of-day.sql", "Average loop runs by hour of day, on each node's clock", "barchart", None,
+     0, 9, 14, 9, {}),
+    ("activity-tokens-per-day.sql", "Tokens each day, by project", "timeseries", "project", 14, 9, 10, 9, {}),
+    ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 0, 18, 24, 8,
+     {"timeFrom": "7d"}),
+    ("activity-work-done.sql", "Work done: each run, newest first", "table", None, 0, 26, 24, 12, {}),
 ]
 ACTIVITY_NOTE = "Times are each node's own clock, as the loop wrote them."
 
@@ -92,7 +95,8 @@ def target(name, ds, fmt):
 
 def activity():
     out = []
-    for i, (name, title, kind, fmt, stacked, x, y, w, h, extra) in enumerate(ACTIVITY_PANELS):
+    for i, (name, title, kind, series_by, x, y, w, h, extra) in enumerate(ACTIVITY_PANELS):
+        fmt = SERIES if series_by else TABLE
         panel = {"id": i + 1, "type": kind, "title": title, "description": ACTIVITY_NOTE,
                  "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
                  "targets": [target(name, GENERAL, fmt)]}
@@ -101,16 +105,19 @@ def activity():
             panel["options"] = {"xField": "hour", "orientation": "vertical", "showValue": "never",
                                 "groupWidth": 0.8, "barWidth": 0.9,
                                 "legend": {"showLegend": True, "placement": "bottom"}}
+        elif kind == "table":
+            panel["fieldConfig"] = {"defaults": {}, "overrides": []}
+            panel["options"] = {"showHeader": True, "cellHeight": "sm"}
         else:
             panel["fieldConfig"] = {"defaults": {"unit": "short", "custom": {
                 "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1, "barAlignment": 0, "showPoints": "never",
-                "stacking": {"mode": "normal" if stacked else "none", "group": "A"}}}, "overrides": []}
-            if fmt == SERIES:  # name each series by its node alone, not "tokens {node=...}"
+                "stacking": {"mode": "normal" if series_by else "none", "group": "A"}}}, "overrides": []}
+            if series_by:  # name each series by its label alone, not "tokens {project=...}"
                 panel["fieldConfig"]["overrides"] = [{"matcher": {"id": "byType", "options": "number"},
                                                       "properties": [{"id": "displayName",
-                                                                      "value": "${__field.labels.node}"}]}]
-            panel["options"] = {"legend": {"showLegend": fmt == SERIES, "placement": "bottom"},
-                                "tooltip": {"mode": "multi" if fmt == SERIES else "single"}}
+                                                                      "value": "${__field.labels.%s}" % series_by}]}]
+            panel["options"] = {"legend": {"showLegend": bool(series_by), "placement": "bottom"},
+                                "tooltip": {"mode": "multi" if series_by else "single"}}
         panel.update(extra)
         out.append(panel)
     return json.dumps({"uid": "factory-activity", "title": "Factory activity", "editable": False,

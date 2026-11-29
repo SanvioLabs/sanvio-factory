@@ -38,11 +38,13 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 | RQ-6 | Which shell commands do agents run most, and which get refused or asked about? (detailed, owner only) |
 | RQ-7 | What does an issue that reached a pull request cost all in, counting every run on it, and how much spend sits on issues with no pull request yet, by project? A pull request the loop opened, not one that merged |
 
-*Factory activity* shows when the loop works, as bar charts: runs started each hour over 90 days, the
-average runs at each hour of the day on weekdays and at weekends, tokens each day by node, and the last
-week's runs each hour by node. The loop writes a run's start in its node's own clock, with no time zone,
-so the dashboard shows times in UTC, which leaves them as written. Nodes in different time zones share
-one axis.
+*Factory activity* shows when the loop works and on what: runs started each hour over 90 days and tokens
+each day, both split by project, the average runs at each hour of the day on weekdays and at weekends,
+the last week's runs each hour by node, and *Work done*, a list of each run, newest first, with its
+machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its
+machine's `export_projects` gives it, and the factory's own loop as `factory`. The loop writes a run's start
+in its node's own clock, with no time zone, so the dashboard shows times in UTC, which leaves them as
+written. Nodes in different time zones share one axis.
 
 Three alert rules come with it: a node whose last heartbeat is over 30 minutes old, a loop that died
 (killed, or ended on an error) on a machine still sending heartbeats, and a run past 80% of its token budget. Each node's or run's alert goes once to the webhook in `USAGE_ALERT_WEBHOOK`, once more
