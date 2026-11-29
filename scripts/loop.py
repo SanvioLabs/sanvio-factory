@@ -72,6 +72,7 @@ import shlex
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -410,8 +411,9 @@ def config_pairs(env, pairs):
 
 class GitTampered(Exception):
     """A caller's command or agent changed what the loop's own git reads: the clone's config or hooks, the
-    worktree's own git files, or a repository inside the worktree. The issue blocks, and tampered() marks the
-    project so the loop runs no git in it again until a person clears it (#640)."""
+    worktree's own git files, or a repository inside the worktree, which a strict command or agent can leave too
+    (#766). The issue blocks, and tampered() marks the project so the loop runs no git in it again until a person
+    clears it (#640)."""
 
     def __init__(self, step, changed):
         self.step, self.changed = step, changed
@@ -3934,7 +3936,8 @@ class Loop:
         before: only true turns the sandbox on, and work() refuses a caller where it's off. A sandbox_commands
         that isn't true or false runs nothing, and a sandbox_allow that isn't a list of denied names lets
         nothing through: the loop refuses both at start, and this holds for any path that reaches here anyway.
-        For a project that isn't a caller's, launch() builds what runs, so app_up() runs app_command the same way."""
+        For a project that isn't a caller's, launch() builds what runs, so app_up() runs app_command the same way.
+        Under strict_git(), held_git() looks for a .git nested in tree before and after it, as for a caller (#766)."""
         if not isinstance(self.cfg.get("sandbox_commands", DEFAULTS["sandbox_commands"]), bool):
             return 126, "refused: sandbox_commands in loop.json isn't true or false"
         env, timeout = env_for_tests(os.environ), self.cfg["test_timeout"]
@@ -3945,16 +3948,23 @@ class Loop:
         if self.caller():
             # work() refuses such a caller before any issue; this holds for any path that reaches here anyway.
             return 126, "refused: a caller project's commands run only in sandbox-exec, which can't run here"
-        with self.launch(command, tree, env) as (cmd, shell, run_env):
-            if shell:
-                return self.sh(cmd, cwd=tree, shell=True, timeout=timeout, env=run_env, partial=partial)
-            # Under sandbox_strict, held: no stdin, no terminal, and nothing it started still running when the loop's
-            # own git runs in tree, outside the sandbox, where it could put an index in place after the #721 check
-            # (#753). app_up() starts its app in a session of its own and ends it the same way.
-            if self.cfg.get("sandbox_strict") is True:
-                return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial,
-                                                      held=True))
-            return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+
+        def run():
+            with self.launch(command, tree, env) as (cmd, shell, run_env):
+                if shell:
+                    return self.sh(cmd, cwd=tree, shell=True, timeout=timeout, env=run_env, partial=partial)
+                # Under sandbox_strict, held: no stdin, no terminal, and nothing it started still running when the
+                # loop's own git runs in tree, outside the sandbox, where it could put an index in place after the
+                # #721 check (#753). app_up() starts its app in a session of its own and ends it the same way.
+                if self.cfg.get("sandbox_strict") is True:
+                    return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env,
+                                                          partial=partial, held=True))
+                return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+
+        if self.strict_git():
+            # #766: a repository it moved into tree, from its temp folder, is found before the next git runs there.
+            return self.held_git("a command the loop ran", tree, run)
+        return run()
 
     def held_result(self, tree, result):
         """own_command()'s (code, output) for a held command in tree: as it came, unless a held command's session
@@ -4169,15 +4179,20 @@ class Loop:
     def held_git(self, step, tree, run):
         """run() for a caller's command or agent, with git_state() taken before and after: a change raises
         GitTampered naming each file. A repository inside the worktree, before or after, raises it too, as
-        comparing the two would pass one that was there already. Outside caller mode, run() alone."""
-        if not self.caller():
+        comparing the two would pass one that was there already. Under strict_git(), for a strict command or a
+        build or tester agent, only that search, before and after (#766): a strict command can't name a .git in
+        its worktree, but can move a repository in from its temp folder, and the next agent's Claude Code runs
+        git there outside the sandbox. git_state() isn't taken, as the strict profile denies writing those files.
+        With neither, run() alone."""
+        caller = self.caller()
+        if not caller and not self.strict_git():
             return run()
         nested = self.nested_git(tree)
         if nested:
             raise GitTampered("an earlier step", nested)
-        before = self.git_state(tree)
+        before = self.git_state(tree) if caller else {}
         result = run()
-        after = self.git_state(tree)
+        after = self.git_state(tree) if caller else {}
         changed = sorted(name for name in set(before) | set(after) if before.get(name, "absent") !=
                          after.get(name, "absent"))
         changed += self.nested_git(tree)
@@ -4240,7 +4255,19 @@ class Loop:
     def index_problem(self, cwd, env):
         """Why the worktree's index can't be trusted, or None: an entry whose path leaves the worktree or names a
         .git in any case, or a submodule's. git checkout writes what the index names, ../ and .git paths included,
-        though git add never puts one there; a caller's command could have written it in an earlier run (#640)."""
+        though git add never puts one there; a caller's command could have written it in an earlier run (#640).
+        Or an index at env's GIT_DIR that isn't a regular file, a link included, as ls-files would read through a
+        link to whatever it names (#766). One that isn't there yet holds nothing to refuse."""
+        folder = (env or {}).get("GIT_DIR")
+        if folder:
+            try:
+                mode = os.lstat(os.path.join(folder, "index")).st_mode
+            except FileNotFoundError:
+                mode = None
+            except OSError as err:
+                return "couldn't be read ({})".format(type(err).__name__)
+            if mode is not None and not stat.S_ISREG(mode):
+                return "isn't a regular file"
         try:
             done = subprocess.run(["git", *CALLER_GIT_SAFE, "ls-files", "--stage", "-z"], cwd=str(cwd), env=env,
                                   capture_output=True,
@@ -4260,16 +4287,20 @@ class Loop:
                 bad.append(path)
         return "names {}".format(", ".join(bad[:DIRTY_CAP])) if bad else None
 
-    def mark_tampered(self, why, number=None):
-        """Write tampered_mark(), saying why. A failure to write it is logged: the refusal stands either way."""
+    def mark_tampered(self, why, number=None, tree=None):
+        """Write tampered_mark(), saying why. A failure to write it is logged: the refusal stands either way.
+        tree, the worktree it was found in, is named on the log's line, and number is kept in tampered_on, so
+        block() can say on that issue that its own worktree was found tampered with (#767)."""
         mark = self.tampered_mark()
+        self.__dict__.setdefault("tampered_on", set()).add(number)
         try:
             mark.parent.mkdir(parents=True, exist_ok=True)
             write_unfollowed(mark, "{} {}{}\n".format(datetime.now().isoformat(timespec="seconds"),
                                                        "issue #{}: ".format(number) if number else "", why))
         except OSError as err:
             self.log("ERROR", "could not write {}: {}".format(mark, err), number)
-        self.log("ERROR", "the loop runs no more git in this project until a person deletes {}".format(mark), number)
+        self.log("ERROR", "{}the loop runs no more git in this project until a person deletes {}".format(
+            "worktree {}'s git files were tampered with: ".format(tree.name) if tree else "", mark), number)
 
     def tampered_mark(self):
         """The file in this project's state folder that stops all git in it: a caller's command can't read or
@@ -4533,7 +4564,12 @@ class Loop:
             if at is not None and cmd[1:][at] in INDEX_READERS and self.caller_worktree(cwd):
                 why = self.index_problem(cwd, env)
                 if why:
-                    self.mark_tampered("the worktree's index: " + why)
+                    # The worktree's own folder, issue-N, which caller_worktree() found linked: its number is the
+                    # issue the mark fires on (#767).
+                    top = os.path.realpath(str(self.worktrees()))
+                    tree = Path(top, os.path.relpath(os.path.realpath(str(cwd)), top).split(os.sep)[0])
+                    found = re.fullmatch(r"issue-(\d+)", tree.name)
+                    self.mark_tampered("the worktree's index: " + why, int(found.group(1)) if found else None, tree)
                     return 1, "refused: the worktree's index {}, so the loop runs no git there".format(why)
             # A strict command can leave a submodule entry, a .gitmodules that overrides diff.ignoreSubmodules and a
             # repository of its own there, whose filters git status and git diff would run outside the sandbox (#754).
@@ -5732,6 +5768,17 @@ class Loop:
         both written on every block. Until block_todo is empty the issue is never picked (#739).
         """
         self.halt_if_interrupted()  # whatever failed, a Ctrl-C caused it: the issue stays as it was
+        if self.strict_git() and (self.tampered_mark().exists() or self.tampered_mark().is_symlink()):
+            # Whatever step failed, it failed on the mark: the issue says that, and never the mark's path (#767).
+            if number in self.__dict__.get("tampered_on", ()):
+                why = ("the loop found the git files of this issue's worktree, issue-{}, tampered with, and stopped "
+                       "running git in this project. A person looks at the clone and its worktrees on the machine "
+                       "that ran it, puts them back and deletes git-tampered in the project's state folder").format(
+                           number)
+            else:
+                why = ("the loop runs no git in this project while its git-tampered mark is there: it found a "
+                       "worktree's git files tampered with. A person looks at the clone and its worktrees, puts them "
+                       "back and deletes the mark")
         removed, _ = self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
         added, _ = self.gh("issue", "edit", str(number), "--add-label", self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
@@ -6412,7 +6459,7 @@ class Loop:
                 if not why:
                     found = self.index_problem(path, env)
                     if found:
-                        self.mark_tampered("the worktree's index: " + found, number)
+                        self.mark_tampered("the worktree's index: " + found, number, path)
                         continue
                 if why:
                     self.log_once("ERROR", why, number)
@@ -6948,6 +6995,10 @@ class Loop:
             self.log("ERROR", "{}: a caller's command or agent changed what the loop's own git reads here, so no "
                      "issue is taken until a person looks at the clone and its worktrees and deletes it".format(
                          self.tampered_mark())[:300])
+            return 1
+        if self.strict_git() and (self.tampered_mark().exists() or self.tampered_mark().is_symlink()):
+            self.log("ERROR", "{}: the loop found a worktree's git files tampered with here, so no issue is taken "
+                     "until a person looks at the clone and its worktrees and deletes it".format(self.tampered_mark()))
             return 1
         if self.caller() and not self.cfg["acceptors"]:
             self.log("WARN", "acceptors is empty, so no issue is accepted and every one waits")

@@ -89,8 +89,8 @@ height and at least three:
   [ Open pull request ]
 ```
 
-It's a Claude Code mod, so it works in Claude Code only. Codex and Kiro don't
-have mods.
+It's a Claude Code mod, so it works in Claude Code only: in its terminal, in
+VS Code and in Claude Desktop. Codex and Kiro don't have mods.
 
 ## Open it
 
@@ -233,6 +233,10 @@ many tokens it used, from `.loop/issue-N/usage.json`. A dash means none yet.
 #14 Gate: an empty Role cell passes · build, round 2 [ Watch ] [ Open pull request ]
   (the lane: a figure at build, each step's time and spend under it)
 ```
+
+In the VS Code panel, with two loops working, on 2026-11-29:
+
+<img src="../../../docs/factory-floor-crew.png" width="440" alt="The Factory floor panel in VS Code with Crew chosen and All loops picked. Two lanes: sanvio-factory #816, Keep each run's stage times in history.jsonl, at build, round 1, with a figure among falling bricks, 1m and $0.48 at shape and 6m at build; and factory-03 skippy-app #214, Preview Excel and Word files in the chat window, at validate, round 4, with a figure reading a page, 9m and $4.20 at build and 40m, $1.57 and 503k at validate. Each lane has a Watch button.">
 
 The Crew has the list's buttons too, and they do the same: **Watch it** and
 **Copy attach command** beside List and Crew while the loop runs in tmux, and on

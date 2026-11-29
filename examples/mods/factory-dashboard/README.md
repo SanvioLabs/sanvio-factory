@@ -175,6 +175,11 @@ Guard asked 1 time, since Oct 15
 
 </details>
 
+In Claude Desktop, with real numbers from 2026-11-29: the loop's spend a day
+since Nov 16, and the totals under it.
+
+<img src="../../../docs/factory-dashboard-spend.png" width="480" alt="The Factory dashboard in Claude Desktop. A bar a day from Nov 16 to Nov 29, today's in orange, each with its cost and tokens under it, Nov 18 the highest at $111.06. Under the chart: today $39.75 and 51.0M tokens, 7 days $276.14 and 351.5M, since Nov 16 $647.40 and 769.6M, and about $6.07 per pull request.">
+
 A line separates each section. A section with a chart starts with it, then its
 tables: names on the left, figures in right-aligned columns. In Claude Desktop
 and VS Code, which wrap long text, a long name such as a pull request title
@@ -193,8 +198,8 @@ leaves out; this mod adds nothing to them. The daily charts need the version
 that gives figures by day, from 2026-10-27.
 
 It's a Claude Code mod, so it works in Claude Code only. It was built on
-Claude Code 2.1.308 and seen working in its terminal on 2026-10-27. Codex and
-Kiro don't have mods.
+Claude Code 2.1.308 and seen working in its terminal on 2026-10-27, and in
+VS Code and Claude Desktop since. Codex and Kiro don't have mods.
 
 ## Open it
 
