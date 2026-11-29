@@ -72,6 +72,7 @@ import shlex
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -410,8 +411,9 @@ def config_pairs(env, pairs):
 
 class GitTampered(Exception):
     """A caller's command or agent changed what the loop's own git reads: the clone's config or hooks, the
-    worktree's own git files, or a repository inside the worktree. The issue blocks, and tampered() marks the
-    project so the loop runs no git in it again until a person clears it (#640)."""
+    worktree's own git files, or a repository inside the worktree, which a strict command or agent can leave too
+    (#766). The issue blocks, and tampered() marks the project so the loop runs no git in it again until a person
+    clears it (#640)."""
 
     def __init__(self, step, changed):
         self.step, self.changed = step, changed
@@ -3926,7 +3928,8 @@ class Loop:
         before: only true turns the sandbox on, and work() refuses a caller where it's off. A sandbox_commands
         that isn't true or false runs nothing, and a sandbox_allow that isn't a list of denied names lets
         nothing through: the loop refuses both at start, and this holds for any path that reaches here anyway.
-        For a project that isn't a caller's, launch() builds what runs, so app_up() runs app_command the same way."""
+        For a project that isn't a caller's, launch() builds what runs, so app_up() runs app_command the same way.
+        Under strict_git(), held_git() looks for a .git nested in tree before and after it, as for a caller (#766)."""
         if not isinstance(self.cfg.get("sandbox_commands", DEFAULTS["sandbox_commands"]), bool):
             return 126, "refused: sandbox_commands in loop.json isn't true or false"
         env, timeout = env_for_tests(os.environ), self.cfg["test_timeout"]
@@ -3937,16 +3940,23 @@ class Loop:
         if self.caller():
             # work() refuses such a caller before any issue; this holds for any path that reaches here anyway.
             return 126, "refused: a caller project's commands run only in sandbox-exec, which can't run here"
-        with self.launch(command, tree, env) as (cmd, shell, run_env):
-            if shell:
-                return self.sh(cmd, cwd=tree, shell=True, timeout=timeout, env=run_env, partial=partial)
-            # Under sandbox_strict, held: no stdin, no terminal, and nothing it started still running when the loop's
-            # own git runs in tree, outside the sandbox, where it could put an index in place after the #721 check
-            # (#753). app_up() starts its app in a session of its own and ends it the same way.
-            if self.cfg.get("sandbox_strict") is True:
-                return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial,
-                                                      held=True))
-            return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+
+        def run():
+            with self.launch(command, tree, env) as (cmd, shell, run_env):
+                if shell:
+                    return self.sh(cmd, cwd=tree, shell=True, timeout=timeout, env=run_env, partial=partial)
+                # Under sandbox_strict, held: no stdin, no terminal, and nothing it started still running when the
+                # loop's own git runs in tree, outside the sandbox, where it could put an index in place after the
+                # #721 check (#753). app_up() starts its app in a session of its own and ends it the same way.
+                if self.cfg.get("sandbox_strict") is True:
+                    return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env,
+                                                          partial=partial, held=True))
+                return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+
+        if self.strict_git():
+            # #766: a repository it moved into tree, from its temp folder, is found before the next git runs there.
+            return self.held_git("a command the loop ran", tree, run)
+        return run()
 
     def held_result(self, tree, result):
         """own_command()'s (code, output) for a held command in tree: as it came, unless a held command's session
@@ -4161,15 +4171,20 @@ class Loop:
     def held_git(self, step, tree, run):
         """run() for a caller's command or agent, with git_state() taken before and after: a change raises
         GitTampered naming each file. A repository inside the worktree, before or after, raises it too, as
-        comparing the two would pass one that was there already. Outside caller mode, run() alone."""
-        if not self.caller():
+        comparing the two would pass one that was there already. Under strict_git(), for a strict command or a
+        build or tester agent, only that search, before and after (#766): a strict command can't name a .git in
+        its worktree, but can move a repository in from its temp folder, and the next agent's Claude Code runs
+        git there outside the sandbox. git_state() isn't taken, as the strict profile denies writing those files.
+        With neither, run() alone."""
+        caller = self.caller()
+        if not caller and not self.strict_git():
             return run()
         nested = self.nested_git(tree)
         if nested:
             raise GitTampered("an earlier step", nested)
-        before = self.git_state(tree)
+        before = self.git_state(tree) if caller else {}
         result = run()
-        after = self.git_state(tree)
+        after = self.git_state(tree) if caller else {}
         changed = sorted(name for name in set(before) | set(after) if before.get(name, "absent") !=
                          after.get(name, "absent"))
         changed += self.nested_git(tree)
@@ -4232,7 +4247,19 @@ class Loop:
     def index_problem(self, cwd, env):
         """Why the worktree's index can't be trusted, or None: an entry whose path leaves the worktree or names a
         .git in any case, or a submodule's. git checkout writes what the index names, ../ and .git paths included,
-        though git add never puts one there; a caller's command could have written it in an earlier run (#640)."""
+        though git add never puts one there; a caller's command could have written it in an earlier run (#640).
+        Or an index at env's GIT_DIR that isn't a regular file, a link included, as ls-files would read through a
+        link to whatever it names (#766). One that isn't there yet holds nothing to refuse."""
+        folder = (env or {}).get("GIT_DIR")
+        if folder:
+            try:
+                mode = os.lstat(os.path.join(folder, "index")).st_mode
+            except FileNotFoundError:
+                mode = None
+            except OSError as err:
+                return "couldn't be read ({})".format(type(err).__name__)
+            if mode is not None and not stat.S_ISREG(mode):
+                return "isn't a regular file"
         try:
             done = subprocess.run(["git", *CALLER_GIT_SAFE, "ls-files", "--stage", "-z"], cwd=str(cwd), env=env,
                                   capture_output=True,

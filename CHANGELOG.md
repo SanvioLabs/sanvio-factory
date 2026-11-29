@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A repository moved into a strict worktree blocks the issue
+
+Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the worktree's top, a file, folder or link in any case, before and after each `test_command`, `generate_command` and `setup_command` and each build and tester session, as it already did for a caller project. A strict command can't make a `.git` in its worktree by name, but could make a repository in its temp folder and move it in under another name, where the next agent's Claude Code ran git in it outside the sandbox. One found now blocks the issue, naming it by its path in the worktree, and writes `git-tampered` in the project's state folder. The index check also refuses an index that isn't a regular file, a link included, for strict and caller projects alike, since `git ls-files` read through a link to whatever index it named.
+
+**Needs:** 2026-11-26: No nested .git under sandbox_strict; 2026-11-26: A strict command's leftover processes are ended; 2026-11-25: The index is checked under sandbox_strict; 2026-11-18: A caller's checkout can't change what the loop's own git runs; 2026-11-29: A held command fails when its session can't be confirmed empty; 2026-11-29: A caller's worktrees must be on APFS
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. With `sandbox_strict` on, a worktree holding a nested `.git`, such as a test that makes a repository and moves it in, now blocks its issue and stops the loop's git in that project until a person looks at the clone and its worktrees and deletes `git-tampered` in the project's state folder.
+
 ## 2026-11-29: A tampered strict project takes no issues
 
 Under `sandbox_strict`, while `git-tampered` is in a project's state folder, `run` now takes no issue from that project and logs one `ERROR` line saying why, as it does for a caller project. Before, the next run kept taking issues and blocking each one. The issue the mark fires on now says on GitHub that its worktree `issue-N`'s git files were found tampered with and the loop stopped running git in the project, instead of "commit refused (git exit 1)". An issue blocked later while the mark stands says the loop runs no git there while the mark is there. No block comment names the mark's path any more, and the log's `ERROR` line for the mark names the worktree. Projects without `sandbox_strict`, other projects in the same factory and caller projects work as before.
