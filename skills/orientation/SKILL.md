@@ -1,6 +1,6 @@
 ---
 name: orientation
-description: Get someone ready to use this factory. Checks the clone, asks what job they want to hand to an agent, which tool they drive it with and where their company's data lives, maps how the agent can reach that data, interviews them for a short company record, then walks them through the five layers around their job, one drafted file at a time. Use when someone runs /orientation, says "get me started", "orient me", "how do I use this", "new here", "set this up for my job", or asks where to begin.
+description: Get someone ready to use this factory. Checks the clone, asks what job they want to hand to an agent, which tool they drive it with and where their company's data lives, maps how the agent can reach that data, interviews them for a short company record, talks through what a workflow is and how one gets set up for their job, then builds around it: a workflow, starting with its blueprint, or the five layers one drafted file at a time. Use when someone runs /orientation, says "get me started", "orient me", "how do I use this", "new here", "set this up for my job", or asks where to begin.
 license: MIT. From Sanvio Factory by Sanvio Labs, https://github.com/SanvioLabs/sanvio-factory
 ---
 
@@ -8,8 +8,9 @@ license: MIT. From Sanvio Factory by Sanvio Labs, https://github.com/SanvioLabs/
 
 The person has just cloned this repo. Show them the harness working on them:
 check their setup, find out what they do, where their company's data lives and
-who the company is, then build the five layers around their job one at a time. Instructions, a
-skill, a gate, the hook, a review agent.
+who the company is, talk through how a workflow for their job gets set up, then
+build around their job: a workflow, or the five layers one at a time.
+Instructions, a skill, a gate, the hook, a review agent.
 
 You draft. They say yes or no. Nothing gets written without a yes.
 
@@ -325,16 +326,61 @@ as above. Don't open the pages to copy their contents in. Then draft a row for t
 step 3, and write it on a yes. If the connector isn't live in this session,
 name the setup step in their tool and let them do it.
 
-### 6. If they want to see the layers first
+### 6. Talk through workflows, then choose how to build
 
-Offer it in one line: each layer is a tag, and `git diff step-1 step-2` shows
-exactly what one adds. If they want the tour, run
-`git diff step-<n-1> step-<n> --stat` for each layer in turn, show it, and say
-in two sentences what that layer adds and what it fixes (the table in
+The job from question 1 is work they do every week, which is what a workflow
+is for. Before building anything, say what one is and how one gets set up,
+from [`docs/building-workflows.md`](../../docs/building-workflows.md), in this order.
+
+**What a workflow is**, in three lines at most: one piece of work done the same
+way every time. Work comes in, an agent drafts, a script checks, a second
+reader checks, and a named person approves. Nothing sends itself.
+
+**How one gets set up**: four skills, each run on its own, in this order.
+
+| Step | Skill | What it does | Writes |
+|---|---|---|---|
+| 1. Understand it | `blueprint-workflow` | Interviews the person who does the work, one question at a time, from the last real time it happened, and ends in build it, write the rules down first, or not a fit | `blueprints/<name>.md` |
+| 2. Build it | `build-workflow` | Builds the workflow from a blueprint that ends in build and whose rules are written down | `workflows/<name>/` |
+| 3. Prove it holds | `check-workflow` | Runs [`scripts/check_workflow.py`](../../scripts/check_workflow.py), and the build isn't done until it prints `PASS` | A `PASS`, or what's wrong |
+| 4. Run it | `run-workflow` | Drafts into the workflow's `out/`, runs its gate and its reviewer, and stops at the approval lines | A draft waiting for a person |
+
+Then say:
+
+- **Who it interviews.** The person who does the work, not the person who
+  manages it. If that's someone else, the blueprint waits for them.
+- **How it runs once built.** In a session (`/run-workflow <name>`), through
+  the loop, where the draft comes back as a pull request and merging it is the
+  approval, or on a schedule. [`workflows/README.md`](../../workflows/README.md) has each.
+- **Data that needs an agreement first.** If the job touches anything step 3
+  marked off-limits or `unconfirmed`, the workflow is built and tested on
+  invented data until the company's agreements cover it.
+- **One to read.** [`examples/workflows/supplier-terms/`](../../examples/workflows/supplier-terms/) was built this way from
+  [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md).
+
+Then ask one multiple-choice question: how do they want to build around this
+job?
+
+- **As a workflow, starting with its blueprint now.** Follow
+  [`skills/blueprint-workflow/SKILL.md`](../blueprint-workflow/SKILL.md) from its first step, offering the job
+  name from step 2 as the blueprint's name. Its rules govern what it writes.
+  When the blueprint ends in build, offer `build-workflow` next, the same way.
+  When either ends or stops, go on to step 8.
+- **The five layers by hand, in step 7.** Slower, and it shows each piece the
+  harness is made of. A workflow can still be built for the job later.
+- **Both:** the five layers now, and the workflow later. Say that "blueprint
+  `<job-name>`" in a later session starts it.
+- **Neither yet.** Go on to step 8.
+
+Mark none of them `(Recommended)`: the choice is theirs.
+
+**If they want to see the layers first.** Each layer is a tag, and
+`git diff step-1 step-2` shows exactly what one adds. If they want the tour,
+run `git diff step-<n-1> step-<n> --stat` for each layer in turn, show it, and
+say in two sentences what that layer adds and what it fixes (the table in
 [`README.md`](../../README.md) has it). Don't check anything out: [`skills/orientation/`](./) doesn't
-exist at `step-0`, and this conversation would lose its instructions.
-
-If they'd rather build now, go on to step 7.
+exist at `step-0`, and this conversation would lose its instructions. Then go
+on to step 7.
 
 ### 7. Build the five layers, in order
 
@@ -455,6 +501,9 @@ Last, in one message:
 - The open steps on step 1's Your steps checklist, each with where to do it
 - In Claude Code, whether the harness lens is showing, and `/lens` for the
   session so far
+- Whether a workflow was started: the blueprint's file and its outcome, the
+  workflow's folder if one was built, and the next of the four skills to run.
+  If none was started, the one line that starts one later
 - The steps and layers skipped, so they know what's left if they run this
   again
 - One line on what to do next time the agent gets something wrong: say "learn
