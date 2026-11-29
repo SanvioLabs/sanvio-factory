@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A held command fails when its session can't be confirmed empty
+
+After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If `ps` can't run, or exits other than 0, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
+
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless an issue's step fails with code 125 and an `ERROR` line saying its session couldn't be confirmed empty: look at what that command left running, end it, then stop and start the loop so its git runs in that worktree again.
+
 ## 2026-11-29: Sandboxed commands can't reach .loop/
 
 The loop's own state folder, `.loop/` under the factory's root, is now denied to `test_command`, `generate_command`, `setup_command` and `app_command` in the default sandbox, for reading and writing, as `company/` and `local-data/` already are, and the folders down to it can't be renamed aside. `sandbox_allow` can't let it through: a `sandbox_allow` naming `.loop` is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. Under `sandbox_strict` it stays denied even where `sandbox_write_allow` names it.

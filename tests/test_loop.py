@@ -12896,6 +12896,169 @@ class TestHeldCommands(unittest.TestCase):
         self.assertNotIn("start_new_session", run.call_args.kwargs)
         self.assertNotIn("stdin", run.call_args.kwargs)
 
+    # -- #765: end_session() says whether the session is empty, and the loop believes it ------------------------
+
+    def test_a_forker_in_a_group_of_its_own_is_gone_when_it_returns(self):
+        if not ps_runs():
+            # Before it starts: without ps nothing here would end it.
+            self.skipTest("ps can't run here, as inside the loop's sandbox, so end_session() can't sweep")
+        # A new process every 5ms, each lingering 30ms: by the time a pid ps listed is killed, its child, which ps
+        # didn't list, is running, so killing listed pids one by one never catches up. Its group's kill does.
+        (self.root / "forker.py").write_text(
+            "import os, time\n"
+            "os.setpgid(0, 0)\n"
+            "with open('forker.pgid', 'w') as out:\n"
+            "    out.write(str(os.getpgid(0)))\n"
+            "while True:\n"
+            "    time.sleep(0.005)\n"
+            "    if os.fork():\n"
+            "        time.sleep(0.03)\n"
+            "        os._exit(0)\n")
+        pgid = self.root / "forker.pgid"
+
+        def group_alive():
+            try:
+                os.killpg(int(pgid.read_text()), 0)
+                return True
+            except (OSError, ValueError):
+                return False
+
+        def end_it():
+            for _ in range(50):
+                if not group_alive():
+                    return
+                os.killpg(int(pgid.read_text()), signal.SIGKILL)
+                time.sleep(0.05)
+
+        self.addCleanup(end_it)
+        command = "{} forker.py >/dev/null 2>&1 & while [ ! -s forker.pgid ]; do sleep 0.05; done; echo started"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, out = self.held(command.format(sys.executable))
+        self.assertEqual((code, out.strip()), (0, "started"))
+        deadline = time.monotonic() + 5
+        while group_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(group_alive(), "a forking child in a group of its own outlived the command")
+
+    def test_a_ps_that_cant_run_leaves_the_session_unconfirmed(self):
+        for run in (mock.Mock(side_effect=OSError(1, "Operation not permitted")),
+                    mock.Mock(side_effect=subprocess.TimeoutExpired("/bin/ps", 10)),
+                    # sandbox-exec refusing it: ps starts, prints nothing and exits 1, which lists no process either
+                    mock.Mock(return_value=subprocess.CompletedProcess(["/bin/ps"], 1, stdout="", stderr="refused"))):
+            with self.subTest(run=run), mock.patch.object(loop.subprocess, "run", run), \
+                    mock.patch.object(loop.os, "killpg"):
+                self.assertIs(loop.end_session(424242), False)
+
+    def test_ps_is_run_by_its_full_path_and_a_sweep_that_lists_none_confirms_it(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="1\n", stderr="")
+
+        with mock.patch.object(loop.subprocess, "run", run), mock.patch.object(loop.os, "killpg"), \
+                mock.patch.object(loop.os, "getsid", return_value=1):
+            self.assertIs(loop.end_session(424242), True)
+        self.assertEqual(seen, [["/bin/ps", "-A", "-o", "pid="]])
+
+    def test_a_listed_member_counts_whether_its_kill_lands_or_not_and_its_whole_group_is_killed(self):
+        # The member ps listed has exited by the time it's killed, while the rest of its group runs on (#765).
+        leader, member, group = 424242, 424243, 424250
+        killed, groups = [], []
+
+        def kill(pid, sig):
+            killed.append(pid)
+            raise ProcessLookupError
+
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="1\n{}\n{}\n".format(leader, member), stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing) as run, \
+                mock.patch.object(loop.os, "getsid", lambda pid: leader if pid in (leader, member) else 1), \
+                mock.patch.object(loop.os, "getpgid", return_value=group), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill", kill), \
+                mock.patch.object(loop.os, "killpg", lambda pgid, sig: groups.append(pgid)):
+            self.assertIs(loop.end_session(leader, sweeps=3), False)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(groups, [leader, group, group, group])
+        self.assertEqual(killed, [member] * 3)
+
+    def test_the_leader_is_left_unreaped_while_its_session_is_swept(self):
+        seen = []
+
+        def end_session(leader, sweeps=5):
+            try:
+                os.kill(leader, 0)  # an exited child not yet reaped still takes signal 0, so its pid isn't free
+                seen.append("unreaped")
+            except ProcessLookupError:
+                seen.append("reaped")
+            return True
+
+        with mock.patch.object(loop, "end_session", end_session):
+            self.assertEqual(self.held("echo hi"), (0, "hi\n"))
+        self.assertEqual(seen, ["unreaped"])
+
+    def strict_tree(self):
+        """(a Loop under sandbox_strict for a project of a factory, a worktree folder, a stand-in sandbox-exec that
+        drops -p and its profile, as TestSandboxStrict's #753 test has, since a nested sandbox-exec can't run)."""
+        factory, tree = self.root / "factory", self.root / "tree"
+        own = factory / "projects" / "app"
+        for folder in (own, tree):
+            folder.mkdir(parents=True)
+        stub = self.root / "sandbox-exec"
+        stub.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+        os.chmod(stub, 0o755)
+        return loop.Loop(factory, dict(loop.DEFAULTS, sandbox_strict=True), project=own), tree, stub
+
+    def test_a_command_whose_session_isnt_confirmed_empty_fails_and_no_git_runs_in_its_tree(self):
+        lp, tree, stub = self.strict_tree()
+        (tree / "controls.json").write_text('{"controls": []}')
+        with mock.patch.object(loop, "SANDBOX_EXEC", str(stub)), \
+                mock.patch.object(lp, "sandboxed", return_value=True), \
+                mock.patch.object(loop, "end_session", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            code, out = lp.own_command("echo hi", tree)
+            git = lp.git("status", cwd=tree)
+            controls = lp.controls(tree, "check")
+        self.assertEqual(code, 125, out)
+        self.assertEqual(out, "hi\n\nits session couldn't be confirmed empty")
+        errors = [line for line in (lp.dir / "loop.log").read_text().splitlines() if line.split()[2:3] == ["ERROR"]]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("echo hi: its session couldn't be confirmed empty, so it counts as failed and the loop runs no "
+                      "git in {} for this step".format(os.path.realpath(tree)), errors[0])
+        self.assertEqual(git, (1, "refused: a command's session in {} couldn't be confirmed empty, so the loop runs "
+                                  "no git there".format(os.path.realpath(tree))))
+        # controls.py runs git diff there of its own.
+        self.assertEqual(controls[0], 1)
+        self.assertIn("couldn't be confirmed empty", controls[1])
+
+    def test_a_process_in_another_session_outlives_the_sweep(self):
+        outsider = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(outsider.wait)
+        self.addCleanup(outsider.kill)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.held("sleep 30 >/dev/null 2>&1 & echo ok")
+        self.assertIsNone(outsider.poll(), "the sweep killed a process outside the command's session")
+
+    def test_with_one_tree_unconfirmed_git_still_runs_in_another_and_in_the_clone(self):
+        trees = self.root / "trees"
+        tree, other, beside = trees / "issue-1", trees / "issue-2", trees / "issue-1-b"
+        for folder in (tree, other, beside):
+            folder.mkdir(parents=True)
+        with mock.patch.object(loop, "end_session", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            self.lp.sh(["/bin/sh", "-c", "true"], cwd=tree, held=True)
+        for where in (tree, tree / "sub"):
+            code, out = self.lp.git("--version", cwd=where)
+            self.assertEqual(code, 1, out)
+            self.assertIn("couldn't be confirmed empty", out)
+        # From the clone, naming the tree: git -C, and git worktree remove as the loop's tidying runs it.
+        for args in (("-C", str(tree), "--version"), ("worktree", "remove", "--force", str(tree / "sub"))):
+            code, out = self.lp.git(*args)
+            self.assertEqual(code, 1, out)
+            self.assertIn("couldn't be confirmed empty", out)
+        for where in (other, beside, None):
+            code, out = self.lp.git("--version", cwd=where)
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.lp.git("-C", str(other), "--version")[0], 0)
+
 
 class TestCallerIntake(unittest.TestCase):
     """caller true: an issue waits until a person here accepts it, is blocked if it changed since or hides an HTML
