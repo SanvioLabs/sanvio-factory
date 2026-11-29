@@ -3989,16 +3989,15 @@ class Loop:
         this process and run so two at once don't clear each other's, and gone when the agent stops, however it
         stops. Where cwd isn't one of the loop's worktrees there's no folder to mark, and SANVIO_UNATTENDED is
         the only sign. A marker a killed loop leaves behind only keeps the guard strict in that worktree, and
-        goes with the worktree. The marker is created with O_EXCL | O_NOFOLLOW, so a link or file already at its
-        path is refused, not written through, and left as it was (#786)."""
+        goes with the worktree. The marker is created only where nothing is at its path, so a link or file
+        already there is refused, not written through, and left as it was (#786)."""
         folder, marker = self.agent_git_dir(cwd), None
         if folder is not None:
             self.marked = getattr(self, "marked", 0) + 1
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                handle = os.open(str(marker), flags, 0o644)
-                with open(handle, "w", encoding="utf-8") as out:
+                # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                with open(marker, "x", encoding="utf-8") as out:
                     out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:
                 self.log("WARN", "couldn't mark {} as unattended, so only SANVIO_UNATTENDED says so: {}".format(

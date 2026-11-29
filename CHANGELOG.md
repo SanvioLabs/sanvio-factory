@@ -44,13 +44,13 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-11-29: The loop refuses a link at its unattended marker's path
 
-The loop now creates its `sanvio-unattended-*` marker with `O_CREAT | O_EXCL | O_NOFOLLOW`, so a link or file a `sandbox_strict` command planted at the marker's predictable path is refused, not written through, and left as it was. The loop logs its existing `WARN`, and the agent still runs with `SANVIO_UNATTENDED`.
+The loop now creates its `sanvio-unattended-*` marker only where nothing is at its path, so a link or file a `sandbox_strict` command planted at the marker's predictable path is refused, not written through, and left as it was. The loop logs its existing `WARN`, and the agent still runs with `SANVIO_UNATTENDED`.
 
 **Needs:** 2026-11-21: A loop agent can't switch off the guard's unattended check
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
 
 **Do:** nothing. Pull it and restart your loops.
 
