@@ -519,40 +519,80 @@ def end_app(proc):
         pass
 
 
+def libproc_pids():
+    """Every pid macOS's libproc lists, asked from this process with no program started, or None off a Mac or where
+    it can't list them (#765). end_session()'s listing where /bin/ps can't run: sandbox-exec refuses it (#669), and
+    the loop's own tests run in sandbox-exec."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        size = lib.proc_listallpids(None, 0)  # how many there are now, with room to spare
+        while size > 0:
+            buffer = (ctypes.c_int * (size + 256))()
+            got = lib.proc_listallpids(buffer, ctypes.sizeof(buffer))
+            if got < 0:
+                return None
+            if got < len(buffer):
+                return [pid for pid in buffer[:got] if pid > 0]
+            size = got * 2  # it filled the buffer, so the list may be cut short: ask again with more room
+    except (OSError, AttributeError):
+        pass  # no libproc, or no proc_listallpids in it
+    return None
+
+
+def listed_pids():
+    """Every pid running now, as /bin/ps lists them, by its full path so PATH can't stand in for it, or, where it
+    can't start or exits other than 0, as under sandbox-exec, as libproc_pids() lists them; None where neither can
+    list them, which says nothing about what's running (#765)."""
+    try:
+        done = subprocess.run(["/bin/ps", "-A", "-o", "pid="], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    if done is None or done.returncode != 0:
+        return libproc_pids()  # a ps that was refused lists nothing, which says nothing about the session
+    pids = []
+    for word in done.stdout.split():
+        try:
+            pids.append(int(word))
+        except ValueError:
+            pass  # not a pid
+    return pids
+
+
 def end_session(leader, sweeps=5):
     """SIGKILL every process left in the session leader started (#639), and say whether none is left (#765): True
-    only once a sweep lists no process in it but leader, False when ps can't run, from /bin/ps so PATH can't stand in
-    for it, or exits other than 0, as sandbox-exec makes it, or when the last of sweeps still found one. First
-    leader's process group, then, for each process ps lists that os.getsid puts in the session, since macOS's pgrep
-    and ps can't name a session, its whole process group and the process itself: a member that moved to a group of
-    its own and keeps forking has a child ps didn't list running by the time the listed one is killed, and its group's
-    kill takes that child too. A listed member counts as found whether or not its kill lands, so a sweep that killed
-    nothing only because the pid it listed had just exited sweeps again. The loop's own group is never killed. A
-    process that started a session of its own, with setsid, is in none of these and isn't found: HOW-IT-WORKS.md says
-    so. leader is a child that has exited but isn't reaped yet (wait_unreaped()), so its pid, and so its session's
-    and its group's id, can't be taken by a new process while this sweeps, and leader itself is never killed by the
-    sweep."""
+    only once a sweep lists no process in it but leader, False when listed_pids() can't list them, neither /bin/ps
+    nor, on a Mac, libproc, or when the last of sweeps still found one. First leader's process group, then, for each
+    process listed that os.getsid puts in the session, since macOS's pgrep and ps can't name a session, its whole
+    process group and the process itself: a member that moved to a group of its own and keeps forking has a child
+    the listing missed running by the time the listed one is killed, and its group's kill takes that child too. A
+    listed member counts as found whether or not its kill lands, so a sweep that killed nothing only because the pid
+    it listed had just exited sweeps again, a tenth of a second later, so a kill sent lands and what it killed is
+    reaped before the next look. The loop's own group is never killed. A process that started a session of its own,
+    with setsid, is in none of these and isn't found: HOW-IT-WORKS.md says so. leader is a child that has exited but
+    isn't reaped yet (wait_unreaped()), so its pid, and so its session's and its group's id, can't be taken by a new
+    process while this sweeps, and leader itself is never killed by the sweep."""
     try:
         os.killpg(leader, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # the group has no process left: what the kill was for
     own = os.getpgrp()
-    for _ in range(sweeps):
-        try:
-            done = subprocess.run(["/bin/ps", "-A", "-o", "pid="], capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            return False  # no ps: the group's kill above is all there is, and nothing says the session is empty
-        if done.returncode != 0:
-            return False  # a ps that was refused lists nothing, which says nothing about the session
+    for sweep in range(sweeps):
+        if sweep:
+            time.sleep(0.1)  # the last sweep found one: give its kill time to land
+        listed = listed_pids()
+        if listed is None:
+            return False  # no listing: the group's kill above is all there is, and nothing says the session is empty
         found = 0
-        for word in done.stdout.split():
+        for pid in listed:
             try:
-                pid = int(word)
                 if pid == leader or os.getsid(pid) != leader:
                     continue
-            except (ValueError, ProcessLookupError, PermissionError):
-                continue  # ended since ps listed it, another user's, or not a pid: nothing of this session's to end
+            except (ProcessLookupError, PermissionError):
+                continue  # ended since it was listed, or another user's: nothing of this session's to end
             found += 1
             try:
                 group = os.getpgid(pid)
