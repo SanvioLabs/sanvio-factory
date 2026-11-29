@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A repository moved into a strict worktree blocks the issue
+
+Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the worktree's top, a file, folder or link in any case, before and after each `test_command`, `generate_command` and `setup_command` and each build and tester session, as it already did for a caller project. A strict command can't make a `.git` in its worktree by name, but could make a repository in its temp folder and move it in under another name, where the next agent's Claude Code ran git in it outside the sandbox. One found now blocks the issue, naming it by its path in the worktree, and writes `git-tampered` in the project's state folder. The index check also refuses an index that isn't a regular file, a link included, for strict and caller projects alike, since `git ls-files` read through a link to whatever index it named.
+
+**Needs:** 2026-11-26: No nested .git under sandbox_strict; 2026-11-26: A strict command's leftover processes are ended; 2026-11-25: The index is checked under sandbox_strict; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. With `sandbox_strict` on, a worktree holding a nested `.git`, such as a test that makes a repository and moves it in, now blocks its issue and stops the loop's git in that project until a person looks at the clone and its worktrees and deletes `git-tampered` in the project's state folder.
+
 ## 2026-11-29: A strict command hands nothing outside the sandbox
 
 Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.

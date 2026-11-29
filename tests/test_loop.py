@@ -7875,6 +7875,125 @@ class TestSandboxStrict(unittest.TestCase):
                                    capture_output=True)
                     self.assertTrue(marker.exists(), "the fixture didn't reproduce the bug")
 
+    # -- a repository moved into a strict worktree (#766) -----------------------
+
+    def moved_in(self, tree, git_file=False):
+        """A stand-in for sh that does what a strict command could: make a repository outside tree, as in its temp
+        folder, where no rule checks the name, and move it into tree as moved. With git_file, a folder holding a
+        .git file instead. Made with no global or system config, so nothing of this machine's own reaches it."""
+        outside = self.root / "outside-766"
+        if git_file:
+            outside.mkdir()
+            (outside / ".git").write_text("gitdir: /nowhere-766\n")
+        else:
+            subprocess.run(["git", "init", "-q", str(outside)], check=True, capture_output=True,
+                           env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+
+        def sh(cmd, **kwargs):
+            shutil.move(str(outside), str(tree / "moved"))
+            return 0, ""
+
+        return sh
+
+    def assert_a_command_moving_one_in_raises(self, git_file):
+        lp, own, tree = self.indexed_worktree()
+        with mock.patch.object(lp, "sandboxed", return_value=True), \
+                mock.patch.object(lp, "sh", self.moved_in(tree, git_file)):
+            with self.assertRaises(loop.GitTampered) as caught:
+                lp.own_command("true", tree)
+        self.assertTrue((tree / "moved" / ".git").exists(), "the fixture didn't move one in")
+        self.assertEqual(caught.exception.step, "a command the loop ran")
+        self.assertEqual(caught.exception.changed, ["the worktree's moved/.git"])
+
+    def test_under_strict_a_repository_a_command_moves_into_its_worktree_raises_naming_it(self):
+        self.assert_a_command_moving_one_in_raises(git_file=False)
+
+    def test_under_strict_a_git_file_a_command_moves_into_its_worktree_raises_naming_it(self):
+        self.assert_a_command_moving_one_in_raises(git_file=True)
+
+    def test_under_strict_a_repository_moved_in_blocks_the_issue_naming_it_and_writes_the_mark(self):
+        lp, own, tree = self.indexed_worktree()
+        blocked = []
+        with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", self.moved_in(tree)), \
+                mock.patch.object(lp, "process", lambda issue: lp.own_command("true", tree)), \
+                mock.patch.object(lp, "block", lambda number, why, **kwargs: blocked.append((number, why))):
+            lp.worker({"number": 3}, None)
+        self.assertEqual(len(blocked), 1, blocked)
+        self.assertEqual(blocked[0][0], 3)
+        self.assertIn("a command the loop ran changed what git reads in this issue's checkout: the worktree's "
+                      "moved/.git.", blocked[0][1])
+        mark = lp.tampered_mark()
+        self.assertTrue(mark.is_file())
+        self.assertIn("issue #3: a command the loop ran changed what git reads in this issue's checkout: the "
+                      "worktree's moved/.git", mark.read_text())
+
+    def test_under_strict_a_build_or_tester_session_doesnt_start_on_a_worktree_holding_one_and_one_it_moves_in_raises(
+            self):
+        lp, own, tree = self.indexed_worktree()
+        (tree / "moved").mkdir()
+        (tree / "moved" / ".git").write_text("gitdir: /nowhere-766\n")
+        for which in ("agent", "tester_agent"):
+            started = []
+            with self.subTest(which=which), mock.patch.object(lp, "argv", return_value=(["claude", "-p"], None)), \
+                    mock.patch.object(lp, "sh", lambda cmd, **kwargs: started.append(cmd) or (0, "")):
+                with self.assertRaises(loop.GitTampered) as caught:
+                    lp.agent(which, "PLAN: add it", tree)
+                self.assertEqual(caught.exception.step, "an earlier step")
+                self.assertEqual(caught.exception.changed, ["the worktree's moved/.git"])
+                self.assertEqual(started, [])
+        # One the session itself moves in is found once it ends.
+        shutil.rmtree(str(tree / "moved"))
+        with mock.patch.object(lp, "argv", return_value=(["claude", "-p"], None)), \
+                mock.patch.object(lp, "sh", self.moved_in(tree)):
+            with self.assertRaises(loop.GitTampered) as caught:
+                lp.agent("agent", "PLAN: add it", tree)
+        self.assertEqual(caught.exception.step, "the build agent")
+        self.assertEqual(caught.exception.changed, ["the worktree's moved/.git"])
+
+    def test_under_strict_the_worktrees_own_git_file_and_another_issues_repository_dont_count(self):
+        lp, own, tree = self.indexed_worktree()
+        (lp.worktrees() / "issue-4" / "sub" / ".git").mkdir(parents=True)
+        with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", return_value=(0, "ok")):
+            self.assertEqual(lp.own_command("true", tree), (0, "ok"))
+        with mock.patch.object(lp, "argv", return_value=(["claude", "-p"], None)), \
+                mock.patch.object(lp, "sh", return_value=(0, "done")):
+            self.assertEqual(lp.agent("agent", "PLAN: add it", tree), (0, "done"))
+        self.assertFalse(os.path.lexists(str(lp.tampered_mark())))
+
+    def test_off_a_command_or_a_build_session_never_searches_for_a_nested_git(self):
+        lp, own, tree = self.indexed_worktree(sandbox_strict=False)
+        with mock.patch.object(lp, "nested_git") as nested:
+            with mock.patch.object(lp, "sandboxed", return_value=True), \
+                    mock.patch.object(lp, "sh", self.moved_in(tree)):
+                self.assertEqual(lp.own_command("true", tree), (0, ""))
+            # The worktree now holds one, and the build session starts anyway, as it did.
+            with mock.patch.object(lp, "argv", return_value=(["claude", "-p"], None)), \
+                    mock.patch.object(lp, "sh", return_value=(0, "done")):
+                self.assertEqual(lp.agent("agent", "PLAN: add it", tree), (0, "done"))
+        nested.assert_not_called()
+        self.assertTrue((tree / "moved" / ".git").is_dir())
+
+    def test_under_strict_an_index_that_is_a_link_is_refused_and_marked_and_off_it_isnt_checked(self):
+        lp, own, tree = self.indexed_worktree()
+        index = loop.worktree_git_dir(tree, own) / "index"
+        copy = self.root / "index-766"
+        shutil.copyfile(str(index), str(copy))
+        index.unlink()
+        index.symlink_to(copy)
+        code, out = lp.git(*loop.NO_HOOKS, "checkout", "--", ".", cwd=tree)
+        self.assertEqual((code, out), (1, "refused: the worktree's index isn't a regular file, so the loop runs no git "
+                                          "there"))
+        self.assertTrue(index.is_symlink())
+        mark = lp.tampered_mark()
+        self.assertTrue(mark.is_file())
+        self.assertIn("the worktree's index: isn't a regular file", mark.read_text())
+        # Off, nothing checks it.
+        off = loop.Loop(lp.root, dict(lp.cfg, sandbox_strict=False), project=own)
+        self.assertEqual(self.git_ran(off, tree, "checkout", "--", ".")[2], [(["git", "checkout", "--", "."], None)])
+        # A worktree with no index yet has nothing in it to refuse.
+        index.unlink()
+        self.assertIsNone(lp.index_problem(tree, lp.strict_git_env(tree, None)[1]))
+
     def test_on_a_real_mac_a_strict_command_cant_make_a_git_anywhere_in_its_worktree(self):
         self.real_sandbox()
         home, tree, lp = self.strict_loop()
@@ -13874,6 +13993,24 @@ class TestCallerCommands(unittest.TestCase):
         # A clean index goes through.
         subprocess.run(["git", "-C", str(tree), "reset", "-q"], check=True)
         self.assertEqual(lp.git(*loop.NO_HOOKS, "checkout", "--", ".", cwd=tree)[0], 0)
+
+    def test_a_callers_index_that_is_a_link_is_refused_and_marked(self):
+        # ls-files would read through the link, to an index the caller's command could have put anywhere (#766).
+        self.caller(**self.FACTORY)
+        tree = self.linked()
+        lp = loop.Loop(self.harness, project=self.project)
+        index = loop.worktree_git_dir(tree, self.project) / "index"
+        elsewhere = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, elsewhere, ignore_errors=True)
+        shutil.copyfile(str(index), str(elsewhere / "index"))
+        index.unlink()
+        index.symlink_to(elsewhere / "index")
+        code, out = lp.git(*loop.NO_HOOKS, "checkout", "--", ".", cwd=tree)
+        self.assertEqual((code, out), (1, "refused: the worktree's index isn't a regular file, so the loop runs no git "
+                                          "there"))
+        mark = loop.state_dir(self.harness, "app") / "git-tampered"
+        self.assertTrue(mark.is_file())
+        self.assertIn("the worktree's index: isn't a regular file", mark.read_text())
 
     def test_with_sandbox_strict_on_a_callers_bad_index_is_refused_and_marked_as_it_was(self):
         # #721 checks a strict project's index too, and #755 marks it as well; a caller's is marked as it was.
