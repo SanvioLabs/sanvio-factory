@@ -13050,9 +13050,38 @@ class TestHeldCommands(unittest.TestCase):
                     mock.Mock(side_effect=subprocess.TimeoutExpired("/bin/ps", 10)),
                     # sandbox-exec refusing it: ps starts, prints nothing and exits 1, which lists no process either
                     mock.Mock(return_value=subprocess.CompletedProcess(["/bin/ps"], 1, stdout="", stderr="refused"))):
+            # Neither ps nor libproc can list them: nothing says the session is empty.
             with self.subTest(run=run), mock.patch.object(loop.subprocess, "run", run), \
-                    mock.patch.object(loop.os, "killpg"):
+                    mock.patch.object(loop.os, "killpg"), mock.patch.object(loop, "libproc_pids", return_value=None):
                 self.assertIs(loop.end_session(424242), False)
+            # Where ps can't, libproc's listing is the one read: a member there is found and killed.
+            killed = []
+            with self.subTest(run=run, libproc=True), mock.patch.object(loop.subprocess, "run", run), \
+                    mock.patch.object(loop.os, "killpg"), mock.patch.object(loop.os, "getpgid", return_value=7), \
+                    mock.patch.object(loop.os, "kill", lambda pid, sig: killed.append(pid)), \
+                    mock.patch.object(loop.os, "getsid", lambda pid: 424242 if pid == 5 else 1), \
+                    mock.patch.object(loop, "libproc_pids", return_value=[1, 5]):
+                self.assertIs(loop.end_session(424242, sweeps=2), False)
+            self.assertEqual(killed, [5, 5])
+
+    def test_a_member_in_the_loops_own_group_is_killed_alone_never_its_group(self):
+        groups = []
+        own = os.getpgrp()
+        with mock.patch.object(loop.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["/bin/ps"], 0, stdout="5\n", stderr="")), \
+                mock.patch.object(loop.os, "killpg", lambda group, sig: groups.append(group)), \
+                mock.patch.object(loop.os, "getpgid", return_value=own), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "getsid", return_value=424242):
+            loop.end_session(424242, sweeps=1)
+        self.assertEqual(groups, [424242])  # the leader's own group, first, and never the loop's
+
+    def test_on_a_mac_libproc_lists_this_process_and_off_one_lists_nothing(self):
+        if sys.platform == "darwin":
+            pids = loop.libproc_pids()
+            self.assertIsNotNone(pids)
+            self.assertIn(os.getpid(), pids)
+        else:
+            self.assertIsNone(loop.libproc_pids())
 
     def test_ps_is_run_by_its_full_path_and_a_sweep_that_lists_none_confirms_it(self):
         seen = []
