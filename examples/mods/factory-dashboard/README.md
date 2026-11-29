@@ -87,7 +87,7 @@ Needed a commit first                                      2 (67%)
   only a merge from main                                         1
 
 Stage times                                           Median Count
-Shape                                                     4m     8
+Shape                                                     4m     7
 Build                                                    23m     7
 Validate                                                 58m     7
 Scale                                                     1m     6

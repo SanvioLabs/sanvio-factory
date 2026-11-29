@@ -690,6 +690,8 @@ def local_stamp(text):
 # Why a queued issue isn't being worked, as queue_times records it (SPEC-005 REQ-002). workers_busy is one
 # that's free but wasn't picked; while every worker is busy no pass runs, and wait_times.py counts that too.
 HOLD_REASONS = ("workers_busy", "scope_overlap", "not_accepted", "dependency")
+# The steps whose seconds a history line keeps, the ones dashboard_data.py's stage_times takes medians of.
+STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")
 
 
 def close_hold(entry, now):
@@ -3870,6 +3872,11 @@ class Loop:
                 # v 2 (SPEC-005) adds when it was ready, first queued, held by reason, each round's end and when
                 # its pull request opened: times and counts, no text.
                 held = row.get("held_seconds") if isinstance(row.get("held_seconds"), dict) else {}
+                # The seconds this run spent at each stage, time_step()'s totals: the four the dashboard reads, whole
+                # numbers only. mark() times the last step before it calls this, so that step is in.
+                spent = row.get("step_seconds") if isinstance(row.get("step_seconds"), dict) else {}
+                stages = {k: v for k, v in spent.items()
+                          if k in STAGE_STEPS and isinstance(v, int) and not isinstance(v, bool)}
                 line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
                         "started": started, "ended": datetime.now().isoformat(timespec="seconds"),
@@ -3881,6 +3888,7 @@ class Loop:
                         "reviewer": command_name(self.cfg.get(self.reviewer())),
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
+                        "step_seconds": stages,
                         "round_ends": list(rounds.get("round_ends", [])),
                         "pr_opened_at": row.get("pr_opened_at") if row["state"] == "pr" else None}
                 with open(self.dir / "history.jsonl", "a", encoding="utf-8") as handle:

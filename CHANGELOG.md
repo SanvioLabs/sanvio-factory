@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Stage times come from each run's history line
+
+Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole seconds that run spent at SHAPE, BUILD, VALIDATE and SCALE, and no other step. The dashboard's stage times read those lines, this repo's and each project's, rather than `status.json`. They count every run started since `--since`, not only the 20 issues `status.json` keeps, and an issue run twice counts twice. The line stays version 2. With no history file, `loop_steps` now says `"no run history"` where it said `"no status.json"`.
+
+**Needs:** 2026-11-02: Loop history in the dashboard data; 2026-11-12: Stage times on the factory dashboard; 2026-11-28: The loop records when an issue was ready and held
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), [`docs/factory-dashboard.svg`](docs/factory-dashboard.svg), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. Runs from before this change have no stage times in their lines and aren't counted, so the stage times stay empty until runs finish on it.
+
 ## 2026-11-29: A held command fails when its session can't be confirmed empty
 
 After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.

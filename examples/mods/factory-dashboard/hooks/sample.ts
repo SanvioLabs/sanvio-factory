@@ -685,7 +685,7 @@ export const SAMPLE: Doc = {
         "median_minutes": 1.2
       },
       "SHAPE": {
-        "issues": 8,
+        "issues": 7,
         "median_minutes": 4.2
       },
       "VALIDATE": {
