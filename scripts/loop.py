@@ -5579,6 +5579,12 @@ class Loop:
                   started=started, window=self.windows.get(number),
                   ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
+        # Before the worktree and any agent: an issue the evaluator would refuse, for having no criteria to check,
+        # stops here rather than after a round's build and review (#787). evaluate()'s own refusal stays.
+        if (self.cfg.get("app_browser_command") or "").strip() and not acceptance_criteria(issue.get("body")):
+            return self.block(number, "the issue has no ## Acceptance Criteria section with text under it, and the "
+                                      "evaluator checks that section. Add it, then put {} back".format(
+                                          self.cfg["ready_label"]))
         # Before the worktree and any agent: a fork the loop may not push to stops the issue with nothing done.
         why = self.fork_problem()
         if why:

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: An issue with no acceptance criteria is blocked before the evaluator's rounds
+
+With `app_browser_command` set, an issue with no `## Acceptance Criteria` section with text under it is now blocked when the loop takes it, before the planner or any other agent runs and before its worktree is made, instead of after a round's build and review; the block comment and the `BLOCKED` log line say to add the section and put the ready label back.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. With `app_browser_command` set, an issue with no `## Acceptance Criteria` is now blocked when the loop takes it; add the section and put the ready label back.
+
 ## 2026-11-28: Factory evals split each issue's time
 
 Fourth part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `eval_factory.py` records each issue's time as `split`: `start` (the start command and finding its pull request), `ci` (waiting on its required checks) and `merge` (the rest), adding up to its `seconds`. `compare` and `report` add a **Moved most:** line naming the part whose median changed most between two runs or groups, so a change that made runs slower says where. A result from before reads as unknown.
