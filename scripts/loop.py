@@ -4781,9 +4781,10 @@ class Loop:
                         handle.write(line)
                         handle.flush()
                 proc.wait()
-                if self.caller() and not on_windows():
+                if (self.caller() or step == "evaluate") and not on_windows():
                     # What it started and left running could change the checkout after the loop has looked
-                    # (#640). One that started a session of its own isn't found: HOW-IT-WORKS.md says so.
+                    # (#640), as the evaluator's browser server and browser could in any project (#785). One that
+                    # started a session of its own isn't found: HOW-IT-WORKS.md says so.
                     end_session(proc.pid)
             finally:
                 timer.cancel()
