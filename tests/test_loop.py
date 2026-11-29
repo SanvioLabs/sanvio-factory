@@ -1803,6 +1803,61 @@ class TestAPass(unittest.TestCase):
                     raise RuntimeError("the agent died")
         self.assertEqual(list(admin.glob(loop.UNATTENDED_MARKER + "*")), [])
 
+    def refused_marker(self, plant):
+        """Runs unattended() with plant(next_marker) done first, and returns whether the body ran with
+        SANVIO_UNATTENDED and the WARN messages logged (#786)."""
+        runner = loop.Loop(self.work, self.cfg)
+        tree = self.work.parent / "elsewhere"
+        admin = self.work / ".git" / "worktrees" / "x"
+        admin.mkdir(parents=True)
+        plant(admin / (loop.UNATTENDED_MARKER + str(os.getpid()) + "-1"))
+        ran = []
+        with mock.patch.object(runner, "agent_git_dir", return_value=admin), \
+                mock.patch.object(runner, "log") as log:
+            with runner.unattended(tree):
+                ran.append(runner.agents_env(tree)["SANVIO_UNATTENDED"])
+        warned = [c.args[1] for c in log.call_args_list if c.args and c.args[0] == "WARN"]
+        return ran, warned
+
+    def assert_warned(self, warned):
+        self.assertTrue(any("couldn't mark" in w and "as unattended" in w for w in warned), warned)
+
+    def test_a_link_at_the_markers_path_is_refused_and_its_target_left_alone(self):
+        target = self.work.parent / "theirs.txt"
+        target.write_text("theirs\n")
+        planted = []
+
+        def plant(path):
+            os.symlink(str(target), str(path))
+            planted.append(path)
+
+        ran, warned = self.refused_marker(plant)
+        self.assertEqual(ran, ["1"])
+        self.assertEqual(target.read_text(), "theirs\n")
+        self.assertTrue(planted[0].is_symlink())
+        self.assertEqual(os.readlink(str(planted[0])), str(target))
+        self.assert_warned(warned)
+
+    def test_a_dangling_link_at_the_markers_path_creates_nothing(self):
+        target = self.work.parent / "nothing-here.txt"
+        ran, warned = self.refused_marker(lambda path: os.symlink(str(target), str(path)))
+        self.assertEqual(ran, ["1"])
+        self.assertFalse(os.path.lexists(str(target)))
+        self.assert_warned(warned)
+
+    def test_a_file_already_at_the_markers_path_is_refused_and_kept(self):
+        planted = []
+
+        def plant(path):
+            path.write_text("someone else's\n")
+            planted.append(path)
+
+        ran, warned = self.refused_marker(plant)
+        self.assertEqual(ran, ["1"])
+        self.assertTrue(planted[0].is_file())
+        self.assertEqual(planted[0].read_text(), "someone else's\n")
+        self.assert_warned(warned)
+
     def test_no_marker_outside_the_loops_worktrees(self):
         runner = loop.Loop(self.work, self.cfg)
         self.assertIsNone(runner.agent_git_dir(self.work))

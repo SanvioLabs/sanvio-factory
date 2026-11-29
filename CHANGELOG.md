@@ -54,6 +54,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing. With `app_browser_command` set, an issue with no `## Acceptance Criteria` is now blocked when the loop takes it; add the section and put the ready label back.
 
+## 2026-11-29: The loop refuses a link at its unattended marker's path
+
+The loop now creates its `sanvio-unattended-*` marker only where nothing is at its path, so a link or file a `sandbox_strict` command planted at the marker's predictable path is refused, not written through, and left as it was. The loop logs its existing `WARN`, and the agent still runs with `SANVIO_UNATTENDED`.
+
+**Needs:** 2026-11-21: A loop agent can't switch off the guard's unattended check
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing. Pull it and restart your loops.
+
 ## 2026-11-29: The evaluator's leftovers are ended
 
 When the evaluator's session ends, in a project that isn't a caller, the only kind it runs in, the loop now ends what it left running, such as the browser server and its browser, before it throws away the evaluator's changes and runs its own git in the worktree, as it already did for a caller's agents; a process that started a session of its own still isn't found.
