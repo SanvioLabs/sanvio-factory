@@ -70,7 +70,8 @@ def fake_gh(folder, script):
     path.chmod(0o755)
 
 # A stand-in for gh, found on PATH. It logs each call, answers pr list from prs-<state>.json for its
-# --state, or prs.json when there's none ([] when neither is there), api graphql by printing each page
+# --state, or prs.json when there's none ([] when neither is there), hand_finishes's api graphql for an issue's
+# number=<n> from closes-<n>.json (failing when there's none), any other api graphql by printing each page
 # in search.json (failing when there's none), and pulls/<n>/commits from commits.json's pages for n, and
 # exits 1 while a file named fail exists.
 GH = """#!PYTHON
@@ -87,6 +88,12 @@ if args[:2] == ["pr", "list"]:
     if not os.path.exists(path):
         path = os.path.join(folder, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
+elif args[:2] == ["api", "graphql"] and any(a.startswith("number=") for a in args):
+    asked = [a[len("number="):] for a in args if a.startswith("number=")][0]
+    path = os.path.join(folder, "closes-" + asked + ".json")
+    if not os.path.exists(path):
+        sys.exit(1)
+    print(open(path).read())
 elif args[:2] == ["api", "graphql"]:
     path = os.path.join(folder, "search.json")
     if not os.path.exists(path):
@@ -868,6 +875,17 @@ class HandFinishes(Factory):
         self.assertEqual(self.hand(), {"value": None, "why": "no run history"})
         history.mkdir()
         self.assertEqual(self.hand(), {"value": None, "why": "unreadable"})
+
+    def test_a_run_with_no_number_makes_its_totals_null_and_never_a_partial_sum(self):
+        history = self.root / ".loop" / "history.jsonl"
+        with history.open("a") as f:  # an earlier run of 5 that reported no usage
+            f.write(json.dumps(finished(5, "2026-09-01T10:00:00", "blocked", tokens=None, cost=None)) + "\n")
+        found = self.hand()
+        self.assertEqual(found["issues"], [
+            {"issue": 5, "hours_to_merge": 10.0, "tokens": None, "cost_usd": None},
+            {"issue": 9, "hours_to_merge": 4.0, "tokens": 100, "cost_usd": 1.0}])
+        self.assertEqual((found["count"], found["median_hours_to_merge"], found["tokens"], found["cost_usd"]),
+                         (2, 7.0, None, None))
 
     def test_nothing_blocked_is_a_count_of_0(self):
         lines(self.root, ".loop/history.jsonl", [finished(5, "2026-10-20T10:00:00")])
@@ -1969,13 +1987,15 @@ class Sample(GitHarness):
         write(self.root, ".loop/projects/app/status.json", {"issues": [
             {"number": 3, "title": "Add a health check", "state": "pr", "round": 1, "pr": "https://github.com/o/app/pull/4",
              "started": "2026-10-22T14:00:00", "step_seconds": steps(200, 1100, 2500, 60)}]})
-        # The same issues as they ended, each outcome and round count agreeing with status.json above.
+        # The same issues as they ended, each outcome and round count agreeing with status.json above. 34's end
+        # carries its zone, as status.json's updated does, so its hours to the merge that closed it read the same
+        # in every zone the sample is checked in.
         lines(self.root, ".loop/history.jsonl", [
             finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65),
             finished(32, "2026-10-20T09:40:00", started="2026-10-19T09:00:00", tokens=3_220_000, cost=4.75),
             finished(33, "2026-10-21T10:30:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
                      started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30),
-            finished(34, "2026-10-23T16:00:00", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
+            finished(34, "2026-10-23T16:00:00Z", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
                      started="2026-10-22T09:00:00", tokens=6_160_000, cost=9.15),
             finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20),
             finished(38, "2026-10-27T08:48:00", started="2026-10-26T13:00:00", tokens=3_020_000, cost=4.50)])
@@ -2068,6 +2088,9 @@ class Sample(GitHarness):
                       title="README: fix two links", author="a-person"),
             search_pr(47, "tidy", "2026-10-23T15:00:00Z", title="Tidy the scripts folder", author="a-person")]
         write(self.bin, "search.json", [search_page(merged, len(merged))])
+        # The loop gave up on 34, and a person's branch closed it the next day, for hand_finishes.
+        write(self.bin, "closes-34.json", {"data": {"repository": {"issue": {"closedByPullRequestsReferences": {
+            "nodes": [{"merged": True, "mergedAt": "2026-10-24T13:00:00Z", "headRefName": "readme-loop-link"}]}}}}})
         # Replies at noon UTC fall on the same day in UTC and in Los Angeles. reply() gives 10n tokens a reply.
         checkouts = self.root.parent / "loop-checkouts"
         write(self.root, "loop.json", {"worktree_dir": str(checkouts)})

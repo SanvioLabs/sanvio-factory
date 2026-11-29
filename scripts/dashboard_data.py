@@ -132,7 +132,7 @@
                      when none; tokens and cost_usd, totals over them; and issues, each with issue (its
                      number), hours_to_merge, and tokens and cost_usd over all its runs in the file on every
                      date, since the spend before a block often starts before --since. A total is null when
-                     no run had a number. An issue still open, or closed with no merged pull request, isn't
+                     any run it covers has no number, so it never leaves a run out. An issue still open, or closed with no merged pull request, isn't
                      counted. An issue whose closing pull request merged is kept in
                      .sanvio/cache/hand_finishes.json as its merge time and whether it was by hand, so it's
                      asked for once. Why values: "no run history", "unreadable", and "gh failed" when any
@@ -1128,16 +1128,12 @@ def closing_merge(pages, issue):
     return {"merged_at": first["mergedAt"], "by_hand": not (branch and int(branch.group(1)) == issue)}
 
 
-def run_sum(lines, field):
-    """The sum of field over lines, reading only numbers, or None when no line has one."""
-    found = [number(line.get(field)) for line in lines]
-    found = [value for value in found if value is not None]
-    return sum(found) if found else None
-
-
-def cost_sum(values):
-    found = [value for value in values if value is not None]
-    return round(sum(found), 4) if found else None
+def whole_sum(values, places=None):
+    """The sum of values, or None when there are none or any one is None: a total that left a run out would
+    read as complete when it isn't. Rounded to places when given."""
+    if not values or any(value is None for value in values):
+        return None
+    return sum(values) if places is None else round(sum(values), places)
 
 
 def hand_finishes(root, since, tz=None):
@@ -1190,15 +1186,14 @@ def hand_finishes(root, since, tz=None):
         ended, merged = wait_times.stamp(runs[issue][-1]["ended"], tz), wait_times.stamp(merge["merged_at"], tz)
         rows.append({"issue": issue,
                      "hours_to_merge": None if ended is None or merged is None else hours(merged - ended),
-                     "tokens": run_sum(runs[issue], "tokens"),
-                     "cost_usd": cost_sum([run_sum(runs[issue], "cost_usd")])})
+                     "tokens": whole_sum([number(line.get("tokens")) for line in runs[issue]]),
+                     "cost_usd": whole_sum([number(line.get("cost_usd")) for line in runs[issue]], 4)})
     if fetched:
         save(cache_path, dict(cache, **fetched))  # the counts stand without the cache; the next run asks gh again
-    tokens = [row["tokens"] for row in rows if row["tokens"] is not None]
     took = [row["hours_to_merge"] for row in rows if row["hours_to_merge"] is not None]
     return {"count": len(rows), "median_hours_to_merge": rounded(median(took)),
-            "tokens": sum(tokens) if tokens else None, "cost_usd": cost_sum([row["cost_usd"] for row in rows]),
-            "issues": rows}
+            "tokens": whole_sum([row["tokens"] for row in rows]),
+            "cost_usd": whole_sum([row["cost_usd"] for row in rows], 4), "issues": rows}
 
 
 def work_by_type(root, since):

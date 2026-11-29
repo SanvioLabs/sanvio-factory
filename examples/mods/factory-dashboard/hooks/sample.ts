@@ -239,8 +239,18 @@ export const SAMPLE: Doc = {
   },
   "generated": "2026-10-27T12:00:00+00:00",
   "hand_finishes": {
-    "value": null,
-    "why": "gh failed"
+    "cost_usd": 9.15,
+    "count": 1,
+    "issues": [
+      {
+        "cost_usd": 9.15,
+        "hours_to_merge": 21.0,
+        "issue": 34,
+        "tokens": 6160000
+      }
+    ],
+    "median_hours_to_merge": 21.0,
+    "tokens": 6160000
   },
   "last_review": {
     "date": "2026-10-20",
@@ -442,7 +452,7 @@ export const SAMPLE: Doc = {
       },
       {
         "cost_usd": 9.15,
-        "ended": "2026-10-23T16:00:00",
+        "ended": "2026-10-23T16:00:00Z",
         "issue": "issue-34",
         "outcome": "blocked",
         "rounds": 5,
