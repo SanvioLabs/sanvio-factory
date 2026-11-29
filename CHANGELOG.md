@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: The evaluator's report in the loop's pull request
+
+With `app_browser_command` set, the pull request the loop opens carries the evaluator's report under `## Evaluation`, straight after the review and before the plan's Decisions, with its mentions made harmless. When the description is over its cap, the report is cut after the plan and before the review, with a line saying where the full `evaluation.md` is. A report left over from a run with the browser on is ignored once it's off, and a blank one adds no heading, so with the key unset the description is the same as before, with one change: in a description over its cap, a short plan, review or Decisions section is now left whole, where before it was replaced by a cut note longer than itself. The comment on the issue doesn't change.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
 ## 2026-11-28: The store keeps one heartbeat a node
 
 The usage store's validator now keeps only each node's latest heartbeat, at `accepted/<node>/heartbeat/latest.json`, and drops an older one that arrives late. The heartbeats view reads only those. Before, it read every heartbeat ever accepted, one request each, so with a few machines sending every 10 minutes a query passed 30 seconds within a day, and Grafana cancelled every panel and alert rule. Heartbeats already in `accepted/` are left unread to expire. This fixes SPEC-004's F26.
