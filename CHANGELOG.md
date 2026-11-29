@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A compliance report from the control register
+
+New: `python3 scripts/controls.py report` prints the control register as a report in Markdown, or as CSV with `--format csv`. `--out <path>` writes it to a file instead and prints only the path. The Markdown gives the date, the register's path and its commit. It then lists what a customer has to do: each `configured` control's setup, and each gap's summary. After that comes each framework's controls, grouped by status with what the status means, and each evidence file with the date of its last commit. Each report opens and closes with a fixed notice that it isn't a compliance assessment, a certification or an audit, and doesn't say anyone meets a control. Entry text is put on one line so it can't start a heading or a fake last line, and a CSV cell that starts like a spreadsheet formula gets a `'` in front. A register that fails `check`, or isn't there, prints the notice and why, exits 1 and writes no report. `--file` reports on a project's own register. [`docs/controls.md`](docs/controls.md) has samples of both formats.
+
+**Needs:** 2026-11-16: A control register that fails CI when its evidence moves
+
+Files: [`scripts/controls.py`](scripts/controls.py), [`tests/test_controls.py`](tests/test_controls.py), [`docs/controls.md`](docs/controls.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
 ## 2026-11-29: A repository moved into a strict worktree blocks the issue
 
 Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the worktree's top, a file, folder or link in any case, before and after each `test_command`, `generate_command` and `setup_command` and each build and tester session, as it already did for a caller project. A strict command can't make a `.git` in its worktree by name, but could make a repository in its temp folder and move it in under another name, where the next agent's Claude Code ran git in it outside the sandbox. One found now blocks the issue, naming it by its path in the worktree, and writes `git-tampered` in the project's state folder. The index check also refuses an index that isn't a regular file, a link included, for strict and caller projects alike, since `git ls-files` read through a link to whatever index it named.

@@ -41,6 +41,8 @@ Each entry is one JSON object.
 ```bash
 python3 scripts/controls.py check
 python3 scripts/controls.py touched origin/main
+python3 scripts/controls.py report
+python3 scripts/controls.py report --format csv --out report.csv
 ```
 
 `check` reads the register and prints, for the shipped one:
@@ -69,11 +71,83 @@ The review-pr skill runs `touched` in its step 3 and reports what it printed
 on a `Controls touched:` line, so a reviewer sees which controls a pull request
 moves. See [`skills/review-pr/SKILL.md`](../skills/review-pr/SKILL.md).
 
-Without `--file`, both commands find the git root of the folder you run them
-from and read its own `controls.json` there, or the one in that folder when it
-isn't in a git repo, so run from the factory they read [`controls.json`](../controls.json). Both take `--file <path>` to
-read another register, and `touched` runs `git diff` in that register's
-folder. For a project cloned under `projects/<name>/`, run from the harness
+`report` prints the register as a report you can hand to whoever checks your
+compliance, in Markdown or, with `--format csv`, as CSV. Both formats open and
+close with a notice that the report isn't an assessment, a certification or an
+audit. The notice is written into the script, and no flag or field changes it.
+In Markdown the notice is followed by the date, the register's path and the
+commit its folder is at, or `not in git`. Then *What you have to do* lists each
+`configured` control with its `setup`, then each `gap-customer` and `gap-limit`
+control with its `summary`, in register order, or says `Nothing listed.`. Each
+framework then gets a section, in the order it first appears, with its controls
+grouped by status in the order of the table above. Each group's heading says
+what its status means and how many controls it holds. A group with none is left
+out. Each control shows its summary, its setup when it has one, and each
+evidence path with the date of the last commit that changed it, or `not in
+git`. The CSV has a header row after the notice, then one row per control with
+its evidence paths joined by `; `. It has no date, path or commit. In both
+formats, each run of whitespace in an entry's text becomes one space, so no
+entry can start a line of its own. In the CSV, a cell starting with `=`, `+`,
+`-` or `@` gets a `'` in front, so a spreadsheet doesn't run it as a formula. A
+register with no controls says `This register lists no controls.` between the
+notices and exits 0. A register that `check` fails prints the notice, then what
+`check` prints, and exits 1. With no register, `report` prints the notice and
+`no controls.json`, and exits 1. A failed run writes no report. `--out <path>`
+writes the report to that file and prints only its path. Without it the report
+goes to the screen.
+
+For the shipped register, trimmed to two of its five controls, the Markdown
+reads:
+
+```markdown
+This report is not a compliance assessment, certification or audit, and it does not say that you meet any control. It lists what this factory does toward each control in its register, in the factory's own words. Do your own compliance check, with someone qualified to make it, before you rely on any of it.
+
+Date: 2026-11-29
+Register: /home/you/sanvio-factory/controls.json
+Commit: 2a7787a68fde1edbc56fe576719b7d6634497e61
+
+## What you have to do
+
+- NIST SP 800-53 Rev. 5 AC-5 Separation of duties: Keep auto_merge off, or require approval from someone other than the author in a branch ruleset that applies to admins before turning it on.
+
+## NIST SP 800-53 Rev. 5
+
+### core: Met as shipped (1)
+
+- SA-9 External system services
+  - Summary: An approved-tools table records each AI tool's plan and the date it was checked, and the setup check warns about any MCP server it doesn't list.
+  - Evidence: steering/data-and-tools.md (2026-11-28)
+  - Evidence: scripts/check_setup.py (2026-11-19)
+
+### configured: Met once a customer does what setup says (1)
+
+- AC-5 Separation of duties
+  - Summary: The building and reviewing agents are separate, and the loop opens pull requests but doesn't merge while auto_merge is off, its default.
+  - Setup: Keep auto_merge off, or require approval from someone other than the author in a branch ruleset that applies to admins before turning it on.
+  - Evidence: AGENTS.md (2026-11-25)
+  - Evidence: scripts/loop.py (2026-11-29)
+  - Evidence: examples/ci/README.md (2026-11-22)
+  - Evidence: docs/review-rubric.md (2026-11-16)
+
+This report is not a compliance assessment, certification or audit, and it does not say that you meet any control. It lists what this factory does toward each control in its register, in the factory's own words. Do your own compliance check, with someone qualified to make it, before you rely on any of it.
+```
+
+and the CSV reads:
+
+```text
+"This report is not a compliance assessment, certification or audit, and it does not say that you meet any control. It lists what this factory does toward each control in its register, in the factory's own words. Do your own compliance check, with someone qualified to make it, before you rely on any of it."
+framework,id,name,status,summary,setup,evidence
+NIST SP 800-53 Rev. 5,AC-5,Separation of duties,configured,"The building and reviewing agents are separate, and the loop opens pull requests but doesn't merge while auto_merge is off, its default.","Keep auto_merge off, or require approval from someone other than the author in a branch ruleset that applies to admins before turning it on.",AGENTS.md; scripts/loop.py; examples/ci/README.md; docs/review-rubric.md
+NIST SP 800-53 Rev. 5,SA-9,External system services,core,"An approved-tools table records each AI tool's plan and the date it was checked, and the setup check warns about any MCP server it doesn't list.",,steering/data-and-tools.md; scripts/check_setup.py
+"This report is not a compliance assessment, certification or audit, and it does not say that you meet any control. It lists what this factory does toward each control in its register, in the factory's own words. Do your own compliance check, with someone qualified to make it, before you rely on any of it."
+```
+
+Without `--file`, each command finds the git root of the folder you run it
+from and reads its own `controls.json` there, or the one in that folder when it
+isn't in a git repo, so run from the factory it reads [`controls.json`](../controls.json). Each takes `--file <path>` to
+read another register. `touched` runs `git diff` in that register's folder,
+and `report` reads the commit and each evidence date there, so a project's
+report shows the project's history, not the factory's. For a project cloned under `projects/<name>/`, run from the harness
 root:
 
 ```bash
