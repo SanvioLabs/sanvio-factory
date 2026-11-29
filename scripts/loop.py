@@ -4279,16 +4279,20 @@ class Loop:
                 bad.append(path)
         return "names {}".format(", ".join(bad[:DIRTY_CAP])) if bad else None
 
-    def mark_tampered(self, why, number=None):
-        """Write tampered_mark(), saying why. A failure to write it is logged: the refusal stands either way."""
+    def mark_tampered(self, why, number=None, tree=None):
+        """Write tampered_mark(), saying why. A failure to write it is logged: the refusal stands either way.
+        tree, the worktree it was found in, is named on the log's line, and number is kept in tampered_on, so
+        block() can say on that issue that its own worktree was found tampered with (#767)."""
         mark = self.tampered_mark()
+        self.__dict__.setdefault("tampered_on", set()).add(number)
         try:
             mark.parent.mkdir(parents=True, exist_ok=True)
             write_unfollowed(mark, "{} {}{}\n".format(datetime.now().isoformat(timespec="seconds"),
                                                        "issue #{}: ".format(number) if number else "", why))
         except OSError as err:
             self.log("ERROR", "could not write {}: {}".format(mark, err), number)
-        self.log("ERROR", "the loop runs no more git in this project until a person deletes {}".format(mark), number)
+        self.log("ERROR", "{}the loop runs no more git in this project until a person deletes {}".format(
+            "worktree {}'s git files were tampered with: ".format(tree.name) if tree else "", mark), number)
 
     def tampered_mark(self):
         """The file in this project's state folder that stops all git in it: a caller's command can't read or
@@ -4552,7 +4556,12 @@ class Loop:
             if at is not None and cmd[1:][at] in INDEX_READERS and self.caller_worktree(cwd):
                 why = self.index_problem(cwd, env)
                 if why:
-                    self.mark_tampered("the worktree's index: " + why)
+                    # The worktree's own folder, issue-N, which caller_worktree() found linked: its number is the
+                    # issue the mark fires on (#767).
+                    top = os.path.realpath(str(self.worktrees()))
+                    tree = Path(top, os.path.relpath(os.path.realpath(str(cwd)), top).split(os.sep)[0])
+                    found = re.fullmatch(r"issue-(\d+)", tree.name)
+                    self.mark_tampered("the worktree's index: " + why, int(found.group(1)) if found else None, tree)
                     return 1, "refused: the worktree's index {}, so the loop runs no git there".format(why)
             # A strict command can leave a submodule entry, a .gitmodules that overrides diff.ignoreSubmodules and a
             # repository of its own there, whose filters git status and git diff would run outside the sandbox (#754).
@@ -5751,6 +5760,17 @@ class Loop:
         both written on every block. Until block_todo is empty the issue is never picked (#739).
         """
         self.halt_if_interrupted()  # whatever failed, a Ctrl-C caused it: the issue stays as it was
+        if self.strict_git() and (self.tampered_mark().exists() or self.tampered_mark().is_symlink()):
+            # Whatever step failed, it failed on the mark: the issue says that, and never the mark's path (#767).
+            if number in self.__dict__.get("tampered_on", ()):
+                why = ("the loop found the git files of this issue's worktree, issue-{}, tampered with, and stopped "
+                       "running git in this project. A person looks at the clone and its worktrees on the machine "
+                       "that ran it, puts them back and deletes git-tampered in the project's state folder").format(
+                           number)
+            else:
+                why = ("the loop runs no git in this project while its git-tampered mark is there: it found a "
+                       "worktree's git files tampered with. A person looks at the clone and its worktrees, puts them "
+                       "back and deletes the mark")
         removed, _ = self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
         added, _ = self.gh("issue", "edit", str(number), "--add-label", self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
@@ -6431,7 +6451,7 @@ class Loop:
                 if not why:
                     found = self.index_problem(path, env)
                     if found:
-                        self.mark_tampered("the worktree's index: " + found, number)
+                        self.mark_tampered("the worktree's index: " + found, number, path)
                         continue
                 if why:
                     self.log_once("ERROR", why, number)
@@ -6967,6 +6987,10 @@ class Loop:
             self.log("ERROR", "{}: a caller's command or agent changed what the loop's own git reads here, so no "
                      "issue is taken until a person looks at the clone and its worktrees and deletes it".format(
                          self.tampered_mark())[:300])
+            return 1
+        if self.strict_git() and (self.tampered_mark().exists() or self.tampered_mark().is_symlink()):
+            self.log("ERROR", "{}: the loop found a worktree's git files tampered with here, so no issue is taken "
+                     "until a person looks at the clone and its worktrees and deletes it".format(self.tampered_mark()))
             return 1
         if self.caller() and not self.cfg["acceptors"]:
             self.log("WARN", "acceptors is empty, so no issue is accepted and every one waits")

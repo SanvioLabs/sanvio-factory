@@ -54,6 +54,39 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** pull it and restart your loops. With `sandbox_strict` on, a worktree holding a nested `.git`, such as a test that makes a repository and moves it in, now blocks its issue and stops the loop's git in that project until a person looks at the clone and its worktrees and deletes `git-tampered` in the project's state folder.
 
+## 2026-11-29: A tampered strict project takes no issues
+
+Under `sandbox_strict`, while `git-tampered` is in a project's state folder, `run` now takes no issue from that project and logs one `ERROR` line saying why, as it does for a caller project. Before, the next run kept taking issues and blocking each one. The issue the mark fires on now says on GitHub that its worktree `issue-N`'s git files were found tampered with and the loop stopped running git in the project, instead of "commit refused (git exit 1)". An issue blocked later while the mark stands says the loop runs no git there while the mark is there. No block comment names the mark's path any more, and the log's `ERROR` line for the mark names the worktree. Projects without `sandbox_strict`, other projects in the same factory and caller projects work as before.
+
+**Needs:** 2026-11-26: A bad index stops the loop's git under sandbox_strict
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing; sandbox_strict is off unless you turned it on.
+
+## 2026-11-29: Orientation talks through workflows
+
+Before it builds anything, `/orientation` now says what a workflow is and how one gets set up for the person's job:
+- the four skills in order, `blueprint-workflow`, `build-workflow`, `check-workflow` and `run-workflow`, and what each writes;
+- that the interview is with the person who does the work;
+- the three ways a built workflow runs;
+- that restricted data means invented data until the company's agreements cover it;
+- the supplier-terms example to read.
+
+It then asks how they want to build around the job:
+- as a workflow, starting with its blueprint there and then;
+- the five layers by hand, as before;
+- both;
+- or neither yet.
+
+Its closing summary says whether a workflow was started and which skill comes next.
+
+Files: [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
+
+**Do:** nothing. The next `/orientation` asks.
+
 ## 2026-11-29: A held command fails when its session can't be confirmed empty
 
 After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
