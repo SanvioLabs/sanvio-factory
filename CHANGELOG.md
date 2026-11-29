@@ -46,7 +46,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
 
-**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers; 2026-11-29: A strict command hands nothing outside the sandbox
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers; 2026-11-29: A strict command hands nothing outside the sandbox; 2026-11-29: A caller's worktrees must be on APFS
 
 **Controls:** AC-5
 
