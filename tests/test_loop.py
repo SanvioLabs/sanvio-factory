@@ -1803,6 +1803,61 @@ class TestAPass(unittest.TestCase):
                     raise RuntimeError("the agent died")
         self.assertEqual(list(admin.glob(loop.UNATTENDED_MARKER + "*")), [])
 
+    def refused_marker(self, plant):
+        """Runs unattended() with plant(next_marker) done first, and returns whether the body ran with
+        SANVIO_UNATTENDED and the WARN messages logged (#786)."""
+        runner = loop.Loop(self.work, self.cfg)
+        tree = self.work.parent / "elsewhere"
+        admin = self.work / ".git" / "worktrees" / "x"
+        admin.mkdir(parents=True)
+        plant(admin / (loop.UNATTENDED_MARKER + str(os.getpid()) + "-1"))
+        ran = []
+        with mock.patch.object(runner, "agent_git_dir", return_value=admin), \
+                mock.patch.object(runner, "log") as log:
+            with runner.unattended(tree):
+                ran.append(runner.agents_env(tree)["SANVIO_UNATTENDED"])
+        warned = [c.args[1] for c in log.call_args_list if c.args and c.args[0] == "WARN"]
+        return ran, warned
+
+    def assert_warned(self, warned):
+        self.assertTrue(any("couldn't mark" in w and "as unattended" in w for w in warned), warned)
+
+    def test_a_link_at_the_markers_path_is_refused_and_its_target_left_alone(self):
+        target = self.work.parent / "theirs.txt"
+        target.write_text("theirs\n")
+        planted = []
+
+        def plant(path):
+            os.symlink(str(target), str(path))
+            planted.append(path)
+
+        ran, warned = self.refused_marker(plant)
+        self.assertEqual(ran, ["1"])
+        self.assertEqual(target.read_text(), "theirs\n")
+        self.assertTrue(planted[0].is_symlink())
+        self.assertEqual(os.readlink(str(planted[0])), str(target))
+        self.assert_warned(warned)
+
+    def test_a_dangling_link_at_the_markers_path_creates_nothing(self):
+        target = self.work.parent / "nothing-here.txt"
+        ran, warned = self.refused_marker(lambda path: os.symlink(str(target), str(path)))
+        self.assertEqual(ran, ["1"])
+        self.assertFalse(os.path.lexists(str(target)))
+        self.assert_warned(warned)
+
+    def test_a_file_already_at_the_markers_path_is_refused_and_kept(self):
+        planted = []
+
+        def plant(path):
+            path.write_text("someone else's\n")
+            planted.append(path)
+
+        ran, warned = self.refused_marker(plant)
+        self.assertEqual(ran, ["1"])
+        self.assertTrue(planted[0].is_file())
+        self.assertEqual(planted[0].read_text(), "someone else's\n")
+        self.assert_warned(warned)
+
     def test_no_marker_outside_the_loops_worktrees(self):
         runner = loop.Loop(self.work, self.cfg)
         self.assertIsNone(runner.agent_git_dir(self.work))
@@ -11537,11 +11592,12 @@ EVAL_BANNED = ("browser_file_upload", "browser_drop", "browser_evaluate", "brows
 class TestEvaluator(unittest.TestCase):
     """app_browser_command (#757): once a round's tests pass, its review says PASS and the app answers, an evaluator
     checks each acceptance criterion in the running app through a browser MCP server, held to fourteen browser tools
-    and the read tools. A FIX sends the round back to the build with the evaluator's report."""
+    and none of Claude Code's built-in ones (#788). A FIX sends the round back to the build with the evaluator's report."""
 
     lines, raw_lines, calls, go, tearDown, claude_agents, settings_for, started_steps = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown,
         TestAPass.claude_agents, TestAPass.settings_for, TestAPass.started_steps)
+    comments, status = TestAPass.comments, TestAPass.status
     app, app_pids, assert_gone, errors, created_pr = (
         TestApp.app, TestApp.app_pids, TestApp.assert_gone, TestApp.errors, TestApp.created_pr)
 
@@ -11617,7 +11673,7 @@ class TestEvaluator(unittest.TestCase):
 
     # -- what the evaluator runs with ---------------------------------------------
 
-    def test_it_is_held_to_the_fourteen_browser_tools_and_the_read_tools(self):
+    def test_it_is_held_to_the_fourteen_browser_tools_and_no_built_in_tools(self):
         with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
             self.assertEqual(self.go(), 0)
         self.assertEqual(self.started_steps().count("evaluate"), 1)
@@ -11638,8 +11694,41 @@ class TestEvaluator(unittest.TestCase):
             self.assertFalse([w for w in argv if w == flag or w.startswith(flag + "=")], flag)
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--restricted", argv)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        # --tools "" gives none of Claude Code's built-in tools, so it can't read the worktree (#788).
+        self.assertEqual(argv.count("--tools"), 1)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertFalse([w for w in argv if w.startswith("--tools=")])
         self.assertEqual(argv.count("--mcp-config"), 1)
+
+    def test_the_planner_and_reviewer_keep_the_read_tools(self):
+        with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps().count("evaluate"), 1)
+        for step in ("plan", "review"):
+            argv = self.argv(step)
+            self.assertEqual(argv.count("--tools"), 1, step)
+            self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob", step)
+
+    def test_a_reader_agent_with_its_own_tools_still_gives_the_evaluator_none(self):
+        self.cfg["reader_agent"] = "claude -p --tools Bash,Read --tools=Read"
+        with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
+            self.assertEqual(self.go(), 0)
+        argv = self.argv("evaluate")
+        self.assertEqual(argv.count("--tools"), 1)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertFalse([w for w in argv if w.startswith("--tools=")])
+        self.assertNotIn("Bash,Read", argv)
+
+    def test_confined_keeps_untrusted_claude_unless_given_tools(self):
+        self.assertEqual(loop.confined(["claude", "-p"])[-4:], loop.UNTRUSTED_CLAUDE)
+        held = loop.confined(["claude", "-p", "--tools", "Read"], tools="")
+        self.assertEqual(held[-4:], ["--restricted", "--strict-mcp-config", "--tools", ""])
+        self.assertEqual(held.count("--tools"), 1)
+
+    def test_its_prompt_says_nothing_of_files(self):
+        prompt = loop.evaluator_prompt("- [ ] the page says hi", "http://127.0.0.1:1")
+        self.assertNotIn("file", prompt.lower())
+        self.assertIn("Do not edit anything.", prompt)
 
     @staticmethod
     def unset_and_rest(server):
@@ -11915,6 +12004,67 @@ class TestEvaluator(unittest.TestCase):
         self.assertNotIn("evaluate", self.started_steps())
         self.assertFalse(self.created_pr())
         self.assert_gone(self.app_pids())
+
+    # -- an issue with no criteria (#787) -------------------------------------------
+
+    NO_CRITERIA = "## Objective\n\nAdd the thing.\n"
+
+    def row(self, number):
+        return next(r for r in self.status()["issues"] if r["number"] == number)
+
+    def assert_blocked_before_any_agent(self, body):
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=body)]))
+        with self.app_answers() as up:
+            self.assertEqual(self.go(), 0)
+        up.assert_not_called()
+        self.assertEqual(self.started_steps(), [])
+        self.assertEqual(self.row(12)["state"], "blocked")
+        blocked = [line for line in self.lines() if line.split()[2] == "BLOCKED"]
+        self.assertEqual(len(blocked), 1, self.lines())
+        said = "put {} back".format(self.cfg["ready_label"])
+        for text in (self.comments()[0], blocked[0]):
+            self.assertIn("no ## Acceptance Criteria section", text)
+            # Every block comment says to put the ready label back, so this phrase is what shows it's this block's.
+            self.assertIn("the evaluator checks that section. Add it, then " + said, text)
+        self.assertIn("issue edit 12 --add-label " + self.cfg["blocked_label"], "\n".join(self.calls()))
+        self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12").exists())
+
+    def test_an_issue_with_no_acceptance_criteria_blocks_before_any_agent(self):
+        self.assert_blocked_before_any_agent(self.NO_CRITERIA)
+
+    def test_an_acceptance_criteria_heading_with_nothing_under_it_blocks_before_any_agent(self):
+        self.assert_blocked_before_any_agent(self.NO_CRITERIA + "\n## Acceptance Criteria\n\n   \n\t\n")
+
+    def test_with_no_browser_an_issue_with_no_criteria_is_taken_as_today(self):
+        self.cfg["app_browser_command"] = ""
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=self.NO_CRITERIA)]))
+        with self.app_answers():
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertEqual([line for line in self.lines() if line.split()[2] == "BLOCKED"], [])
+
+    def test_only_the_issue_with_no_criteria_is_blocked(self):
+        (self.state / "labels-follow").write_text("")  # a blocked issue leaves the list, so the next pass takes #13
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=self.NO_CRITERIA),
+                                                            dict(issue(13), body=EVAL_BODY)]))
+        with self.app_answers():
+            self.assertEqual(self.go(), 0)
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.row(12)["state"], "blocked")
+        self.assertNotEqual(self.row(13)["state"], "blocked")
+        self.assertIn("#13 SHAPE done plan.md", "\n".join(self.lines()))
+        flagged = "--add-label " + self.cfg["blocked_label"]
+        for call in self.calls():
+            if call.startswith(("issue edit 13", "issue comment 13")):
+                self.assertNotIn(flagged, call)
+
+    def test_evaluate_still_refuses_an_issue_with_no_criteria(self):
+        tree = Path(self.tmp.name) / "tree"
+        tree.mkdir()
+        code, why = loop.Loop(self.work, self.cfg).evaluate(dict(issue(12), body=self.NO_CRITERIA), tree, 12, 1)
+        self.assertEqual(code, loop.REFUSED)
+        self.assertIn("no ## Acceptance Criteria section", why)
+        self.assertEqual(self.started_steps(), [])
 
     # -- what its verdict does ------------------------------------------------------
 

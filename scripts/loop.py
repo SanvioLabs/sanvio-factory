@@ -1061,9 +1061,11 @@ def path_matches(path, globs):
     return False
 
 
-def confined(cmd):
+def confined(cmd, tools=None):
     """A claude command held to UNTRUSTED_CLAUDE, whatever tools or permissions it was given; None if
-    the command isn't claude itself, since only claude's flags are known to confine it."""
+    the command isn't claude itself, since only claude's flags are known to confine it.
+    tools, a string, replaces UNTRUSTED_CLAUDE's Read,Grep,Glob as the one --tools value: "" gives none of
+    Claude Code's built-in tools, as the evaluator has (#788). Every --tools the command had goes either way."""
     if not cmd or Path(cmd[0]).name != "claude":
         return None
     out, skip = [], False
@@ -1078,7 +1080,9 @@ def confined(cmd):
                 or word in ("--restricted", "--strict-mcp-config", "--dangerously-skip-permissions"):
             continue
         out.append(word)
-    return out + UNTRUSTED_CLAUDE
+    if tools is None:
+        return out + UNTRUSTED_CLAUDE
+    return out + ["--restricted", "--strict-mcp-config", "--tools", tools]
 
 
 def own_settings(cmd):
@@ -2215,7 +2219,7 @@ def evaluator_prompt(criteria, url):
     """What the evaluator is told: the issue's acceptance criteria and app_url, and nothing of the plan, the diff,
     the tests or the build's reply, so it judges the app as a person would, from what it does."""
     return (
-        "You are the evaluator, in a fresh context. Do not edit any file.\n"
+        "You are the evaluator, in a fresh context. Do not edit anything.\n"
         "The project's app is running at {url}. Check each acceptance criterion below in the running app with the "
         "browser tools: open the app, do what the criterion describes, and look at what happens. Stay on the "
         "app's own pages. Judge only by what the app shows you.\n"
@@ -3862,7 +3866,7 @@ class Loop:
 
     def evaluate(self, issue, tree, number, round_no):
         """The evaluator's run, which Validate hands app_up() as while_up, so it runs while the app is up (#757):
-        reader_agent held as confined() holds it, Read, Grep and Glob alone, plus the EVAL_TOOLS of the one server
+        reader_agent held as confined() holds it, with no built-in tools, only the EVAL_TOOLS of the one server
         evaluator_mcp() names, with the default permission mode, so in -p every other tool is denied, and each of
         EVAL_DENIED denied by name, which no allow rule outranks. It runs through agent(), for its usage under step
         "evaluate", with a temp folder of its own for the server's output, removed after.
@@ -3884,7 +3888,7 @@ class Loop:
                 allowed = ",".join("mcp__{}__{}".format(EVAL_SERVER, name) for name in EVAL_TOOLS)
                 denied = ",".join("mcp__{}__{}".format(EVAL_SERVER, name) for name in EVAL_DENIED)
                 return self.agent("reader_agent", evaluator_prompt(criteria, self.cfg["app_url"].strip()), tree,
-                                  confine=True, number=number, step="evaluate", round_no=round_no,
+                                  confine=True, number=number, step="evaluate", round_no=round_no, tools="",
                                   extra=["--mcp-config", config, "--allowedTools", allowed, "--disallowedTools",
                                          denied, "--permission-mode", "default"])
         finally:
@@ -3994,13 +3998,16 @@ class Loop:
         this process and run so two at once don't clear each other's, and gone when the agent stops, however it
         stops. Where cwd isn't one of the loop's worktrees there's no folder to mark, and SANVIO_UNATTENDED is
         the only sign. A marker a killed loop leaves behind only keeps the guard strict in that worktree, and
-        goes with the worktree."""
+        goes with the worktree. The marker is created only where nothing is at its path, so a link or file
+        already there is refused, not written through, and left as it was (#786)."""
         folder, marker = self.agent_git_dir(cwd), None
         if folder is not None:
             self.marked = getattr(self, "marked", 0) + 1
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
-                marker.write_text("an agent scripts/loop.py started is running here\n", encoding="utf-8")
+                # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                with open(marker, "x", encoding="utf-8") as out:
+                    out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:
                 self.log("WARN", "couldn't mark {} as unattended, so only SANVIO_UNATTENDED says so: {}".format(
                     folder, err.strerror or err)[:300])
@@ -4501,11 +4508,14 @@ class Loop:
         return "tester_agent" if self.cfg.get("tester_agent") else "agent"
 
     def agent(self, which, prompt, cwd, untrusted=False, confine=False, stderr=True, number=None,
-              step="", round_no=0, extra=()):
+              step="", round_no=0, extra=(), tools=None):
         """Run a fresh agent session. Returns (exit code, what it said).
 
         extra goes at the end of the command argv() gives, as the evaluator's --mcp-config and --allowedTools do
         (#757). Empty, the command is as it always was.
+
+        tools goes to argv(), for confined()'s --tools value: the evaluator's "" gives it no built-in tools
+        (#788). None, a held command keeps UNTRUSTED_CLAUDE's.
 
         stderr=False keeps its warnings and traces out of what it said, for text that gets posted.
         With number, each line it says is also appended to .loop/issue-N/agent.log as it comes, and
@@ -4521,7 +4531,7 @@ class Loop:
         issue the loop has already checked the author of.
         """
         cmd, why = self.argv(which, untrusted, confine, folders=self.held_to(which, cwd, untrusted or confine),
-                             checkout=cwd)
+                             checkout=cwd, tools=tools)
         if cmd is None:
             self.record_usage(number, step, round_no, None, configured_model(self.cfg, which))
             return REFUSED, why
@@ -4555,7 +4565,7 @@ class Loop:
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
-    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None):
+    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None):
         """(the command agent() runs for which, None), or (None, why it won't run it). See agent().
 
         folders is what held_to() gives: a caller's claude build or tester agent needs it, and is refused
@@ -4565,6 +4575,8 @@ class Loop:
         checkout is the folder the agent runs in, for plugin_settings(), which every claude command gets in its
         one --settings (#743). A claude command loop.json gives a --settings of its own is left as it always was:
         start_checks() says so.
+
+        tools is confined()'s, for a held command: None keeps UNTRUSTED_CLAUDE's --tools.
         """
         cmd, why = command(self.cfg, which)
         if cmd is None:
@@ -4572,7 +4584,7 @@ class Loop:
         name = named(self.cfg[which])[0]
         claude = Path(cmd[0]).name == "claude"
         plugins = self.plugin_settings(checkout) if claude and not own_settings(cmd) else {}
-        held = confined(cmd)
+        held = confined(cmd, tools)
         if (untrusted or confine) and held is not None:
             return held + (["--settings", json.dumps(plugins)] if plugins else []), None
         if untrusted and name == "codex":
@@ -5594,6 +5606,12 @@ class Loop:
                   started=started, window=self.windows.get(number),
                   ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
+        # Before the worktree and any agent: an issue the evaluator would refuse, for having no criteria to check,
+        # stops here rather than after a round's build and review (#787). evaluate()'s own refusal stays.
+        if (self.cfg.get("app_browser_command") or "").strip() and not acceptance_criteria(issue.get("body")):
+            return self.block(number, "the issue has no ## Acceptance Criteria section with text under it, and the "
+                                      "evaluator checks that section. Add it, then put {} back".format(
+                                          self.cfg["ready_label"]))
         # Before the worktree and any agent: a fork the loop may not push to stops the issue with nothing done.
         why = self.fork_problem()
         if why:

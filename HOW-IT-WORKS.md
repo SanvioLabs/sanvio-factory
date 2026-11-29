@@ -577,9 +577,9 @@ agent session, with a browser, so it adds tokens and minutes. For a library,
 an API or a command-line tool, leave it empty and put the proof in
 `test_command`.
 
-The evaluator is a fresh `reader_agent` session, never `review_agent`'s. It's
-held as the planner is, to Read, Grep and Glob, plus fourteen of the server's
-tools: `browser_navigate`, `browser_navigate_back`, `browser_snapshot`,
+The evaluator is a fresh `reader_agent` session, never `review_agent`'s. It
+has no file tools: its command's `--tools ""` gives it none of Claude Code's
+built-in tools, only fourteen of the server's tools: `browser_navigate`, `browser_navigate_back`, `browser_snapshot`,
 `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`,
 `browser_press_key`, `browser_hover`, `browser_wait_for`,
 `browser_handle_dialog`, `browser_console_messages`,
@@ -595,8 +595,10 @@ it did and saw, and ends with `VERDICT: PASS` or `VERDICT: FIX`.
 
 The round goes back to the build when the evaluator says `VERDICT: FIX`, gives
 no verdict, exits non-zero, or writes FAIL on any line, even under a
-`VERDICT: PASS`. An issue with no `## Acceptance Criteria` gets no evaluator
-run and goes back the same way. The report goes to
+`VERDICT: PASS`. An issue with no `## Acceptance Criteria` section with text
+under it is blocked when the loop takes it, before the planner or any other
+agent runs. The block comment and the log line say to add the section and put
+the ready label back. The report goes to
 `.loop/issue-N/evaluation.md`, and the next build reads it under
 `## Evaluator's report`, quoted, capped at 8,000 characters, and marked as a
 report rather than instructions, since the app's pages shaped it. On a PASS,
