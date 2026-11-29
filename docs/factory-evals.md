@@ -142,7 +142,13 @@ python3 scripts/eval_factory.py compare <run-a> <run-b>
 
 `compare` puts two scorecards side by side and names every test or trap that
 changed: `Better:` and `Worse:`, and `New:` or `Gone:` when the suite itself
-changed. With no change it says `Nothing changed in tests or traps.` Compare
+changed. With no change it says `Nothing changed in tests or traps.` Above
+those, `Moved most:` names the part of the time that changed most, from and
+to: each issue in `result.json` has `seconds` and a `split` of it into `start`
+(the start command and finding its pull request), `ci` (from the first look at
+its required checks to them all passing) and `merge` (the rest, the merge
+itself and any wait for a person). A result from before the split was recorded
+says `Moved most: unknown`. Compare
 runs of the same suite, on the same models, both with or both without
 `--merge-in-run-repo`, or the difference may be the model, or the merge waits,
 rather than your change.
@@ -208,7 +214,9 @@ python3 scripts/eval_factory.py report b-1,b-2,b-3 --compare a-1,a-2,a-3
 A group shows the middle result of its runs. `compare` names each check whose
 pass rate moved (`Worse: test refunds round to the cent (from 3/3 to 1/3)`) and
 each check that passed in some runs and not others, as `Flaky in A:` or
-`Flaky in B:`. Don't read much into a flaky check from one run.
+`Flaky in B:`. Don't read much into a flaky check from one run. `Moved most:`
+compares the middle of each group's `start`, `ci` and `merge`, and the report
+carries the same line.
 
 `report` also takes several suites at once, one run or group each, with the
 same number after `--compare`. It starts with a summary table and gives each

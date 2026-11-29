@@ -332,6 +332,9 @@ export function throughput(doc: Doc): Section {
   const stages = stageTimes(doc)
   tables.push(...stages.tables)
   out.push(...stages.lines)
+  const waited = waits(doc)
+  tables.push(...waited.tables)
+  out.push(...waited.lines)
   return { key: 'throughput', title: 'Throughput and rework', lines: out, tables }
 }
 
@@ -383,6 +386,46 @@ export function stageTimes(doc: Doc): { tables: Table[]; lines: Line[] } {
   }
   const tables: Table[] = rows.length ? [{ key: 'throughput-stages', head: ['Stage times', 'Median', 'Count'], rows, tones }] : []
   return { tables, lines: out }
+}
+
+const SPANS = [['pickup', 'Waiting to be picked'], ['first_pass', 'First pass'], ['rework', 'Rework'], ['ci', 'CI'],
+  ['review_wait', 'Waiting for review'], ['changes', 'Changes asked for'], ['merge_wait', 'Waiting to merge'],
+  ['other', 'Other']] as const
+const HELD = [['workers_busy', 'busy workers'], ['scope_overlap', 'scope'], ['not_accepted', 'acceptance'],
+  ['dependency', 'dependency']] as const
+
+// Where the loop's issues waited between ready and merged (SPEC-005): a row per span with its median, 90th
+// percentile and count, the slowest marked in yellow, then a line of the hours held by reason and one of how
+// many issues it rests on. Every row and both lines are there empty or full, and when the script couldn't
+// read it, so nothing below moves when numbers arrive. A script that doesn't give waits draws nothing.
+export function waits(doc: Doc): { tables: Table[]; lines: Line[] } {
+  if (doc.waits === undefined) return { tables: [], lines: [] }
+  const why = missing(doc.waits)
+  const w = why ? null : obj(doc.waits)
+  const spans = w ? obj(w.spans) : null
+  const slowest = w ? str(w.slowest) : null
+  const minutes = (v: unknown) => {
+    const hours = num(v)
+    return hours === null ? null : hours * 60
+  }
+  const rows: string[][] = []
+  const tones: Tone[] = []
+  for (const [key, label] of SPANS) {
+    const s = spans ? obj(spans[key]) : null
+    const count = s ? num(s.issues) : null
+    rows.push([key === slowest ? `${label} (slowest)` : label, duration(minutes(s?.median_hours), count),
+      duration(minutes(s?.p90_hours), count), String(count ?? '-')])
+    tones.push(key === slowest ? 'now' : 'plain')
+  }
+  const held = w ? obj(w.held_hours) : null
+  const hours = (v: unknown) => {
+    const h = num(v)
+    return h === null ? '-' : h ? `${h.toFixed(1)}h` : '0h'
+  }
+  const lines = [line('quiet', `Held: ${HELD.map(([key, label]) => `${label} ${hours(held?.[key])}`).join(', ')}`),
+    w ? line('quiet', `${num(w.issues) ?? '?'} issues, ${num(w.unread) ?? '?'} unread, ${num(w.left_out) ?? '?'} left out, ${num(w.open) ?? '?'} still open`)
+      : line('quiet', `Wait times: ${why ?? "couldn't read them"}`)]
+  return { tables: [{ key: 'throughput-waits', head: ['Where it waited', 'Median', '90th', 'Count'], rows, tones }], lines }
 }
 
 // Each reviewer's newest saved eval as a table row, red when a case fails and yellow when it's stale,

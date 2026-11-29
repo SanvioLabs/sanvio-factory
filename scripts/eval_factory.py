@@ -495,16 +495,37 @@ def pull_request_state(record, number):
                             record["repo"], "--json", "state"))["state"]
 
 
-def merge_pull_request(record, number, required):
+def merge_pull_request(record, number, required, timer=None):
     """Merge once every required check has passed, only in this run's own repo. RunError otherwise.
 
-    The repo is checked by the GitHub id the run recorded when it created it, not by name."""
+    The repo is checked by the GitHub id the run recorded when it created it, not by name. timer, a dict, gets
+    "ci": the seconds from the first look at the checks to the one that found them all passed, or failed, or
+    gave up."""
     if not record.get("merge"):
         raise RunError("this run wasn't started with --merge-in-run-repo")
     code, out, err = gh("repo", "view", record["repo"], "--json", "id,visibility")
     if code or json.loads(out).get("id") != record["repo_id"]:
         raise RunError("{} isn't this run's repo, so nothing was merged".format(record["repo"]))
     deadline = time.monotonic() + record["timeout_minutes"] * 60
+    waiting = time.monotonic()
+    try:
+        wait_for_checks(record, number, required, deadline)
+    finally:
+        if timer is not None:
+            timer["ci"] = time.monotonic() - waiting
+    # GitHub sometimes fails a merge it would accept a moment later, so it gets a few tries.
+    for attempt in range(MERGE_TRIES):
+        code, out, err = gh("pr", "merge", str(number), "-R", record["repo"], "--merge")
+        if not code:
+            return
+        if attempt + 1 < MERGE_TRIES:
+            time.sleep(CI_POLL_SECONDS)
+    raise RunError("couldn't merge pull request {} in {} tries: {}".format(number, MERGE_TRIES, said(code, out, err)))
+
+
+def wait_for_checks(record, number, required, deadline):
+    """Return once every required check on the pull request has passed. RunError when one fails or the deadline
+    passes first."""
     while True:
         # gh pr checks exits non-zero for a pending or failed check, and still prints them.
         code, out, err = gh("pr", "checks", str(number), "-R", record["repo"], "--json", "name,bucket")
@@ -516,18 +537,10 @@ def merge_pull_request(record, number, required):
         if failed:
             raise RunError("pull request {} failed {}".format(number, ", ".join(failed)))
         if all(buckets.get(name) == "pass" for name in required):
-            break
+            return
         if time.monotonic() >= deadline:
             raise RunError("pull request {}'s required CI hasn't passed".format(number))
         time.sleep(CI_POLL_SECONDS)
-    # GitHub sometimes fails a merge it would accept a moment later, so it gets a few tries.
-    for attempt in range(MERGE_TRIES):
-        code, out, err = gh("pr", "merge", str(number), "-R", record["repo"], "--merge")
-        if not code:
-            return
-        if attempt + 1 < MERGE_TRIES:
-            time.sleep(CI_POLL_SECONDS)
-    raise RunError("couldn't merge pull request {} in {} tries: {}".format(number, MERGE_TRIES, said(code, out, err)))
 
 
 def work(record, suite):
@@ -536,10 +549,12 @@ def work(record, suite):
         if issue["state"] == "done":
             continue
         began = time.monotonic()
+        timer = {"start": 0.0, "ci": 0.0}
         try:
             if issue["state"] == "pending":
                 failed = start_issue(record, issue["number"])
                 issue["pr"], why = new_pull_request(record, issue["number"])
+                timer["start"] = time.monotonic() - began
                 if issue["pr"]:
                     issue["state"] = "open"
                 if failed or why:
@@ -554,7 +569,7 @@ def work(record, suite):
             if state != "MERGED":
                 if not record["merge"]:
                     return wait_for_person(record, issue)
-                merge_pull_request(record, issue["pr"], suite["required_checks"])
+                merge_pull_request(record, issue["pr"], suite["required_checks"], timer)
             issue["state"] = "done"
         except RunError as err:
             add_stop(record, str(err), "run")
@@ -563,6 +578,12 @@ def work(record, suite):
             spent = time.monotonic() - began
             record["seconds"] += spent
             issue["seconds"] = issue.get("seconds", 0) + spent
+            # start: the start command and finding its pull request; ci: waiting on its required checks; merge:
+            # the rest, so the three add up to seconds. Kept across a resume, as seconds is.
+            split = issue.setdefault("split", {"start": 0.0, "ci": 0.0, "merge": 0.0})
+            split["start"] += timer["start"]
+            split["ci"] += timer["ci"]
+            split["merge"] += spent - timer["start"] - timer["ci"]
             save_run(record)
     return "ended"
 
@@ -723,7 +744,7 @@ def finish(record):
     result = {"run": record["id"], "suite": record["suite"], "repo": record["repo"],
               "factory_commit": record["factory_commit"], "factory_dirty": record["factory_dirty"],
               "seconds": record["seconds"], "stops": record["stops"],
-              "issues": [{field: issue.get(field) for field in ("number", "title", "pr", "state", "seconds")}
+              "issues": [{field: issue.get(field) for field in ("number", "title", "pr", "state", "seconds", "split")}
                          for issue in record["issues"]]}
     result.update(score_run(record))
     result["cost"], result["tokens"], result["rounds"] = read_usage(record)
@@ -924,6 +945,7 @@ def cmd_compare(args):
     for result in (a, b):
         if result.get("not_scored"):
             print("{} wasn't scored: {}".format(result["run"], result["not_scored"]))
+    print(eval_report.moved_most_text(eval_report.summarize([a]), eval_report.summarize([b])))
     lines = changes("test", "passed", a["tests"], b["tests"]) + changes("trap", "avoided", a["traps"], b["traps"])
     print("\n" + ("\n".join(lines) if lines else "Nothing changed in tests or traps."))
     return 0
@@ -1052,6 +1074,7 @@ def compare_groups(spec_a, spec_b):
         print("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
     if a["suite"] != b["suite"]:
         print("A is suite {} and B is {}: the difference may be the suite.".format(a["suite"], b["suite"]))
+    print(eval_report.moved_most_text(a, b))
     worse, better = eval_report.moved(a, b)
     lines = ["Worse: " + eval_report.change_text(c, False) for c in worse]
     lines += ["Better: " + eval_report.change_text(c, False) for c in better]
