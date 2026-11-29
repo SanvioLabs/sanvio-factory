@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The dashboard counts blocked issues a person finished
+
+`python3 scripts/dashboard_data.py --json` has a new section, `hand_finishes`. It lists this repo's issues whose last loop run ended blocked since `--since` and that were then closed by a merged pull request from a branch other than the issue's own `loop/issue-N`. For each issue it gives the hours from the block to that merge and the loop's tokens and cost over all its runs, and it gives the count, the median hours and the totals. It makes one `gh` call per blocked issue and caches only a merge time and a yes or no, in `.sanvio/cache/hand_finishes.json`. If any call fails, the section reads `gh failed` instead of a count that leaves issues out. Projects' loops aren't counted, and the pane doesn't show the section yet.
+
+**Needs:** 2026-11-28: The dashboard shows where issues waited; 2026-11-21: Sending the usage bundle
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-11-29: A repository moved into a strict worktree blocks the issue
 
 Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the worktree's top, a file, folder or link in any case, before and after each `test_command`, `generate_command` and `setup_command` and each build and tester session, as it already did for a caller project. A strict command can't make a `.git` in its worktree by name, but could make a repository in its temp folder and move it in under another name, where the next agent's Claude Code ran git in it outside the sandbox. One found now blocks the issue, naming it by its path in the worktree, and writes `git-tampered` in the project's state folder. The index check also refuses an index that isn't a regular file, a link included, for strict and caller projects alike, since `git ls-files` read through a link to whatever index it named.
