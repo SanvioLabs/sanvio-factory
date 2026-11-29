@@ -42,6 +42,27 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Orientation talks through workflows
+
+Before it builds anything, `/orientation` now says what a workflow is and how one gets set up for the person's job:
+- the four skills in order, `blueprint-workflow`, `build-workflow`, `check-workflow` and `run-workflow`, and what each writes;
+- that the interview is with the person who does the work;
+- the three ways a built workflow runs;
+- that restricted data means invented data until the company's agreements cover it;
+- the supplier-terms example to read.
+
+It then asks how they want to build around the job:
+- as a workflow, starting with its blueprint there and then;
+- the five layers by hand, as before;
+- both;
+- or neither yet.
+
+Its closing summary says whether a workflow was started and which skill comes next.
+
+Files: [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
+
+**Do:** nothing. The next `/orientation` asks.
+
 ## 2026-11-29: A held command fails when its session can't be confirmed empty
 
 After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.

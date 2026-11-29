@@ -1254,6 +1254,39 @@ class OrientationRecordTest(unittest.TestCase):
         self.assertIn("anyone other than the person in this session", step)
 
 
+class OrientationWorkflowsTest(unittest.TestCase):
+    """Before building, orientation says what a workflow is and how one gets set up, then lets the person choose."""
+
+    SKILL = ROOT / "skills" / "orientation" / "SKILL.md"
+
+    def step(self):
+        text = self.SKILL.read_text()
+        self.assertIn("### 6. Talk through workflows", text, "orientation has no workflow step")
+        return " ".join(text[text.index("### 6."):text.index("### 7.")].split())
+
+    def test_it_names_the_four_skills_in_order_and_the_reference(self):
+        step = self.step()
+        table = step[step.index("| Step | Skill"):]
+        places = [table.index("| `{}` |".format(name)) for name in
+                  ("blueprint-workflow", "build-workflow", "check-workflow", "run-workflow")]
+        self.assertEqual(places, sorted(places))
+        self.assertIn("docs/building-workflows.md", step)
+        for name in ("blueprint-workflow", "build-workflow", "check-workflow", "run-workflow"):
+            self.assertTrue((ROOT / "skills" / name / "SKILL.md").exists(), name)
+
+    def test_it_lets_the_person_choose_and_recommends_nothing(self):
+        step = self.step()
+        for choice in ("As a workflow, starting with its blueprint now.", "The five layers by hand, in step 7.",
+                       "Both:", "Neither yet."):
+            self.assertIn(choice, step)
+        self.assertIn("Mark none of them `(Recommended)`", step)
+
+    def test_a_workflow_started_here_is_in_the_output(self):
+        text = self.SKILL.read_text()
+        output = text[text.index("## Output"):]
+        self.assertIn("Whether a workflow was started", output)
+
+
 class OrientationDataSourcesTest(unittest.TestCase):
     """Orientation records each source's owner, quality and last-checked date in company/DATA.md."""
 
