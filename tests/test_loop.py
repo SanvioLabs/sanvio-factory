@@ -5333,6 +5333,25 @@ class TestAPass(unittest.TestCase):
                 self.assertIn(", so nothing is taken", log)
                 self.assertFalse((self.state / "agents-started").exists())
 
+    def test_sandbox_allow_naming_the_loops_own_state_is_one_error_with_no_agent_run(self):
+        # #789: .loop is a path the sandbox denies, and still refused.
+        for value in ([".loop"], [".npmrc", ".loop"]):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                self.cfg["sandbox_allow"] = value
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    code = loop.Loop(self.work, self.cfg).run(once=True)
+                self.assertEqual(code, 1)
+                errors = [line for line in (self.work / ".loop" / "loop.log").read_text().splitlines()
+                          if " ERROR " in line]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("ERROR sandbox_allow in loop.json: '.loop' is the loop's own state, which the "
+                              "sandbox never lets through", errors[0])
+                self.assertIn(", so nothing is taken", errors[0])
+                self.assertFalse((self.state / "agents-started").exists())
+
     # -- start-up checks of sandbox_commands and agent_env (#685) ------------
 
     def test_agent_env_that_isnt_a_list_of_strings_is_one_error_with_no_agent_run(self):
@@ -6468,7 +6487,56 @@ class TestSandbox(unittest.TestCase):
             ".docker", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitconfig",
             ".m2/settings.xml", ".terraform.d", ".claude/.credentials.json", "Library/Keychains"})
         self.assertEqual(set(loop.SANDBOX_ROOT_DENIED), {"company", "local-data", ".inbox",
-                                                         ".claude/settings.local.json"})
+                                                         ".claude/settings.local.json", ".loop"})
+
+    def test_the_loops_own_state_is_denied_and_nothing_beside_it(self):
+        # #789: .loop/ under the factory's root, made, is denied reading and writing, and the folders down to it
+        # can't be renamed aside.
+        home = self.root / "home"
+        root = home / "factory"
+        tree = home / ".sanvio-loop" / "factory" / "issue-1"
+        self.make(root, [".loop/projects/app", ".loopx", ".loop-old", "projects/app"])
+        self.make(home, [".loop"])
+        tree.mkdir(parents=True)
+        profile = loop.sandbox_profile(home, root, {})
+        denied, guarded = self.denied(profile), self.guarded(profile)
+        self.assertIn(str((root / ".loop").resolve()), denied)
+        for folder in (home, root):
+            self.assertIn(str(folder.resolve()), guarded)
+        # Nothing beside it, nor home's own .loop, nor a worktree outside the root, is denied or guarded.
+        for path in (root / ".loopx", root / ".loop-old", root / "projects", root / "projects" / "app",
+                     home / ".loop", tree):
+            with self.subTest(path=path):
+                real = str(path.resolve())
+                self.assertNotIn(real, denied + guarded)
+                self.assertFalse([p for p in denied if real.startswith(p + "/")], real)
+
+    def test_sandbox_allow_can_never_let_the_loops_own_state_through(self):
+        for allow in ([".loop"], [".npmrc", ".loop"], [".loop", ".npmrc"]):
+            with self.subTest(allow=allow):
+                why = loop.sandbox_allow_problem({"sandbox_allow": allow})
+                self.assertEqual(why, "'.loop' is the loop's own state, which the sandbox never lets through")
+        self.assertIsNone(loop.sandbox_allow_problem({"sandbox_allow": [".npmrc", "company"]}))
+        self.assertEqual(loop.SANDBOX_NEVER_ALLOWED, (".loop",))
+        self.assertTrue(set(loop.SANDBOX_NEVER_ALLOWED) <= set(loop.SANDBOX_ROOT_DENIED))
+
+    def test_under_strict_the_loops_own_state_stays_denied_even_where_writable_names_it(self):
+        # sandbox-exec takes the last rule that matches, so the deny on .loop/ has to follow every allow.
+        home = self.root / "home"
+        root, tree = home / "factory", self.root / "tree"
+        self.make(root, [".loop/projects/x"])
+        tree.mkdir()
+        state = (root / ".loop").resolve()
+        deny = '(deny file-read* file-write* (subpath "{}"))'.format(loop.sbpl(state))
+        for writable in (root / ".loop", root / ".loop" / "projects" / "x"):
+            with self.subTest(writable=writable):
+                profile = loop.sandbox_profile(home, root, {}, strict=True, writable=[tree, writable])
+                lines = profile.splitlines()
+                allow = '(allow file-write* (subpath "{}"))'.format(loop.sbpl(writable.resolve()))
+                self.assertIn(allow, lines)  # the allow is there, so the order is what's under test
+                self.assertIn(deny, lines)
+                allows = [i for i, line in enumerate(lines) if line.startswith("(allow")]
+                self.assertGreater(lines.index(deny), max(allows))
 
     def test_the_probe_says_nothing_where_a_profile_applies_and_otherwise_why(self):
         def ran(code, err=b"", out=b""):

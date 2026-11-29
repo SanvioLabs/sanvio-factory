@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-28: Sandboxed commands can't reach .loop/
+
+The loop's own state folder, `.loop/` under the factory's root, is now denied to `test_command`, `generate_command`, `setup_command` and `app_command` in the default sandbox, for reading and writing, as `company/` and `local-data/` already are, and the folders down to it can't be renamed aside. `sandbox_allow` can't let it through: a `sandbox_allow` naming `.loop` is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. Under `sandbox_strict` it stays denied even where `sandbox_write_allow` names it.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a project's test, setup, generate or app command reads or writes .loop/ on purpose; that command now gets Operation not permitted.
+
 ## 2026-11-28: Factory activity shows the project
 
 The usage store's *Factory activity* dashboard now splits runs each hour and tokens each day by project, and adds *Work done*: each run, newest first, with its machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its machine's `export_projects` gives it, and the factory's own loop as `factory`. The last week's chart stays by node. Its SQL is the new `queries/activity-work-done.sql` and the changed `activity-runs-per-hour.sql` and `activity-tokens-per-day.sql`.

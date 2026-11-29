@@ -94,6 +94,19 @@ Scale                                                     1m     6
 First review                                            4.5h     3
 Merge (slowest)                                          25h     3
 
+Where it waited                                  Median 90th Count
+Waiting to be picked                                  -    -     0
+First pass                                            -    -     0
+Rework                                                -    -     0
+CI                                                    -    -     0
+Waiting for review                                    -    -     0
+Changes asked for                                     -    -     0
+Waiting to merge                                      -    -     0
+Other                                                 -    -     0
+
+Held: busy workers 0h, scope 0h, acceptance 0h, dependency 0h
+0 issues, 0 unread, 7 left out, 0 still open
+
 ──────────────────────────────────────────────────────────────────
 
 Evals

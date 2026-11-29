@@ -120,7 +120,7 @@ DEFAULTS = {
     # those three commands may read and write anyway: a project whose npm ci needs a private registry's
     # ~/.npmrc sets [".npmrc"] under "projects", and every other path stays denied. A machine key: a project's
     # own loop.json can't reach your credentials through it. Not for a caller project, whose profile is
-    # caller_profile()'s.
+    # caller_profile()'s. Never ".loop", the loop's own state: the loop refuses it with one ERROR line.
     "sandbox_allow": [],
     # Whether those three commands run deny-by-default for writes and the network as well: on a Mac with the
     # sandbox on, they may write only their worktree, a temp folder of their own, git's folder for that worktree,
@@ -1410,7 +1410,9 @@ SANDBOX_HOME_DENIED = (".ssh", ".aws", ".config/gh", ".config/gcloud", ".config/
                        ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
                        ".gitconfig", ".m2/settings.xml", ".terraform.d", ".claude/.credentials.json",
                        "Library/Keychains")
-SANDBOX_ROOT_DENIED = ("company", "local-data", ".inbox", ".claude/settings.local.json")
+SANDBOX_ROOT_DENIED = ("company", "local-data", ".inbox", ".claude/settings.local.json", ".loop")
+# Names on those lists that sandbox_allow never lets through: .loop is the loop's own state (#789).
+SANDBOX_NEVER_ALLOWED = (".loop",)
 # What git reads from the home folder whatever GIT_CONFIG_GLOBAL says: its default ignore and attributes files
 # under ~/.config/git, or XDG_CONFIG_HOME's git folder. It warns on every command where reading one is refused,
 # so in the sandbox both point at /dev/null instead.
@@ -1592,13 +1594,16 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
 
 
 def sandbox_allow_problem(cfg):
-    """Why sandbox_allow can't be used, or None: it isn't a list of strings, or names something on neither
-    SANDBOX_HOME_DENIED nor SANDBOX_ROOT_DENIED, matched exactly, so a typo is found before any issue is taken
-    rather than leaving the path denied."""
+    """Why sandbox_allow can't be used, or None: it isn't a list of strings, names something in
+    SANDBOX_NEVER_ALLOWED, such as .loop, which the sandbox denies and never lets through, or names something on
+    neither SANDBOX_HOME_DENIED nor SANDBOX_ROOT_DENIED, matched exactly, so a typo is found before any issue is
+    taken rather than leaving the path denied."""
     allow = cfg.get("sandbox_allow", [])
     if not isinstance(allow, list) or not all(isinstance(name, str) for name in allow):
         return "{} isn't a list of names".format(repr(allow)[:100])
     for name in allow:
+        if name in SANDBOX_NEVER_ALLOWED:
+            return "{} is the loop's own state, which the sandbox never lets through".format(repr(name))
         if name not in SANDBOX_HOME_DENIED and name not in SANDBOX_ROOT_DENIED:
             return ("{} isn't a path the sandbox denies: name it exactly as SANDBOX_HOME_DENIED or "
                     "SANDBOX_ROOT_DENIED in scripts/loop.py does, such as \".npmrc\"".format(repr(name)[:100]))
