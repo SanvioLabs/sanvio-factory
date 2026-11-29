@@ -54,6 +54,25 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, unless a project's command writes one of those paths under the factory on purpose, such as a test that runs `git config` in the factory's own worktree: it now gets Operation not permitted. A `sandbox_allow` naming `.claude/settings.local.json` now lets it be read, not written. Pull it and restart your loops.
 
+## 2026-11-29: Factory health, what each factory is doing and what's failing
+
+The usage store has a third dashboard, *Factory health*:
+- *Loops now*: each loop working, idle, stopped or died. A working loop gets a row for each issue, with its step, its round out of its limit, the minutes on that step and its tokens. The issue's number and its pull request's number open them on GitHub.
+- *Nodes now*: each node silent or reporting.
+- *Alerts now*: the alert rules firing, pending or in error.
+- The loop runs that didn't open a pull request, as a bar each day by outcome and as a list.
+
+To feed it, a heartbeat now carries more for each project the machine lists in `export_projects` (SPEC-004 RQ-8, REQ-012, AC-018):
+- each issue the loop is working on, by number, step, round and pull request number
+- when the step began
+- the clone's GitHub repository, as `owner/name`
+
+There's still no title, and the origin URL never leaves the machine, since it can carry a token. An older heartbeat without these keys is still accepted. An alert's past firings stay in that rule's *History* tab under Alerting, because Grafana 13 records them without a link to any dashboard.
+
+Files: [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), `examples/usage-store/queries/health-*.sql`, [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), [`tests/test_send_usage.py`](tests/test_send_usage.py), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, update it before your machines: build and push a new image and apply in the cloud, or rebuild the local image and run `validator.py --folder`. A store on the old shape rejects the new heartbeats, so a machine that updates first reads as silent until the store does.
+
 ## 2026-11-29: A strict command hands nothing outside the sandbox
 
 Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.
