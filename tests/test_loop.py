@@ -11529,6 +11529,7 @@ class TestEvaluator(unittest.TestCase):
     lines, raw_lines, calls, go, tearDown, claude_agents, settings_for, started_steps = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown,
         TestAPass.claude_agents, TestAPass.settings_for, TestAPass.started_steps)
+    comments, status = TestAPass.comments, TestAPass.status
     app, app_pids, assert_gone, errors, created_pr = (
         TestApp.app, TestApp.app_pids, TestApp.assert_gone, TestApp.errors, TestApp.created_pr)
 
@@ -11902,6 +11903,67 @@ class TestEvaluator(unittest.TestCase):
         self.assertNotIn("evaluate", self.started_steps())
         self.assertFalse(self.created_pr())
         self.assert_gone(self.app_pids())
+
+    # -- an issue with no criteria (#787) -------------------------------------------
+
+    NO_CRITERIA = "## Objective\n\nAdd the thing.\n"
+
+    def row(self, number):
+        return next(r for r in self.status()["issues"] if r["number"] == number)
+
+    def assert_blocked_before_any_agent(self, body):
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=body)]))
+        with self.app_answers() as up:
+            self.assertEqual(self.go(), 0)
+        up.assert_not_called()
+        self.assertEqual(self.started_steps(), [])
+        self.assertEqual(self.row(12)["state"], "blocked")
+        blocked = [line for line in self.lines() if line.split()[2] == "BLOCKED"]
+        self.assertEqual(len(blocked), 1, self.lines())
+        said = "put {} back".format(self.cfg["ready_label"])
+        for text in (self.comments()[0], blocked[0]):
+            self.assertIn("no ## Acceptance Criteria section", text)
+            # Every block comment says to put the ready label back, so this phrase is what shows it's this block's.
+            self.assertIn("the evaluator checks that section. Add it, then " + said, text)
+        self.assertIn("issue edit 12 --add-label " + self.cfg["blocked_label"], "\n".join(self.calls()))
+        self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12").exists())
+
+    def test_an_issue_with_no_acceptance_criteria_blocks_before_any_agent(self):
+        self.assert_blocked_before_any_agent(self.NO_CRITERIA)
+
+    def test_an_acceptance_criteria_heading_with_nothing_under_it_blocks_before_any_agent(self):
+        self.assert_blocked_before_any_agent(self.NO_CRITERIA + "\n## Acceptance Criteria\n\n   \n\t\n")
+
+    def test_with_no_browser_an_issue_with_no_criteria_is_taken_as_today(self):
+        self.cfg["app_browser_command"] = ""
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=self.NO_CRITERIA)]))
+        with self.app_answers():
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertEqual([line for line in self.lines() if line.split()[2] == "BLOCKED"], [])
+
+    def test_only_the_issue_with_no_criteria_is_blocked(self):
+        (self.state / "labels-follow").write_text("")  # a blocked issue leaves the list, so the next pass takes #13
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(12), body=self.NO_CRITERIA),
+                                                            dict(issue(13), body=EVAL_BODY)]))
+        with self.app_answers():
+            self.assertEqual(self.go(), 0)
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.row(12)["state"], "blocked")
+        self.assertNotEqual(self.row(13)["state"], "blocked")
+        self.assertIn("#13 SHAPE done plan.md", "\n".join(self.lines()))
+        flagged = "--add-label " + self.cfg["blocked_label"]
+        for call in self.calls():
+            if call.startswith(("issue edit 13", "issue comment 13")):
+                self.assertNotIn(flagged, call)
+
+    def test_evaluate_still_refuses_an_issue_with_no_criteria(self):
+        tree = Path(self.tmp.name) / "tree"
+        tree.mkdir()
+        code, why = loop.Loop(self.work, self.cfg).evaluate(dict(issue(12), body=self.NO_CRITERIA), tree, 12, 1)
+        self.assertEqual(code, loop.REFUSED)
+        self.assertIn("no ## Acceptance Criteria section", why)
+        self.assertEqual(self.started_steps(), [])
 
     # -- what its verdict does ------------------------------------------------------
 
