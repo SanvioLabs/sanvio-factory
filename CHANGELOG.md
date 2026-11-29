@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A caller's worktrees must be on APFS
+
+`run` now refuses to start a caller project whose worktrees would sit on a disk that isn't APFS, with one `ERROR` line naming the folder and the format `diskutil` reports, and takes no issue. It refuses too where `diskutil` can't read the format. A worktree folder that doesn't exist yet is judged by the nearest folder above it that does. On HFS+, a name holding a character the disk ignores opens as `.git` while matching neither the loop's search for one nor the sandbox's denial. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) used to advise keeping checkouts on APFS, and nothing enforced it. A project that isn't a caller's starts whatever its disk.
+
+**Needs:** 2026-11-18: A caller's checkout can't change what the loop's own git runs; 2026-11-17: A caller's commands are the factory's
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a caller project's `worktree_dir` is on an external or older disk formatted HFS+ or ExFAT: move it to an APFS disk, or `run` won't start that project.
+
 ## 2026-11-29: A strict command hands nothing outside the sandbox
 
 Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.
