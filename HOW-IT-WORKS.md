@@ -771,7 +771,8 @@ run the loop as a separate user, or on a machine, with nothing you'd mind them
 reaching, as the paragraph above says for any project.
 
 `sandbox_strict` closes more of that for one project, set under `"projects"`
-in the factory's `loop.json`. It covers writes and the network: the three
+in the factory's `loop.json`. It covers writes, the network, and work handed
+to a process outside the sandbox: the three
 commands may write only their worktree, a temp folder of their own, git's folder
 for that worktree and what `sandbox_allow` and `sandbox_write_allow` name, and
 `sandbox_network` holds them to loopback addresses (`"local"`) or no connection
@@ -815,17 +816,20 @@ before git starts, so the three commands run with nothing on stdin, in a session
 of their own, as a caller's do: when one ends or times out, the loop kills every
 process still in its session before its own git runs in that worktree. That
 ends what a command leaves running in the background, and narrows the race
-rather than closing it. Three kinds of process aren't found and keep running:
-one that starts a session of its own with `setsid`, as for a caller's commands;
-one that moves to a process group of its own and keeps forking; and one handed
-to a process outside the sandbox, through launchd, `open` or a tmux server,
-since the strict profile doesn't yet deny those as the caller's does. Any of
-them could still put an index in place after the check. Where the sandbox can't
+rather than closing it. Two kinds of process aren't found and keep running: one
+that starts a session of its own with `setsid`, as for a caller's commands, and
+one that moves to a process group of its own and keeps forking. Either could
+still put an index in place after the check. Handing work to a process outside
+the sandbox is refused, as for a caller's: a launchd job, `open` and the rest
+of LaunchServices, Apple events, preference writes, the keychain and clipboard
+services, and any unix socket outside the worktree, its temp folder and DNS, so
+no tmux server or agent elsewhere. So a strict project whose commands use
+`open`, `launchctl`, tmux or the keychain fails there. Where the sandbox can't
 apply, off a Mac, with `sandbox_commands` false, or where `sandbox-exec` can't
 apply a profile, `run`, `review` and `review --pr` stop with one `ERROR` line
 and take nothing, rather than run the commands without it. A cache a command fills outside the worktree, such as
-`~/.npm` or `~/.cache/uv`, needs listing there too. It doesn't cover the
-keychain through its API, anything off a Mac, or a caller project, whose
+`~/.npm` or `~/.cache/uv`, needs listing there too. It doesn't cover anything
+off a Mac, or a caller project, whose
 commands are held by `caller_profile()` already. `sandbox-exec` matches the
 addresses a command connects to, not domain names, so there's no list of
 allowed domains: that would need a proxy, and is out of scope here.

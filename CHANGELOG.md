@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A strict command hands nothing outside the sandbox
+
+Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.
+
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-26: No nested .git under sandbox_strict; 2026-11-27: The loop starts the app and checks it answers; 2026-11-21: A strict sandbox for one project's commands
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a strict project's commands use `open`, `launchctl`, tmux, the keychain or preference writes: they now fail there. Pull it and restart your loops.
+
 ## 2026-11-29: Sandboxed commands can't reach .loop/
 
 The loop's own state folder, `.loop/` under the factory's root, is now denied to `test_command`, `generate_command`, `setup_command` and `app_command` in the default sandbox, for reading and writing, as `company/` and `local-data/` already are, and the folders down to it can't be renamed aside. `sandbox_allow` can't let it through: a `sandbox_allow` naming `.loop` is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. Under `sandbox_strict` it stays denied even where `sandbox_write_allow` names it.
