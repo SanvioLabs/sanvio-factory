@@ -6,6 +6,8 @@
 
 Each object under incoming/ is read, checked against scripts/usage_shape.py, the same file the sender
 checks against, and moved to accepted/ with the same path, or to rejected/ with a .reason.json beside it.
+A heartbeat goes to accepted/<node>/heartbeat/latest.json instead, replacing an older one there and
+dropped if it's older, since only a node's latest heartbeat is ever read.
 Nothing stays in incoming/. A bundle whose path doesn't match its own node, user and mode is rejected, so
 one sender can't file a bundle as another.
 
@@ -42,7 +44,7 @@ MAX_BYTES = 4 * 1024 * 1024  # a bundle is a few kilobytes; anything near this i
 SHAPE_FILES = {
     "accepted/_shape/_shape/general/shape.json": {"kind": "shape"},
     "accepted/_shape/_shape/detailed/shape.json": {"kind": "shape"},
-    "accepted/_shape/heartbeat/shape.json": {"kind": "shape"},
+    "accepted/_shape/heartbeat/latest.json": {"kind": "shape"},
 }
 
 
@@ -223,6 +225,17 @@ def chain_marks(store, obj, dest):
     return []
 
 
+def newer_heartbeat(store, dest, obj):
+    """True when obj is newer than the heartbeat already at dest, or there's none there to compare."""
+    if dest not in store.keys(dest):
+        return True
+    try:
+        before = json.loads(store.read(dest))
+    except (ValueError, OSError):
+        return True
+    return str(obj.get("ts", "")) > str(before.get("ts", ""))
+
+
 def sort_one(store, key):
     """Move one incoming/ object to accepted/ or rejected/. Returns (where it went, reason or None)."""
     tail = key[len("incoming/"):]
@@ -240,6 +253,13 @@ def sort_one(store, key):
     else:
         dest = "accepted/" + tail
         obj = json.loads(raw)
+        if obj["kind"] == "heartbeat":
+            # Only a node's latest heartbeat is read, so only it is kept: each query reads one file a node
+            # rather than every heartbeat it ever sent, which grew a query past 30 seconds in a day.
+            dest = "accepted/{}/heartbeat/latest.json".format(obj["node"])
+            if not newer_heartbeat(store, dest, obj):
+                store.delete(key)
+                return dest, None
         for n, (marked, why) in enumerate(chain_marks(store, obj, dest)):
             note = {"bundle_id": marked["bundle_id"], "node": marked["node"], "user": marked["user"],
                     "exported": marked.get("exported"), "reason": why}

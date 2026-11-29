@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'claude-code/testing'
 
-import { activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting } from './logic'
+import { activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting, waits } from './logic'
 import type { Doc, Seen } from '../types'
 
 // The shape scripts/dashboard_data.py --json prints, with every section filled. The numbers and
@@ -394,6 +394,53 @@ group('stage times', () => {
   test('a script that gives no stage times draws throughput as it did', () => {
     expect(stageTimes(DOC)).toEqual({ tables: [], lines: [] })
     expect(throughput(DOC).tables?.map(t => t.key)).toEqual(['throughput-issues', 'throughput-rework'])
+  })
+})
+
+group('wait times', () => {
+  const SPAN = (median: number | null, p90: number | null, issues: number) => ({ median_hours: median, p90_hours: p90, issues })
+  const NONE = SPAN(null, null, 0)
+  const WAITS = {
+    issues: 4, unread: 1, left_out: 2, open: 0, slowest: 'merge_wait',
+    held_hours: { workers_busy: 1.5, scope_overlap: 0.5, not_accepted: 0, dependency: 0 },
+    spans: { pickup: SPAN(0.5, 2, 4), first_pass: SPAN(0.4, 0.6, 4), rework: SPAN(0.3, 1, 3), ci: SPAN(0.2, 0.3, 4),
+      review_wait: SPAN(5, 20, 3), changes: NONE, merge_wait: SPAN(25, 40, 3), other: SPAN(0, 0.1, 4) },
+    by_project: {} }
+  const doc = (over: object = {}): Doc => ({ ...DOC, waits: { ...WAITS, ...over } })
+  const LABELS = ['Waiting to be picked', 'First pass', 'Rework', 'CI', 'Waiting for review', 'Changes asked for',
+    'Waiting to merge', 'Other']
+
+  test('one row per span with its median, 90th percentile and count, the slowest marked in yellow', () => {
+    const t = waits(doc()).tables[0]
+    expect(t?.head).toEqual(['Where it waited', 'Median', '90th', 'Count'])
+    expect(t?.rows).toEqual([['Waiting to be picked', '30m', '2.0h', '4'], ['First pass', '24m', '36m', '4'],
+      ['Rework', '18m', '1.0h', '3'], ['CI', '12m', '18m', '4'], ['Waiting for review', '5.0h', '20h', '3'],
+      ['Changes asked for', '-', '-', '0'], ['Waiting to merge (slowest)', '25h', '40h', '3'], ['Other', '0m', '6m', '4']])
+    expect(t?.tones?.filter(tone => tone === 'now')).toHaveLength(1)
+    expect(t?.tones?.[6]).toBe('now')
+  })
+  test('two lines under it: what was held, and how many issues it rests on', () => {
+    expect(text(waits(doc()).lines)).toBe(
+      'Held: busy workers 1.5h, scope 0.5h, acceptance 0h, dependency 0h\n4 issues, 1 unread, 2 left out, 0 still open')
+  })
+  test('the same rows and lines empty or full, so nothing moves when numbers arrive', () => {
+    const full = waits(doc())
+    const empty = waits(doc({ issues: 0, slowest: null, spans: Object.fromEntries(Object.keys(WAITS.spans).map(k => [k, NONE])),
+      held_hours: { workers_busy: 0, scope_overlap: 0, not_accepted: 0, dependency: 0 }, unread: 0, left_out: 0 }))
+    const gone = waits({ ...DOC, waits: GONE('unreadable') })
+    for (const found of [empty, gone]) {
+      expect(found.tables[0]?.rows.map(r => r[0])).toEqual(LABELS)
+      expect(found.lines).toHaveLength(full.lines.length)
+    }
+    expect(empty.tables[0]?.rows.every(r => r[1] === '-' && r[2] === '-')).toBe(true)
+    expect(gone.lines[1]?.text).toBe('Wait times: unreadable')
+  })
+  test('comes after stage times in throughput', () => {
+    const section = throughput({ ...doc(), stage_times: { loop_steps: GONE('unreadable'), pull_requests: GONE('gh failed'), slowest: null } })
+    expect(section.tables?.map(t => t.key)).toEqual(['throughput-issues', 'throughput-rework', 'throughput-waits'])
+  })
+  test('a script that gives no wait times draws throughput as it did', () => {
+    expect(waits(DOC)).toEqual({ tables: [], lines: [] })
   })
 })
 

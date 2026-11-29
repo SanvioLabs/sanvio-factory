@@ -1029,12 +1029,17 @@ class ReadThroughTheLoop(ScoredRun):
         self.assertNotIn("usage.json", source)
 
 
-def result_file(folder, name, tests, traps, cost=1.0, seconds=60, stops=0, rounds="not reported", tokens="not reported"):
+def result_file(folder, name, tests, traps, cost=1.0, seconds=60, stops=0, rounds="not reported", tokens="not reported",
+                splits=None):
+    """A result.json. splits, when given, is each issue's (start, ci, merge) seconds; without it the result has no
+    issues, as one written before the split was recorded."""
     folder = Path(folder) / name
     folder.mkdir(parents=True)
+    issues = [{"number": n + 1, "seconds": sum(split), "split": dict(zip(("start", "ci", "merge"), split))}
+              for n, split in enumerate(splits or [])]
     (folder / "result.json").write_text(json.dumps({
         "run": name, "suite": "tiny", "factory_commit": name + "000", "seconds": seconds, "cost": cost,
-        "rounds": rounds, "tokens": tokens,
+        "rounds": rounds, "tokens": tokens, "issues": issues,
         "stops": [{"why": "x", "kind": "run"}] * stops, "key_leaks": [],
         "tests": [{"name": n, "passed": p} for n, p in tests.items()],
         "traps": [{"name": n, "avoided": a} for n, a in traps.items()]}))
@@ -1307,6 +1312,36 @@ class IssuesInTheResult(ScoredRun):
         self.assertTrue(all(issue["pr"] and issue["state"] == "done" for issue in issues))
         self.assertTrue(all(issue["seconds"] > 0 for issue in issues))
 
+    def test_each_issues_time_is_split_into_start_ci_and_merge_adding_up_to_its_seconds(self):
+        self.set_plan(i1={"files": {"answer.txt": "right"}}, i2={"files": {"more.txt": "x"}})
+        self.run_suite("--merge-in-run-repo")
+        for issue in self.result()["issues"]:
+            split = issue["split"]
+            self.assertEqual(list(split), ["start", "ci", "merge"])
+            self.assertTrue(all(v >= 0 for v in split.values()), split)
+            self.assertAlmostEqual(sum(split.values()), issue["seconds"], places=6)
+            self.assertGreater(split["start"], 0)
+
+    def test_the_ci_part_is_the_wait_for_the_required_checks(self):
+        # The first issue's checks are pending for one poll of a quarter second; the second's pass at once.
+        self.set_plan(i1={"files": {"answer.txt": "right"}}, i2={"files": {"more.txt": "x"}})
+        self.set_gh(checks=[{"name": "checks", "bucket": "pending"}])
+        real_sleep, polls = time.sleep, []
+
+        def sleep(seconds):
+            if seconds == 0.25:
+                polls.append(seconds)
+                self.set_gh(checks=[{"name": "checks", "bucket": "pass"}])
+            real_sleep(seconds)
+
+        with mock.patch.object(eval_factory, "CI_POLL_SECONDS", 0.25), \
+                mock.patch.object(eval_factory.time, "sleep", sleep):
+            self.run_suite("--merge-in-run-repo")
+        first, second = (issue["split"] for issue in self.result()["issues"])
+        self.assertEqual(polls, [0.25])
+        self.assertGreaterEqual(first["ci"], 0.25)
+        self.assertLess(second["ci"], 0.25)
+
     def test_a_whole_number_issue_tag_is_kept_and_any_other_is_dropped(self):
         (self.suite / "key" / "score").write_text(SCORE_TAGGED)
         self.set_plan(i1={"files": {"answer.txt": "right"}}, i2={"files": {"more.txt": "x"}})
@@ -1521,6 +1556,31 @@ class Groups(WithFakeGh):
         self.assertIn("| tiny | 1 |", notes)
         self.assertIn("| second | 2 |", notes)
         self.assertIn("# second", notes)
+
+    def test_compare_names_the_part_of_the_time_that_moved_most(self):
+        for name, ci in (("s1", 60), ("s2", 120), ("t1", 600), ("t2", 660)):
+            result_file(self.runs, name, {"steady": True}, {}, splits=[(30, ci, 10), (20, 5, 5)])
+        code, out = self.run_cli("compare", "s1,s2", "t1,t2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Moved most: ci, from 1.6 min to 10.6 min", out)
+
+    def test_compare_of_two_single_runs_names_it_too(self):
+        result_file(self.runs, "s1", {"steady": True}, {}, splits=[(30, 60, 10)])
+        result_file(self.runs, "t1", {"steady": True}, {}, splits=[(300, 60, 10)])
+        self.assertIn("Moved most: start, from 0.5 min to 5.0 min", self.run_cli("compare", "s1", "t1")[1])
+
+    def test_an_older_result_with_no_split_moves_nothing(self):
+        result_file(self.runs, "t1", {"steady": True}, {}, splits=[(300, 60, 10)])
+        out = self.run_cli("compare", "a1", "t1")[1]
+        self.assertIn("Moved most: unknown, a run has no split of its time", out)
+
+    def test_the_report_says_what_moved_most(self):
+        for name, ci in (("s1", 60), ("t1", 600)):
+            result_file(self.runs, name, {"steady": True}, {}, splits=[(30, ci, 10)])
+        code, out = self.run_cli("report", "t1", "--compare", "s1")
+        self.assertEqual(code, 0, out)
+        notes = (self.runs / "t1" / "report.md").read_text()  # a report on one run sits beside it
+        self.assertIn("Moved most: ci, from 1.0 min to 10.0 min", notes)
 
     def test_compare_has_to_line_up_with_the_runs(self):
         code, out = self.run_cli("report", "a1", "b1", "--compare", "a2")

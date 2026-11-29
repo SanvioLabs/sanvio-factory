@@ -114,6 +114,16 @@
                      more behind it: SHAPE, BUILD, VALIDATE, SCALE, first_review or merge, or null when
                      none has 3. Why values: loop_steps' are status.json's, "no status.json" and
                      "unreadable", and pull_requests' is "gh failed". It prints no title, login or address
+    waits            where the loop's issues waited between ready and merged, from scripts/wait_times.py:
+                     for each span (pickup, first_pass, rework, ci, review_wait, changes, merge_wait,
+                     other) median_hours, p90_hours and issues, how many it covers; held_hours, the
+                     hours held inside pickup by reason; slowest, the span other than other with the
+                     largest median among those with 3 or more issues, or null; issues, unread (gh
+                     couldn't read the pull request, so its GitHub spans are unknown), left_out
+                     (merged pull requests no loop run here opened, and runs from before the loop
+                     recorded ready times) and open (not merged or closed yet); and by_project, the
+                     same for each project by its folder name. --project NAME prints only that
+                     project's waits. Times only: no title, login or link
     loop_history     every loop run that ended since --since, from .loop/history.jsonl and each
                      .loop/projects/*/history.jsonl, as runs, by_day, by_outcome and skipped_lines.
                      It keys on `ended`, where loop_spend keys on when the loop picked the issue up.
@@ -208,6 +218,7 @@ from loop import USAGE_TOKENS, usage_totals  # noqa: E402 (same reason)
 from token_report import group, loop_dirs, loop_runs, natural, read_file, tokens, usage_files  # noqa: E402 (same reason)
 from usage_report import count, log_path, read, since_date  # noqa: E402 (same reason)
 import names  # noqa: E402 (same reason)
+import wait_times  # noqa: E402 (same reason)
 
 SCHEMA = 2  # the document's shape; see "schema" above
 WEEK = 7  # days in the last-7-days window, today included
@@ -956,6 +967,46 @@ def stage_times(root, since):
     return {"loop_steps": steps, "pull_requests": prs, "slowest": slowest(steps, prs)}
 
 
+def percentile_90(values):
+    """The 90th percentile of a list of numbers by nearest rank, or None when it's empty."""
+    found = sorted(values)
+    return found[max(0, math.ceil(0.9 * len(found)) - 1)] if found else None
+
+
+def hours(seconds):
+    return None if seconds is None else round(seconds / 3600, 1)
+
+
+def wait_summary(issues):
+    """For each of wait_times.SPANS, the median and 90th percentile in hours and how many issues it covers; the
+    hours held by reason; and the slowest span, other aside, among those with SLOWEST_AT or more behind it."""
+    spans = {}
+    for name in wait_times.SPANS:
+        found = [i["spans"][name]["seconds"] for i in issues if number(i["spans"][name]["seconds"]) is not None]
+        spans[name] = {"median_hours": hours(median(found)), "p90_hours": hours(percentile_90(found)),
+                       "issues": len(found)}
+    held = {reason: hours(sum(number(i["held"].get(reason)) or 0 for i in issues))
+            for reason in wait_times.HOLD_REASONS}
+    ranked = [(spans[n]["median_hours"], n) for n in wait_times.SPANS
+              if n != "other" and spans[n]["issues"] >= SLOWEST_AT and spans[n]["median_hours"] is not None]
+    return {"issues": len(issues), "spans": spans, "held_hours": held,
+            "slowest": max(ranked)[1] if ranked else None}
+
+
+def waits(root, since, project=None):
+    """wait_times.waits() summed up: wait_summary() for every issue, unread, left_out and open, and the same
+    again under by_project for each project's issues. With project, that project's alone, with no by_project."""
+    found = wait_times.waits(root, since, project=project)
+    out = dict(wait_summary(found["issues"]), unread=found["unread"], left_out=found["left_out"],
+               open=found["open"])
+    if project is None:
+        out["by_project"] = {}
+        for name in sorted({i["project"] for i in found["issues"] if i["project"]}):
+            mine = [i for i in found["issues"] if i["project"] == name]
+            out["by_project"][name] = dict(wait_summary(mine), unread=sum(1 for i in mine if i["unread"]))
+    return out
+
+
 def finite(text):
     """text as a float, refusing NaN and the infinities: json.loads() takes them, and json.dumps() would print
     them as invalid JSON. A number too big for a float, like 1e999, comes through here as well."""
@@ -1188,6 +1239,7 @@ def build(root, since, today, now=None, projects_dir=TRANSCRIPTS):
     open_now = waiting(root, now)
     rework = loop_rework(root, since)
     stages = stage_times(root, since)
+    waited = waits(root, since)
     history = loop_history(root, since, today)
     work = work_by_type(root, since)
     return {"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": since,
@@ -1200,6 +1252,7 @@ def build(root, since, today, now=None, projects_dir=TRANSCRIPTS):
             "waiting": open_now,
             "loop_rework": rework,
             "stage_times": stages,
+            "waits": waited,
             "loop_history": history,
             "work_by_type": work,
             "all_in": all_in(work, spent_by_loop, talk, root),
@@ -1214,7 +1267,12 @@ def main(argv=None, root=ROOT, projects_dir=TRANSCRIPTS):
     parser.add_argument("--json", action="store_true", required=True, help="print the numbers as JSON")
     parser.add_argument("--since", type=since_date, default=(today - datetime.timedelta(days=14)).isoformat(),
                         help="the first day to count, as YYYY-MM-DD (default: 14 days ago)")
+    parser.add_argument("--project", help="print only waits, for this project's issues, by its folder under projects/")
     args = parser.parse_args(argv)
+    if args.project:
+        print(json.dumps({"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": args.since,
+                          "project": args.project, "waits": waits(root, args.since, args.project)}, indent=2))
+        return 0
     print(json.dumps(build(root, args.since, today, now, projects_dir), indent=2))
     return 0
 
