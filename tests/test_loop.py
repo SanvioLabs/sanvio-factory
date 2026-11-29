@@ -2809,7 +2809,8 @@ class TestAPass(unittest.TestCase):
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
-                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds"}
+                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
+                    "model_rule", "models"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -16871,6 +16872,251 @@ class CommandName(unittest.TestCase):
         self.assertEqual(loop.command_name("SOME_SETTING=value claude -p"), "claude")
         self.assertEqual(loop.command_name("A=1 B=2 /usr/local/bin/codex exec"), "codex")
         self.assertIsNone(loop.command_name("ONLY=a-setting"))
+
+
+# A model rule for issues labelled documentation (#825): codex builds and reviews them, each on a model of its own,
+# and the planner, which it leaves out, keeps the project's reader_agent. codex is the stand-in agent under that name.
+DOCS = {"name": "docs", "labels": ["documentation"], "agent": "codex:build-model", "review_agent": "codex:review-model"}
+
+
+class TestModelRules(unittest.TestCase):
+    """model_rules (#825): the first rule whose labels are all on an issue picks its roles' models, once, at pickup."""
+
+    setUp, tearDown, go, go_workers, lines, raw_lines, status, calls, history = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.go, TestAPass.go_workers, TestAPass.lines,
+        TestAPass.raw_lines, TestAPass.status, TestAPass.calls, TestAPass.history)
+
+    def label(self, number, *labels):
+        """Issue number listed ready, with these labels as well."""
+        (self.state / "issues.json").write_text(json.dumps([issue(number, labels=("loop-ready",) + labels)]))
+
+    def started(self):
+        """Each agent the run started, in order, as (step, the words after its command)."""
+        path = self.state / "agents-started"
+        rows = path.read_text().splitlines() if path.exists() else []
+        return [(row.split()[-1], " ".join(row.split()[:-1])) for row in rows]
+
+    def models(self, number=12):
+        """(step, model) for each run usage.json recorded for the issue."""
+        entries = json.loads((self.work / ".loop" / "issue-{}".format(number) / "usage.json").read_text())
+        return [(entry["step"], entry["model"]) for entry in entries]
+
+    def models_lines(self):
+        return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "MODELS"]
+
+    def test_the_matched_rules_roles_run_on_its_models_and_the_rest_keep_the_projects(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [DOCS]
+        self.assertEqual(self.go(), 0)
+        started = self.started()
+        self.assertEqual([step for step, _ in started], ["plan", "build", "review"])
+        self.assertEqual(started[0][1], "")  # the project's reader_agent: the stand-in with no words after it
+        self.assertEqual(started[1][1], "exec --sandbox workspace-write -m build-model -")
+        self.assertIn("exec --sandbox read-only", started[2][1])
+        self.assertTrue(started[2][1].endswith("-m review-model -"), started[2][1])
+        self.assertEqual(self.models(), [("plan", None), ("build", "build-model"), ("review", "review-model")])
+        body = (self.state / "gh-calls").read_text().split("pr create", 1)[1]
+        for row in ("| plan | unknown |", "| build 1 | build-model |", "| review 1 | review-model |"):
+            self.assertIn(row, body)
+
+    def test_the_first_rule_whose_labels_are_all_on_the_issue_wins(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [
+            {"name": "both", "labels": ["documentation", "security"], "agent": "codex:both-model"},
+            {"name": "first", "labels": ["documentation"], "agent": "codex:first-model"},
+            {"name": "second", "labels": ["documentation"], "agent": "codex:second-model"}]
+        self.assertEqual(self.go(), 0)
+        builds = [words for step, words in self.started() if step == "build"]
+        self.assertEqual(builds, ["exec --sandbox workspace-write -m first-model -"])
+        self.assertEqual(self.models_lines(), [
+            "#12 MODELS rule first: agent=first-model tester_agent=default reader_agent=default review_agent=default"])
+
+    def test_labels_match_exactly(self):
+        self.label(12, "Documentation")
+        self.cfg["model_rules"] = [DOCS]
+        self.go()
+        self.assertEqual(self.models(), [("plan", None), ("build", None), ("review", None)])
+
+    def test_a_relabel_after_pickup_changes_no_later_rounds_models(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [{"name": "security", "labels": ["security"], "agent": "codex:security-model"}, DOCS]
+        (self.state / "fix-once").write_text("")  # round 1's review says FIX, so there's a round 2
+        original = loop.Loop.plan
+
+        def plan(this, *args, **kwargs):
+            found = original(this, *args, **kwargs)
+            # As a person relabelling it on GitHub once it's taken: every later look at the issue sees security.
+            (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "security"))]))
+            return found
+
+        with mock.patch.object(loop.Loop, "plan", plan):
+            self.assertEqual(self.go(), 0)
+        builds = [words for step, words in self.started() if step == "build"]
+        self.assertEqual(builds, ["exec --sandbox workspace-write -m build-model -"] * 2)
+        self.assertNotIn("security-model", (self.state / "agents-started").read_text())
+        self.assertEqual(self.history()[0]["model_rule"], "docs")
+
+    def test_a_projects_entry_replaces_the_top_level_rules_and_another_project_keeps_them(self):
+        root = Path(self.tmp.name) / "factory"
+        for name in ("app", "site"):
+            (root / "projects" / name).mkdir(parents=True)
+        top = {"name": "top", "labels": ["documentation"], "agent": "codex:top-model"}
+        own = {"name": "app-docs", "labels": ["documentation"], "agent": "codex:app-model"}
+        (root / "loop.json").write_text(json.dumps({"model_rules": [top], "projects": {"app": {"model_rules": [own]}}}))
+        app = loop.load_project_config(root, root / "projects" / "app")
+        site = loop.load_project_config(root, root / "projects" / "site")
+        self.assertEqual((app["model_rules"], site["model_rules"]), ([own], [top]))
+        self.assertEqual(loop.pick_models(app, ["loop-ready", "documentation"]), ("app-docs", {"agent": "codex:app-model"}))
+        self.assertEqual(loop.pick_models(site, ["loop-ready", "documentation"]), ("top", {"agent": "codex:top-model"}))
+        self.assertEqual(loop.pick_models(site, ["loop-ready"]), (None, {}))
+
+    REFUSED = (
+        ("security", "'security' isn't a list of rules"),
+        (["security"], "rule 1 isn't an object"),
+        ([{"labels": ["security"], "agent": "codex"}], "rule 1 has no name"),
+        ([DOCS, {"name": " ", "labels": ["security"]}], "rule 2 has no name"),
+        ([{"name": "security", "agent": "codex"}], 'rule "security" has no labels'),
+        ([{"name": "security", "labels": [], "agent": "codex"}], 'rule "security" has no labels'),
+        ([{"name": "a\nb", "labels": [""]}], 'rule "a?b" has no labels'),
+        ([{"name": "security", "labels": ["security"], "planner": "codex"}],
+         'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
+        ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
+        ([{"name": "security", "labels": ["security"], "review_agent": 5}],
+         'rule "security" gives review_agent 5, which isn\'t claude, codex or ollama'),
+        ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
+         'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
+        ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
+         'rule "security" gives tester_agent ollama:qwen3: Ollama has no tools to edit files with'),
+        ([{"name": "security", "labels": ["security"], "reader_agent": "ollama"}],
+         'rule "security" gives reader_agent ollama: a model is needed'),
+    )
+
+    def test_a_rule_that_cant_be_used_stops_the_run_with_one_error_naming_it(self):
+        log = self.work / ".loop" / "loop.log"
+        for value, why in self.REFUSED:
+            with self.subTest(value=value):
+                if log.exists():
+                    log.unlink()
+                self.cfg["model_rules"] = value
+                self.assertEqual(self.go(), 1)
+                errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(" - ERROR model_rules in loop.json: " + why, errors[0])
+                self.assertTrue(errors[0].endswith(", so no issue is taken"), errors[0])
+                self.assertFalse((self.state / "agents-started").exists())
+                gh = self.state / "gh-calls"
+                self.assertNotIn("issue edit", gh.read_text() if gh.exists() else "")
+
+    def test_the_models_line_follows_the_pick_and_names_the_rule_and_each_roles_model(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [DOCS]
+        self.go()
+        kinds = [l.split()[2] for l in self.lines()]
+        self.assertEqual(kinds[kinds.index("DISCOVER") + 1], "MODELS")
+        self.assertEqual(self.models_lines(), [
+            "#12 MODELS rule docs: agent=build-model tester_agent=default reader_agent=default "
+            "review_agent=review-model"])
+
+    def test_rules_that_dont_match_log_no_rule_and_run_on_the_projects_models(self):
+        self.cfg["model_rules"] = [DOCS]
+        self.cfg["review_agent"] = "codex:project-model"
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.models_lines(), [
+            "#12 MODELS no rule: agent=default tester_agent=default reader_agent=default "
+            "review_agent=project-model"])
+        self.assertEqual(self.models(), [("plan", None), ("build", None), ("review", "project-model")])
+
+    def test_without_rules_no_models_line_is_logged(self):
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.models_lines(), [])
+
+    def test_the_history_line_names_the_rule_and_each_roles_model_and_a_v2_reader_still_reads_it(self):
+        import dashboard_data
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [DOCS]
+        self.go()
+        raw = (self.work / ".loop" / "history.jsonl").read_text().splitlines()
+        self.assertEqual(len(raw), 1)
+        line = json.loads(raw[0])
+        self.assertEqual(line["v"], 2)
+        self.assertEqual(line["model_rule"], "docs")
+        self.assertEqual(line["models"], {"agent": "build-model", "tester_agent": None, "reader_agent": None,
+                                          "review_agent": "review-model"})
+        self.assertEqual((line["agent"], line["reviewer"]), ("codex", "codex"))
+        read = dashboard_data.history_line(raw[0])
+        self.assertIsNotNone(read)
+        self.assertEqual(dashboard_data.history_run("", read)["outcome"], "pr")
+
+    def test_with_no_rule_the_history_line_has_null_and_the_projects_models(self):
+        self.cfg["review_agent"] = "codex:project-model"
+        self.go()
+        line = self.history()[0]
+        self.assertIsNone(line["model_rule"])
+        self.assertEqual(line["models"], {"agent": None, "tester_agent": None, "reader_agent": None,
+                                          "review_agent": "project-model"})
+
+    def test_two_issues_at_once_keep_their_own_models(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation")),
+                                                            issue(13)]))
+        self.cfg["model_rules"] = [DOCS]
+        self.go_workers()
+        self.assertEqual(self.models(12), [("plan", None), ("build", "build-model"), ("review", "review-model")])
+        self.assertEqual(self.models(13), [("plan", None), ("build", None), ("review", None)])
+        self.assertEqual({line["issue"]: line["model_rule"] for line in self.history()}, {12: "docs", 13: None})
+        self.assertEqual(sorted(self.models_lines()), [
+            "#12 MODELS rule docs: agent=build-model tester_agent=default reader_agent=default "
+            "review_agent=review-model",
+            "#13 MODELS no rule: agent=default tester_agent=default reader_agent=default review_agent=default"])
+
+    def test_a_thread_that_picked_nothing_reads_the_projects_settings(self):
+        runner = loop.Loop(self.work, dict(self.cfg, model_rules=[DOCS]))
+        runner.picked.rule, runner.picked.models = loop.pick_models(runner.cfg, ["documentation"])
+        self.assertEqual(runner.role_cfg()["agent"], "codex:build-model")
+        self.assertEqual(runner.reviewer(), "review_agent")
+        seen = []
+        other = threading.Thread(target=lambda: seen.append((runner.role_cfg(), runner.reviewer(), runner.picked_rule())))
+        other.start()
+        other.join()
+        self.assertEqual(seen, [(runner.cfg, "reader_agent", None)])
+
+
+class TestModelRulesReview(ReviewFixture, unittest.TestCase):
+    """The review watcher and review --pr take no issue, so no model rule reaches their reviewer (#825)."""
+
+    RULE = {"name": "everything", "labels": ["loop-ready"], "reader_agent": "claude:rule-model",
+            "review_agent": "claude:rule-model"}
+
+    def test_the_watcher_and_review_pr_review_on_the_projects_reader(self):
+        self.cfg["model_rules"] = [self.RULE]
+        seven = self.push(7, "seven.txt")
+        self.list_prs(self.pr(7, seven))
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.agents_started(), 1)
+        self.assertNotIn("rule-model", (self.state / "argv").read_text())
+        eight = self.push(8, "eight.txt")
+        self.view_pr(8, eight)
+        self.assertEqual(self.alone(8)["state"], "posted")
+        self.assertEqual(self.agents_started(), 2)
+        self.assertNotIn("rule-model", (self.state / "argv").read_text())
+        self.assertNotIn("MODELS", [l.split()[2] for l in self.lines()])
+
+
+class TestModelRulesIsAMachineKey(unittest.TestCase):
+    """A project's own loop.json can't set model_rules: only the factory's may, at its top or in a projects entry."""
+
+    setUp, tearDown, commit, harness_config, on_github, main = (
+        TestProject.setUp, TestProject.tearDown, TestProject.commit, TestProject.harness_config,
+        TestProject.on_github, TestProject.main)
+
+    def test_a_project_whose_loop_json_sets_model_rules_is_refused_naming_it(self):
+        site = self.on_github("site")
+        (site / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS, "model_rules": [DOCS]}))
+        code, err, built = self.main("run", "--project", str(site))
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("ERROR "), err)
+        self.assertIn("model_rules", err)
+        built.assert_not_called()
 
 
 if __name__ == "__main__":
