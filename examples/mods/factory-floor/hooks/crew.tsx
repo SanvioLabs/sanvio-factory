@@ -544,8 +544,8 @@ export function stopCrew(): void {
   missedRedraw = false
 }
 
-// The pane's drawing in the Crew view, loop-crew's ui.render as it stood. `modes` is register.tsx's List
-// and Crew buttons, drawn first with the loop's own buttons beside them, as in the List, and the rows
+// The pane's drawing in the Crew view, loop-crew's ui.render as it stood. `modes` is register.tsx's List,
+// Crew and Workflows buttons, drawn first with the loop's own buttons beside them, as in the List, and the rows
 // they take are counted out of the room for lanes.
 export async function renderCrew($: EngineInterface, e: RenderInput<'Pane'>, modes: RenderElement[]) {
   isOnScreen = true
@@ -567,7 +567,7 @@ export async function renderCrew($: EngineInterface, e: RenderInput<'Pane'>, mod
     </Box>
   )
   // On the terminal, the rows the view and loop buttons take: one, or two once they wrap.
-  const topRows = isTerminal ? buttonRows(['List', 'Crew', ...loopRow.labels], e.props.bodyColumns) : 1
+  const topRows = isTerminal ? buttonRows(['List', 'Crew', 'Workflows', ...loopRow.labels], e.props.bodyColumns) : 1
   const first = seens[0]
   if (!first) {
     return (
