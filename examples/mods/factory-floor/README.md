@@ -294,17 +294,17 @@ draws at any width: the 42 columns are the Crew's board's.
 While it's drawn, it reads the folder again every two seconds and redraws only
 when a workflow was added, changed or removed, so a change shows with no press.
 **List** and **Crew** go back to the loop that was on screen before. It shows
-the factory's own `workflows/` whichever loop the picker has, never a
+the factory's own [`workflows/`](../../../workflows/) whichever loop the picker has, never a
 project's.
 
 It reads `workflow.json` files and nothing else in a workflow's folder, and
-runs nothing: not `scripts/workflows.py`, not a workflow's gate, skill or any
+runs nothing: not [`scripts/workflows.py`](../../../scripts/workflows.py), not a workflow's gate, skill or any
 file it names. A workflow can be copied in from another repo (#812), so its
 folder is untrusted. A folder or a `workflow.json` that is a link isn't read,
-since it could point outside `workflows/`, and every string from a manifest has
+since it could point outside [`workflows/`](../../../workflows/), and every string from a manifest has
 its control characters removed before it's drawn. While it's drawn the List's
 and the Crew's reads stop, and while either of them is drawn nothing under
-`workflows/` is read.
+[`workflows/`](../../../workflows/) is read.
 
 ## Other machines
 
@@ -431,7 +431,7 @@ rewrites at every step, and checks `.loop/STOP` and `.loop/lock`, with
 same in each project's folder, so a project's `.loop/projects/<name>/` stands in
 for `.loop/` in every path above. The List also lists `.sanvio/tests/` and
 reads its newest 20 `.json` files, for the Tests section. The Crew view also reads each drawn issue's
-`.loop/issue-N/usage.json` for its spend. The Workflows view lists `workflows/` and
+`.loop/issue-N/usage.json` for its spend. The Workflows view lists [`workflows/`](../../../workflows/) and
 reads `workflows/*/workflow.json`, every two seconds while it's drawn, and
 nothing else there; it never starts, runs or changes a workflow.
 

@@ -174,16 +174,17 @@ export async function renderWorkflows($: EngineInterface, e: RenderInput<'Pane'>
       <Text dimColor>{'─'.repeat(columns)}</Text>
       <Box key="workflows" flexDirection="column">
         {shown.length === 0 ? (
-          <Text key="workflows-empty" dimColor>
-            {EMPTY}
-          </Text>
+          <Box key="workflows-empty">
+            <Text dimColor>{EMPTY}</Text>
+          </Box>
         ) : (
+          // Each line is a keyed Box, since a drawn Text keeps no key to find it by.
           shown.map(w => {
             const tone = workflowTone(w)
             return (
-              <Text key={`workflow-${w.folder}`} {...(tone ? COLORS[tone] : {})}>
-                {workflowLine(w, wraps ? Infinity : columns)}
-              </Text>
+              <Box key={`workflow-${w.folder}`}>
+                <Text {...(tone ? COLORS[tone] : {})}>{workflowLine(w, wraps ? Infinity : columns)}</Text>
+              </Box>
             )
           })
         )}

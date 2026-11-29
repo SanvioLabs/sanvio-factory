@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A Workflows view in factory-floor
+
+The factory floor pane has a third view. Press **Workflows**, beside **List** and **Crew**, and it shows each workflow in the factory's [`workflows/`](workflows/), a line each from its `workflow.json`: name, status, how it runs, owner and description, live first, then drafts, then retired. A `workflow.json` that can't be read shows as a red line naming its folder and why, and with none set up the view says so and names the `blueprint-workflow` skill. It reads only `workflow.json` files and runs nothing in a workflow's folder, and it picks up an added, changed or removed workflow within two seconds while it's drawn.
+
+**Needs:** 2026-11-09: Factory floor mod; 2026-11-09: Crew view in factory-floor; 2026-11-09: Factory floor; 2026-11-13: The factory floor uses the loop's step names; 2026-11-15: All loops in factory-floor; 2026-11-18: Run a workflow by name; 2026-11-20: The dashboard clears on a range switch, and both panes take their mod's name; 2026-11-26: factory-floor redraws only as often as it changes
+
+Files: [`examples/mods/factory-floor/`](examples/mods/factory-floor/), [`tests/test_factory_floor.py`](tests/test_factory_floor.py), [`workflows/README.md`](workflows/README.md), [`AGENTS.md`](AGENTS.md), `CHANGELOG.md`.
+
+**Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.0. Then `/factory-floor` and press **Workflows**.
+
 ## 2026-11-29: A compliance report from the control register
 
 New: `python3 scripts/controls.py report` prints the control register as a report in Markdown, or as CSV with `--format csv`. `--out <path>` writes it to a file instead and prints only the path. The Markdown gives the date, the register's path from the top of its repo, never the folders above it, and its commit. It then lists what a customer has to do: each `configured` control's setup, and each gap's summary. After that comes each framework's controls, grouped by status with what the status means, and each evidence file with the date of its last commit. Each report opens and closes with a fixed notice that it isn't a compliance assessment, a certification or an audit, and doesn't say anyone meets a control. Entry text is put on one line so it can't start a heading or a fake last line, and a CSV cell that starts like a spreadsheet formula gets a `'` in front. A register that fails `check`, or isn't there, prints the notice and why, exits 1 and writes no report. `--file` reports on a project's own register. [`docs/controls.md`](docs/controls.md) has samples of both formats.
