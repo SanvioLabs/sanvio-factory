@@ -42,6 +42,19 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Factory health, a dashboard for what's failing
+
+The usage store has a third dashboard, *Factory health*:
+- *Nodes now* and *Loops now*: each node silent or reporting, and each loop running, stopped or died, from the latest heartbeat.
+- *Alerts now*: the alert rules firing, pending or in error.
+- The loop runs that didn't open a pull request, as a bar each day by outcome and as a list.
+
+Its SQL is the new `queries/health-*.sql`. An alert's past firings stay in that rule's *History* tab under Alerting, because Grafana 13 records them without a link to any dashboard.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), `examples/usage-store/queries/health-*.sql`, [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image.
+
 ## 2026-11-29: A strict command hands nothing outside the sandbox
 
 Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.

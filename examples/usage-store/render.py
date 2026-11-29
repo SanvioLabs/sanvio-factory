@@ -5,7 +5,7 @@
     python3 examples/usage-store/render.py --check   # change nothing, exit 1 if any is out of date
 
 The SQL files are the one copy: the data sources' init SQL is views.sql (and views-detailed.sql for the
-owner's), each dashboard panel's query is an rq-N.sql or an activity-*.sql, and each alert rule's query is an alert-*.sql. This
+owner's), each dashboard panel's query is an rq-N.sql, an activity-*.sql or a health-*.sql, and each alert rule's query is an alert-*.sql. This
 writes them into the files Grafana reads at start, so a fresh Grafana comes up with all of them, and
 tests/test_usage_store.py fails when one is stale.
 
@@ -50,6 +50,20 @@ ACTIVITY_PANELS = [
 ]
 ACTIVITY_NOTE = "Times are each node's own clock, as the loop wrote them."
 
+# The health dashboard: what's failing now, and the runs that failed before. The four SQL panels are as in
+# ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
+# so no panel can list it. Each rule's own History tab, under Alerting, has it.
+HEALTH = "factory-health"
+HEALTH_PANELS = [
+    ("health-nodes.sql", "Nodes now", "table", None, 0, 0, 12, 8, {}),
+    ("health-loops.sql", "Loops now", "table", None, 12, 0, 12, 8, {}),
+    ("health-failures-per-day.sql", "Runs that didn't open a pull request, each day, by outcome", "timeseries",
+     "outcome", 0, 17, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
+    ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 25, 24, 10,
+     {}),
+]
+HEALTH_NOTE = "Nodes and loops are as of each node's latest heartbeat. Run times are each node's own clock."
+
 ALERTS = [
     ("alert-silent-node.sql", "usage-silent-node", "A node stopped sending heartbeats", "minutes_silent", 30),
     ("alert-budget.sql", "usage-budget", "A run passed 80% of its token budget", "percent_of_budget", 80),
@@ -93,36 +107,64 @@ def target(name, ds, fmt):
             "editorMode": "code", "rawQuery": True}
 
 
+def chart(pid, spec, note):
+    """One SQL panel: a table, a bar chart, or bars over time split into a stacked series per label."""
+    name, title, kind, series_by, x, y, w, h, extra = spec
+    extra = dict(extra)
+    colors = extra.pop("colors", {})  # a fixed color for a series, by its name
+    fmt = SERIES if series_by else TABLE
+    panel = {"id": pid, "type": kind, "title": title, "description": note,
+             "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
+             "targets": [target(name, GENERAL, fmt)]}
+    if kind == "barchart":
+        panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": 1}, "overrides": []}
+        panel["options"] = {"xField": "hour", "orientation": "vertical", "showValue": "never",
+                            "groupWidth": 0.8, "barWidth": 0.9,
+                            "legend": {"showLegend": True, "placement": "bottom"}}
+    elif kind == "table":
+        panel["fieldConfig"] = {"defaults": {}, "overrides": []}
+        panel["options"] = {"showHeader": True, "cellHeight": "sm"}
+    else:
+        panel["fieldConfig"] = {"defaults": {"unit": "short", "custom": {
+            "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1, "barAlignment": 0, "showPoints": "never",
+            "stacking": {"mode": "normal" if series_by else "none", "group": "A"}}}, "overrides": []}
+        if series_by:  # name each series by its label alone, not "tokens {project=...}"
+            panel["fieldConfig"]["overrides"] = [{"matcher": {"id": "byType", "options": "number"},
+                                                  "properties": [{"id": "displayName",
+                                                                  "value": "${__field.labels.%s}" % series_by}]}]
+            panel["fieldConfig"]["overrides"] += [
+                {"matcher": {"id": "byName", "options": series}, "properties": [
+                    {"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
+                for series, color in sorted(colors.items())]
+        panel["options"] = {"legend": {"showLegend": bool(series_by), "placement": "bottom"},
+                            "tooltip": {"mode": "multi" if series_by else "single"}}
+    panel.update(extra)
+    return panel
+
+
+def board(uid, title, panels, time_from="now-90d"):
+    return json.dumps({"uid": uid, "title": title, "editable": False, "schemaVersion": 39, "timezone": "utc",
+                       "time": {"from": time_from, "to": "now"}, "panels": panels,
+                       "tags": ["sanvio-factory", "usage"]}, indent=2) + "\n"
+
+
 def activity():
-    out = []
-    for i, (name, title, kind, series_by, x, y, w, h, extra) in enumerate(ACTIVITY_PANELS):
-        fmt = SERIES if series_by else TABLE
-        panel = {"id": i + 1, "type": kind, "title": title, "description": ACTIVITY_NOTE,
-                 "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
-                 "targets": [target(name, GENERAL, fmt)]}
-        if kind == "barchart":
-            panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": 1}, "overrides": []}
-            panel["options"] = {"xField": "hour", "orientation": "vertical", "showValue": "never",
-                                "groupWidth": 0.8, "barWidth": 0.9,
-                                "legend": {"showLegend": True, "placement": "bottom"}}
-        elif kind == "table":
-            panel["fieldConfig"] = {"defaults": {}, "overrides": []}
-            panel["options"] = {"showHeader": True, "cellHeight": "sm"}
-        else:
-            panel["fieldConfig"] = {"defaults": {"unit": "short", "custom": {
-                "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1, "barAlignment": 0, "showPoints": "never",
-                "stacking": {"mode": "normal" if series_by else "none", "group": "A"}}}, "overrides": []}
-            if series_by:  # name each series by its label alone, not "tokens {project=...}"
-                panel["fieldConfig"]["overrides"] = [{"matcher": {"id": "byType", "options": "number"},
-                                                      "properties": [{"id": "displayName",
-                                                                      "value": "${__field.labels.%s}" % series_by}]}]
-            panel["options"] = {"legend": {"showLegend": bool(series_by), "placement": "bottom"},
-                                "tooltip": {"mode": "multi" if series_by else "single"}}
-        panel.update(extra)
-        out.append(panel)
-    return json.dumps({"uid": "factory-activity", "title": "Factory activity", "editable": False,
-                       "schemaVersion": 39, "timezone": "utc", "time": {"from": "now-90d", "to": "now"},
-                       "panels": out, "tags": ["sanvio-factory", "usage"]}, indent=2) + "\n"
+    return board("factory-activity", "Factory activity",
+                 [chart(i + 1, spec, ACTIVITY_NOTE) for i, spec in enumerate(ACTIVITY_PANELS)])
+
+
+def health():
+    nodes, loops, timeline, failed = HEALTH_PANELS
+    panels = [chart(1, nodes, HEALTH_NOTE), chart(2, loops, HEALTH_NOTE),
+              {"id": 3, "type": "alertlist", "title": "Alerts now: firing, pending or in error",
+               "description": "Each alert's past firings are in its History tab, under Alerting.",
+               "gridPos": {"h": 9, "w": 24, "x": 0, "y": 8},
+               "options": {"viewMode": "list", "groupMode": "default", "maxItems": 20, "sortOrder": 1,
+                           "dashboardAlerts": False, "showInstances": True, "folder": "", "alertName": "",
+                           "stateFilter": {"firing": True, "pending": True, "error": True, "noData": True,
+                                           "normal": False}}},
+              chart(4, timeline, HEALTH_NOTE), chart(5, failed, HEALTH_NOTE)]
+    return board(HEALTH, "Factory health", panels, "now-30d")
 
 
 def rules():
@@ -195,6 +237,7 @@ def files():
         GRAFANA / "provisioning" / "alerting" / "contact.yaml": CONTACT,
         GRAFANA / "dashboards" / "usage.json": dashboard("factory-usage", "Factory usage", PANELS),
         GRAFANA / "dashboards" / "activity.json": activity(),
+        GRAFANA / "dashboards" / "health.json": health(),
         GRAFANA / "local" / "datasources" / "detailed.yaml":
             datasource(DETAILED, "Usage, detailed", ["views.sql", "views-detailed.sql"], False),
         GRAFANA / "local" / "dashboards" / "usage.yaml": DASHBOARD_PROVIDER.format(name="usage-detailed", path="/etc/grafana/local-dashboards"),
