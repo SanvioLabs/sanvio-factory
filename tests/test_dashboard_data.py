@@ -2323,6 +2323,10 @@ class LoopHistory(Factory):
         self.assertEqual(len(after.pop("loop_history")["runs"]), 6)
         # waits reads the history too: these are all version 1 lines, with no ready time, so all left out.
         self.assertEqual((before.pop("waits")["left_out"], after.pop("waits")["left_out"]), (0, 6))
+        # stage_times' loop_steps reads them too: version 1 lines have no step_seconds, so no step counts any.
+        self.assertEqual(before["stage_times"].pop("loop_steps"), {"value": None, "why": "no run history"})
+        self.assertEqual(after["stage_times"].pop("loop_steps"),
+                         {step: {"median_minutes": None, "issues": 0} for step in dashboard_data.STAGE_STEPS})
         self.assertEqual(before, after)
 
 
