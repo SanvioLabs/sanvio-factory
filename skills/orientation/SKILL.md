@@ -137,8 +137,9 @@ Say these out loud when they show up:
 
 - **Remote WARN on the public Sanvio Factory.** Everything in `company/` is
   gitignored, so the company record and the data map stay on their machine
-  either way. Their own job's files (the five layers) are tracked, though, and
-  before they push those anywhere they need their own private copy. Step 5 of
+  either way. Their own job's files (the five layers, and any `blueprints/` or
+  [`workflows/`](../../workflows/) folder step 6 starts) are tracked, though, and before they push
+  those anywhere they need their own private copy. Step 5 of
   [`INSTALL.md`](../../INSTALL.md) makes one on GitHub. If `gh` is
   installed and `origin` is on GitHub, run
   `gh repo view --json visibility -q .visibility` and say what it returns.
@@ -328,15 +329,17 @@ name the setup step in their tool and let them do it.
 
 ### 6. Talk through workflows, then choose how to build
 
-The job from question 1 is work they do every week, which is what a workflow
-is for. Before building anything, say what one is and how one gets set up,
+The job from question 1 is work they do every week, which may be what a
+workflow is for: the blueprint decides. Before building anything, say what one is and how one gets set up,
 from [`docs/building-workflows.md`](../../docs/building-workflows.md), in this order.
 
 **What a workflow is**, in three lines at most: one piece of work done the same
 way every time. Work comes in, an agent drafts, a script checks, a second
 reader checks, and a named person approves. Nothing sends itself.
 
-**How one gets set up**: four skills, each run on its own, in this order.
+**How one gets set up**: four skills, in this order. `build-workflow` runs the
+check itself before it calls the build done; `check-workflow` runs it again
+whenever the folder changes.
 
 | Step | Skill | What it does | Writes |
 |---|---|---|---|
@@ -349,12 +352,19 @@ Then say:
 
 - **Who it interviews.** The person who does the work, not the person who
   manages it. If that's someone else, the blueprint waits for them.
-- **How it runs once built.** In a session (`/run-workflow <name>`), through
-  the loop, where the draft comes back as a pull request and merging it is the
-  approval, or on a schedule. [`workflows/README.md`](../../workflows/README.md) has each.
-- **Data that needs an agreement first.** If the job touches anything step 3
-  marked off-limits or `unconfirmed`, the workflow is built and tested on
-  invented data until the company's agreements cover it.
+- **How it runs once built.** In whichever of these its `workflow.json`
+  allows: in a session (`/run-workflow <name>`), through the loop, where the
+  draft comes back as a pull request and merging it is the approval, or on a
+  schedule, which a workflow touching restricted data never allows. [`workflows/README.md`](../../workflows/README.md) has each.
+- **Data that needs an agreement first.** If the job touches health
+  information, children's data, payment card data, financial customer
+  information, tax return information, government IDs, biometric data, precise
+  location or employees' personal data, the workflow is built and tested on
+  invented data until the company's agreements cover it. What step 3 marked
+  off-limits stays out of it whatever the agreements say.
+- **What goes in the blueprint.** It's a tracked file. The walkthrough of the
+  last real time is described, not copied: no customer names, amounts or record
+  details from the real case.
 - **One to read.** [`examples/workflows/supplier-terms/`](../../examples/workflows/supplier-terms/) was built this way from
   [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md).
 
@@ -363,18 +373,27 @@ job?
 
 - **As a workflow, starting with its blueprint now.** Follow
   [`skills/blueprint-workflow/SKILL.md`](../blueprint-workflow/SKILL.md) from its first step, offering the job
-  name from step 2 as the blueprint's name. Its rules govern what it writes.
-  When the blueprint ends in build, offer `build-workflow` next, the same way.
-  When either ends or stops, go on to step 8.
+  name from step 2 as the blueprint's name. Say before the first question that
+  this choice is the yes to the files it writes as it goes: it writes
+  `blueprints/<name>.md` before its first question and again after each answer,
+  and the person can read it at any point. When the blueprint ends in build,
+  offer `build-workflow` next. It writes the whole `workflows/<name>/` folder
+  at once, so show the list of files it will write and ask before it starts.
+  When either ends or stops, go to the release log at the end of step 7, then
+  step 8.
 - **The five layers by hand, in step 7.** Slower, and it shows each piece the
   harness is made of. A workflow can still be built for the job later.
 - **Both:** the five layers now, and the workflow later. Say that "blueprint
-  `<job-name>`" in a later session starts it.
-- **Neither yet.** Go on to step 8.
+  `<job-name>`" in a later session starts it, and that once the workflow is
+  built it governs the job: its skill and gate replace the layers' ones, which
+  they then remove.
+- **Neither yet.** Go on to step 8, and say the line that starts a blueprint
+  later.
 
 Mark none of them `(Recommended)`: the choice is theirs.
 
-**If they want to see the layers first.** Each layer is a tag, and
+**If they chose the five layers, or both, and want to see the layers first.**
+Each layer is a tag, and
 `git diff step-1 step-2` shows exactly what one adds. If they want the tour,
 run `git diff step-<n-1> step-<n> --stat` for each layer in turn, show it, and
 say in two sentences what that layer adds and what it fixes (the table in
@@ -465,15 +484,16 @@ the harness did in the session. If they don't see the line, name the two
 commands in its README that install it from inside the session, and let them
 run them. In Codex or Kiro, skip this: neither has mods.
 
-**Last: the release log.** If any layer was written, draft one entry for the
-top of [`CHANGELOG.md`](../../CHANGELOG.md) in the shape of the ones there: today's date, the job's
-name, the files written, and a **Do:** line. Write it on a yes.
+**Last: the release log.** If any layer was written, or step 6 wrote a
+blueprint or a workflow, draft one entry for the top of [`CHANGELOG.md`](../../CHANGELOG.md) in the
+shape of the ones there: today's date, the job's name, the files written, and a
+**Do:** line. Write it on a yes.
 
 ### 8. Record the orientation
 
 If `company/COMPANY.md` exists, offer to add a row to its `## Onboarding`
-table: the person's name as they gave it, today's date, and the layers built in
-step 7 (or "none"). Show the row before writing it. If the record has no
+table: the person's name as they gave it, today's date, and what was built:
+the layers from step 7, the blueprint or workflow from step 6, or "none". Show the row before writing it. If the record has no
 `## Onboarding` section, show the section and the row together as a diff.
 Write it only on a yes. A no writes nothing and goes on to Output.
 
@@ -496,14 +516,17 @@ Last, in one message:
 - Which sections of `company/COMPANY.md` are written and which are still
   empty
 - For each gate added, the one command that checks it:
-  `python3 gates/<job-name>_gate.py <path to an output>`. If no gate was
+  `python3 gates/<job-name>_gate.py <path to an output>`, and for a workflow
+  built, `python3 scripts/check_workflow.py workflows/<name>`. If neither was
   added, say so
 - The open steps on step 1's Your steps checklist, each with where to do it
 - In Claude Code, whether the harness lens is showing, and `/lens` for the
   session so far
 - Whether a workflow was started: the blueprint's file and its outcome, the
-  workflow's folder if one was built, and the next of the four skills to run.
-  If none was started, the one line that starts one later
+  workflow's folder if one was built, and what comes next by the outcome: for
+  `build`, the next skill; for `write-standard`, a person writing the rules
+  down; for `no-fit`, nothing. If none was started, the line that starts one
+  later
 - The steps and layers skipped, so they know what's left if they run this
   again
 - One line on what to do next time the agent gets something wrong: say "learn

@@ -1266,7 +1266,8 @@ class OrientationWorkflowsTest(unittest.TestCase):
 
     def test_it_names_the_four_skills_in_order_and_the_reference(self):
         step = self.step()
-        places = [step.index("`{}`".format(name)) for name in
+        table = step[step.index("| Step | Skill"):]
+        places = [table.index("| `{}` |".format(name)) for name in
                   ("blueprint-workflow", "build-workflow", "check-workflow", "run-workflow")]
         self.assertEqual(places, sorted(places))
         self.assertIn("docs/building-workflows.md", step)
