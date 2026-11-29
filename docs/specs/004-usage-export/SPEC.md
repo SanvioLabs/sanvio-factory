@@ -113,6 +113,7 @@ that serves none is cut. AC-012 checks the mapping.
 | RQ-5 | Is every node's loop running, and when did each last report? |
 | RQ-6 | Which shell commands do agents run most, and which ones get refused or asked about? (detailed only) |
 | RQ-7 | What does an issue that reached a pull request cost all in, counting every loop run on it, and how much loop spend sits on issues that have no pull request yet, by project? |
+| RQ-8 | What is each node's loop working on now, at which step and round, and where can someone review it? (added 2026-11-29, Pat: "each factory active state and stage... link to ticket/job being worked on for review") |
 
 ## Affected Areas
 
@@ -172,7 +173,7 @@ Not Affected:
 | REQ-009 | Event-Driven | When a person runs `send_usage.py FILE`, it shall check `FILE` against the v2 shape, refuse any key the shape doesn't name, run the scrubber over every command again, refuse the file if that changes anything, and send exactly the bytes of `FILE`. |
 | REQ-010 | Unwanted Behavior | If no store is configured in `.sanvio/export.json`, then `send_usage.py` shall send nothing and say how to configure one. The repo shall ship no default store. |
 | REQ-011 | Optional | Where the export config sets `auto: true`, `send_usage.py --auto` shall build and send a general bundle with no review step, for a machine nobody watches. `--auto` shall never send detailed mode. |
-| REQ-012 | Event-Driven | When `send_usage.py --heartbeat` runs, it shall send one heartbeat: node, time, factory commit, and for each loop running on the node its label, whether its process is alive, how many issues wait, the issue in progress by number, its tokens so far and its budget. No issue title or text. |
+| REQ-012 | Event-Driven | When `send_usage.py --heartbeat` runs, it shall send one heartbeat: node, time, factory commit, and for each loop running on the node its label, whether its process is alive, how many issues wait, the issue in progress by number, its tokens so far and its budget, and, for a project the machine lists in `export_projects`, each issue it is working on by number, step, round and pull request number, when the step began, and the clone's GitHub repository as `owner/name` (RQ-8). No issue title or text, and never the origin URL, which can carry a token. |
 | REQ-013 | Ubiquitous | The reference store in [`examples/usage-store/`](../../../examples/usage-store/) shall accept a bundle or heartbeat only into the sender's own prefix, never let a sender read or overwrite, check each object against the v2 shape when it lands and move it to `accepted/` or `rejected/` with the reason, and expire objects after the same 90 days as the local logs. |
 | REQ-014 | Ubiquitous | The reference store shall keep detailed bundles under a separate prefix, encrypted with a key only the owner's role can use, so that general numbers can be shared with the team and commands can't. |
 | REQ-015 | Event-Driven | When a node's last heartbeat is older than its window (30 minutes by default), or a heartbeat shows a run past a set share of its budget (80% by default), the reference store's Grafana alert rules shall send one alert to the contact point the owner configures, and not again for the same node or run until it recovers. |
@@ -206,6 +207,7 @@ Not Affected:
 | AC-015 | REQ-019 | A test node sends with a certificate-issued credential, holds no access key on disk, and is refused once its certificate is revoked | A live run, recorded in TASKS.md |
 | AC-016 | REQ-020, REQ-021, REQ-022, REQ-023 | On one machine, with invented bundles and heartbeats: the sender copies them into a folder, the validator command sorts them, the local Grafana starts on `127.0.0.1` with the dashboard showing all six questions, and stopping a heartbeat fires the silent-node alert | A live run, recorded in TASKS.md |
 | AC-017 | REQ-022 | Each RQ's SQL file returns the same rows over a local folder and over the bucket holding the same bundles | A live run, recorded in TASKS.md |
+| AC-018 | REQ-012 | A listed project's heartbeat names each issue it is working on with its step, round, pull request number and the step's start in UTC, and its repository as `owner/name` from an origin that carries a token, with no title and no part of the token; an unlisted project's names none | Unit test over a fixture clone and `status.json` |
 
 ## Security Requirements
 
@@ -233,7 +235,7 @@ Not Affected:
 |---|---|
 | OBS-001 | `send_usage.py` writes one line per send to the usage log: `export_sent` or `export_refused`, with the mode and the bundle id, never the contents. |
 | OBS-002 | The factory dashboard shows when this machine last sent, and in which mode. |
-| OBS-003 | The reference store's SQL files answer RQ-1 to RQ-7, one per question (REQ-022). |
+| OBS-003 | The reference store's SQL files answer RQ-1 to RQ-8, one per question (REQ-022). RQ-8 is `health-loops.sql`. |
 
 ## Non-Functional Requirements
 

@@ -46,9 +46,13 @@ machine's `export_projects` gives it, and the factory's own loop as `factory`. T
 in its node's own clock, with no time zone, so the dashboard shows times in UTC, which leaves them as
 written. Nodes in different time zones share one axis.
 
-*Factory health* shows what's failing now and what failed before. *Nodes now* and *Loops now* read each
-node's latest heartbeat: a node is `silent` past 30 minutes, and each loop is `running`, `stopped` (someone
-stopped it, its `--for` ran out, or it finished) or `died` (killed, or ended on an error). *Alerts now* lists
+*Factory health* shows what each factory is doing and what's failing. *Nodes now* and *Loops now* read each
+node's latest heartbeat: a node is `silent` past 30 minutes, and each loop is `working`, `idle`, `stopped`
+(someone stopped it, its `--for` ran out, or it finished) or `died` (killed, or ended on an error). A working
+loop has a row for each issue it's on, with its step (`SHAPE` to `SCALE`), its round out of its limit, how long
+it's been on that step and its tokens; the issue's number and its pull request's open them on GitHub. That
+detail comes only from a project the machine lists in `export_projects`, with the clone's GitHub repository as
+`owner/name`: never its title, and never the origin's URL. *Alerts now* lists
 the alert rules firing, pending or in error. Below them, the runs that didn't open a pull request (`blocked`,
 `stopped`, `skipped`): a bar each day by outcome, and a list, newest first. Why a run blocked is in the
 issue's block comment on GitHub, since a bundle carries no text. An alert's past firings aren't on a

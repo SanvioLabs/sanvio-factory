@@ -55,14 +55,18 @@ ACTIVITY_NOTE = "Times are each node's own clock, as the loop wrote them."
 # so no panel can list it. Each rule's own History tab, under Alerting, has it.
 HEALTH = "factory-health"
 HEALTH_PANELS = [
-    ("health-nodes.sql", "Nodes now", "table", None, 0, 0, 12, 8, {}),
-    ("health-loops.sql", "Loops now", "table", None, 12, 0, 12, 8, {}),
+    ("health-nodes.sql", "Nodes now", "table", None, 0, 0, 24, 6, {}),
+    ("health-loops.sql", "Loops now: what each is working on", "table", None, 0, 6, 24, 10,
+     {"links": {"issue": "issues", "pr": "pull"}, "hide": ["repo"],
+      "widths": {"state": 90, "step": 100, "round": 70, "issue": 80, "pr": 80, "minutes_on_step": 130,
+                 "waiting": 80}}),
     ("health-failures-per-day.sql", "Runs that didn't open a pull request, each day, by outcome", "timeseries",
-     "outcome", 0, 17, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
-    ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 25, 24, 10,
+     "outcome", 0, 23, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
+    ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 31, 24, 10,
      {}),
 ]
-HEALTH_NOTE = "Nodes and loops are as of each node's latest heartbeat. Run times are each node's own clock."
+HEALTH_NOTE = ("Nodes and loops are as of each node's latest heartbeat. An issue's and a pull request's number "
+               "open it on GitHub. Run times are each node's own clock.")
 
 ALERTS = [
     ("alert-silent-node.sql", "usage-silent-node", "A node stopped sending heartbeats", "minutes_silent", 30),
@@ -112,6 +116,9 @@ def chart(pid, spec, note):
     name, title, kind, series_by, x, y, w, h, extra = spec
     extra = dict(extra)
     colors = extra.pop("colors", {})  # a fixed color for a series, by its name
+    links = extra.pop("links", {})  # a column whose value opens that GitHub issue or pull request, by the row's repo
+    hide = extra.pop("hide", [])  # columns a link needs but nobody needs to read
+    widths = extra.pop("widths", {})  # narrow columns, by name, so the table's width goes to the rest
     fmt = SERIES if series_by else TABLE
     panel = {"id": pid, "type": kind, "title": title, "description": note,
              "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
@@ -122,7 +129,15 @@ def chart(pid, spec, note):
                             "groupWidth": 0.8, "barWidth": 0.9,
                             "legend": {"showLegend": True, "placement": "bottom"}}
     elif kind == "table":
-        panel["fieldConfig"] = {"defaults": {}, "overrides": []}
+        panel["fieldConfig"] = {"defaults": {}, "overrides": [
+            {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "links", "value": [
+                {"title": "Open on GitHub", "targetBlank": True,
+                 "url": "https://github.com/${__data.fields.repo}/%s/${__value.raw}" % path}]}]}
+            for column, path in sorted(links.items())] + [
+            {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "custom.hidden", "value": True}]}
+            for column in hide] + [
+            {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "custom.width", "value": width}]}
+            for column, width in sorted(widths.items())]}
         panel["options"] = {"showHeader": True, "cellHeight": "sm"}
     else:
         panel["fieldConfig"] = {"defaults": {"unit": "short", "custom": {
@@ -158,7 +173,7 @@ def health():
     panels = [chart(1, nodes, HEALTH_NOTE), chart(2, loops, HEALTH_NOTE),
               {"id": 3, "type": "alertlist", "title": "Alerts now: firing, pending or in error",
                "description": "Each alert's past firings are in its History tab, under Alerting.",
-               "gridPos": {"h": 9, "w": 24, "x": 0, "y": 8},
+               "gridPos": {"h": 7, "w": 24, "x": 0, "y": 16},
                "options": {"viewMode": "list", "groupMode": "default", "maxItems": 20, "sortOrder": 1,
                            "dashboardAlerts": False, "showInstances": True, "folder": "", "alertName": "",
                            "stateFilter": {"firing": True, "pending": True, "error": True, "noData": True,

@@ -205,7 +205,8 @@ class Provisioning(unittest.TestCase):
         for path in render.files():
             text = path.read_text()
             self.assertNotRegex(text, r"s3://[a-z0-9]", path)
-            self.assertNotRegex(text, r"https?://", path)
+            # the one address: the health dashboard's links to GitHub, built from each row's own repo
+            self.assertNotRegex(text, r"https?://(?!github\.com/\$\{__data\.fields\.repo\}/)", path)
 
     def test_the_local_grafana_listens_on_loopback_only(self):
         compose = (STORE / "local" / "compose.yaml").read_text()
@@ -417,6 +418,9 @@ class Queries(Fixture):
         self.assertLess(silent["minutes_silent"], 5)
         (spend,) = self.rows("alert-budget.sql")
         self.assertEqual((spend["run"], spend["percent_of_budget"]), ("bench/factory#3", 90.0))
+        (loop_row,) = self.rows("health-loops.sql")  # RQ-8: what it's working on, ready to link
+        self.assertEqual((loop_row["state"], loop_row["issue"], loop_row["round"], loop_row["pr"]),
+                         ("working", 3, "0", None))
 
     def test_overlapping_bundles_count_each_day_once(self):
         # two default 14-day exports a day apart, both holding the same two review-pr lines
