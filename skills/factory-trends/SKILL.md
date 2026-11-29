@@ -1,6 +1,6 @@
 ---
 name: factory-trends
-description: Turn your factory usage for a sprint into a short report you share with the factory's owner, with what you'd add, change or drop. A daily run reads the day before's numbers, names at most three trends, recommends one change and, with your yes, puts it to the team as tomorrow's pulse question. Reads your own local usage log, Claude Code's token counts, the loop's own records and the dashboard's numbers, and the sprint run reads the team's pulse counts. You read every report before it goes anywhere, and nothing goes to the pulse folder without your yes. Use at the end of a sprint, or when someone asks for "factory trends", "how did yesterday go", "what should we change in the factory", "my factory report", "what did I use this sprint", "sprint follow-up", "what should we add to the factory", "token burn", "how many tokens", or "what did the loop cost".
+description: Turn your factory usage for a sprint into a short report you share with the factory's owner, with what you'd add, change or drop. A daily run reads the day before's numbers, names at most three trends, recommends one change and, with your yes, puts it to the team as tomorrow's pulse question. Reads your own local usage log, Claude Code's token counts, the loop's own records and the dashboard's numbers, and the sprint run reads the team's pulse counts. You read every report before it goes anywhere, and nothing goes to the pulse folder without your yes. Use at the end of a sprint, or when someone asks for "factory trends", "how did yesterday go", "detailed trends", "tokens by agent", "what should we change in the factory", "my factory report", "what did I use this sprint", "sprint follow-up", "what should we add to the factory", "token burn", "how many tokens", or "what did the loop cost".
 license: MIT. From Sanvio Factory by Sanvio Labs, https://github.com/SanvioLabs/sanvio-factory
 ---
 
@@ -183,8 +183,53 @@ question would be asked.
    is named, not summed. `activity` and `loop_rework` are cited only as totals
    for the period, never as a trend. A section whose `value` is `null` is named
    with its `why`, and nothing is filled in for it.
-3. **Name the trends.** At most three, each one sentence giving yesterday's
-   figure and the six days' sum. In two cases say `No trend yesterday.`, write
+3. **Name the trends.** At most three, as a table with one row each:
+
+   ```text
+   | Trend | Yesterday | Six days before |
+   |---|---|---|
+   | <what moved, in a few words> | <yesterday's figure> | <the six days' sum> |
+   ```
+
+   A cell can carry a rate beside its figure ("7 runs, about 12.8M a run").
+   Anything the table can't hold, such as one run that drove the day, goes in
+   a sentence under it.
+
+   **By agent**, always, as a second table, from the `by_model` in each
+   `by_day` entry of `loop_spend` and of `conversations`' `factory` side:
+
+   ```text
+   | Agent | Yesterday | Six days before |
+   |---|---|---|
+   | <agent> | <loop tokens and cost, conversation tokens> | <the same, summed> |
+   ```
+
+   Name each model's agent from its name: `claude-` is Claude, `gpt-`,
+   `codex-` or `o` and a digit is Codex, `gemini-` is Gemini, `null` is
+   "model not recorded", and any other name is shown as itself, such as a
+   local model. One row per agent with any tokens in the seven days. Under the
+   table, one line: these are the loop's runs and Claude Code's conversations
+   only, so Kiro, and any agent used outside the loop, isn't counted.
+
+   **The detailed version**, only when the person asks for it ("detailed",
+   "the long version", "show me each day", "what drove it"), adds three
+   tables under the trends, from the same numbers:
+   - **Day by day:** one row for each of the seven days, oldest first, with
+     the loop's runs, pull requests, blocked, more than one round, tokens and
+     cost, and conversation tokens, and a tokens column for each agent where
+     more than one ran. Yesterday's row is marked.
+   - **Yesterday's runs:** one row per entry in `loop_history`'s `runs` that
+     started yesterday, with its issue, outcome, rounds, tokens and cost,
+     most tokens first.
+   - **The period:** the totals the short version gives in a sentence, one
+     row each: the guard's refusals by kind, its asks, the usage log's chain,
+     the last log review, and merged loop pull requests against reworked ones.
+
+   The trends and agent tables, the recommendation and the question are the
+   same either way. Asked for the detail after the note is written, add it to that day's
+   note under its trends table and show it; don't run the other steps again.
+
+   In two cases say `No trend yesterday.`, write
    the report (step 7) with that line and `Proposed: no, no trend`, and stop:
    - every compared section is `null`
    - every compared field is 0 or `null` both yesterday and across the six days
@@ -220,7 +265,8 @@ question would be asked.
    - Delete `local-data/pulse-proposal.md` whether or not `propose` succeeded.
    - On a non-zero exit, show the reason it gave and don't retry.
 7. **Write the report last** to `reports/trends/<today>.md`. It holds the
-   trends, the recommendation and the question, and ends `Proposed: yes` or
+   trends, the detailed tables if they were asked for, the recommendation and
+   the question, and ends `Proposed: yes` or
    `Proposed: no, <reason>`. The reason is one of: not cleared, declined, or
    the reason `propose` gave.
 

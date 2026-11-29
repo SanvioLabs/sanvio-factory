@@ -300,7 +300,17 @@ class SpendByDay(Factory):
     def test_a_day_whose_runs_recorded_no_cost_has_cost_null(self):
         write(self.root, ".loop/issue-7/usage.json", [run("2026-10-20T09:00:00", "plan", "m", 10, None)])
         found = {d["day"]: d for d in self.build()["loop_spend"]["by_day"]}
-        self.assertEqual(found["2026-10-20"], {"day": "2026-10-20", "tokens": 10, "cost_usd": None})
+        self.assertEqual(found["2026-10-20"], {"day": "2026-10-20", "tokens": 10, "cost_usd": None,
+                                               "by_model": {"m": {"tokens": 10, "cost_usd": None}}})
+
+    def test_each_day_splits_by_model_with_an_unrecorded_one_under_null(self):
+        write(self.root, ".loop/issue-7/usage.json", [run("2026-10-20T09:00:00", "plan", "m", 10, 1.0),
+                                                      run("2026-10-20T09:00:00", "build", None, 5, 0.5)])
+        write(self.root, ".loop/issue-8/usage.json", [run("2026-10-20T10:00:00", "plan", "m", 20, 2.0)])
+        found = {d["day"]: d for d in self.build()["loop_spend"]["by_day"]}
+        self.assertEqual(found["2026-10-20"]["by_model"], {"m": {"tokens": 30, "cost_usd": 3.0},
+                                                           "null": {"tokens": 5, "cost_usd": 0.5}})
+        self.assertEqual(found["2026-10-21"]["by_model"], {})
 
     def test_a_run_dated_after_today_counts_in_since_but_has_no_day(self):
         self.fill()
@@ -1271,6 +1281,7 @@ class Conversations(Factory):
         """What token_report.read() and group() make of the same transcripts, in the same shape."""
         by_model, sessions = {"factory": {}, "loop": {}}, {"factory": set(), "loop": set()}
         by_day = {side: dict.fromkeys(dashboard_data.days(SINCE, TODAY), 0) for side in by_model}
+        day_models = {side: {d: {} for d in by_day[side]} for side in by_model}
         for entry in token_report.read(self.transcripts, SINCE):
             found = token_report.group(entry, self.root, self.loop)
             if found is None:
@@ -1282,27 +1293,30 @@ class Conversations(Factory):
             day = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone().date().isoformat()
             if day in by_day[side]:
                 by_day[side][day] += sum(token_report.tokens(entry))
+                day_models[side][day][model] = day_models[side][day].get(model, 0) + sum(token_report.tokens(entry))
             sessions[side].add(entry["sessionId"])
         return {side: {"by_model": {m: dict(zip(dashboard_data.COUNTS, v), total=sum(v))
                                     for m, v in sorted(by_model[side].items())},
                        "sessions": len(sessions[side]),
-                       "by_day": [{"day": d, "tokens": n} for d, n in by_day[side].items()]} for side in by_model}
+                       "by_day": [{"day": d, "tokens": n, "by_model": dict(sorted(day_models[side][d].items()))}
+                                  for d, n in by_day[side].items()]} for side in by_model}
 
     def test_tokens_by_side_and_model_counted_as_token_report_counts_them(self):
         found = self.conversations()
 
-        def on_the_20th(tokens):
-            return [{"day": d, "tokens": tokens if d == "2026-10-20" else 0} for d in dashboard_data.days(SINCE, TODAY)]
+        def on_the_20th(tokens, models):
+            return [{"day": d, "tokens": tokens if d == "2026-10-20" else 0,
+                     "by_model": models if d == "2026-10-20" else {}} for d in dashboard_data.days(SINCE, TODAY)]
 
         self.assertEqual(found, {
             "factory": {"by_model": {"m-a": {"input": 101, "output": 202, "cache_writes": 303, "cache_reads": 404,
                                              "total": 1010},
                                      "m-b": {"input": 10, "output": 20, "cache_writes": 30, "cache_reads": 40,
                                              "total": 100}},
-                        "sessions": 1, "by_day": on_the_20th(1110)},
+                        "sessions": 1, "by_day": on_the_20th(1110, {"m-a": 1010, "m-b": 100})},
             "loop": {"by_model": {"m-a": {"input": 1000, "output": 2000, "cache_writes": 3000, "cache_reads": 4000,
                                           "total": 10000}},
-                     "sessions": 1, "by_day": on_the_20th(10000)}})
+                     "sessions": 1, "by_day": on_the_20th(10000, {"m-a": 10000})}})
         self.assertEqual(found, self.from_token_report())
 
     def test_a_second_run_reads_only_the_transcript_that_changed(self):
@@ -1391,7 +1405,7 @@ class Conversations(Factory):
             self.assertEqual([d["day"] for d in found[side]["by_day"]], dashboard_data.days(SINCE, TODAY), side)
             self.assertEqual(sum(d["tokens"] for d in found[side]["by_day"]),
                              sum(m["total"] for m in found[side]["by_model"].values()), side)
-        self.assertEqual(found["factory"]["by_day"][-1], {"day": "2026-10-27", "tokens": 20})
+        self.assertEqual(found["factory"]["by_day"][-1], {"day": "2026-10-27", "tokens": 20, "by_model": {"m-a": 20}})
         self.assertEqual(found, self.from_token_report())
 
     def test_a_cache_from_before_local_days_is_read_again(self):

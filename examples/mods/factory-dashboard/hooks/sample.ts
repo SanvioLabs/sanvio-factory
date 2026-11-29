@@ -76,54 +76,97 @@ export const SAMPLE: Doc = {
     "factory": {
       "by_day": [
         {
+          "by_model": {
+            "claude-haiku-5-5": 75000,
+            "claude-opus-5-5": 1500000
+          },
           "day": "2026-10-15",
           "tokens": 1575000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 210000,
+            "claude-opus-5-5": 4200000
+          },
           "day": "2026-10-16",
           "tokens": 4410000
         },
         {
+          "by_model": {},
           "day": "2026-10-17",
           "tokens": 0
         },
         {
+          "by_model": {},
           "day": "2026-10-18",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 190000,
+            "claude-opus-5-5": 3800000
+          },
           "day": "2026-10-19",
           "tokens": 3990000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 305000,
+            "claude-opus-5-5": 6100000
+          },
           "day": "2026-10-20",
           "tokens": 6405000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 260000,
+            "claude-opus-5-5": 5200000
+          },
           "day": "2026-10-21",
           "tokens": 5460000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 350000,
+            "claude-opus-5-5": 7000000
+          },
           "day": "2026-10-22",
           "tokens": 7350000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 225000,
+            "claude-opus-5-5": 4500000
+          },
           "day": "2026-10-23",
           "tokens": 4725000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 45000,
+            "claude-opus-5-5": 900000
+          },
           "day": "2026-10-24",
           "tokens": 945000
         },
         {
+          "by_model": {},
           "day": "2026-10-25",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 410000,
+            "claude-opus-5-5": 8200000
+          },
           "day": "2026-10-26",
           "tokens": 8610000
         },
         {
+          "by_model": {
+            "claude-haiku-5-5": 280000,
+            "claude-opus-5-5": 5600000
+          },
           "day": "2026-10-27",
           "tokens": 5880000
         }
@@ -149,54 +192,79 @@ export const SAMPLE: Doc = {
     "loop": {
       "by_day": [
         {
+          "by_model": {},
           "day": "2026-10-15",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 2100000
+          },
           "day": "2026-10-16",
           "tokens": 2100000
         },
         {
+          "by_model": {},
           "day": "2026-10-17",
           "tokens": 0
         },
         {
+          "by_model": {},
           "day": "2026-10-18",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 2800000
+          },
           "day": "2026-10-19",
           "tokens": 2800000
         },
         {
+          "by_model": {},
           "day": "2026-10-20",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 3300000
+          },
           "day": "2026-10-21",
           "tokens": 3300000
         },
         {
+          "by_model": {},
           "day": "2026-10-22",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 5200000
+          },
           "day": "2026-10-23",
           "tokens": 5200000
         },
         {
+          "by_model": {},
           "day": "2026-10-24",
           "tokens": 0
         },
         {
+          "by_model": {},
           "day": "2026-10-25",
           "tokens": 0
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 2400000
+          },
           "day": "2026-10-26",
           "tokens": 2400000
         },
         {
+          "by_model": {
+            "claude-opus-5-5": 2600000
+          },
           "day": "2026-10-27",
           "tokens": 2600000
         }
@@ -513,66 +581,151 @@ export const SAMPLE: Doc = {
   "loop_spend": {
     "by_day": [
       {
+        "by_model": {},
         "cost_usd": 0.0,
         "day": "2026-10-15",
         "tokens": 0
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 2.2,
+            "tokens": 1480000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 1.45,
+            "tokens": 960000
+          }
+        },
         "cost_usd": 3.65,
         "day": "2026-10-16",
         "tokens": 2440000
       },
       {
+        "by_model": {},
         "cost_usd": 0.0,
         "day": "2026-10-17",
         "tokens": 0
       },
       {
+        "by_model": {},
         "cost_usd": 0.0,
         "day": "2026-10-18",
         "tokens": 0
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 3.1,
+            "tokens": 2100000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 1.05,
+            "tokens": 720000
+          }
+        },
         "cost_usd": 4.15,
         "day": "2026-10-19",
         "tokens": 2820000
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 2.6,
+            "tokens": 1750000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 1.4,
+            "tokens": 940000
+          }
+        },
         "cost_usd": 4.0,
         "day": "2026-10-20",
         "tokens": 2690000
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 2.4,
+            "tokens": 1620000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 0.5,
+            "tokens": 330000
+          }
+        },
         "cost_usd": 2.9,
         "day": "2026-10-21",
         "tokens": 1950000
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 5.1,
+            "tokens": 3440000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 0.7,
+            "tokens": 470000
+          }
+        },
         "cost_usd": 5.8,
         "day": "2026-10-22",
         "tokens": 3910000
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 4.1,
+            "tokens": 2760000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 0.55,
+            "tokens": 370000
+          }
+        },
         "cost_usd": 4.65,
         "day": "2026-10-23",
         "tokens": 3130000
       },
       {
+        "by_model": {},
         "cost_usd": 0.0,
         "day": "2026-10-24",
         "tokens": 0
       },
       {
+        "by_model": {},
         "cost_usd": 0.0,
         "day": "2026-10-25",
         "tokens": 0
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 2.9,
+            "tokens": 1950000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 2.0,
+            "tokens": 1340000
+          }
+        },
         "cost_usd": 4.9,
         "day": "2026-10-26",
         "tokens": 3290000
       },
       {
+        "by_model": {
+          "claude-opus-5-5": {
+            "cost_usd": 3.2,
+            "tokens": 2150000
+          },
+          "claude-sonnet-5-5": {
+            "cost_usd": 1.35,
+            "tokens": 900000
+          }
+        },
         "cost_usd": 4.55,
         "day": "2026-10-27",
         "tokens": 3050000

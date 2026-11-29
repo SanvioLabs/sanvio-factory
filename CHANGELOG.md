@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Daily trends as tables, by agent, with a detailed version
+
+The factory-trends daily run now writes its trends as a table, one row per trend with yesterday's figure and the six days' sum side by side, instead of a sentence each. A detail the table can't hold goes in a sentence under it. A second table always splits the day's tokens and the loop's cost by agent (Claude, Codex, Gemini, a local model), read from the model each run and reply recorded; Kiro and agents used outside the loop and Claude Code keep no record here, and the note says so. To feed it, `dashboard_data.py`'s `by_day` entries in `loop_spend` and `conversations` now carry a `by_model` split; the schema stays 2, since only a field was added. Ask for the detailed version ("detailed trends", "the long version") and it adds three more tables: each of the seven days, yesterday's loop runs one by one, and the period's totals. Asked after the note is written, it adds them to that day's note.
+
+Files: [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`tests/test_skills.py`](tests/test_skills.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-11-29: A caller's worktrees must be on APFS
 
 `run` now refuses to start a caller project whose worktrees would sit on a disk that isn't APFS, with one `ERROR` line naming the folder and the format `diskutil` reports, and takes no issue. It refuses too where `diskutil` can't read the format. A worktree folder that doesn't exist yet is judged by the nearest folder above it that does. On HFS+, a name holding a character the disk ignores opens as `.git` while matching neither the loop's search for one nor the sandbox's denial. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) used to advise keeping checkouts on APFS, and nothing enforced it. A project that isn't a caller's starts whatever its disk.

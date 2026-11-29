@@ -19,7 +19,8 @@
                      and are in status.json, their cost over how many have a pull request,
                      or null when none has one. by_day lists every day from --since to today, oldest
                      first, each with its tokens and cost_usd, 0 and 0.0 on a day with no run, and
-                     cost_usd null on a day whose runs recorded no cost. run_started is local time,
+                     cost_usd null on a day whose runs recorded no cost, and by_model, that day's
+                     tokens and cost_usd for each model, {} on a day with no run. run_started is local time,
                      so a run dated after today only comes from a wrong clock: it counts in since
                      but has no day. first_run is the earliest day a run counted since --since
                      started, or null
@@ -61,7 +62,8 @@
                      projects/, "loop" for the loop's worktrees, each by model (input, output, cache
                      writes, cache reads and total) with how many sessions, and by_day, every day
                      from --since to today, oldest first, the same days as loop_spend's, with its
-                     total tokens, 0 on a day with no reply. A reply's day there is local time, as a
+                     total tokens, 0 on a day with no reply, and by_model, that day's total tokens
+                     for each model, {} on a day with no reply. A reply's day there is local time, as a
                      loop run's is, so the evening stays on its own day; --since and by_model go by
                      the transcript's UTC date, as token_report.py does, so west of UTC a reply on
                      the evening before --since counts in by_model but has no day. What each
@@ -334,8 +336,14 @@ def loop_spend(root, since, today):
     on = {}
     for _, e in counted:
         on.setdefault(e["run_started"][:10], []).append(e)
-    out["by_day"] = [dict(day=d, **(totals(on[d]) if d in on else {"tokens": 0, "cost_usd": 0.0}))
-                     for d in days(since, today)]
+    def models(entries):
+        groups = {}
+        for e in entries:
+            groups.setdefault(named(e.get("model")), []).append(e)
+        return {name: totals(groups[name]) for name in sorted(groups, key=natural)}
+
+    out["by_day"] = [dict(day=d, **(totals(on[d]) if d in on else {"tokens": 0, "cost_usd": 0.0}),
+                          by_model=models(on.get(d, []))) for d in days(since, today)]
     out["first_run"] = min((e["run_started"][:10] for _, e in counted), default=None)
     # Both sides over the same issues: ones that ran in the period and status.json still lists.
     rows = status_rows(root)[0] or {}
@@ -673,6 +681,7 @@ def conversations(root, since, today, projects_dir, cache_path):
     by_model = {"factory": {}, "loop": {}}
     sessions = {"factory": set(), "loop": set()}
     by_day = {side: dict.fromkeys(days(since, today), 0) for side in ("factory", "loop")}
+    day_models = {side: {day: {} for day in by_day[side]} for side in by_day}
     seen = set()
     for entry in fresh.values():
         for message_id, request_id, day, side, model, session, local, *counts in entry["replies"]:
@@ -685,12 +694,15 @@ def conversations(root, since, today, projects_dir, cache_path):
             by_model[side][model] = [a + b for a, b in zip(by_model[side].get(model, [0] * len(COUNTS)), counts)]
             if local in by_day[side]:
                 by_day[side][local] += sum(counts)
+                day_models[side][local][model] = day_models[side][local].get(model, 0) + sum(counts)
             if session:
                 sessions[side].add(session)
     return {side: {"by_model": {model: dict(zip(COUNTS, values), total=sum(values))
                                 for model, values in sorted(by_model[side].items(), key=lambda kv: natural(kv[0]))},
                    "sessions": len(sessions[side]),
-                   "by_day": [{"day": day, "tokens": n} for day, n in by_day[side].items()]}
+                   "by_day": [{"day": day, "tokens": n,
+                               "by_model": dict(sorted(day_models[side][day].items(), key=lambda kv: natural(kv[0])))}
+                              for day, n in by_day[side].items()]}
             for side in ("factory", "loop")}
 
 
