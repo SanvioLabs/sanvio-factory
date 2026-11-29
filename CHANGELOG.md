@@ -54,6 +54,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, unless an issue's step fails with code 125 and an `ERROR` line saying its session couldn't be confirmed empty: look at what that command left running, end it, then stop and start the loop so its git runs in that worktree again.
 
+## 2026-11-29: A caller's worktrees must be on APFS
+
+`run` now refuses to start a caller project whose worktrees would sit on a disk that isn't APFS, with one `ERROR` line naming the folder and the format `diskutil` reports, and takes no issue. It refuses too where `diskutil` can't read the format. A worktree folder that doesn't exist yet is judged by the nearest folder above it that does. On HFS+, a name holding a character the disk ignores opens as `.git` while matching neither the loop's search for one nor the sandbox's denial. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) used to advise keeping checkouts on APFS, and nothing enforced it. A project that isn't a caller's starts whatever its disk.
+
+**Needs:** 2026-11-18: A caller's checkout can't change what the loop's own git runs; 2026-11-17: A caller's commands are the factory's
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a caller project's `worktree_dir` is on an external or older disk formatted HFS+ or ExFAT: move it to an APFS disk, or `run` won't start that project.
+
 ## 2026-11-29: Sandboxed commands can't rewrite the factory
 
 In the default sandbox, a project's `test_command`, `generate_command`, `setup_command` and `app_command` can now read, but not write, the factory's `loop.json`, [`scripts/`](scripts/), [`.claude/`](.claude/), [`.githooks/`](.githooks/), [`AGENTS.md`](AGENTS.md) and [`steering/`](steering/), or the factory clone's `.git/config`, `.git/hooks/`, `.git/commondir` and `.git/config.worktree`, and the factory's `.git` can't be renamed aside. Before, a dependency's install script or a test a build wrote could switch `sandbox_commands` off or turn on `auto_merge` for the next `run`, edit the loop or the guard, or plant a git hook or a `core.fsmonitor` in the clone's config, which git outside the sandbox then runs. The worktree's own git files stay writable, as before. `sandbox_allow` can't name any of them. A caller project's profile is unchanged: it already denies more.

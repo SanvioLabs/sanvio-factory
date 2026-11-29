@@ -65,6 +65,7 @@ import http.client
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import select
 import shlex
@@ -1526,6 +1527,44 @@ SANDBOX_PROBE_TIMEOUT = 10
 NOT_PROBED = object()  # Loop.sandbox_error before sandbox_probe() has run
 # The loop's WARN when it starts with the sandbox on and sandbox_probe() finding it can't apply a profile.
 SANDBOX_PROBE_WARN = "sandbox-exec can't apply a profile here ({error}), so test_command, generate_command and setup_command run without the sandbox: they can read any file your user can. It checks once a run: restart the loop to check again"
+
+
+DISKUTIL = "/usr/sbin/diskutil"
+DISKUTIL_TIMEOUT = 20
+
+
+def disk_format(path):
+    """(the format of the disk holding path as diskutil names it, such as "apfs" or "hfs", the folder it was
+    read for, why it couldn't be read): the format and None, or None and why, at most 200 characters (#667).
+    A path that doesn't exist yet is judged by the nearest folder above it that does, and diskutil is asked
+    about the mount point that folder is on, since it answers for a volume, not a folder. Never raises."""
+    folder = Path(path).expanduser()
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        folder = folder.resolve()
+    except OSError as err:
+        return None, folder, str(err)[:200]
+    mount = folder
+    while not os.path.ismount(str(mount)) and mount != mount.parent:
+        mount = mount.parent
+    try:
+        done = subprocess.run([DISKUTIL, "info", "-plist", str(mount)], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=DISKUTIL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, folder, "diskutil gave no answer in {} seconds".format(DISKUTIL_TIMEOUT)
+    except OSError as err:
+        return None, folder, (str(err).strip().splitlines() or [type(err).__name__])[0][:200]
+    if done.returncode != 0:
+        return None, folder, "diskutil exited {}".format(done.returncode)
+    try:
+        info = plistlib.loads(done.stdout)
+    except Exception:
+        return None, folder, "diskutil's answer wasn't a property list"
+    kind = info.get("FilesystemType") if isinstance(info, dict) else None
+    if not isinstance(kind, str) or not kind:
+        return None, folder, "diskutil named no format for {}".format(mount)[:200]
+    return kind, folder, None
 
 
 def sandbox_available():
@@ -6931,6 +6970,18 @@ class Loop:
             self.log("ERROR", "sandbox_commands in loop.json: a caller project's test_command, setup_command and "
                      "generate_command run only in sandbox-exec, and {}, so no issue is taken".format(why)[:300])
             return 1
+        if self.caller():
+            # HFS+ ignores some characters in a name, so one holding them opens as .git while matching neither
+            # nested_git()'s search nor the sandbox's denial; APFS doesn't (#667).
+            kind, folder, why = disk_format(self.worktrees())
+            if kind != "apfs":
+                self.log("ERROR", ("{}, where a caller project's worktrees go, is on a disk diskutil calls {}, not "
+                                   "APFS. A caller's worktrees must be on APFS, so no issue is taken".format(
+                                       folder, repr(kind)) if kind else
+                                   "the format of the disk {}, where a caller project's worktrees go, can't be read "
+                                   "({}). A caller's worktrees must be on APFS, so no issue is taken".format(
+                                       folder, why))[:400])
+                return 1
         ignored = caller_ignored(self.project) if self.caller() and self.project else []
         if ignored:
             self.log("WARN", "the project's own loop.json sets {}, which a caller project takes from the factory's "
