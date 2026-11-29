@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-11-28: An issue with no acceptance criteria is blocked before the evaluator's rounds
+## 2026-11-29: An issue with no acceptance criteria is blocked before the evaluator's rounds
 
 With `app_browser_command` set, an issue with no `## Acceptance Criteria` section with text under it is now blocked when the loop takes it, before the planner or any other agent runs and before its worktree is made, instead of after a round's build and review; the block comment and the `BLOCKED` log line say to add the section and put the ready label back.
 
@@ -53,6 +53,42 @@ With `app_browser_command` set, an issue with no `## Acceptance Criteria` sectio
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. With `app_browser_command` set, an issue with no `## Acceptance Criteria` is now blocked when the loop takes it; add the section and put the ready label back.
+
+## 2026-11-29: The cloud Grafana reads the store eight files at a time
+
+The cloud usage store's data source now sets DuckDB to eight threads. It started one a CPU, and the task has half of one, so every query read the store's files one S3 request at a time, and a query's time grew with every daily bundle. The work is waiting on S3, so eight threads read at once. A folder store isn't affected. This fixes SPEC-004's F27.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
+
+## 2026-11-28: Factory activity shows the project
+
+The usage store's *Factory activity* dashboard now splits runs each hour and tokens each day by project, and adds *Work done*: each run, newest first, with its machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its machine's `export_projects` gives it, and the factory's own loop as `factory`. The last week's chart stays by node. Its SQL is the new `queries/activity-work-done.sql` and the changed `activity-runs-per-hour.sql` and `activity-tokens-per-day.sql`.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), `examples/usage-store/queries/activity-*.sql`, [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), `CHANGELOG.md`.
+
+**Do:** in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image.
+
+## 2026-11-28: The evaluator's report in the loop's pull request
+
+With `app_browser_command` set, the pull request the loop opens carries the evaluator's report under `## Evaluation`, straight after the review and before the plan's Decisions, with its mentions made harmless. When the description is over its cap, the report is cut after the plan and before the review, with a line saying where the full `evaluation.md` is. A report left over from a run with the browser on is ignored once it's off, and a blank one adds no heading, so with the key unset the description is the same as before, with one change: in a description over its cap, a short plan, review or Decisions section is now left whole, where before it was replaced by a cut note longer than itself. The comment on the issue doesn't change.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
+## 2026-11-28: The store keeps one heartbeat a node
+
+The usage store's validator now keeps only each node's latest heartbeat, at `accepted/<node>/heartbeat/latest.json`, and drops an older one that arrives late. The heartbeats view reads only those. Before, it read every heartbeat ever accepted, one request each, so with a few machines sending every 10 minutes a query passed 30 seconds within a day, and Grafana cancelled every panel and alert rule. Heartbeats already in `accepted/` are left unread to expire. This fixes SPEC-004's F26.
+
+Files: [`examples/usage-store/validator.py`](examples/usage-store/validator.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/cloud/main.tf`](examples/usage-store/cloud/main.tf), [`examples/usage-store/grafana/`](examples/usage-store/grafana/), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, apply it again in the cloud, or rebuild the local image and run `validator.py --folder` once. A node shows in RQ-5 again with its next heartbeat, within 10 minutes.
 
 ## 2026-11-28: Factory evals split each issue's time
 

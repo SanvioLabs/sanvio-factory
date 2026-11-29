@@ -33,7 +33,7 @@ locals {
   shape = {
     "accepted/_shape/_shape/general/shape.json"  = "{\"kind\": \"shape\"}\n"
     "accepted/_shape/_shape/detailed/shape.json" = "{\"kind\": \"shape\"}\n"
-    "accepted/_shape/heartbeat/shape.json"       = "{\"kind\": \"shape\"}\n"
+    "accepted/_shape/heartbeat/latest.json"      = "{\"kind\": \"shape\"}\n"
   }
 }
 
