@@ -46,13 +46,37 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the worktree's top, a file, folder or link in any case, before and after each `test_command`, `generate_command` and `setup_command` and each build and tester session, as it already did for a caller project. A strict command can't make a `.git` in its worktree by name, but could make a repository in its temp folder and move it in under another name, where the next agent's Claude Code ran git in it outside the sandbox. One found now blocks the issue, naming it by its path in the worktree, and writes `git-tampered` in the project's state folder. The index check also refuses an index that isn't a regular file, a link included, for strict and caller projects alike, since `git ls-files` read through a link to whatever index it named.
 
-**Needs:** 2026-11-26: No nested .git under sandbox_strict; 2026-11-26: A strict command's leftover processes are ended; 2026-11-25: The index is checked under sandbox_strict; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+**Needs:** 2026-11-26: No nested .git under sandbox_strict; 2026-11-26: A strict command's leftover processes are ended; 2026-11-25: The index is checked under sandbox_strict; 2026-11-18: A caller's checkout can't change what the loop's own git runs; 2026-11-29: A held command fails when its session can't be confirmed empty; 2026-11-29: A caller's worktrees must be on APFS
 
 **Controls:** AC-5
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** pull it and restart your loops. With `sandbox_strict` on, a worktree holding a nested `.git`, such as a test that makes a repository and moves it in, now blocks its issue and stops the loop's git in that project until a person looks at the clone and its worktrees and deletes `git-tampered` in the project's state folder.
+
+## 2026-11-29: A held command fails when its session can't be confirmed empty
+
+After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
+
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers; 2026-11-29: A strict command hands nothing outside the sandbox; 2026-11-29: A caller's worktrees must be on APFS
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless an issue's step fails with code 125 and an `ERROR` line saying its session couldn't be confirmed empty: look at what that command left running, end it, then stop and start the loop so its git runs in that worktree again.
+
+## 2026-11-29: A caller's worktrees must be on APFS
+
+`run` now refuses to start a caller project whose worktrees would sit on a disk that isn't APFS, with one `ERROR` line naming the folder and the format `diskutil` reports, and takes no issue. It refuses too where `diskutil` can't read the format. A worktree folder that doesn't exist yet is judged by the nearest folder above it that does. On HFS+, a name holding a character the disk ignores opens as `.git` while matching neither the loop's search for one nor the sandbox's denial. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) used to advise keeping checkouts on APFS, and nothing enforced it. A project that isn't a caller's starts whatever its disk.
+
+**Needs:** 2026-11-18: A caller's checkout can't change what the loop's own git runs; 2026-11-17: A caller's commands are the factory's
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a caller project's `worktree_dir` is on an external or older disk formatted HFS+ or ExFAT: move it to an APFS disk, or `run` won't start that project.
 
 ## 2026-11-29: Sandboxed commands can't rewrite the factory
 

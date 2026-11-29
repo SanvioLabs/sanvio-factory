@@ -12621,11 +12621,17 @@ def stand_in_sandbox(test, bin_dir):
     path = Path(bin_dir) / "sandbox-exec"
     path.write_text(SANDBOX_STAND_IN)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    # A caller's worktrees must be on APFS (#667), and off a Mac there's no diskutil to say so: TestCallerDisk
+    # tests the check itself.
     for name, kwargs in (("SANDBOX_EXEC", {"new": str(path)}), ("sandbox_available", {"return_value": True}),
-                         ("sandbox_probe", {"return_value": None})):
+                         ("sandbox_probe", {"return_value": None}),
+                         ("disk_format", {"return_value": ("apfs", Path("/"), None)})):
         patcher = mock.patch.object(loop, name, **kwargs)
         patcher.start()
         test.addCleanup(patcher.stop)
+
+
+REAL_DISK_FORMAT = loop.disk_format  # before stand_in_sandbox() puts a stand-in in for it
 
 
 CALLER_CFG = dict(loop.DEFAULTS, caller=True, acceptors=["Pat-Here"], account_tier="Claude Team",
@@ -13249,6 +13255,198 @@ class TestHeldCommands(unittest.TestCase):
         self.assertNotIn("start_new_session", run.call_args.kwargs)
         self.assertNotIn("stdin", run.call_args.kwargs)
 
+    # -- #765: end_session() says whether the session is empty, and the loop believes it ------------------------
+
+    def test_a_forker_in_a_group_of_its_own_is_gone_when_it_returns(self):
+        if not ps_runs():
+            # Before it starts: without ps nothing here would end it.
+            self.skipTest("ps can't run here, as inside the loop's sandbox, so end_session() can't sweep")
+        # A new process every 5ms, each lingering 30ms: by the time a pid ps listed is killed, its child, which ps
+        # didn't list, is running, so killing listed pids one by one never catches up. Its group's kill does.
+        (self.root / "forker.py").write_text(
+            "import os, time\n"
+            "os.setpgid(0, 0)\n"
+            "with open('forker.pgid', 'w') as out:\n"
+            "    out.write(str(os.getpgid(0)))\n"
+            "while True:\n"
+            "    time.sleep(0.005)\n"
+            "    if os.fork():\n"
+            "        time.sleep(0.03)\n"
+            "        os._exit(0)\n")
+        pgid = self.root / "forker.pgid"
+
+        def group_alive():
+            try:
+                os.killpg(int(pgid.read_text()), 0)
+                return True
+            except (OSError, ValueError):
+                return False
+
+        def end_it():
+            for _ in range(50):
+                if not group_alive():
+                    return
+                os.killpg(int(pgid.read_text()), signal.SIGKILL)
+                time.sleep(0.05)
+
+        self.addCleanup(end_it)
+        command = "{} forker.py >/dev/null 2>&1 & while [ ! -s forker.pgid ]; do sleep 0.05; done; echo started"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, out = self.held(command.format(sys.executable))
+        self.assertEqual((code, out.strip()), (0, "started"))
+        deadline = time.monotonic() + 5
+        while group_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(group_alive(), "a forking child in a group of its own outlived the command")
+
+    def test_a_ps_that_cant_run_leaves_the_session_unconfirmed(self):
+        for run in (mock.Mock(side_effect=OSError(1, "Operation not permitted")),
+                    mock.Mock(side_effect=subprocess.TimeoutExpired("/bin/ps", 10)),
+                    # sandbox-exec refusing it: ps starts, prints nothing and exits 1, which lists no process either
+                    mock.Mock(return_value=subprocess.CompletedProcess(["/bin/ps"], 1, stdout="", stderr="refused"))):
+            # Neither ps nor libproc can list them: nothing says the session is empty.
+            with self.subTest(run=run), mock.patch.object(loop.subprocess, "run", run), \
+                    mock.patch.object(loop.os, "killpg"), mock.patch.object(loop, "libproc_pids", return_value=None):
+                self.assertIs(loop.end_session(424242), False)
+            # Where ps can't, libproc's listing is the one read: a member there is found and killed.
+            killed = []
+            with self.subTest(run=run, libproc=True), mock.patch.object(loop.subprocess, "run", run), \
+                    mock.patch.object(loop.os, "killpg"), mock.patch.object(loop.os, "getpgid", return_value=7), \
+                    mock.patch.object(loop.os, "kill", lambda pid, sig: killed.append(pid)), \
+                    mock.patch.object(loop.os, "getsid", lambda pid: 424242 if pid == 5 else 1), \
+                    mock.patch.object(loop, "libproc_pids", return_value=[1, 5]):
+                self.assertIs(loop.end_session(424242, sweeps=2), False)
+            self.assertEqual(killed, [5, 5])
+
+    def test_a_member_in_the_loops_own_group_is_killed_alone_never_its_group(self):
+        groups = []
+        own = os.getpgrp()
+        with mock.patch.object(loop.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["/bin/ps"], 0, stdout="5\n", stderr="")), \
+                mock.patch.object(loop.os, "killpg", lambda group, sig: groups.append(group)), \
+                mock.patch.object(loop.os, "getpgid", return_value=own), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "getsid", return_value=424242):
+            loop.end_session(424242, sweeps=1)
+        self.assertEqual(groups, [424242])  # the leader's own group, first, and never the loop's
+
+    def test_on_a_mac_libproc_lists_this_process_and_off_one_lists_nothing(self):
+        if sys.platform == "darwin":
+            pids = loop.libproc_pids()
+            self.assertIsNotNone(pids)
+            self.assertIn(os.getpid(), pids)
+        else:
+            self.assertIsNone(loop.libproc_pids())
+
+    def test_ps_is_run_by_its_full_path_and_a_sweep_that_lists_none_confirms_it(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="1\n", stderr="")
+
+        with mock.patch.object(loop.subprocess, "run", run), mock.patch.object(loop.os, "killpg"), \
+                mock.patch.object(loop.os, "getsid", return_value=1):
+            self.assertIs(loop.end_session(424242), True)
+        self.assertEqual(seen, [["/bin/ps", "-A", "-o", "pid="]])
+
+    def test_a_listed_member_counts_whether_its_kill_lands_or_not_and_its_whole_group_is_killed(self):
+        # The member ps listed has exited by the time it's killed, while the rest of its group runs on (#765).
+        leader, member, group = 424242, 424243, 424250
+        killed, groups = [], []
+
+        def kill(pid, sig):
+            killed.append(pid)
+            raise ProcessLookupError
+
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="1\n{}\n{}\n".format(leader, member), stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing) as run, \
+                mock.patch.object(loop.os, "getsid", lambda pid: leader if pid in (leader, member) else 1), \
+                mock.patch.object(loop.os, "getpgid", return_value=group), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill", kill), \
+                mock.patch.object(loop.os, "killpg", lambda pgid, sig: groups.append(pgid)):
+            self.assertIs(loop.end_session(leader, sweeps=3), False)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(groups, [leader, group, group, group])
+        self.assertEqual(killed, [member] * 3)
+
+    def test_the_leader_is_left_unreaped_while_its_session_is_swept(self):
+        seen = []
+
+        def end_session(leader, sweeps=5):
+            try:
+                os.kill(leader, 0)  # an exited child not yet reaped still takes signal 0, so its pid isn't free
+                seen.append("unreaped")
+            except ProcessLookupError:
+                seen.append("reaped")
+            return True
+
+        with mock.patch.object(loop, "end_session", end_session):
+            self.assertEqual(self.held("echo hi"), (0, "hi\n"))
+        self.assertEqual(seen, ["unreaped"])
+
+    def strict_tree(self):
+        """(a Loop under sandbox_strict for a project of a factory, a worktree folder, a stand-in sandbox-exec that
+        drops -p and its profile, as TestSandboxStrict's #753 test has, since a nested sandbox-exec can't run)."""
+        factory, tree = self.root / "factory", self.root / "tree"
+        own = factory / "projects" / "app"
+        for folder in (own, tree):
+            folder.mkdir(parents=True)
+        stub = self.root / "sandbox-exec"
+        stub.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+        os.chmod(stub, 0o755)
+        return loop.Loop(factory, dict(loop.DEFAULTS, sandbox_strict=True), project=own), tree, stub
+
+    def test_a_command_whose_session_isnt_confirmed_empty_fails_and_no_git_runs_in_its_tree(self):
+        lp, tree, stub = self.strict_tree()
+        (tree / "controls.json").write_text('{"controls": []}')
+        with mock.patch.object(loop, "SANDBOX_EXEC", str(stub)), \
+                mock.patch.object(lp, "sandboxed", return_value=True), \
+                mock.patch.object(loop, "end_session", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            code, out = lp.own_command("echo hi", tree)
+            git = lp.git("status", cwd=tree)
+            controls = lp.controls(tree, "check")
+        self.assertEqual(code, 125, out)
+        self.assertEqual(out, "hi\n\nits session couldn't be confirmed empty")
+        errors = [line for line in (lp.dir / "loop.log").read_text().splitlines() if line.split()[2:3] == ["ERROR"]]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("echo hi: its session couldn't be confirmed empty, so it counts as failed and the loop runs no "
+                      "git in {} until the loop stops".format(os.path.realpath(tree)), errors[0])
+        self.assertEqual(git, (1, "refused: a command's session in {} couldn't be confirmed empty, so the loop runs "
+                                  "no git there".format(os.path.realpath(tree))))
+        # controls.py runs git diff there of its own.
+        self.assertEqual(controls[0], 1)
+        self.assertIn("couldn't be confirmed empty", controls[1])
+
+    def test_a_process_in_another_session_outlives_the_sweep(self):
+        outsider = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(outsider.wait)
+        self.addCleanup(outsider.kill)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.held("sleep 30 >/dev/null 2>&1 & echo ok")
+        self.assertIsNone(outsider.poll(), "the sweep killed a process outside the command's session")
+
+    def test_with_one_tree_unconfirmed_git_still_runs_in_another_and_in_the_clone(self):
+        trees = self.root / "trees"
+        tree, other, beside = trees / "issue-1", trees / "issue-2", trees / "issue-1-b"
+        for folder in (tree, other, beside):
+            folder.mkdir(parents=True)
+        with mock.patch.object(loop, "end_session", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            self.lp.sh(["/bin/sh", "-c", "true"], cwd=tree, held=True)
+        for where in (tree, tree / "sub"):
+            code, out = self.lp.git("--version", cwd=where)
+            self.assertEqual(code, 1, out)
+            self.assertIn("couldn't be confirmed empty", out)
+        # From the clone, naming the tree: git -C, and git worktree remove as the loop's tidying runs it.
+        for args in (("-C", str(tree), "--version"), ("worktree", "remove", "--force", str(tree / "sub"))):
+            code, out = self.lp.git(*args)
+            self.assertEqual(code, 1, out)
+            self.assertIn("couldn't be confirmed empty", out)
+        for where in (other, beside, None):
+            code, out = self.lp.git("--version", cwd=where)
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.lp.git("-C", str(other), "--version")[0], 0)
+
 
 class TestCallerIntake(unittest.TestCase):
     """caller true: an issue waits until a person here accepts it, is blocked if it changed since or hides an HTML
@@ -13488,6 +13686,115 @@ class TestCallerIntake(unittest.TestCase):
         self.assertIn("WARN acceptors is empty", "\n".join(self.lines()))
         self.assertEqual(self.agents(), [])
         self.said_nothing()
+
+
+class TestCallerDisk(unittest.TestCase):
+    """run refuses a caller project whose worktrees would be on a disk that isn't APFS, or whose disk's format
+    can't be read, before any issue is taken; a project that isn't a caller's starts whatever its disk (#667)."""
+
+    lines, raw_lines, status, go = TestAPass.lines, TestAPass.raw_lines, TestAPass.status, TestAPass.go
+    tearDown = TestAPass.tearDown
+
+    def setUp(self):
+        TestCallerIntake.setUp(self)
+        self.trees = Path(self.cfg["worktree_dir"])
+
+    calls, agents, submit = TestCallerIntake.calls, TestCallerIntake.agents, TestCallerIntake.submit
+
+    def refused(self, answer, *said):
+        with mock.patch.object(loop, "disk_format", return_value=answer) as asked:
+            self.assertEqual(self.go(), 1)
+        self.assertEqual(asked.call_args[0][0], self.trees)
+        errors = [line for line in self.lines() if " ERROR " in line]
+        self.assertEqual(len(errors), 1, self.lines())
+        for text in said + ("A caller's worktrees must be on APFS, so no issue is taken",):
+            self.assertIn(text, errors[0])
+        self.assertFalse(any(c.startswith("issue list") for c in self.calls()), self.calls())
+        self.assertEqual(self.agents(), [])
+
+    def test_a_caller_whose_worktrees_are_on_another_format_is_refused_naming_the_folder_and_format(self):
+        folder = self.trees.parent / "on-hfs"
+        self.refused(("hfs", folder, None), str(folder), "a disk diskutil calls 'hfs', not APFS")
+
+    def test_a_caller_whose_disk_format_cant_be_read_is_refused_saying_why(self):
+        self.refused((None, self.trees.parent, "diskutil exited 1"), "can't be read (diskutil exited 1)",
+                     str(self.trees.parent))
+
+    def test_a_caller_on_apfs_starts_as_it_did(self):
+        with mock.patch.object(loop, "disk_format", return_value=("apfs", self.trees.parent, None)) as asked:
+            self.assertEqual(self.go(), 0)
+        asked.assert_called_once_with(self.trees)
+        self.assertFalse([line for line in self.lines() if " ERROR " in line], self.lines())
+        self.assertTrue(any(c.startswith("issue list") for c in self.calls()), self.calls())
+
+    def test_a_project_that_isnt_a_callers_never_asks(self):
+        self.cfg["caller"] = False
+        with mock.patch.object(loop, "disk_format", return_value=("hfs", self.trees, None)) as asked:
+            self.go()
+        asked.assert_not_called()
+        self.assertFalse([line for line in self.lines() if "APFS" in line], self.lines())
+
+    def answer(self, code=0, out=b"", raises=None):
+        def run(cmd, **kwargs):
+            self.seen.append(cmd)
+            if raises:
+                raise raises
+            return subprocess.CompletedProcess(cmd, code, out, b"")
+        self.seen = []
+        return mock.patch.object(loop.subprocess, "run", side_effect=run)
+
+    def plist(self, **info):
+        import plistlib
+        return plistlib.dumps(info)
+
+    def test_disk_format_reads_diskutils_property_list_for_the_mount_point_of_the_nearest_folder_there(self):
+        made = self.trees.parent / "made"
+        made.mkdir()
+        missing = made / "not" / "yet"
+        for answer, expected in ((self.plist(FilesystemType="apfs"), ("apfs", made.resolve(), None)),
+                                 (self.plist(FilesystemType="hfs"), ("hfs", made.resolve(), None))):
+            with self.subTest(expected=expected[0]), self.answer(out=answer):
+                self.assertEqual(REAL_DISK_FORMAT(missing), expected)
+            cmd = self.seen[0]
+            self.assertEqual(cmd[:3], ["/usr/sbin/diskutil", "info", "-plist"])
+            mount = Path(cmd[3])
+            self.assertTrue(os.path.ismount(str(mount)), mount)
+            self.assertTrue(mount == made.resolve() or mount in made.resolve().parents, mount)
+
+    def test_disk_format_says_why_where_it_cant_read_the_format(self):
+        for kwargs, why in (({"code": 1}, "diskutil exited 1"),
+                            ({"out": b"not a plist"}, "diskutil's answer wasn't a property list"),
+                            ({"out": self.plist(VolumeName="x")}, "diskutil named no format for "),
+                            ({"out": self.plist(FilesystemType="")}, "diskutil named no format for "),
+                            ({"raises": FileNotFoundError(2, "No such file or directory")}, "No such file"),
+                            ({"raises": subprocess.TimeoutExpired("diskutil", 20)}, "no answer in 20 seconds")):
+            with self.subTest(why=why), self.answer(**kwargs):
+                kind, folder, said = REAL_DISK_FORMAT(self.trees)
+            self.assertIsNone(kind)
+            self.assertIn(why, said)
+
+    def test_on_a_real_mac_an_hfs_disk_is_read_as_hfs_and_the_run_refuses_it(self):
+        if sys.platform != "darwin" or not os.path.exists("/usr/bin/hdiutil") or not os.path.exists(loop.DISKUTIL):
+            self.skipTest("needs macOS's hdiutil and diskutil")
+        # Outside self.tmp, which tearDown removes before the cleanups run, so the image is detached first.
+        where = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(where), ignore_errors=True)
+        image, mount = where / "hfs.dmg", where / "hfs"
+        made = subprocess.run(["/usr/bin/hdiutil", "create", "-quiet", "-size", "20m", "-fs", "HFS+", "-volname",
+                               "loop667", str(image)], capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest("hdiutil can't make a disk image here: " + made.stderr.strip()[:100])
+        attached = subprocess.run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", str(mount), str(image)],
+                                  capture_output=True, text=True)
+        if attached.returncode != 0:
+            self.skipTest("hdiutil can't attach a disk image here: " + attached.stderr.strip()[:100])
+        self.addCleanup(subprocess.run, ["/usr/bin/hdiutil", "detach", "-force", str(mount)], capture_output=True)
+        self.assertEqual(REAL_DISK_FORMAT(mount / "trees" / "app")[0], "hfs")
+        self.assertEqual(REAL_DISK_FORMAT(self.trees)[0], "apfs")
+        self.cfg["worktree_dir"] = str(mount / "trees")
+        with mock.patch.object(loop, "disk_format", REAL_DISK_FORMAT):
+            self.assertEqual(self.go(), 1)
+        self.assertIn("a disk diskutil calls 'hfs', not APFS", self.lines()[-1])
 
 
 class TestCallerOutsideCallerMode(unittest.TestCase):
