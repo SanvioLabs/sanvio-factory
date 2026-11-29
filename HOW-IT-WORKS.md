@@ -811,7 +811,12 @@ state folder, naming the entry, with one `ERROR` line naming the file, and the
 worktree is kept.
 From then on the loop runs no git of its own in that project, in the clone or a
 worktree, even once the index is put right, until a person looks at the clone
-and its worktrees and deletes the file. That check comes once,
+and its worktrees and deletes the file. While the file is there, `run` takes no
+issue from the project, with one `ERROR` line. The issue the mark fires on says
+on GitHub that its worktree `issue-N`'s git files were found tampered with and
+the loop stopped running git there; an issue blocked later while the mark stands
+says the loop runs no git in the project while it's there. No block comment
+names the file's path. That check comes once,
 before git starts, so the three commands run with nothing on stdin, in a session
 of their own, as a caller's do: when one ends or times out, the loop kills every
 process still in its session before its own git runs in that worktree. That

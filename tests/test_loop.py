@@ -7495,8 +7495,9 @@ class TestSandboxStrict(unittest.TestCase):
         self.assertIn("issue #3: the worktree's index: names ../escape-721", mark.read_text())
         errors = [l for l in (lp.dir / "loop.log").read_text().splitlines() if " ERROR " in l]
         self.assertEqual(len(errors), 2, errors)
-        self.assertTrue(errors[0].endswith(" #3 ERROR the loop runs no more git in this project until a person "
-                                           "deletes {}".format(mark)), errors[0])
+        self.assertTrue(errors[0].endswith(" #3 ERROR worktree issue-3's git files were tampered with: the loop runs "
+                                           "no more git in this project until a person deletes {}".format(mark)),
+                        errors[0])
         self.assertTrue(errors[1].endswith(" #3 ERROR " + self.marked_refusal(lp)), errors[1])
 
     def test_under_strict_tidy_keeps_a_worktree_strict_git_env_refuses_and_logs_the_refusal_once(self):
@@ -7545,8 +7546,8 @@ class TestSandboxStrict(unittest.TestCase):
         self.assertTrue(mark.is_file())
         self.assertIn("the worktree's index: names ../escape-721", mark.read_text())
         last = (lp.dir / "loop.log").read_text().splitlines()[-1]
-        self.assertTrue(last.endswith(" - ERROR the loop runs no more git in this project until a person deletes "
-                                      "{}".format(mark)), last)
+        self.assertTrue(last.endswith(" #3 ERROR worktree issue-3's git files were tampered with: the loop runs no "
+                                      "more git in this project until a person deletes {}".format(mark)), last)
         # The index is put back as it should be, and the loop's git still doesn't run, in the worktree or the clone.
         subprocess.run(["git", "-C", str(tree), "reset", "-q"], check=True,
                        env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
@@ -7587,6 +7588,110 @@ class TestSandboxStrict(unittest.TestCase):
                                  [(["git", *(loop.CALLER_GIT_SAFE if strict else ()), "status",
                                     *(loop.CALLER_GIT_FLAGS["status"] if strict else ())], None)])
         self.assertEqual(self.git_ran(lp, None, "status"), (1, self.marked_refusal(lp), []))
+
+    # -- a tampered strict project takes no issue and says why (#767) ----------
+
+    FIRED = ("the loop found the git files of this issue's worktree, issue-3, tampered with, and stopped running "
+             "git in this project. A person looks at the clone and its worktrees on the machine that ran it, puts "
+             "them back and deletes git-tampered in the project's state folder")
+    STANDS = ("the loop runs no git in this project while its git-tampered mark is there: it found a worktree's git "
+              "files tampered with. A person looks at the clone and its worktrees, puts them back and deletes the mark")
+
+    def mark_by_hand(self, lp):
+        lp.tampered_mark().parent.mkdir(parents=True, exist_ok=True)
+        lp.tampered_mark().write_text("by hand\n")
+
+    def worked(self, lp):
+        """(work()'s code, the log's ERROR lines, whether it went past the mark's check) for lp, with every agent
+        found, and sandbox_problem(), the check after the mark's, standing in for the rest of the run."""
+        with mock.patch.object(loop, "command", return_value=([], None)), \
+                mock.patch.object(loop, "sandbox_problem", return_value="STOP-767") as past, \
+                mock.patch.object(lp, "gh", side_effect=AssertionError("gh ran")), \
+                mock.patch("builtins.print"):
+            code = lp.work(True, None, True)
+        log = lp.dir / "loop.log"
+        errors = [l for l in log.read_text().splitlines() if " ERROR " in l] if log.exists() else []
+        return code, errors, past.called
+
+    def posted(self, lp, number, why):
+        """The comment block() posts on the issue, and the note it keeps, with GitHub standing in."""
+        with mock.patch.object(lp, "gh", return_value=(0, "")), \
+                mock.patch.object(lp, "comment", return_value=True) as comment, mock.patch("builtins.print"):
+            lp.block(number, why)
+        (said, text), = [call.args for call in comment.call_args_list]
+        self.assertEqual(said, number)
+        return text, next(r for r in lp.status["issues"] if r["number"] == number)["note"]
+
+    def test_under_strict_a_marked_project_takes_no_issue_and_says_why_once(self):
+        lp, own, tree = self.indexed_worktree()
+        self.mark_by_hand(lp)
+        code, errors, past = self.worked(lp)
+        self.assertEqual(code, 1)
+        self.assertFalse(past)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].endswith(
+            " - ERROR {}: the loop found a worktree's git files tampered with here, so no issue is taken until a "
+            "person looks at the clone and its worktrees and deletes it".format(lp.tampered_mark())), errors[0])
+        self.assertIn("git-tampered", errors[0])
+
+    def test_off_a_mark_doesnt_stop_the_run_and_another_strict_project_without_one_isnt_stopped(self):
+        lp, own, tree = self.indexed_worktree(sandbox_strict=False)
+        self.mark_by_hand(lp)
+        code, errors, past = self.worked(lp)
+        self.assertTrue(past)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertNotIn("git-tampered", errors[0])
+        self.assertIn("STOP-767", errors[0])
+        # Another strict project in the same factory, with no mark, while app has one.
+        (lp.dir / "loop.log").unlink()
+        factory = lp.root
+        site = factory / "projects" / "site"
+        site.mkdir()
+        (factory / "loop.json").write_text(json.dumps(
+            {"projects": {"app": {"sandbox_strict": True}, "site": {"sandbox_strict": True}}}))
+        cfg = dict(loop.load_project_config(factory, site), worktree_dir=lp.cfg["worktree_dir"])
+        other = loop.Loop(factory, cfg, project=site)
+        self.assertTrue(other.strict_git())
+        code, errors, past = self.worked(other)
+        self.assertTrue(past)
+        self.assertEqual([e for e in errors if "git-tampered" in e], [])
+
+    def test_under_strict_the_issue_a_bad_index_fires_on_says_its_worktree_was_tampered_with_and_names_no_path(self):
+        lp, own, tree = self.indexed_worktree()
+        raw_index(own, tree, self.bad_entries(tree)[0][1])
+        code, out = lp.git("add", "-A", cwd=tree)
+        self.assertEqual(code, 1)
+        mark = lp.tampered_mark()
+        self.assertTrue(mark.is_file())
+        errors = [l for l in (lp.dir / "loop.log").read_text().splitlines() if " ERROR " in l]
+        self.assertTrue(errors[-1].endswith(
+            " #3 ERROR worktree issue-3's git files were tampered with: the loop runs no more git in this project "
+            "until a person deletes {}".format(mark)), errors[-1])
+        # The commit that follows is refused; the issue says why, not that a commit was refused.
+        text, note = self.posted(lp, 3, "commit refused (git exit 1)")
+        self.assertIn(self.FIRED, text)
+        self.assertNotIn("commit refused", text)
+        self.assertIn(self.FIRED, note)
+        # A later issue, whose worktree the mark refuses to make, gets the other wording, and no claim on issue-4.
+        later, _ = self.posted(lp, 4, "could not make the worktree: " + lp.marked_refusal())
+        self.assertIn(self.STANDS, later)
+        self.assertNotIn("issue-4", later.replace(".loop/issue-4/", ""))
+        self.assertNotIn("could not make the worktree", later)
+        for said in (text, later):
+            for path in (str(mark), str(lp.dir), os.path.expanduser("~")):
+                self.assertNotIn(path, said)
+
+    def test_without_a_mark_or_in_a_caller_project_block_keeps_its_reason(self):
+        lp, own, tree = self.indexed_worktree()
+        self.assertEqual(self.posted(lp, 3, "x")[1], "x")
+        shutil.rmtree(str(self.root / "trees"))
+        shutil.rmtree(str(self.root / "factory"))
+        lp, own, tree = self.indexed_worktree(caller=True)
+        self.assertFalse(lp.strict_git())
+        self.mark_by_hand(lp)
+        text, note = self.posted(lp, 3, "commit refused (git exit 1)")
+        self.assertEqual(note, "commit refused (git exit 1)")
+        self.assertIn("commit refused (git exit 1)", text)
 
     # -- the log when the loop starts ------------------------------------------
 

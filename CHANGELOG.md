@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A tampered strict project takes no issues
+
+Under `sandbox_strict`, while `git-tampered` is in a project's state folder, `run` now takes no issue from that project and logs one `ERROR` line saying why, as it does for a caller project. Before, the next run kept taking issues and blocking each one. The issue the mark fires on now says on GitHub that its worktree `issue-N`'s git files were found tampered with and the loop stopped running git in the project, instead of "commit refused (git exit 1)". An issue blocked later while the mark stands says the loop runs no git there while the mark is there. No block comment names the mark's path any more, and the log's `ERROR` line for the mark names the worktree. Projects without `sandbox_strict`, other projects in the same factory and caller projects work as before.
+
+**Needs:** 2026-11-26: A bad index stops the loop's git under sandbox_strict
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing; sandbox_strict is off unless you turned it on.
+
 ## 2026-11-29: A strict command hands nothing outside the sandbox
 
 Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.
