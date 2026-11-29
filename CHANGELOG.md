@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The evaluator has no file tools
+
+With `app_browser_command` set, the evaluator now runs with `--tools ""`, so it gets none of Claude Code's built-in tools and can't read the worktree. It keeps its fourteen browser tools. The planner, the reviewer and every other reader keep Read, Grep and Glob. Its prompt now says "Do not edit anything." in place of "Do not edit any file."
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. After you update, run one evaluator with a real `claude` and check that `--restricted --tools ""` still loads the browser server and its tools.
+
 ## 2026-11-29: An issue with no acceptance criteria is blocked before the evaluator's rounds
 
 With `app_browser_command` set, an issue with no `## Acceptance Criteria` section with text under it is now blocked when the loop takes it, before the planner or any other agent runs and before its worktree is made, instead of after a round's build and review; the block comment and the `BLOCKED` log line say to add the section and put the ready label back.

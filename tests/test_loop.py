@@ -11524,7 +11524,7 @@ EVAL_BANNED = ("browser_file_upload", "browser_drop", "browser_evaluate", "brows
 class TestEvaluator(unittest.TestCase):
     """app_browser_command (#757): once a round's tests pass, its review says PASS and the app answers, an evaluator
     checks each acceptance criterion in the running app through a browser MCP server, held to fourteen browser tools
-    and the read tools. A FIX sends the round back to the build with the evaluator's report."""
+    and none of Claude Code's built-in ones (#788). A FIX sends the round back to the build with the evaluator's report."""
 
     lines, raw_lines, calls, go, tearDown, claude_agents, settings_for, started_steps = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown,
@@ -11605,7 +11605,7 @@ class TestEvaluator(unittest.TestCase):
 
     # -- what the evaluator runs with ---------------------------------------------
 
-    def test_it_is_held_to_the_fourteen_browser_tools_and_the_read_tools(self):
+    def test_it_is_held_to_the_fourteen_browser_tools_and_no_built_in_tools(self):
         with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
             self.assertEqual(self.go(), 0)
         self.assertEqual(self.started_steps().count("evaluate"), 1)
@@ -11626,8 +11626,41 @@ class TestEvaluator(unittest.TestCase):
             self.assertFalse([w for w in argv if w == flag or w.startswith(flag + "=")], flag)
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--restricted", argv)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        # --tools "" gives none of Claude Code's built-in tools, so it can't read the worktree (#788).
+        self.assertEqual(argv.count("--tools"), 1)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertFalse([w for w in argv if w.startswith("--tools=")])
         self.assertEqual(argv.count("--mcp-config"), 1)
+
+    def test_the_planner_and_reviewer_keep_the_read_tools(self):
+        with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps().count("evaluate"), 1)
+        for step in ("plan", "review"):
+            argv = self.argv(step)
+            self.assertEqual(argv.count("--tools"), 1, step)
+            self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob", step)
+
+    def test_a_reader_agent_with_its_own_tools_still_gives_the_evaluator_none(self):
+        self.cfg["reader_agent"] = "claude -p --tools Bash,Read --tools=Read"
+        with self.app_answers(), mock.patch.dict(os.environ, TestAPass.SECRETS):
+            self.assertEqual(self.go(), 0)
+        argv = self.argv("evaluate")
+        self.assertEqual(argv.count("--tools"), 1)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertFalse([w for w in argv if w.startswith("--tools=")])
+        self.assertNotIn("Bash,Read", argv)
+
+    def test_confined_keeps_untrusted_claude_unless_given_tools(self):
+        self.assertEqual(loop.confined(["claude", "-p"])[-4:], loop.UNTRUSTED_CLAUDE)
+        held = loop.confined(["claude", "-p", "--tools", "Read"], tools="")
+        self.assertEqual(held[-4:], ["--restricted", "--strict-mcp-config", "--tools", ""])
+        self.assertEqual(held.count("--tools"), 1)
+
+    def test_its_prompt_says_nothing_of_files(self):
+        prompt = loop.evaluator_prompt("- [ ] the page says hi", "http://127.0.0.1:1")
+        self.assertNotIn("file", prompt.lower())
+        self.assertIn("Do not edit anything.", prompt)
 
     @staticmethod
     def unset_and_rest(server):
