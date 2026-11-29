@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-11-28: Sandboxed commands can't reach .loop/
+## 2026-11-29: Sandboxed commands can't reach .loop/
 
 The loop's own state folder, `.loop/` under the factory's root, is now denied to `test_command`, `generate_command`, `setup_command` and `app_command` in the default sandbox, for reading and writing, as `company/` and `local-data/` already are, and the folders down to it can't be renamed aside. `sandbox_allow` can't let it through: a `sandbox_allow` naming `.loop` is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. Under `sandbox_strict` it stays denied even where `sandbox_write_allow` names it.
 
@@ -51,6 +51,14 @@ The loop's own state folder, `.loop/` under the factory's root, is now denied to
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a project's test, setup, generate or app command reads or writes .loop/ on purpose; that command now gets Operation not permitted.
+
+## 2026-11-29: The cloud Grafana reads the store eight files at a time
+
+The cloud usage store's data source now sets DuckDB to eight threads. It started one a CPU, and the task has half of one, so every query read the store's files one S3 request at a time, and a query's time grew with every daily bundle. The work is waiting on S3, so eight threads read at once. A folder store isn't affected. This fixes SPEC-004's F27.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
 
 ## 2026-11-28: Factory activity shows the project
 
