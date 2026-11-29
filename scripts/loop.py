@@ -59,6 +59,7 @@ Standard library only; needs git and the gh CLI, signed in.
 """
 import argparse
 import contextlib
+import errno
 import hashlib
 import http.client
 import ipaddress
@@ -66,6 +67,7 @@ import json
 import os
 import plistlib
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -518,35 +520,127 @@ def end_app(proc):
         pass
 
 
+def libproc_pids():
+    """Every pid macOS's libproc lists, asked from this process with no program started, or None off a Mac or where
+    it can't list them (#765). end_session()'s listing where /bin/ps can't run: sandbox-exec refuses it (#669), and
+    the loop's own tests run in sandbox-exec."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        size = lib.proc_listallpids(None, 0)  # how many there are now, with room to spare
+        while size > 0:
+            buffer = (ctypes.c_int * (size + 256))()
+            got = lib.proc_listallpids(buffer, ctypes.sizeof(buffer))
+            if got < 0:
+                return None
+            if got < len(buffer):
+                return [pid for pid in buffer[:got] if pid > 0]
+            size = got * 2  # it filled the buffer, so the list may be cut short: ask again with more room
+    except (OSError, AttributeError):
+        pass  # no libproc, or no proc_listallpids in it
+    return None
+
+
+def listed_pids():
+    """Every pid running now, as /bin/ps lists them, by its full path so PATH can't stand in for it, or, where it
+    can't start or exits other than 0, as under sandbox-exec, as libproc_pids() lists them; None where neither can
+    list them, which says nothing about what's running (#765)."""
+    try:
+        done = subprocess.run(["/bin/ps", "-A", "-o", "pid="], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    if done is None or done.returncode != 0:
+        return libproc_pids()  # a ps that was refused lists nothing, which says nothing about the session
+    pids = []
+    for word in done.stdout.split():
+        try:
+            pids.append(int(word))
+        except ValueError:
+            pass  # not a pid
+    return pids
+
+
 def end_session(leader, sweeps=5):
-    """SIGKILL every process left in the session leader started (#639): its process group, then any process that
-    moved to another group in the session, found by asking os.getsid of each process ps lists, since macOS's pgrep
-    and ps can't name a session. It sweeps again until a sweep finds none, up to sweeps times, so a child forked while
-    ps was listing is caught by the next. One gone already is the same outcome. A process that started a session of
-    its own, with setsid, is in neither and isn't found: HOW-IT-WORKS.md says so. leader is a pid the caller has
-    reaped, but no pid is reused while its session or group still has a member, and leader itself is never killed
-    by the sweep."""
+    """SIGKILL every process left in the session leader started (#639), and say whether none is left (#765): True
+    only once a sweep lists no process in it but leader, False when listed_pids() can't list them, neither /bin/ps
+    nor, on a Mac, libproc, or when the last of sweeps still found one. First leader's process group, then, for each
+    process listed that os.getsid puts in the session, since macOS's pgrep and ps can't name a session, its whole
+    process group and the process itself: a member that moved to a group of its own and keeps forking has a child
+    the listing missed running by the time the listed one is killed, and its group's kill takes that child too. A
+    listed member counts as found whether or not its kill lands, so a sweep that killed nothing only because the pid
+    it listed had just exited sweeps again, a tenth of a second later, so a kill sent lands and what it killed is
+    reaped before the next look. The loop's own group is never killed. A process that started a session of its own,
+    with setsid, is in none of these and isn't found: HOW-IT-WORKS.md says so. leader is a child that has exited but
+    isn't reaped yet (wait_unreaped()), so its pid, and so its session's and its group's id, can't be taken by a new
+    process while this sweeps, and leader itself is never killed by the sweep."""
     try:
         os.killpg(leader, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # the group has no process left: what the kill was for
-    for _ in range(sweeps):
-        try:
-            listed = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True, encoding="utf-8",
-                                    errors="replace", timeout=10).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            return  # no ps: the group's kill above is all there is
+    own = os.getpgrp()
+    for sweep in range(sweeps):
+        if sweep:
+            time.sleep(0.1)  # the last sweep found one: give its kill time to land
+        listed = listed_pids()
+        if listed is None:
+            return False  # no listing: the group's kill above is all there is, and nothing says the session is empty
         found = 0
-        for word in listed.split():
+        for pid in listed:
             try:
-                pid = int(word)
-                if pid != leader and os.getsid(pid) == leader:
-                    os.kill(pid, signal.SIGKILL)
-                    found += 1
-            except (ValueError, ProcessLookupError, PermissionError):
-                pass  # ended since ps listed it, another user's, or not a pid: nothing of this session's to end
+                if pid == leader or os.getsid(pid) != leader:
+                    continue
+            except (ProcessLookupError, PermissionError):
+                continue  # ended since it was listed, or another user's: nothing of this session's to end
+            found += 1
+            try:
+                group = os.getpgid(pid)
+                if group != own:
+                    os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # its group has gone already
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # gone already: still counted, so the next sweep looks again
         if not found:
-            return
+            return True
+    return False
+
+
+def wait_unreaped(proc, timeout=None):
+    """True once proc, a Popen child, has exited, leaving it unreaped so end_session() can sweep its session while
+    its pid stays taken (#765); False when timeout seconds (None: no limit) pass first. os.waitid where Python has
+    it; on a Mac, whose Python leaves waitid out, a kqueue watch for its exit. Where neither is, proc.wait(), which
+    reaps it."""
+    if hasattr(os, "waitid"):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+    if hasattr(select, "kqueue"):
+        queue = select.kqueue()
+        try:
+            watch = select.kevent(proc.pid, filter=select.KQ_FILTER_PROC,
+                                  flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
+            try:
+                events = queue.control([watch], 1, timeout)
+            except ProcessLookupError:
+                return True  # it exited before the watch was set
+            if events and events[0].flags & select.KQ_EV_ERROR and events[0].data != errno.ESRCH:
+                raise OSError(events[0].data, os.strerror(events[0].data))
+            return bool(events)
+        finally:
+            queue.close()
+    try:
+        proc.wait(timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def timed_out_output(timeout, partial, out, err):
@@ -3599,6 +3693,9 @@ class Loop:
         self.outcomes = {}
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
+        # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
+        # git of the loop's runs there or below it until this process exits, as what it left may still run (#765).
+        self.unconfirmed = set()
         self.interrupted = threading.Event()  # set by a Ctrl-C: workers then stop without touching GitHub
         self.deadline = None  # with --for, the time.time() after which nothing new starts
         self.for_text = None  # and --for as it was typed, for the log
@@ -3835,8 +3932,8 @@ class Loop:
         env, timeout = env_for_tests(os.environ), self.cfg["test_timeout"]
         if self.sandboxed() and self.caller():
             # #640: what the loop's own git reads next is checked before and after.
-            return self.held_git("a command the loop ran", tree,
-                                 lambda: self.caller_command(command, tree, env, timeout, partial))
+            return self.held_result(tree, self.held_git(
+                "a command the loop ran", tree, lambda: self.caller_command(command, tree, env, timeout, partial)))
         if self.caller():
             # work() refuses such a caller before any issue; this holds for any path that reaches here anyway.
             return 126, "refused: a caller project's commands run only in sandbox-exec, which can't run here"
@@ -3847,8 +3944,29 @@ class Loop:
             # own git runs in tree, outside the sandbox, where it could put an index in place after the #721 check
             # (#753). app_up() starts its app in a session of its own and ends it the same way.
             if self.cfg.get("sandbox_strict") is True:
-                return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial, held=True)
+                return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial,
+                                                      held=True))
             return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+
+    def held_result(self, tree, result):
+        """own_command()'s (code, output) for a held command in tree: as it came, unless a held command's session
+        there couldn't be confirmed empty (ran_held()), which fails it with 125, a code of its own, not a timeout's
+        124 or a missing command's 126 and 127, saying so after what it printed (#765). Once tree is unconfirmed,
+        every later command there fails too, since what was left may still be running."""
+        code, out = result
+        if self.unconfirmed_under(tree):
+            return 125, out + "\nits session couldn't be confirmed empty"
+        return code, out
+
+    def unconfirmed_under(self, cwd):
+        """The folder in self.unconfirmed that cwd (None: the factory) is, or is under, or None (#765)."""
+        held = getattr(self, "unconfirmed", None)
+        if not held:
+            return None
+        where = os.path.realpath(str(cwd or self.root))
+        with self.write_lock:
+            folders = sorted(held)
+        return next((top for top in folders if where == top or where.startswith(top.rstrip(os.sep) + os.sep)), None)
 
     @contextlib.contextmanager
     def launch(self, command, tree, env):
@@ -4328,12 +4446,18 @@ class Loop:
         is scripts/controls.py in self.root, the loop's own clone, so a checkout's copy never runs. It's the
         loop's own script, not shell text from config, so it runs as git does, with test_timeout. A register
         that's a symlink fails unread: in a pull request's checkout it's the author's, and could point at a
-        file on this machine."""
+        file on this machine. One in a tree a held command's session couldn't be confirmed empty in fails unrun, as
+        the script runs git there (#765)."""
         register = Path(tree) / "controls.json"
         if register.is_symlink():
             return 1, "controls.json: a symlink, which the loop doesn't follow"
         if not register.exists():
             return None
+        held = self.unconfirmed_under(tree)
+        if held:
+            # Its git diff is the loop's own git, which runs nowhere a held command may have left something (#765).
+            return 1, ("refused: a command's session in {} couldn't be confirmed empty, so the loop runs no git "
+                       "there").format(held)
         script = self.root / "scripts" / "controls.py"
         # Its git diff runs in the caller's checkout, so with the settings the loop's own git has there (#640).
         env = self.caller_git_env(None, safe=True, cwd=tree) if self.caller() else None
@@ -4359,7 +4483,16 @@ class Loop:
         is marked (tampered()). Under strict_git() it gets CALLER_GIT_SAFE before its subcommand, CALLER_GIT_FLAGS
         after it (#754) and strict_git_env() (#714), but no driver turned off. One in INDEX_READERS in a worktree
         doesn't run where index_problem() finds anything (#721), and finding it marks the project, so no git runs
-        once the project is marked, as for a caller (#755)."""
+        once the project is marked, as for a caller (#755). In or below a folder where a held command's session
+        couldn't be confirmed empty, or naming a path there, as git -C or git worktree remove from the clone does, no
+        git runs at all, in any mode (#765)."""
+        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+            held = self.unconfirmed_under(cwd) or next(
+                (top for top in (self.unconfirmed_under(arg) for arg in cmd[1:] if os.path.isabs(str(arg))) if top),
+                None)
+            if held:
+                return 1, ("refused: a command's session in {} couldn't be confirmed empty, so the loop runs no git "
+                           "there").format(held)
         if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.caller():
             marked = self.marked_refusal()
             if marked:
@@ -4421,27 +4554,57 @@ class Loop:
         """ran() for a caller's own command or a strict one (#639, #753), an argv list. Nothing on stdin and a
         session of its own, so it has no terminal and can't read what's typed in the loop's pane. Once it ends or
         times out, end_session() kills whatever it left running, so nothing it started writes the worktree while
-        the loop's own git reads it, or makes its temp folder again after own_command() removes it. A child still
+        the loop's own git reads it, or makes its temp folder again after own_command() removes it. It sweeps
+        before the command is reaped, so no new process can take its pid while it does (#765). A child still
         holding the output open then can't keep the loop waiting: what arrived within 10 seconds of the kill is
-        what it printed."""
+        what it printed. Where end_session() can't confirm the session empty, cwd goes into self.unconfirmed and
+        one ERROR line says so: own_command() then fails the command and ran() runs no git there (#765)."""
         proc = subprocess.Popen(cmd, cwd=str(cwd or self.root), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        try:
+        parts = {"out": [], "err": []}
+
+        def drain(pipe, into):
             try:
-                out, err = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                end_session(proc.pid)
+                for chunk in iter(lambda: pipe.read1(65536), b""):
+                    into.append(chunk)
+            except (OSError, ValueError):
+                pass  # closed under it: what it read is what there is
+
+        readers = [threading.Thread(target=drain, args=(pipe, parts[name]), daemon=True)
+                   for name, pipe in (("out", proc.stdout), ("err", proc.stderr))]
+        for reader in readers:
+            reader.start()
+        confirmed = None
+        try:
+            timed_out = not wait_unreaped(proc, timeout)
+            if timed_out:
+                end_session(proc.pid)  # its group, the command included, then the rest of its session
                 try:
-                    out, err = proc.communicate(timeout=10)
-                except subprocess.TimeoutExpired as late:
-                    out, err = late.stdout, late.stderr
-                return 124, timed_out_output(timeout, partial, out, err if stderr else None)
+                    os.kill(proc.pid, signal.SIGKILL)  # not proc.kill(), whose poll() would reap it
+                except (ProcessLookupError, PermissionError):
+                    pass
+                wait_unreaped(proc)
+            confirmed = end_session(proc.pid)
         finally:
-            end_session(proc.pid)
+            if confirmed is None:
+                end_session(proc.pid)  # stopped on the way, by an error or a Ctrl-C: still nothing left running
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
-        text = [part.decode("utf-8", errors="replace") for part in (out or b"", err or b"")]
+        for reader, pipe in zip(readers, (proc.stdout, proc.stderr)):
+            reader.join(10)
+            if not reader.is_alive():
+                pipe.close()
+        out, err = (b"".join(parts[name]) for name in ("out", "err"))
+        if not confirmed:
+            where = os.path.realpath(str(cwd or self.root))
+            with self.write_lock:
+                self.unconfirmed.add(where)
+            self.log("ERROR", "{}: its session couldn't be confirmed empty, so it counts as failed and the loop runs "
+                              "no git in {} until the loop stops".format(cmd[-1][:200], where))
+        if timed_out:
+            return 124, timed_out_output(timeout, partial, out, err if stderr else None)
+        text = [part.decode("utf-8", errors="replace") for part in (out, err)]
         return proc.returncode, text[0] + (text[1] if stderr else "")
 
     def git(self, *args, cwd=None):
