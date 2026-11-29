@@ -64,6 +64,7 @@ import http.client
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -1417,6 +1418,13 @@ SANDBOX_HOME_DENIED = (".ssh", ".aws", ".config/gh", ".config/gcloud", ".config/
 SANDBOX_ROOT_DENIED = ("company", "local-data", ".inbox", ".claude/settings.local.json", ".loop")
 # Names on those lists that sandbox_allow never lets through: .loop is the loop's own state (#789).
 SANDBOX_NEVER_ALLOWED = (".loop",)
+# What those commands may read but not write under the factory's root (#691): the config the next run loads,
+# the loop's own code, the guard and its settings, the git hooks, the steering the agents get, and the
+# clone's git config and hooks, which the loop's own git runs outside the sandbox, and the two files that would
+# point git at another config: commondir, which git reads in any git folder, and config.worktree, which
+# extensions.worktreeConfig turns on. sandbox_allow never names one: none is on the two lists above.
+SANDBOX_ROOT_WRITE_DENIED = ("loop.json", "scripts", ".claude", ".githooks", "AGENTS.md", "steering",
+                             ".git/config", ".git/hooks", ".git/commondir", ".git/config.worktree")
 # What git reads from the home folder whatever GIT_CONFIG_GLOBAL says: its default ignore and attributes files
 # under ~/.config/git, or XDG_CONFIG_HOME's git folder. It warns on every command where reading one is refused,
 # so in the sandbox both point at /dev/null instead.
@@ -1425,6 +1433,44 @@ SANDBOX_PROBE_TIMEOUT = 10
 NOT_PROBED = object()  # Loop.sandbox_error before sandbox_probe() has run
 # The loop's WARN when it starts with the sandbox on and sandbox_probe() finding it can't apply a profile.
 SANDBOX_PROBE_WARN = "sandbox-exec can't apply a profile here ({error}), so test_command, generate_command and setup_command run without the sandbox: they can read any file your user can. It checks once a run: restart the loop to check again"
+
+
+DISKUTIL = "/usr/sbin/diskutil"
+DISKUTIL_TIMEOUT = 20
+
+
+def disk_format(path):
+    """(the format of the disk holding path as diskutil names it, such as "apfs" or "hfs", the folder it was
+    read for, why it couldn't be read): the format and None, or None and why, at most 200 characters (#667).
+    A path that doesn't exist yet is judged by the nearest folder above it that does, and diskutil is asked
+    about the mount point that folder is on, since it answers for a volume, not a folder. Never raises."""
+    folder = Path(path).expanduser()
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        folder = folder.resolve()
+    except OSError as err:
+        return None, folder, str(err)[:200]
+    mount = folder
+    while not os.path.ismount(str(mount)) and mount != mount.parent:
+        mount = mount.parent
+    try:
+        done = subprocess.run([DISKUTIL, "info", "-plist", str(mount)], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=DISKUTIL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, folder, "diskutil gave no answer in {} seconds".format(DISKUTIL_TIMEOUT)
+    except OSError as err:
+        return None, folder, (str(err).strip().splitlines() or [type(err).__name__])[0][:200]
+    if done.returncode != 0:
+        return None, folder, "diskutil exited {}".format(done.returncode)
+    try:
+        info = plistlib.loads(done.stdout)
+    except Exception:
+        return None, folder, "diskutil's answer wasn't a property list"
+    kind = info.get("FilesystemType") if isinstance(info, dict) else None
+    if not isinstance(kind, str) or not kind:
+        return None, folder, "diskutil named no format for {}".format(mount)[:200]
+    return kind, folder, None
 
 
 def sandbox_available():
@@ -1529,10 +1575,14 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
     none of CALLER_OUTSIDE_DENIED, so no launchd job, open, Apple event or preferences write, and no tmux
     server or agent elsewhere; then, for a network other than "any", every outbound connection denied, unix
     sockets included, those in sockets too, and for "local" loopback addresses allowed back. Any value but
-    "any" and "local" is treated as "none". The denials above come last, so no allow outranks them:
+    "any" and "local" is treated as "none". Writing, not reading, is denied on each path in
+    SANDBOX_ROOT_WRITE_DENIED under root (#691), there or not, and the folders down to each can't be unlinked,
+    as for the paths above. The denials above come last, so no allow outranks them:
     sandbox-exec takes the last rule that matches. Off, held, held_folders, no_git_under and sockets change
     nothing either."""
     denied, folders = sandbox_denials(home, root, environ, extra, allow)
+    written, written_folders = sandbox_write_denials(home, root)
+    folders = folders + [folder for folder in written_folders if folder not in folders]
     rules = ["(version 1)(allow default)"]
     if strict:
         def real(path):
@@ -1561,6 +1611,7 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
         if network == "local":
             rules.append('(allow network-outbound (remote ip "localhost:*"))')
     rules += ['(deny file-read* file-write* (subpath "{}"))'.format(sbpl(path)) for path in denied]
+    rules += ['(deny file-write* (subpath "{}"))'.format(sbpl(path)) for path in written if path not in denied]
     rules += ['(deny file-write-unlink (literal "{}"))'.format(sbpl(folder)) for folder in folders]
     return "\n".join(rules)
 
@@ -1598,6 +1649,19 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
         paths.append((Path(path), root_base if real == root_real or root_real in real.parents
                       else Path(home) if home_real in real.parents else None))
 
+    return resolved_denials(paths)
+
+
+def sandbox_write_denials(home, root):
+    """(the paths sandbox_profile() denies writing but not reading, the folders it guards from unlinking for
+    them): SANDBOX_ROOT_WRITE_DENIED under root, resolved and guarded as sandbox_denials() does root's paths."""
+    home_real, root_real = Path(home).resolve(), Path(root).resolve()
+    root_base = Path(home) if root_real == home_real or home_real in root_real.parents else Path(root)
+    return resolved_denials([(Path(root) / name, root_base) for name in SANDBOX_ROOT_WRITE_DENIED])
+
+
+def resolved_denials(paths):
+    """sandbox_denials()'s two lists from (path, its base) pairs, a None base meaning the path's parent."""
     denied, folders = [], []
     for path, base in paths:
         real = path.resolve()
@@ -6767,6 +6831,18 @@ class Loop:
             self.log("ERROR", "sandbox_commands in loop.json: a caller project's test_command, setup_command and "
                      "generate_command run only in sandbox-exec, and {}, so no issue is taken".format(why)[:300])
             return 1
+        if self.caller():
+            # HFS+ ignores some characters in a name, so one holding them opens as .git while matching neither
+            # nested_git()'s search nor the sandbox's denial; APFS doesn't (#667).
+            kind, folder, why = disk_format(self.worktrees())
+            if kind != "apfs":
+                self.log("ERROR", ("{}, where a caller project's worktrees go, is on a disk diskutil calls {}, not "
+                                   "APFS. A caller's worktrees must be on APFS, so no issue is taken".format(
+                                       folder, repr(kind)) if kind else
+                                   "the format of the disk {}, where a caller project's worktrees go, can't be read "
+                                   "({}). A caller's worktrees must be on APFS, so no issue is taken".format(
+                                       folder, why))[:400])
+                return 1
         ignored = caller_ignored(self.project) if self.caller() and self.project else []
         if ignored:
             self.log("WARN", "the project's own loop.json sets {}, which a caller project takes from the factory's "
