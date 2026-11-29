@@ -1190,6 +1190,18 @@ class FactoryTrendsDaily(unittest.TestCase):
                                           "Write the report last")]
         self.assertEqual(order, sorted(order))
 
+    def test_the_daily_run_writes_tables_and_a_detailed_version_on_request(self):
+        text = self.text()
+        daily = text[text.index("### Daily run"):text.index("## For the owner")]
+        self.assertIn("| Trend | Yesterday | Six days before |", daily)
+        self.assertIn("| Agent | Yesterday | Six days before |", daily)
+        self.assertIn("isn't counted", daily)
+        detail = daily[daily.index("**The detailed version**"):daily.index("No trend yesterday.")]
+        for words in ("only when the person asks for it", "**Day by day:**", "**Yesterday's runs:**",
+                      "**The period:**", "The trends and agent tables, the recommendation and the question are"):
+            self.assertIn(words, detail)
+        self.assertIn('"detailed trends"', frontmatter(self.SKILL.read_text()).get("description", ""))
+
     def test_the_daily_run_never_compares_today(self):
         self.assertIn("never today's", self.text())
 

@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-14: Daily trends as tables, by agent, with a detailed version
+
+The factory-trends daily run now writes its trends as a table, one row per trend with yesterday's figure and the six days' sum side by side, instead of a sentence each. A detail the table can't hold goes in a sentence under it. A second table always splits the day's tokens and the loop's cost by agent (Claude, Codex, Gemini, a local model), read from the model each run and reply recorded; Kiro and agents used outside the loop and Claude Code keep no record here, and the note says so. To feed it, `dashboard_data.py`'s `by_day` entries in `loop_spend` and `conversations` now carry a `by_model` split; the schema stays 2, since only a field was added. Ask for the detailed version ("detailed trends", "the long version") and it adds three more tables: each of the seven days, yesterday's loop runs one by one, and the period's totals. Asked after the note is written, it adds them to that day's note.
+
+Files: [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`tests/test_skills.py`](tests/test_skills.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-14: Three managed settings hold on the administrator's file
 
 [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) now records the run #632 asked for, on the real managed-settings file in `/Library/Application Support/ClaudeCode/`. All three hold on Claude Code 2.1.346: the sandbox refusing a command it can't sandbox, even when a session's own `--settings` allows unsandboxed commands; a managed MCP allowlist keeping an unlisted server from connecting; and a managed `env` value keeping the usage log on over a person's `export SANVIO_USAGE_LOG=off`. The sandbox holds shell commands only: file tools are held by permissions and the guard.
