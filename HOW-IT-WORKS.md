@@ -612,6 +612,10 @@ ignores. Each
 round's Validate clears the last report, so a later build never reads a stale
 one. While the evaluator runs, `app_timeout` no longer stops the app:
 `agent_timeout` bounds the session, and the app stops when it ends.
+When the evaluator's session ends, the loop also ends whatever that session
+left running, such as the browser server and its browser, before it throws
+away the evaluator's changes. A process that started a session of its own
+isn't found.
 
 The script starts the server itself. It hands `claude` the server's config as
 text on its command line, never as a file, so the running app can't rewrite it.
