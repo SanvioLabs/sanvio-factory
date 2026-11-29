@@ -12502,11 +12502,17 @@ def stand_in_sandbox(test, bin_dir):
     path = Path(bin_dir) / "sandbox-exec"
     path.write_text(SANDBOX_STAND_IN)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    # A caller's worktrees must be on APFS (#667), and off a Mac there's no diskutil to say so: TestCallerDisk
+    # tests the check itself.
     for name, kwargs in (("SANDBOX_EXEC", {"new": str(path)}), ("sandbox_available", {"return_value": True}),
-                         ("sandbox_probe", {"return_value": None})):
+                         ("sandbox_probe", {"return_value": None}),
+                         ("disk_format", {"return_value": ("apfs", Path("/"), None)})):
         patcher = mock.patch.object(loop, name, **kwargs)
         patcher.start()
         test.addCleanup(patcher.stop)
+
+
+REAL_DISK_FORMAT = loop.disk_format  # before stand_in_sandbox() puts a stand-in in for it
 
 
 CALLER_CFG = dict(loop.DEFAULTS, caller=True, acceptors=["Pat-Here"], account_tier="Claude Team",
@@ -13369,6 +13375,115 @@ class TestCallerIntake(unittest.TestCase):
         self.assertIn("WARN acceptors is empty", "\n".join(self.lines()))
         self.assertEqual(self.agents(), [])
         self.said_nothing()
+
+
+class TestCallerDisk(unittest.TestCase):
+    """run refuses a caller project whose worktrees would be on a disk that isn't APFS, or whose disk's format
+    can't be read, before any issue is taken; a project that isn't a caller's starts whatever its disk (#667)."""
+
+    lines, raw_lines, status, go = TestAPass.lines, TestAPass.raw_lines, TestAPass.status, TestAPass.go
+    tearDown = TestAPass.tearDown
+
+    def setUp(self):
+        TestCallerIntake.setUp(self)
+        self.trees = Path(self.cfg["worktree_dir"])
+
+    calls, agents, submit = TestCallerIntake.calls, TestCallerIntake.agents, TestCallerIntake.submit
+
+    def refused(self, answer, *said):
+        with mock.patch.object(loop, "disk_format", return_value=answer) as asked:
+            self.assertEqual(self.go(), 1)
+        self.assertEqual(asked.call_args[0][0], self.trees)
+        errors = [line for line in self.lines() if " ERROR " in line]
+        self.assertEqual(len(errors), 1, self.lines())
+        for text in said + ("A caller's worktrees must be on APFS, so no issue is taken",):
+            self.assertIn(text, errors[0])
+        self.assertFalse(any(c.startswith("issue list") for c in self.calls()), self.calls())
+        self.assertEqual(self.agents(), [])
+
+    def test_a_caller_whose_worktrees_are_on_another_format_is_refused_naming_the_folder_and_format(self):
+        folder = self.trees.parent / "on-hfs"
+        self.refused(("hfs", folder, None), str(folder), "a disk diskutil calls 'hfs', not APFS")
+
+    def test_a_caller_whose_disk_format_cant_be_read_is_refused_saying_why(self):
+        self.refused((None, self.trees.parent, "diskutil exited 1"), "can't be read (diskutil exited 1)",
+                     str(self.trees.parent))
+
+    def test_a_caller_on_apfs_starts_as_it_did(self):
+        with mock.patch.object(loop, "disk_format", return_value=("apfs", self.trees.parent, None)) as asked:
+            self.assertEqual(self.go(), 0)
+        asked.assert_called_once_with(self.trees)
+        self.assertFalse([line for line in self.lines() if " ERROR " in line], self.lines())
+        self.assertTrue(any(c.startswith("issue list") for c in self.calls()), self.calls())
+
+    def test_a_project_that_isnt_a_callers_never_asks(self):
+        self.cfg["caller"] = False
+        with mock.patch.object(loop, "disk_format", return_value=("hfs", self.trees, None)) as asked:
+            self.go()
+        asked.assert_not_called()
+        self.assertFalse([line for line in self.lines() if "APFS" in line], self.lines())
+
+    def answer(self, code=0, out=b"", raises=None):
+        def run(cmd, **kwargs):
+            self.seen.append(cmd)
+            if raises:
+                raise raises
+            return subprocess.CompletedProcess(cmd, code, out, b"")
+        self.seen = []
+        return mock.patch.object(loop.subprocess, "run", side_effect=run)
+
+    def plist(self, **info):
+        import plistlib
+        return plistlib.dumps(info)
+
+    def test_disk_format_reads_diskutils_property_list_for_the_mount_point_of_the_nearest_folder_there(self):
+        made = self.trees.parent / "made"
+        made.mkdir()
+        missing = made / "not" / "yet"
+        for answer, expected in ((self.plist(FilesystemType="apfs"), ("apfs", made.resolve(), None)),
+                                 (self.plist(FilesystemType="hfs"), ("hfs", made.resolve(), None))):
+            with self.subTest(expected=expected[0]), self.answer(out=answer):
+                self.assertEqual(REAL_DISK_FORMAT(missing), expected)
+            cmd = self.seen[0]
+            self.assertEqual(cmd[:3], ["/usr/sbin/diskutil", "info", "-plist"])
+            mount = Path(cmd[3])
+            self.assertTrue(os.path.ismount(str(mount)), mount)
+            self.assertTrue(mount == made.resolve() or mount in made.resolve().parents, mount)
+
+    def test_disk_format_says_why_where_it_cant_read_the_format(self):
+        for kwargs, why in (({"code": 1}, "diskutil exited 1"),
+                            ({"out": b"not a plist"}, "diskutil's answer wasn't a property list"),
+                            ({"out": self.plist(VolumeName="x")}, "diskutil named no format for "),
+                            ({"out": self.plist(FilesystemType="")}, "diskutil named no format for "),
+                            ({"raises": FileNotFoundError(2, "No such file or directory")}, "No such file"),
+                            ({"raises": subprocess.TimeoutExpired("diskutil", 20)}, "no answer in 20 seconds")):
+            with self.subTest(why=why), self.answer(**kwargs):
+                kind, folder, said = REAL_DISK_FORMAT(self.trees)
+            self.assertIsNone(kind)
+            self.assertIn(why, said)
+
+    def test_on_a_real_mac_an_hfs_disk_is_read_as_hfs_and_the_run_refuses_it(self):
+        if sys.platform != "darwin" or not os.path.exists("/usr/bin/hdiutil") or not os.path.exists(loop.DISKUTIL):
+            self.skipTest("needs macOS's hdiutil and diskutil")
+        # Outside self.tmp, which tearDown removes before the cleanups run, so the image is detached first.
+        where = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(where), ignore_errors=True)
+        image, mount = where / "hfs.dmg", where / "hfs"
+        made = subprocess.run(["/usr/bin/hdiutil", "create", "-quiet", "-size", "20m", "-fs", "HFS+", "-volname",
+                               "loop667", str(image)], capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest("hdiutil can't make a disk image here: " + made.stderr.strip()[:100])
+        attached = subprocess.run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", str(mount), str(image)],
+                                  capture_output=True, text=True)
+        if attached.returncode != 0:
+            self.skipTest("hdiutil can't attach a disk image here: " + attached.stderr.strip()[:100])
+        self.addCleanup(subprocess.run, ["/usr/bin/hdiutil", "detach", "-force", str(mount)], capture_output=True)
+        self.assertEqual(REAL_DISK_FORMAT(mount / "trees" / "app")[0], "hfs")
+        self.assertEqual(REAL_DISK_FORMAT(self.trees)[0], "apfs")
+        self.cfg["worktree_dir"] = str(mount / "trees")
+        with mock.patch.object(loop, "disk_format", REAL_DISK_FORMAT):
+            self.assertEqual(self.go(), 1)
+        self.assertIn("a disk diskutil calls 'hfs', not APFS", self.lines()[-1])
 
 
 class TestCallerOutsideCallerMode(unittest.TestCase):
