@@ -209,8 +209,10 @@ resource "aws_ecs_task_definition" "grafana" {
       # the image put them in, never fetched, and a secret that takes the task role's credentials from the
       # environment. It names no key. REFRESH auto fetches the role's credentials again when S3 says they've
       # expired: without it a connection kept them for good, and every panel and alert rule failed with
-      # ExpiredToken once the first set ran out, until Grafana restarted.
-      { name = "USAGE_INIT", value = "SET autoinstall_known_extensions = false; SET extension_directory = '/opt/duckdb-extensions'; LOAD httpfs; LOAD aws; CREATE OR REPLACE SECRET usage_store (TYPE s3, PROVIDER credential_chain, REGION '${var.region}', REFRESH auto);" },
+      # ExpiredToken once the first set ran out, until Grafana restarted. threads = 8: DuckDB starts one
+      # thread a CPU, and the task has half of one, so it read the store's files one S3 request at a time,
+      # about 30 ms each. The work is waiting on S3, not on the CPU, so eight read at once.
+      { name = "USAGE_INIT", value = "SET threads = 8; SET autoinstall_known_extensions = false; SET extension_directory = '/opt/duckdb-extensions'; LOAD httpfs; LOAD aws; CREATE OR REPLACE SECRET usage_store (TYPE s3, PROVIDER credential_chain, REGION '${var.region}', REFRESH auto);" },
       # Grafana gives a plugin almost none of its own environment, so without this the DuckDB plugin never
       # sees the task role's credentials and the secret above fails to create: every panel and alert errors.
       # It forwards the whole environment to that one plugin, the two secrets included. The data source's
