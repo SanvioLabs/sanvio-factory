@@ -44,15 +44,27 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-11-29: A held command fails when its session can't be confirmed empty
 
-After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If `ps` can't run, or exits other than 0, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
+After a caller's command or a `sandbox_strict` one ends, the loop now kills the whole process group of each process still in its session, so one that moved to a group of its own and keeps forking goes too, and it sweeps before the command is reaped, so no new process can take its pid meanwhile. The loop finds `ps` at `/bin/ps`, never on `PATH`. If neither `/bin/ps` nor, on a Mac, libproc can list processes, or its last sweep still finds a process there, the command fails with code 125, one `ERROR` line names it, and the loop runs no git of its own in that worktree, its `controls.py` check included, until the loop stops. The app's and the evaluator's processes get the same group kill, and their result isn't read.
 
-**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-27: The loop starts the app and checks it answers; 2026-11-29: A strict command hands nothing outside the sandbox
 
 **Controls:** AC-5
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless an issue's step fails with code 125 and an `ERROR` line saying its session couldn't be confirmed empty: look at what that command left running, end it, then stop and start the loop so its git runs in that worktree again.
+
+## 2026-11-29: A strict command hands nothing outside the sandbox
+
+Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_command` and `app_command` now get the caller profile's hand-off denials, whatever `sandbox_network` says: no launchd job (`launchctl submit`), no `open` or other LaunchServices call, no Apple events, no preference writes, no keychain or clipboard service, and no unix socket but DNS's and those in the worktree and the command's temp folder, so no tmux server or agent elsewhere. Before, with `sandbox_network` at `"any"`, the default, a strict command could start a process outside both the sandbox and its session, which ending the session never found.
+
+**Needs:** 2026-11-26: A strict command's leftover processes are ended; 2026-11-26: No nested .git under sandbox_strict; 2026-11-27: The loop starts the app and checks it answers; 2026-11-21: A strict sandbox for one project's commands
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a strict project's commands use `open`, `launchctl`, tmux, the keychain or preference writes: they now fail there. Pull it and restart your loops.
 
 ## 2026-11-29: Sandboxed commands can't reach .loop/
 
