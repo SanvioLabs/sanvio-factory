@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -297,7 +298,11 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(send_usage.usage_shape.problems(got), [])
         loops = {l["label"]: l for l in got["loops"]}
         self.assertEqual(loops["factory"], {"label": "factory", "alive": True, "on_purpose": False, "waiting": 1,
-                                            "issue": 7, "tokens": 1200, "budget": 5000})
+                                            "issue": 7, "tokens": 1200, "budget": 5000, "repo": None,
+                                            "work": [{"issue": 7, "step": "", "round": 0, "max_rounds": None,
+                                                      "pr": None, "since": None, "tokens": 1200}]})
+        # an unlisted project's loop says nothing of its issues
+        self.assertEqual([l["work"] for l in got["loops"] if l["label"].startswith("project-")], [[]])
         self.assertEqual(loops["web-app"]["alive"], False)
         self.assertIsNone(loops["web-app"]["issue"])
         hidden = [l for label, l in loops.items() if label.startswith("project-")]
@@ -305,6 +310,49 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual((hidden[0]["alive"], hidden[0]["waiting"], hidden[0]["issue"]), (True, 2, None))
         text = json.dumps(got)
         for leak in ("payments", "secret-client", "acme"):
+            self.assertNotIn(leak, text)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "sets the machine's zone with time.tzset, which Windows lacks")
+    def test_a_listed_loop_reports_each_issue_its_step_and_its_repository(self):
+        """RQ-8: what each loop is working on, at which step, and where to review it, with no title."""
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"acme": {}}}))
+        (self.root / ".sanvio").mkdir()
+        (self.root / ".sanvio" / "export.json").write_text(json.dumps({"node": "pi-1",
+                                                                      "export_projects": {"acme": "web-app"}}))
+        clone = self.root / "projects" / "acme"
+        clone.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(clone)], check=True)
+        # An origin carrying a user and token, as a node's App credential can put there. Invented, and built
+        # here so no credential-shaped literal sits in the file: only owner/name may leave the machine.
+        user, made_up = "x-access-token", "not" + "-a-real-one"
+        origin = "https://{}:{}@github.com/Example-Org/web-app.git".format(user, made_up)
+        subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", origin], check=True)
+        rows = [{"number": 12, "title": "Fix the payments bug", "state": "working", "step": "VALIDATE", "round": 2,
+                 "max_rounds": 5, "pr": "https://github.com/Example-Org/web-app/pull/40",
+                 "step_started": "2026-11-29T10:33:18", "tokens": 9000},
+                {"number": 13, "title": "Other", "state": "working", "step": "BUILD", "round": 1, "pr": None,
+                 "started": "2026-11-29T10:40:00", "tokens": 100},
+                {"number": 9, "title": "Done one", "state": "pr", "step": "SCALE", "round": 3}]
+        self.state(self.root / ".loop" / "projects" / "acme", True, [], rows)
+        import loop
+        with mock.patch.object(loop, "pid_alive", lambda pid: pid == os.getpid()), \
+                mock.patch.dict(os.environ, {"TZ": "America/Los_Angeles"}):
+            time.tzset()
+            try:
+                got = send_usage.heartbeat(self.root)
+            finally:
+                time.tzset()
+        time.tzset()
+        self.assertEqual(send_usage.usage_shape.problems(got), [])
+        (web,) = [l for l in got["loops"] if l["label"] == "web-app"]
+        self.assertEqual(web["repo"], "Example-Org/web-app")
+        self.assertEqual(web["work"], [
+            {"issue": 12, "step": "VALIDATE", "round": 2, "max_rounds": 5, "pr": 40, "since": "2026-11-29T18:33:18Z",
+             "tokens": 9000},
+            {"issue": 13, "step": "BUILD", "round": 1, "max_rounds": None, "pr": None, "since": "2026-11-29T18:40:00Z",
+             "tokens": 100}])
+        text = json.dumps(got)
+        for leak in ("payments", made_up, user, "acme"):
             self.assertNotIn(leak, text)
 
     def test_only_a_loop_that_died_is_not_on_purpose(self):

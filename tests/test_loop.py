@@ -6311,6 +6311,7 @@ class TestSandbox(unittest.TestCase):
 
     SUBPATH = re.compile(r'\(deny file-read\* file-write\* \(subpath "((?:[^"\\]|\\.)*)"\)\)')
     LITERAL = re.compile(r'\(deny file-write-unlink \(literal "((?:[^"\\]|\\.)*)"\)\)')
+    WRITTEN = re.compile(r'\(deny file-write\* \(subpath "((?:[^"\\]|\\.)*)"\)\)')
     FILES = (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitconfig", ".m2/settings.xml",
              ".claude/.credentials.json", ".claude/settings.local.json")
 
@@ -6342,6 +6343,10 @@ class TestSandbox(unittest.TestCase):
         """The folders a profile denies unlinking, which renaming them needs, unquoted."""
         return self.unquoted(self.LITERAL, profile)
 
+    def written(self, profile):
+        """The paths a profile denies writing but not reading, unquoted."""
+        return self.unquoted(self.WRITTEN, profile)
+
     def test_the_profile_denies_each_listed_path_there_or_not_quoted_and_nothing_beside_it(self):
         base = self.root / 'a "quoted" \\ name'
         home, root = base / "home dir", base / 'the "factory"'
@@ -6356,7 +6361,9 @@ class TestSandbox(unittest.TestCase):
         expected += [str((root / n).resolve()) for n in loop.SANDBOX_ROOT_DENIED]
         self.assertEqual(self.denied(profile), expected)
         # One rule a line, and every " or \ in a path escaped: unescaped, the patterns above couldn't match them.
-        self.assertEqual(len(profile.splitlines()), 1 + len(expected) + len(self.guarded(profile)))
+        written = [str((root / n).resolve()) for n in loop.SANDBOX_ROOT_WRITE_DENIED]
+        self.assertEqual(self.written(profile), written)
+        self.assertEqual(len(profile.splitlines()), 1 + len(expected) + len(written) + len(self.guarded(profile)))
         self.assertIn('\\"quoted\\" \\\\ name', profile)
         for path in [home / n for n in beside] + [root / "companyx"]:
             self.assertNotIn(str(path.resolve()), self.denied(profile) + self.guarded(profile), path)
@@ -6370,9 +6377,9 @@ class TestSandbox(unittest.TestCase):
         # so moving Documents aside doesn't uncover company/; and nothing above home.
         self.assertEqual(guarded, [str(f) for f in (real, real / ".config", real / ".m2", real / ".claude",
                                                     real / "Library", real / "Documents", factory,
-                                                    factory / ".claude")])
-        denied = self.denied(profile)
-        self.assertFalse(set(guarded) & set(denied))
+                                                    factory / ".claude", factory / ".git")])
+        denied = self.denied(profile) + self.written(profile)
+        self.assertFalse(set(guarded) & set(self.denied(profile)))
         for folder in guarded:
             self.assertTrue(any(p.startswith(folder + "/") for p in denied), folder)
         # A factory outside home is guarded from its own folder down, not from the folder that holds it.
@@ -6571,6 +6578,102 @@ class TestSandbox(unittest.TestCase):
                 real = str(path.resolve())
                 self.assertNotIn(real, denied + guarded)
                 self.assertFalse([p for p in denied if real.startswith(p + "/")], real)
+
+    def test_the_factorys_config_code_and_git_are_write_denied_and_stay_readable(self):
+        # #691: each path, made or not, is denied writing alone, so a test can still read scripts/ or steering/.
+        home = self.root / "home"
+        root = home / "factory"
+        tree = home / ".sanvio-loop" / "factory" / "issue-1"
+        self.make(root, ["scripts", "steering", ".githooks", ".claude/hooks", ".git/hooks", ".git/objects",
+                         ".git/refs", ".git/logs", ".git/worktrees/issue-1", ".sanvio/tests", "scriptsx"])
+        (root / "loop.json").write_text("{}")
+        (root / ".git" / "config").write_text("[core]\n")
+        tree.mkdir(parents=True)
+        profile = loop.sandbox_profile(home, root, {})
+        denied, written, guarded = self.denied(profile), self.written(profile), self.guarded(profile)
+        for name in ("loop.json", "scripts", ".claude", ".githooks", "AGENTS.md", "steering", ".git/config",
+                     ".git/hooks", ".git/commondir", ".git/config.worktree"):
+            with self.subTest(name=name):
+                real = str((root / name).resolve())
+                self.assertIn(real, written)
+                self.assertNotIn(real, denied)
+                self.assertNotIn('(deny file-read* (subpath "{}"))'.format(loop.sbpl(real)), profile)
+        # .git can't be renamed aside to reach its config, and the folders above it already can't.
+        self.assertIn(str((root / ".git").resolve()), guarded)
+        # What git writes for a worktree, the worktree, its temp and the test runs' records stay writable.
+        for path in (root / ".git" / "objects", root / ".git" / "refs", root / ".git" / "logs",
+                     root / ".git" / "worktrees" / "issue-1", root / ".git", root / ".sanvio" / "tests",
+                     root / "scriptsx", tree, Path(tempfile.gettempdir())):
+            with self.subTest(path=path):
+                real = str(path.resolve())
+                self.assertFalse([p for p in denied + written if real == p or real.startswith(p + "/")], real)
+
+    def test_under_strict_the_write_denials_follow_every_write_allow(self):
+        home = self.root / "home"
+        root, tree = home / "factory", self.root / "tree"
+        tree.mkdir(parents=True)
+        lines = loop.sandbox_profile(home, root, {}, strict=True, writable=[tree, root]).splitlines()
+        allows = [i for i, line in enumerate(lines) if line.startswith("(allow")]
+        for name in loop.SANDBOX_ROOT_WRITE_DENIED:
+            with self.subTest(name=name):
+                deny = '(deny file-write* (subpath "{}"))'.format(loop.sbpl((root / name).resolve()))
+                self.assertIn(deny, lines)
+                self.assertGreater(lines.index(deny), max(allows))
+
+    def test_sandbox_allow_cant_name_a_write_denied_path(self):
+        self.assertFalse(set(loop.SANDBOX_ROOT_WRITE_DENIED) & (set(loop.SANDBOX_HOME_DENIED) |
+                                                                set(loop.SANDBOX_ROOT_DENIED)))
+        for name in loop.SANDBOX_ROOT_WRITE_DENIED:
+            with self.subTest(name=name):
+                self.assertIn("{!r} isn't a path the sandbox denies".format(name),
+                              loop.sandbox_allow_problem({"sandbox_allow": [name]}))
+
+    def test_on_a_real_mac_a_command_cant_write_the_factorys_config_code_or_git_and_can_read_them(self):
+        """#691, run live: the factory's own loop, its worktree outside the root, as the loop lays them out."""
+        self.real_sandbox()
+        home, root, tree = self.root / "home", self.root / "home" / "factory", self.root / "trees" / "issue-1"
+        files = {"loop.json": "{}\n", "scripts/loop.py": "# code\n", "steering/s.md": "steer\n",
+                 "AGENTS.md": "rules\n", ".githooks/pre-commit": "#!/bin/sh\n", ".claude/hooks/guard.py": "# guard\n"}
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, HOME=str(home))
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start"],
+                     ["worktree", "add", "-q", "-b", "loop/issue-1", str(tree)]):
+            subprocess.run(["git"] + args, cwd=str(root), env=env, check=True, capture_output=True)
+        config = (root / ".git" / "config").read_text()
+        refused = ['echo x >> "{r}/loop.json"', 'touch "{r}/scripts/x"', 'echo x > "{r}/steering/new.md"',
+                   'echo x >> "{r}/AGENTS.md"', 'touch "{r}/.githooks/x"', 'echo x >> "{r}/.claude/hooks/guard.py"',
+                   'echo x > "{r}/.git/hooks/pre-push"', 'echo x >> "{r}/.git/config"',
+                   "git config --local core.fsmonitor /tmp/x", 'mv "{r}/scripts" "{r}/moved"',
+                   'mv "{r}/.git" "{r}/moved"', 'rm "{r}/AGENTS.md"',
+                   # commondir would point git at a copy of .git with a config of the command's own.
+                   'echo "{r}/elsewhere" > "{r}/.git/commondir"', 'echo x > "{r}/.git/config.worktree"',
+                   # A Mac's disk ignores case, and so does the sandbox's match on it: checked live.
+                   'echo x >> "{r}/LOOP.json"', 'touch "{r}/SCRIPTS/x"', 'echo x > "{r}/agents.md"',
+                   'echo x >> "{r}/.GIT/config"']
+        allowed = ['cat "{r}/loop.json" "{r}/scripts/loop.py" "{r}/steering/s.md" "{r}/.claude/hooks/guard.py"',
+                   "echo made > new.txt && git add new.txt && git -c user.name=t -c user.email=t@example.com "
+                   "commit -q -m made && git log --oneline | wc -l",
+                   'mkdir -p "{r}/.sanvio/tests" && echo x > "{r}/.sanvio/tests/run.json"',
+                   'echo x > "$TMPDIR/x" || echo x > /tmp/x691']
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        with self.at_home(home):
+            for command in refused:
+                with self.subTest(command=command):
+                    code, out = lp.own_command(command.format(r=root), tree)
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Operation not permitted", out)
+            for command in allowed:
+                with self.subTest(command=command):
+                    code, out = lp.own_command(command.format(r=root), tree)
+                    self.assertEqual(code, 0, out)
+        for name, text in files.items():
+            self.assertEqual((root / name).read_text(), text, name)
+        self.assertEqual((root / ".git" / "config").read_text(), config)
+        for path in ("scripts/x", ".git/hooks/pre-push", ".git/commondir", ".git/config.worktree"):
+            self.assertFalse((root / path).exists(), path)
 
     def test_sandbox_allow_can_never_let_the_loops_own_state_through(self):
         for allow in ([".loop"], [".npmrc", ".loop"], [".loop", ".npmrc"]):
@@ -12514,6 +12617,9 @@ class TestAcceptance(unittest.TestCase):
         self.assertEqual(loop.caller_config_problem(dict(loop.DEFAULTS, caller="yes"))[0], "caller")
 
 
+# What test_on_a_real_mac_a_callers_command_reaches_only_its_own_folders_and_another_projects_reaches_all's
+# refused commands another project's command is refused too: the loop's state (#789) and the guard (#691).
+NON_CALLER_REFUSED = {"write the guard", "write the state folder", "hard link the guard"}
 NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-read* file-write* (subpath "/nowhere-639/home/.ssh"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/.aws"))
@@ -12539,6 +12645,16 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.inbox"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.claude/settings.local.json"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.loop"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/loop.json"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/scripts"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.claude"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.githooks"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/AGENTS.md"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/steering"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.git/config"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.git/hooks"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.git/commondir"))
+(deny file-write* (subpath "/nowhere-639/home/work/factory/.git/config.worktree"))
 (deny file-write-unlink (literal "/nowhere-639/home"))
 (deny file-write-unlink (literal "/nowhere-639/home/.config"))
 (deny file-write-unlink (literal "/nowhere-639/home/.m2"))
@@ -12546,7 +12662,8 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write-unlink (literal "/nowhere-639/home/Library"))
 (deny file-write-unlink (literal "/nowhere-639/home/work"))
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory"))
-(deny file-write-unlink (literal "/nowhere-639/home/work/factory/.claude"))"""
+(deny file-write-unlink (literal "/nowhere-639/home/work/factory/.claude"))
+(deny file-write-unlink (literal "/nowhere-639/home/work/factory/.git"))"""
 
 
 class TestCallerSandbox(unittest.TestCase):
@@ -12593,6 +12710,15 @@ class TestCallerSandbox(unittest.TestCase):
                     environ={}, extra=[root / "projects" / "other"])
         args.update(extra)
         return loop.caller_profile(**args).splitlines(), args
+
+    def test_a_callers_profile_has_none_of_the_write_only_denials(self):
+        # #691 leaves caller_profile() as it was: it already denies the factory's root more than writing.
+        lines, args = self.profile()
+        only = ['(deny file-write* (subpath "{}"))'.format(loop.sbpl((Path(args["root"]) / name).resolve()))
+                for name in loop.SANDBOX_ROOT_WRITE_DENIED]
+        self.assertFalse(set(only) & set(lines))
+        # Its commands can't write anything under the factory's root, those paths included.
+        self.assertIn('(deny file-write* (subpath "{}"))'.format(loop.sbpl(Path(args["root"]).resolve())), lines)
 
     def test_every_allow_comes_before_every_specific_denial(self):
         lines, args = self.profile()
@@ -12895,6 +13021,9 @@ class TestCallerSandbox(unittest.TestCase):
                         self.assertFalse((state / "review.md").exists())
                         self.assertTrue(tree.is_dir() and not (wg / "config").exists() and not (wg / "MERGE_HEAD").exists())
                         self.assertFalse(os.path.lexists(str(wg / "loop-setup-done")))
+                    elif not caller and label in NON_CALLER_REFUSED:
+                        self.assertNotEqual(code, 0, out)
+                        self.assertIn("Operation not permitted", out)
                     else:
                         self.assertEqual(code, 0, out)
 
