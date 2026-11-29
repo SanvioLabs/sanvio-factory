@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Sandboxed commands can't rewrite the factory
+
+In the default sandbox, a project's `test_command`, `generate_command`, `setup_command` and `app_command` can now read, but not write, the factory's `loop.json`, [`scripts/`](scripts/), [`.claude/`](.claude/), [`.githooks/`](.githooks/), [`AGENTS.md`](AGENTS.md) and [`steering/`](steering/), or the factory clone's `.git/config`, `.git/hooks/`, `.git/commondir` and `.git/config.worktree`, and the factory's `.git` can't be renamed aside. Before, a dependency's install script or a test a build wrote could switch `sandbox_commands` off or turn on `auto_merge` for the next `run`, edit the loop or the guard, or plant a git hook or a `core.fsmonitor` in the clone's config, which git outside the sandbox then runs. The worktree's own git files stay writable, as before. `sandbox_allow` can't name any of them. A caller project's profile is unchanged: it already denies more.
+
+**Needs:** 2026-11-20: Let named paths through the command sandbox; 2026-11-29: Sandboxed commands can't reach .loop/; 2026-11-29: A strict command hands nothing outside the sandbox
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless a project's command writes one of those paths under the factory on purpose, such as a test that runs `git config` in the factory's own worktree: it now gets Operation not permitted. A `sandbox_allow` naming `.claude/settings.local.json` now lets it be read, not written. Pull it and restart your loops.
+
 ## 2026-11-29: Factory health, what each factory is doing and what's failing
 
 The usage store has a third dashboard, *Factory health*:
