@@ -72,8 +72,10 @@ datasources:
             UNION ALL SELECT node, "user", period, 'ask_approved', unnest(map_entries(usage.ask_approved)) FROM counted
         );
 
+        -- Each node's latest heartbeat: the validator keeps only that one, as latest.json, so a query reads one small
+        -- file a node. Older heartbeats under accepted/ from before it did are left to expire, unread.
         CREATE OR REPLACE VIEW heartbeats AS
-        SELECT node, ts, factory, loops FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/*.json', ignore_errors = true, columns = {
+        SELECT node, ts, factory, loops FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
             'v': 'INTEGER', 'kind': 'VARCHAR', 'node': 'VARCHAR', 'ts': 'TIMESTAMPTZ',
             'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
             'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT)[]'
