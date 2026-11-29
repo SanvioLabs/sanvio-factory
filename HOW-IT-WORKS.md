@@ -577,9 +577,9 @@ agent session, with a browser, so it adds tokens and minutes. For a library,
 an API or a command-line tool, leave it empty and put the proof in
 `test_command`.
 
-The evaluator is a fresh `reader_agent` session, never `review_agent`'s. It's
-held as the planner is, to Read, Grep and Glob, plus fourteen of the server's
-tools: `browser_navigate`, `browser_navigate_back`, `browser_snapshot`,
+The evaluator is a fresh `reader_agent` session, never `review_agent`'s. It
+has no file tools: its command's `--tools ""` gives it none of Claude Code's
+built-in tools, only fourteen of the server's tools: `browser_navigate`, `browser_navigate_back`, `browser_snapshot`,
 `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`,
 `browser_press_key`, `browser_hover`, `browser_wait_for`,
 `browser_handle_dialog`, `browser_console_messages`,
