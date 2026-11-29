@@ -18,7 +18,7 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 
 | Path | What it is |
 |---|---|
-| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity*, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
+| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity* and the `health-*.sql` files *Factory health*, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
 | [`validator.py`](validator.py) | Moves each object from `incoming/` to `accepted/` or `rejected/`, checked against [`scripts/usage_shape.py`](../../scripts/usage_shape.py), and marks a chain that changed between sends. On a folder it also removes what's older than 90 days, as the bucket's lifecycle does in the cloud |
 | [`render.py`](render.py) | Writes Grafana's provisioning files from [`queries/`](queries/). Run it after changing a query; `--check` says if any is stale, and the tests run it |
 | [`grafana/`](grafana/) | What [`render.py`](render.py) writes: the data sources, the dashboards and the alert rules |
@@ -45,6 +45,19 @@ machine, project, issue, outcome, rounds, tokens, cost and minutes. A project sh
 machine's `export_projects` gives it, and the factory's own loop as `factory`. The loop writes a run's start
 in its node's own clock, with no time zone, so the dashboard shows times in UTC, which leaves them as
 written. Nodes in different time zones share one axis.
+
+*Factory health* shows what each factory is doing and what's failing. *Nodes now* and *Loops now* read each
+node's latest heartbeat: a node is `silent` past 30 minutes, and each loop is `working`, `idle`, `stopped`
+(someone stopped it, its `--for` ran out, or it finished) or `died` (killed, or ended on an error). A working
+loop has a row for each issue it's on, with its step (`SHAPE` to `SCALE`), its round out of its limit, how long
+it's been on that step and its tokens; the issue's number and its pull request's open them on GitHub. That
+detail comes only from a project the machine lists in `export_projects`, with the clone's GitHub repository as
+`owner/name`: never its title, and never the origin's URL. *Alerts now* lists
+the alert rules firing, pending or in error. Below them, the runs that didn't open a pull request (`blocked`,
+`stopped`, `skipped`): a bar each day by outcome, and a list, newest first. Why a run blocked is in the
+issue's block comment on GitHub, since a bundle carries no text. An alert's past firings aren't on a
+dashboard: Grafana 13 keeps each rule's history without a link to one, so a rule's *History* tab, under
+Alerting, has them.
 
 Three alert rules come with it: a node whose last heartbeat is over 30 minutes old, a loop that died
 (killed, or ended on an error) on a machine still sending heartbeats, and a run past 80% of its token budget. Each node's or run's alert goes once to the webhook in `USAGE_ALERT_WEBHOOK`, once more
