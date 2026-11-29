@@ -31,6 +31,7 @@ QUESTIONS = {
     "RQ-4": "Where does the guard refuse or ask most, and which asks do people always say yes to?",
     "RQ-5": "Is every node's loop running, and when did each last report?",
     "RQ-6": "Which shell commands do agents run most, and which get refused or asked about?",
+    "RQ-8": "What is each node's loop working on now, at which step, and where can someone review it?",
 }
 
 
@@ -64,6 +65,9 @@ NAME = Kind("a name of letters, digits, dot, dash and underscore, at most 64", l
 LABEL = Kind("a label of at most 100 letters, digits, spaces and :_./@-", lambda v: isinstance(v, str)
              and bool(LABEL_RE.match(v)))
 TS = Kind("a UTC time, YYYY-MM-DDTHH:MM:SSZ", lambda v: isinstance(v, str) and bool(TS_RE.match(v)))
+REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
+REPO = Kind("a GitHub repository as owner/name", lambda v: isinstance(v, str) and bool(REPO_RE.match(v)))
+STEPS = ("SHAPE", "BUILD", "TEST", "VALIDATE", "SCALE", "")  # the loop's steps, and "" before the first
 
 
 def _day(value):
@@ -203,8 +207,12 @@ BUNDLE_KEYS = {
 }
 DETAILED_KEYS = {"commands": ListOf(COMMAND)}  # in a detailed bundle only, and required there
 
+# An issue a loop is working on: its number, step and round, its pull request's number once it has one,
+# when the step began, and its tokens so far. Numbers and names only: never its title or text.
+WORK = Obj({"issue": INT, "step": OneOf(*STEPS), "round": INT, "max_rounds": Maybe(INT), "pr": Maybe(INT),
+            "since": Maybe(TS), "tokens": Maybe(INT)})
 LOOP_BEAT = Obj({"label": LABEL, "alive": BOOL, "on_purpose": Optional(BOOL), "waiting": INT, "issue": Maybe(INT), "tokens": Maybe(INT),
-                 "budget": Maybe(INT)})
+                 "budget": Maybe(INT), "repo": Optional(Maybe(REPO)), "work": Optional(ListOf(WORK))})
 HEARTBEAT_KEYS = {"v": OneOf(V), "kind": OneOf("heartbeat"), "node": NAME, "ts": TS, "factory": FACTORY,
                   "loops": ListOf(LOOP_BEAT)}
 
@@ -232,13 +240,18 @@ SERVES = {
     "commands.verdict": ["RQ-6"], "commands.text": ["RQ-6"], "commands.redactions": ["RQ-6"],
     "loops": ["RQ-5"], "loops.label": ["RQ-5"], "loops.alive": ["RQ-5"], "loops.on_purpose": ["RQ-5"], "loops.waiting": ["RQ-5"],
     "loops.issue": ["RQ-5"], "loops.tokens": ["RQ-5", "RQ-2"], "loops.budget": ["RQ-5"],
+    "loops.repo": ["RQ-8"], "loops.work": ["RQ-8"], "loops.work.issue": ["RQ-8"], "loops.work.step": ["RQ-8"],
+    "loops.work.round": ["RQ-8"], "loops.work.max_rounds": ["RQ-8"], "loops.work.pr": ["RQ-8"],
+    "loops.work.since": ["RQ-8"], "loops.work.tokens": ["RQ-8"],
 }
 
 
 def _walk(keys, prefix, out):
     for name, rule in keys.items():
         out.add(prefix + name)
-        inner = rule.inner if isinstance(rule, (ListOf, MapOf, Maybe)) else rule
+        inner = rule
+        while isinstance(inner, (ListOf, MapOf, Maybe, Optional)):
+            inner = inner.inner
         if isinstance(inner, Obj):
             _walk(inner.keys, prefix + name + ".", out)
 

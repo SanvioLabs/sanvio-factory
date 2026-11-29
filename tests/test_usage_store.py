@@ -191,8 +191,8 @@ class Provisioning(unittest.TestCase):
 
     def test_every_panel_and_rule_runs_a_query_file_unchanged(self):
         texts = "".join(path.read_text() for path in render.files())
-        names = [p[0] for p in render.PANELS + render.DETAILED_PANELS + render.ACTIVITY_PANELS]
-        self.assertEqual(sorted(set(names) - {p[0] for p in render.ACTIVITY_PANELS}),
+        names = [p[0] for p in render.PANELS + render.DETAILED_PANELS + render.ACTIVITY_PANELS + render.HEALTH_PANELS]
+        self.assertEqual(sorted(set(names) - {p[0] for p in render.ACTIVITY_PANELS + render.HEALTH_PANELS}),
                          sorted("rq-{}.sql".format(n) for n in range(1, 8)))
         for name in names + [a[0] for a in render.ALERTS]:
             body = render.sql(name).splitlines()[-1].strip()
@@ -205,7 +205,8 @@ class Provisioning(unittest.TestCase):
         for path in render.files():
             text = path.read_text()
             self.assertNotRegex(text, r"s3://[a-z0-9]", path)
-            self.assertNotRegex(text, r"https?://", path)
+            # the one address: the health dashboard's links to GitHub, built from each row's own repo
+            self.assertNotRegex(text, r"https?://(?!github\.com/\$\{__data\.fields\.repo\}/)", path)
 
     def test_the_local_grafana_listens_on_loopback_only(self):
         compose = (STORE / "local" / "compose.yaml").read_text()
@@ -301,6 +302,8 @@ class Queries(Fixture):
         validator.sort_all(validator.FolderStore(self.store))
         for n in (1, 2, 3, 4, 5, 7):
             self.assertEqual(self.rows("rq-{}.sql".format(n)), [], n)
+        for spec in render.HEALTH_PANELS:
+            self.assertEqual(self.rows(spec[0]), [], spec[0])
         self.assertEqual(self.rows("rq-6.sql", detailed=True), [])
 
     def test_rq1_counts_skills_and_agents_across_bundles(self):
@@ -415,6 +418,9 @@ class Queries(Fixture):
         self.assertLess(silent["minutes_silent"], 5)
         (spend,) = self.rows("alert-budget.sql")
         self.assertEqual((spend["run"], spend["percent_of_budget"]), ("bench/factory#3", 90.0))
+        (loop_row,) = self.rows("health-loops.sql")  # RQ-8: what it's working on, ready to link
+        self.assertEqual((loop_row["state"], loop_row["issue"], loop_row["round"], loop_row["pr"]),
+                         ("working", 3, "0", None))
 
     def test_overlapping_bundles_count_each_day_once(self):
         # two default 14-day exports a day apart, both holding the same two review-pr lines
@@ -437,6 +443,10 @@ class Queries(Fixture):
         self.assertEqual((row["loop"], row["stopped"]), ("bench/factory", 1))
         (silent,) = self.rows("alert-silent-node.sql")
         self.assertLess(silent["minutes_silent"], 5)  # the silent-node rule alone wouldn't have fired
+        (health,) = self.rows("health-loops.sql")
+        self.assertEqual((health["loop"], health["state"]), ("factory", "died"))
+        (node,) = self.rows("health-nodes.sql")
+        self.assertEqual((node["status"], node["running"], node["stopped"], node["died"]), ("reporting", 0, 0, 1))
 
     def test_a_loop_stopped_on_purpose_shows_in_rq5_and_raises_nothing(self):
         (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}))
@@ -447,6 +457,16 @@ class Queries(Fixture):
         self.assertEqual((row["loop"], row["stopped"]), ("bench/factory", 0))
         (node,) = self.rows("rq-5.sql")
         self.assertEqual((node["loops_alive"], node["loops_stopped_on_purpose"]), (0, 1))
+        (health,) = self.rows("health-loops.sql")
+        self.assertEqual(health["state"], "stopped")
+
+    def test_health_lists_the_runs_that_opened_no_pull_request(self):
+        self.rq7([run_line(1, "2026-11-20T10:00:00"), run_line(2, "2026-11-21T10:00:00", outcome="blocked"),
+                  run_line(3, "2026-11-21T11:00:00", outcome="stopped")])
+        failed = self.rows("health-failed-runs.sql")
+        self.assertEqual([(r["issue"], r["outcome"]) for r in failed], [(3, "stopped"), (2, "blocked")])
+        per_day = {(str(r["time"])[:10], r["outcome"]): r["runs"] for r in self.rows("health-failures-per-day.sql")}
+        self.assertEqual(per_day, {("2026-11-21", "blocked"): 1, ("2026-11-21", "stopped"): 1})
 
     def test_a_node_name_with_a_space_is_accepted_under_its_safe_name(self):
         cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text())

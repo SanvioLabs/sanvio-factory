@@ -49,6 +49,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -261,8 +262,54 @@ def on_purpose(folder, status, alive):
     return status.get("ended") != "error"
 
 
-def beat(folder, label, budget, detail):
-    """One loop's heartbeat record. Without detail, only whether it's alive and how many issues wait."""
+GITHUB_RE = re.compile(r"github\.com[:/]([A-Za-z0-9._-]{1,100})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?\Z")
+
+
+def github_repo(clone):
+    """owner/name of a clone's GitHub origin, or None. Only those two parts leave the machine: never the URL,
+    which can carry a token."""
+    try:
+        result = subprocess.run(["git", "-C", str(clone), "remote", "get-url", "origin"], capture_output=True,
+                                text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    found = GITHUB_RE.search(result.stdout.strip()) if result.returncode == 0 else None
+    return "{}/{}".format(*found.groups()) if found else None
+
+
+def utc_of(local):
+    """The loop's time, written in its machine's own clock with no zone, as UTC in the shape's form."""
+    try:
+        when = datetime.datetime.fromisoformat(local)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.astimezone()  # the machine's zone, which is the loop's
+    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pr_number(link):
+    found = re.search(r"/pull/(\d+)", link) if isinstance(link, str) else None
+    return int(found.group(1)) if found else None
+
+
+def work_of(rows):
+    """The issues a loop is working on, newest first, by number, step and round: never a title."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("state") != "working" or export.whole(row.get("number")) is None:
+            continue
+        step = row.get("step") if row.get("step") in usage_shape.STEPS else ""
+        out.append({"issue": export.whole(row.get("number")), "step": step,
+                    "round": export.whole(row.get("round")) or 0, "max_rounds": export.whole(row.get("max_rounds")),
+                    "pr": pr_number(row.get("pr")), "since": utc_of(row.get("step_started") or row.get("started")),
+                    "tokens": export.whole(row.get("tokens"))})
+    return out
+
+
+def beat(folder, label, budget, detail, clone=None):
+    """One loop's heartbeat record. Without detail, only whether it's alive and how many issues wait. With it,
+    also the issues it's working on, and its clone's GitHub repository, so a dashboard can link to each."""
     try:
         status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -278,7 +325,9 @@ def beat(folder, label, budget, detail):
             issue = export.whole(row.get("number"))
             tokens = export.whole(row.get("tokens"))
     return {"label": label, "alive": alive, "on_purpose": on_purpose(folder, status, alive), "waiting": len(queue),
-            "issue": issue, "tokens": tokens, "budget": (budget or None) if detail else None}
+            "issue": issue, "tokens": tokens, "budget": (budget or None) if detail else None,
+            "repo": github_repo(clone) if detail and clone is not None else None,
+            "work": work_of(rows) if detail and alive else []}
 
 
 def heartbeat(root, now=None):
@@ -289,12 +338,14 @@ def heartbeat(root, now=None):
     state = Path(root) / ".loop"
     loops = []
     if state.is_dir():
-        loops.append(beat(state, export.FACTORY_LABEL, settings[export.FACTORY_LABEL]["max_issue_tokens"], True))
+        loops.append(beat(state, export.FACTORY_LABEL, settings[export.FACTORY_LABEL]["max_issue_tokens"], True,
+                          Path(root)))
     projects = state / "projects"
     for folder in sorted(p for p in projects.iterdir() if p.is_dir()) if projects.is_dir() else []:
         if folder.name in listed:
             label = listed[folder.name]
-            loops.append(beat(folder, label, settings[label]["max_issue_tokens"], True))
+            loops.append(beat(folder, label, settings[label]["max_issue_tokens"], True,
+                              Path(root) / "projects" / folder.name))
         else:
             label = "project-" + hmac.new(label_salt(root), folder.name.encode("utf-8"), hashlib.sha256).hexdigest()[:8]
             loops.append(beat(folder, label, None, False))
