@@ -121,6 +121,7 @@ the problem afterwards.
 | The loop's `.loop/issue-N/` folders | 90 days after their last file changed, once `.loop/status.json` no longer lists the issue | [`scripts/loop.py`](../scripts/loop.py), each time a run starts |
 | Session retro copies, `local-data/retro/` | 30 days, or once read | [`.claude/hooks/session_retro.py`](../.claude/hooks/session_retro.py) |
 | Test run status files, `.sanvio/tests/` | 30 days after their last update | [`scripts/run_tests.py`](../scripts/run_tests.py), each time a run starts |
+| Pull request timelines for wait times, `.sanvio/cache/waits.json` | Until you delete it. Each merged or closed loop pull request's times, review states and check names, never a login or any text, so the dashboard doesn't ask GitHub again | Nothing removes it. Deleting it costs one read per pull request on the next refresh |
 
 Each usage-log line carries the hash of the line before it, so an edit, a
 removal or an insertion shows in the usage report and the dashboard as "changed

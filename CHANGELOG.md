@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-11-28: The evaluator's leftovers are ended
+## 2026-11-29: The evaluator's leftovers are ended
 
 When the evaluator's session ends, in a project that isn't a caller, the only kind it runs in, the loop now ends what it left running, such as the browser server and its browser, before it throws away the evaluator's changes and runs its own git in the worktree, as it already did for a caller's agents; a process that started a session of its own still isn't found.
 
@@ -53,6 +53,74 @@ When the evaluator's session ends, in a project that isn't a caller, the only ki
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
+
+## 2026-11-29: The cloud Grafana reads the store eight files at a time
+
+The cloud usage store's data source now sets DuckDB to eight threads. It started one a CPU, and the task has half of one, so every query read the store's files one S3 request at a time, and a query's time grew with every daily bundle. The work is waiting on S3, so eight threads read at once. A folder store isn't affected. This fixes SPEC-004's F27.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
+
+## 2026-11-28: Factory activity shows the project
+
+The usage store's *Factory activity* dashboard now splits runs each hour and tokens each day by project, and adds *Work done*: each run, newest first, with its machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its machine's `export_projects` gives it, and the factory's own loop as `factory`. The last week's chart stays by node. Its SQL is the new `queries/activity-work-done.sql` and the changed `activity-runs-per-hour.sql` and `activity-tokens-per-day.sql`.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), `examples/usage-store/queries/activity-*.sql`, [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), `CHANGELOG.md`.
+
+**Do:** in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image.
+
+## 2026-11-28: The evaluator's report in the loop's pull request
+
+With `app_browser_command` set, the pull request the loop opens carries the evaluator's report under `## Evaluation`, straight after the review and before the plan's Decisions, with its mentions made harmless. When the description is over its cap, the report is cut after the plan and before the review, with a line saying where the full `evaluation.md` is. A report left over from a run with the browser on is ignored once it's off, and a blank one adds no heading, so with the key unset the description is the same as before, with one change: in a description over its cap, a short plan, review or Decisions section is now left whole, where before it was replaced by a cut note longer than itself. The comment on the issue doesn't change.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
+## 2026-11-28: The store keeps one heartbeat a node
+
+The usage store's validator now keeps only each node's latest heartbeat, at `accepted/<node>/heartbeat/latest.json`, and drops an older one that arrives late. The heartbeats view reads only those. Before, it read every heartbeat ever accepted, one request each, so with a few machines sending every 10 minutes a query passed 30 seconds within a day, and Grafana cancelled every panel and alert rule. Heartbeats already in `accepted/` are left unread to expire. This fixes SPEC-004's F26.
+
+Files: [`examples/usage-store/validator.py`](examples/usage-store/validator.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/cloud/main.tf`](examples/usage-store/cloud/main.tf), [`examples/usage-store/grafana/`](examples/usage-store/grafana/), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, apply it again in the cloud, or rebuild the local image and run `validator.py --folder` once. A node shows in RQ-5 again with its next heartbeat, within 10 minutes.
+
+## 2026-11-28: Factory evals split each issue's time
+
+Fourth part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `eval_factory.py` records each issue's time as `split`: `start` (the start command and finding its pull request), `ci` (waiting on its required checks) and `merge` (the rest), adding up to its `seconds`. `compare` and `report` add a **Moved most:** line naming the part whose median changed most between two runs or groups, so a change that made runs slower says where. A result from before reads as unknown.
+
+Files: [`scripts/eval_factory.py`](scripts/eval_factory.py), [`scripts/eval_report.py`](scripts/eval_report.py), [`tests/test_eval_factory.py`](tests/test_eval_factory.py), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. New runs record it.
+
+## 2026-11-28: The dashboard shows where issues waited
+
+Third part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). `dashboard_data.py` gains `waits`: for each span from ready to merged, its median and 90th percentile in hours and how many issues it covers, the hours held by reason, the slowest span, and how many issues it couldn't read, left out or found still open, for the whole factory and under `by_project`. `dashboard_data.py --json --project NAME` prints one project's alone, for a tool that drives that project. The Factory dashboard pane shows it as a **Where it waited** table under the stage times, the same height empty or full.
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`scripts/wait_times.py`](scripts/wait_times.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), [`tests/`](tests/), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** update the factory-dashboard mod to 0.11.0. The table fills in as your loops finish issues they recorded ready times for.
+
+## 2026-11-28: Where an issue's time went, ready to merged
+
+Second part of [SPEC-005](docs/specs/005-where-work-waits/SPEC.md). [`scripts/wait_times.py`](scripts/wait_times.py) splits each loop issue's time, from its ready label to its pull request merging or closing, into spans with no gap and no overlap: waiting to be picked (with the time held inside it, by reason), the loop's first pass, its rework, then CI, waiting for review, changes asked for, waiting to merge, and anything else. It reads each pull request once with `gh`, read-only, in the repo the issue belongs to, this one or a project's, and keeps merged ones in `.sanvio/cache/waits.json`, which holds no login or text. `python3 scripts/wait_times.py --project NAME` prints one project's.
+
+Files: [`scripts/wait_times.py`](scripts/wait_times.py), [`tests/test_wait_times.py`](tests/test_wait_times.py), [`docs/specs/005-where-work-waits/TASKS.md`](docs/specs/005-where-work-waits/TASKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. It reads only the history lines the loop now writes, so it has numbers once your loops have run on the last change.
+
+## 2026-11-28: The cloud Grafana keeps reading after its credentials renew
+
+The cloud usage store's DuckDB secret took the task role's credentials once and kept them. When they expired, every panel and alert rule failed with `ExpiredToken`, for an hour or more at a time, until Grafana restarted, and an alert rule that errors can't fire. The secret now has `REFRESH auto`, so DuckDB fetches the role's new credentials and retries when S3 says the old ones expired. A folder store isn't affected. This fixes SPEC-004's F25.
+
+Files: [`examples/usage-store/cloud/grafana.tf`](examples/usage-store/cloud/grafana.tf), [`docs/specs/004-usage-export/TASKS.md`](docs/specs/004-usage-export/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you run the cloud store, apply it again. Grafana restarts once.
 
 ## 2026-11-28: The loop records when an issue was ready and held
 
@@ -366,6 +434,7 @@ Files: [`INSTALL.md`](INSTALL.md), [`README.md`](README.md), [`skills/orientatio
 Files: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** If a project has `sandbox_strict` on and runs commands or branches you don't trust, run its loop as a separate user or on a machine with nothing you'd mind them reaching. Leave `sandbox_strict` on: off, those commands can write anywhere.
+
 ## 2026-11-23: The loop's review blocks on review-pr's list
 
 Step 5 of the review-pr skill now lists what blocks and what is a nit, one entry per line. The loop's reviewer gets that list from the factory's own copy of the skill, never from the worktree under review. It sends a build back for any Blocks entry except the one marked `(loop lists)`, behaviour the plan didn't ask for, which it lists for the person who merges, as it does every Nit. A silent skip of required money data blocks in code the diff changes or newly calls, and is a Nit elsewhere. If the list is missing, or has no Blocks entry, `run` logs one ERROR and takes no issue. The review watcher and `review --pr` start as before.
@@ -2196,6 +2265,7 @@ The harness checkout in [`.github/workflows/review-pr.yml`](.github/workflows/re
 Files: [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
+
 ## 2026-11-05: The CI review skips draft pull requests
 
 The review that product repos call from [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) now skips a draft pull request with a notice, and runs nothing after that check. The pull request is reviewed once it's marked ready for review, as long as the caller listens for `ready_for_review`, which the caller in [`examples/ci/README.md`](examples/ci/README.md) now does.
@@ -2392,6 +2462,7 @@ Files: [`examples/mods/loop-crew/`](examples/mods/loop-crew/), [`.claude-plugin/
 Files: [`scripts/eval_harness.py`](scripts/eval_harness.py), [`tests/test_eval_harness.py`](tests/test_eval_harness.py), [`examples/eval-suite/`](examples/eval-suite/), [`docs/specs/002-harness-evals/SPEC.md`](docs/specs/002-harness-evals/SPEC.md), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. To try it, read [`examples/eval-suite/README.md`](examples/eval-suite/README.md).
+
 ## 2026-11-01: Loop crew map
 
 `/loop-crew`'s pane now draws a map of a work floor with a station for each loop step: a door, a planning table, a test bench, a workbench, a review desk and a loading dock. Each issue being worked on is a small figure that walks to its step's station when the step changes and acts out the work there, and walks back to the door when its pull request opens. A legend under the floor lists the issues. The terminal paints the floor in place, wide or compact to fit, and the other surfaces animate an Svg. It hasn't yet been tried on any surface.
@@ -2482,6 +2553,7 @@ Files: [`skills/starter-updates/SKILL.md`](skills/starter-updates/SKILL.md), [`s
 Files: [`skills/check-starter/SKILL.md`](skills/check-starter/SKILL.md), [`skills/check-starter/capabilities.md`](skills/check-starter/capabilities.md), [`tests/test_skills.py`](tests/test_skills.py), [`tests/test_changelog.py`](tests/test_changelog.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
+
 ## 2026-10-30: Loop plans carry the ticket's exact content
 
 The loop's planner is now told that the build agent gets only the plan, so what a ticket gives exactly, such as a table's rows, paths, command text or required wording, goes in the plan word for word and marked as content. The 40-line limit now covers only the planner's own words. The ticket's wording now reaches the agent that writes files, as the planner's copy, with no cap on its length.
@@ -2502,12 +2574,14 @@ With `max_workers` above 1, the loop no longer starts an issue whose ticket name
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** name exact files in backticks in a ticket's Scope **In**, with folders as `dir/` or `a/b`. A running loop needs `python3 scripts/loop.py stop`, then starting again, to pick this up.
+
 ## 2026-10-30: Loop retro classifies its lessons
 
 With `"retro": true` in `loop.json`, each entry the loop writes to `.loop/lessons.md` also gets findings on why the lesson reached the agent late, `ABSENT`, `IGNORED`, `UNLOADED`, `WRONG` or `INHERENT`, each citing a record in the run's session logs and checked against them. `usage.json` entries now hold a `session_id` when the agent names one. [`skills/learn/`](skills/learn/) says where each cause's fix goes. With it unset, the loop does what it did. The log checks come from a made-up session log, so run one real retro before relying on the `(unverified)` marks.
 Files: [`scripts/loop.py`](scripts/loop.py), [`skills/learn/SKILL.md`](skills/learn/SKILL.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_skills.py`](tests/test_skills.py), [`tests/fixtures/retro_session.jsonl`](tests/fixtures/retro_session.jsonl), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, and set `retro` to use it.
+
 ## 2026-10-30: Loop pane dropdown past four loops
 
 Past four loops, the loop pane's row of loop buttons becomes a dropdown in the terminal, VS Code and Claude Desktop, with the loops working a job first and, beside it, how many other loops are working. Four or fewer keep their buttons, and so does the mobile app, which draws no dropdown.
@@ -3249,7 +3323,6 @@ Files: [`skills/learn/SKILL.md`](skills/learn/SKILL.md), [`tests/test_skills.py`
 
 **Do:** nothing.
 
-
 ## 2026-10-24: Loop-control shows the issue and describes stop
 
 The `loop-control` skill now shows the person the issue's body and comments
@@ -3606,6 +3679,7 @@ question for the starter check, not this skill.
 Files: [`skills/whats-new/`](skills/whats-new/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md)
 
 **Do:** nothing
+
 ## 2026-10-22: Loop runs for a set time
 
 `loop.py run --for 8h` and `loop.py review --for 8h` (or `90m`, `2d`) start
@@ -3617,6 +3691,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
 
 **Do:** nothing. Add `--for` when you start the loop to give it an end time.
+
 ## 2026-10-22: The loop says when its own code changed
 
 A running loop, or `loop.py review`, now logs one `STALE` line on an idle poll
@@ -3627,6 +3702,7 @@ reload itself.
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** stop the loop and start it again after pulling a change to [`scripts/loop.py`](scripts/loop.py).
+
 ## 2026-10-22: Orientation starts the company record from your pages
 
 Orientation can now draft four sections of a local company record from up to
@@ -3636,6 +3712,7 @@ still asks you what you won't do and who decides.
 Files: [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_steering.py`](tests/test_steering.py)
 
 **Do:** nothing
+
 ## 2026-10-22: Token report
 
 [`scripts/token_report.py`](scripts/token_report.py) counts the Claude Code tokens spent under this
@@ -3649,6 +3726,7 @@ section.
 Files: [`scripts/token_report.py`](scripts/token_report.py), [`tests/test_token_report.py`](tests/test_token_report.py), [`skills/harness-report/SKILL.md`](skills/harness-report/SKILL.md), [`AGENTS.md`](AGENTS.md)
 
 **Do:** nothing. Run `python3 scripts/token_report.py` to see the last 14 days.
+
 ## 2026-10-22: Loop pull requests describe themselves
 
 A pull request the loop opens now carries what a reviewer on GitHub needs: the

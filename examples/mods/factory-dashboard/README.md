@@ -239,6 +239,21 @@ among those resting on 3 or more, is marked **(slowest)** in yellow. When
 status.json or `gh` can't be read, a line says why in place of that half's
 rows. A pull request someone opened by hand isn't counted.
 
+Under it, the **Where it waited** table splits each loop issue's time, from
+its ready label to its pull request merging or closing, into spans that add up:
+**Waiting to be picked**, the loop's **First pass** and **Rework**, then **CI**
+(a required check running on the latest push), **Waiting for review**,
+**Changes asked for**, **Waiting to merge** and **Other**, such as a draft with
+nothing running. Each row has its median and 90th percentile and how many
+issues it rests on, and the slowest, among those resting on 3 or more, is
+marked **(slowest)** in yellow. The line under it gives the hours issues were
+held while waiting to be picked, by reason, and how many issues it covers, how
+many `gh` couldn't read, how many merged pull requests no loop run here opened
+and how many are still open. Time the loop wasn't running counts toward
+whichever hold was running when it stopped. It comes from
+[`scripts/wait_times.py`](../../../scripts/wait_times.py), and only runs the
+loop recorded since it started keeping ready times count.
+
 A section whose source is missing or can't be read says why, dimmed, and the
 rest still show. The range sets every section but **Throughput and rework**'s
 issues, which are always the loop's 20 most recent. The loop steps' stage

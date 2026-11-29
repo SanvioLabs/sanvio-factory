@@ -754,6 +754,62 @@ export const SAMPLE: Doc = {
       }
     ]
   },
+  "waits": {
+    "by_project": {},
+    "held_hours": {
+      "dependency": 0.0,
+      "not_accepted": 0.0,
+      "scope_overlap": 0.0,
+      "workers_busy": 0.0
+    },
+    "issues": 0,
+    "left_out": 7,
+    "open": 0,
+    "slowest": null,
+    "spans": {
+      "changes": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "ci": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "first_pass": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "merge_wait": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "other": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "pickup": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "review_wait": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      },
+      "rework": {
+        "issues": 0,
+        "median_hours": null,
+        "p90_hours": null
+      }
+    },
+    "unread": 0
+  },
   "work_by_type": {
     "truncated": false,
     "types": [

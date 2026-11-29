@@ -599,7 +599,10 @@ no verdict, exits non-zero, or writes FAIL on any line, even under a
 run and goes back the same way. The report goes to
 `.loop/issue-N/evaluation.md`, and the next build reads it under
 `## Evaluator's report`, quoted, capped at 8,000 characters, and marked as a
-report rather than instructions, since the app's pages shaped it. The log gets
+report rather than instructions, since the app's pages shaped it. On a PASS,
+the pull request's description carries the report under `## Evaluation`, after
+the review, with its mentions made harmless. When the description is too long,
+the report is cut after the plan and before the review. The log gets
 one `EVAL` line a round in the loop's own words, such as `2 FAIL lines in
 evaluation.md`, never the report's. Once the app has stopped, the loop throws
 away what the evaluator changed or added in the worktree, though not files git
@@ -1277,6 +1280,19 @@ step, [`docs/factory-evals.md`](docs/factory-evals.md) has the format and every
 command, and [`docs/writing-eval-suites.md`](docs/writing-eval-suites.md) is how
 to build a suite of your own. None of it runs in CI or the gate: a person starts
 each run.
+
+**Where the time goes.** Each issue's time in an eval run is split into `start`
+(the factory working it), `ci` (waiting on its required checks) and `merge`,
+and `compare` names the part that moved most. On real work,
+[`scripts/wait_times.py`](scripts/wait_times.py) does the same for every issue
+the loop takes, in this repo and each project: from its ready label to its
+pull request merging, how long it waited to be picked and why, the loop's first
+pass and rework, then CI, waiting for review, changes asked for and waiting to
+merge, with every second in exactly one span. The dashboard shows the medians
+as **Where it waited**, and `python3 scripts/dashboard_data.py --json --project
+NAME` prints one project's. Find the slowest span before changing anything,
+then test one change against it with `eval_factory.py --repeat 3`
+([SPEC-005](docs/specs/005-where-work-waits/SPEC.md)).
 
 ## Context: who remembers what
 
