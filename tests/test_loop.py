@@ -1065,6 +1065,25 @@ class TestPureParts(unittest.TestCase):
         self.assertIn("<details><summary>Plan</summary>\n\nPlan.\n\n</details>\n", body)
         self.assertNotIn("`.loop/issue-12/plan.md`", body)
 
+    def test_a_short_review_stays_whole_when_its_cut_would_be_longer(self):
+        # A long Decisions section keeps the body over its cap after the plan is cut, so the review's cut runs; its
+        # note would be longer than the review, so the review stays as it is (#779).
+        body = self.body(plan="## Decisions\n\n" + "D" * 70_000, review="Short review.")
+        self.assertIn("## Review\n\nShort review.\n\n", body)
+        self.assertNotIn("`.loop/issue-12/review.md`", body)
+        self.assertLessEqual(len(body), loop.PR_BODY_CAP)
+
+    def test_a_short_decisions_section_stays_whole_when_its_cut_would_be_longer(self):
+        # A Files list over the cap by itself, which nothing cuts, so every cut runs; each section is shorter than
+        # its cut note, so each stays as it is (#779).
+        numstat = "".join("1\t1\tsrc/a/long/folder/name/file_{:05}.py\n".format(i) for i in range(2500))
+        body = self.body(numstat=numstat, plan="## Decisions\n\nKeep this call.\n", review="Short review.")
+        self.assertGreater(len(body), loop.PR_BODY_CAP)
+        self.assertIn("## Decisions\n\nKeep this call.\n\n<details>", body)
+        self.assertIn("## Review\n\nShort review.\n\n", body)
+        self.assertNotIn("`.loop/issue-12/plan.md`", body)
+        self.assertNotIn("`.loop/issue-12/review.md`", body)
+
 
 # How a stand-in claude answers `claude plugin list --json`, which the loop asks once a start (#743), before it
 # reads a prompt or records anything, so it's never counted as an agent run. It prints plugins.json from the state

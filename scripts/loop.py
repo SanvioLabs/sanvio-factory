@@ -2820,8 +2820,8 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
     shows above the folded plan. The Tests section leads with test_counts()'s lines, then the last
     PR_TEST_LINES lines of the output. evaluation is the evaluator's report (#779), or None while
     app_browser_command is off; a blank one adds no section. The agents' text goes out with its mentions made
-    harmless. Over PR_BODY_CAP, the plan is cut first, then the evaluation, then the review, then the Decisions,
-    each only where the cut is shorter than what it replaces.
+    harmless. Over PR_BODY_CAP, the plan is cut first, then the evaluation, then the review, then the Decisions.
+    A section shorter than its cut note is left whole.
     """
     def missing(name):
         return "`{}` wasn't there.".format(name)
