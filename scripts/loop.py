@@ -1496,7 +1496,7 @@ def sandbox_env(env, allow=()):
 
 
 def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, writable=(), network="any", held=(),
-                    held_folders=(), no_git_under=()):
+                    held_folders=(), no_git_under=(), sockets=()):
     """sandbox-exec's profile: everything allowed, then reading and writing denied for each path in
     SANDBOX_HOME_DENIED under home and SANDBOX_ROOT_DENIED under root, and for the folders environ moves some
     of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR itself, where either is an
@@ -1524,10 +1524,14 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
     writable (resolved, a ~/ one under home) and on SANDBOX_DEVICES; then writing denied again on each path in
     held, resolved the same way, and unlinking each folder in held_folders, which renaming it needs (#714); then
     writing a .git, in any case, as a Mac's disk ignores it, anywhere under each folder in no_git_under, itself
-    included (#754); then, for a network other than "any", every outbound connection denied, unix sockets
-    included, and for "local" loopback addresses allowed back. Any value but "any" and "local" is treated as
-    "none". The denials above come last, so no allow outranks them: sandbox-exec takes the last rule that
-    matches. Off, held, held_folders and no_git_under change nothing either."""
+    included (#754); then what caller_profile() denies to hand work outside the sandbox (#764): no unix socket
+    but CALLER_SOCKETS and those under each folder in sockets (resolved), no CALLER_MACH_DENIED service, and
+    none of CALLER_OUTSIDE_DENIED, so no launchd job, open, Apple event or preferences write, and no tmux
+    server or agent elsewhere; then, for a network other than "any", every outbound connection denied, unix
+    sockets included, those in sockets too, and for "local" loopback addresses allowed back. Any value but
+    "any" and "local" is treated as "none". The denials above come last, so no allow outranks them:
+    sandbox-exec takes the last rule that matches. Off, held, held_folders, no_git_under and sockets change
+    nothing either."""
     denied, folders = sandbox_denials(home, root, environ, extra, allow)
     rules = ["(version 1)(allow default)"]
     if strict:
@@ -1542,6 +1546,16 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
         rules += ['(deny file-write-unlink (literal "{}"))'.format(sbpl(real(path))) for path in held_folders]
         rules += ['(deny file-write* (regex #"^{}/(.*/)?\\.[Gg][Ii][Tt](/|$)"))'.format(sbpl_regex(real(folder)))
                   for folder in no_git_under]
+        # #764: caller_profile()'s rules, in its words. Before the network's, so "none" and "local" still deny
+        # every unix socket, as they did.
+        rules.append("(deny network-outbound (remote unix-socket))")
+        rules += ['(allow network-outbound (remote unix-socket (path-literal "{}")))'.format(sbpl(path))
+                  for path in CALLER_SOCKETS]
+        rules += ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(sbpl(real(path)))
+                  for path in sockets]
+        rules.append("(deny mach-lookup {})".format(" ".join('(global-name "{}")'.format(name)
+                                                             for name in CALLER_MACH_DENIED)))
+        rules += ["(deny {})".format(operation) for operation in CALLER_OUTSIDE_DENIED]
         if network != "any":
             rules.append("(deny network-outbound)")
         if network == "local":
@@ -4219,8 +4233,10 @@ class Loop:
         network as sandbox_network says. A sandbox_write_allow the loop refuses at start makes nothing more
         writable here, and a sandbox_network it refuses connects to nothing. In git's folder, STRICT_GIT_HELD
         isn't writable, nor is tree's .git file, and the folder can't be renamed aside (#714). Nor is a .git, in
-        any case, anywhere in tree (#754). Yields (argv, False, env), and the temp folder goes when the with block
-        ends."""
+        any case, anywhere in tree (#754). Nothing is handed to a process outside the sandbox, as for a caller's
+        (#764): no launchd job, open, Apple event, preferences write, keychain or clipboard, and no unix socket but
+        DNS and those in tree and the temp folder. Yields (argv, False, env), and the temp folder goes when the
+        with block ends."""
         home = Path.home()
         extra = [] if sandbox_strict_problem(self.cfg) else list(self.cfg.get("sandbox_write_allow") or ())
         let = ["~/" + name if name in SANDBOX_HOME_DENIED else str(self.root / name) for name in allow]
@@ -4235,7 +4251,8 @@ class Loop:
             held = [git_dir / name for name in STRICT_GIT_HELD] + [Path(tree) / ".git"]
             profile = sandbox_profile(home, self.root, allow=allow, strict=True, writable=writable,
                                       network=self.cfg.get("sandbox_network", DEFAULTS["sandbox_network"]),
-                                      held=held, held_folders=[git_dir], no_git_under=[tree])
+                                      held=held, held_folders=[git_dir], no_git_under=[tree],
+                                      sockets=[tree, scratch])
             argv = [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command]
             yield argv, False, dict(sandbox_env(env, allow), TMPDIR=scratch)
         finally:

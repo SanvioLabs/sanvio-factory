@@ -6960,14 +6960,64 @@ class TestSandboxStrict(unittest.TestCase):
             with self.subTest(allow=allow):
                 plain = loop.sandbox_profile(home, root, {}, allow=allow)
                 self.assertEqual(loop.sandbox_profile(home, root, {}, allow=allow, strict=False,
-                                                      writable=[str(self.root / "w")], network="none"), plain)
+                                                      writable=[str(self.root / "w")], network="none",
+                                                      sockets=[str(self.root / "w")]), plain)
                 self.assertNotIn("network", plain)
+                self.assertNotIn("mach-lookup", plain)
                 self.assertNotIn("allow file-write", plain)
                 self.assertNotIn('(deny file-write* (subpath "/"))', plain)
         self.assertEqual(loop.sandbox_profile(home, root), loop.sandbox_profile(home, root, strict=False))
         # Byte for byte the profile TestCallerSandbox pins.
         self.assertEqual(loop.sandbox_profile("/nowhere-639/home", "/nowhere-639/home/work/factory", {}, strict=False,
-                                              writable=["/nowhere-639/w"], network="none"), NON_CALLER_PROFILE)
+                                              writable=["/nowhere-639/w"], network="none",
+                                              sockets=["/nowhere-639/w"]), NON_CALLER_PROFILE)
+
+    @staticmethod
+    def handoff(*sockets):
+        """The strict profile's hand-off denials (#764), in caller_profile()'s words, with a socket allow for each
+        folder in sockets, resolved."""
+        rules = ["(deny network-outbound (remote unix-socket))",
+                 '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))']
+        rules += ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(loop.sbpl(Path(path).resolve()))
+                  for path in sockets]
+        rules += ['(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") '
+                  '(global-name "com.apple.secd") (global-name "com.apple.pasteboard.1"))',
+                  "(deny lsopen)", "(deny job-creation)", "(deny appleevent-send)", "(deny user-preference-write)"]
+        return rules
+
+    def test_under_strict_nothing_is_handed_to_a_process_outside_the_sandbox(self):
+        # #764: with sandbox_network "any", the default, a strict command could run launchctl submit or open, or
+        # connect to the loop's own tmux server, and start a process outside both the sandbox and its session.
+        # What own_command runs, so this fails whether the profile lacks the rules or strict_launch() the folders.
+        factory, own, tree = self.factory_project()
+        lp = loop.Loop(factory, dict(loop.DEFAULTS, sandbox_strict=True), project=own)
+        seen = self.ran(lp, tree)
+        lines = seen["cmd"][2].splitlines()
+        rules = self.handoff(tree, seen["scratch"])
+        # Beside the file rules, these and nothing else, in this order.
+        self.assertEqual([line for line in lines[1:] if "file-" not in line], rules)
+        # And each on its own, so taking any one out fails.
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, lines)
+
+    def test_the_hand_off_denials_come_before_the_network_rules_and_name_only_this_runs_folders(self):
+        home, root, tree = self.root / "home", self.root / "factory", self.root / "tree"
+        scratch, other = self.root / "scratch", self.root / "trees" / "issue-9"
+        rules = self.handoff(tree, scratch)
+        for network in ("none", "local"):
+            with self.subTest(network=network):
+                lines = loop.sandbox_profile(home, root, {}, strict=True, writable=[tree, scratch], network=network,
+                                             sockets=[tree, scratch]).splitlines()
+                deny = lines.index("(deny network-outbound)")
+                for rule in rules:
+                    self.assertLess(lines.index(rule), deny, rule)
+        # The socket allow names this run's tree and scratch, not what else is writable, such as another worktree.
+        lines = loop.sandbox_profile(home, root, {}, strict=True, writable=[tree, scratch, other],
+                                     sockets=[tree, scratch]).splitlines()
+        allows = [line for line in lines if line.startswith("(allow network-outbound")]
+        self.assertEqual(allows, rules[1:4])
+        self.assertFalse([line for line in allows if loop.sbpl(other.resolve()) in line], allows)
 
     def test_on_writes_are_held_and_every_denial_still_comes_last(self):
         home, root, tree = self.root / "home", self.root / "factory", self.root / "tree"
@@ -6979,9 +7029,13 @@ class TestSandboxStrict(unittest.TestCase):
             '(allow file-write* (subpath "{}"))'.format(loop.sbpl(tree.resolve())),
             '(allow file-write* (subpath "{}"))'.format(loop.sbpl((home / ".npm").resolve())),
             "(allow file-write* {})".format(" ".join(loop.SANDBOX_DEVICES))])
-        # "any" adds no network rule, and the denials are the ones strict off has, after every allow.
-        self.assertEqual(lines[5:], plain[1:])
-        self.assertFalse([l for l in lines if "network" in l])
+        # Then the hand-off denials (#764). "any" adds no network rule, and the denials are the ones strict off
+        # has, after every allow.
+        handoff = self.handoff()
+        self.assertEqual(lines[5:5 + len(handoff)], handoff)
+        self.assertEqual(lines[5 + len(handoff):], plain[1:])
+        self.assertNotIn("(deny network-outbound)", lines)
+        self.assertFalse([l for l in lines if "remote ip" in l])
         key = '(deny file-read* file-write* (subpath "{}"))'.format(loop.sbpl((home / ".ssh").resolve()))
         self.assertGreater(lines.index(key), max(i for i, l in enumerate(lines) if l.startswith("(allow")))
 
@@ -6992,8 +7046,9 @@ class TestSandboxStrict(unittest.TestCase):
         for network, rules in (("none", [deny]), ("local", [deny, local]), ("proxy", [deny]), (None, [deny])):
             with self.subTest(network=network):
                 lines = loop.sandbox_profile(home, root, {}, strict=True, network=network).splitlines()
-                self.assertEqual(lines[3:3 + len(rules)], rules)
-                self.assertEqual(lines[3 + len(rules):], plain[1:])
+                start = 3 + len(self.handoff())  # after the hand-off denials (#764)
+                self.assertEqual(lines[start:start + len(rules)], rules)
+                self.assertEqual(lines[start + len(rules):], plain[1:])
 
     def test_on_each_held_path_is_denied_after_every_write_allow_and_off_it_changes_nothing(self):
         home, root, tree = self.root / "home", self.root / "factory", self.root / "tree"
@@ -7053,7 +7108,8 @@ class TestSandboxStrict(unittest.TestCase):
                 expected = loop.sandbox_profile(Path.home(), factory, allow=allow, strict=True,
                                                 writable=[tree, str(scratch), git_dir] + more,
                                                 network=cfg.get("sandbox_network", "any"), held=held,
-                                                held_folders=[git_dir], no_git_under=[tree])
+                                                held_folders=[git_dir], no_git_under=[tree],
+                                                sockets=[tree, str(scratch)])
                 self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p", expected, "/bin/sh", "-c", "true"])
                 # #754: no .git anywhere in the worktree.
                 self.assertIn('(deny file-write* (regex #"^{}/(.*/)?\\.[Gg][Ii][Tt](/|$)"))'.format(
@@ -7834,6 +7890,55 @@ class TestSandboxStrict(unittest.TestCase):
             self.assertEqual(code, 0, out)
             for path in ("vendor/ok/f", ".gitignore", "vendor/.gitx"):
                 self.assertTrue((tree / path).exists(), path)
+
+    # -- what a strict command hands outside the sandbox (#764) ----------------
+
+    def test_on_a_real_mac_a_strict_command_cant_submit_a_launchd_job(self):
+        self.real_sandbox()
+        home, tree, lp = self.strict_loop()
+        label = "sanvio-764-{}".format(os.getpid())
+        # Registered first and run outside the sandbox: a job that got through would otherwise stay with launchd.
+        self.addCleanup(subprocess.run, ["launchctl", "remove", label], capture_output=True)
+        with self.at_home(home):
+            code, out = lp.own_command("launchctl submit -l {} -- /usr/bin/true".format(label), tree)
+        # The effect first, so a failure says whether the job got through.
+        listed = subprocess.run(["launchctl", "list", label], capture_output=True, text=True)
+        self.assertNotEqual(listed.returncode, 0, "the job reached launchd: " + listed.stdout)
+        self.assertNotEqual(code, 0, out)
+
+    def test_on_a_real_mac_a_strict_command_cant_open_an_app(self):
+        # Finder is always running, so without the deny this succeeds, in the background, and shows nothing.
+        self.real_sandbox()
+        home, tree, lp = self.strict_loop()
+        with self.at_home(home):
+            code, out = lp.own_command("open -g -j -a Finder", tree)
+        self.assertNotEqual(code, 0, out)
+
+    def test_on_a_real_mac_a_strict_command_cant_reach_a_tmux_server_outside_its_folders(self):
+        self.real_sandbox()
+        tmux = shutil.which("tmux")
+        if not tmux:
+            self.skipTest("needs tmux")
+        home, tree, lp = self.strict_loop()
+        # A server of the test's own, outside the worktree and the command's temp folder. Always with -S and
+        # without TMUX, so no command here reaches the tmux server the loop itself runs in.
+        sock = str((self.root / "t.sock").resolve())
+        env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+
+        def tmux_run(*args):
+            return subprocess.run([tmux, "-f", os.devnull, "-S", sock, *args], env=env, capture_output=True, text=True)
+
+        self.addCleanup(tmux_run, "kill-server")
+        started = tmux_run("new-session", "-d", "-s", "t764")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        command = "env -u TMUX {} -f /dev/null -S {} new-window -t t764".format(shlex.quote(tmux), shlex.quote(sock))
+        with self.at_home(home):
+            code, out = lp.own_command(command, tree)
+        # The effect first, so a failure says whether the window got made.
+        windows = tmux_run("list-windows", "-t", "t764")
+        self.assertEqual(windows.returncode, 0, windows.stderr)
+        self.assertEqual(len(windows.stdout.splitlines()), 1, "the server made a window: " + windows.stdout)
+        self.assertNotEqual(code, 0, out)
 
 
 # A line from each file of the harness's rules, to find in the prompts. None is a phrase the stand-in agent looks for.
