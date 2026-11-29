@@ -3993,13 +3993,16 @@ class Loop:
         this process and run so two at once don't clear each other's, and gone when the agent stops, however it
         stops. Where cwd isn't one of the loop's worktrees there's no folder to mark, and SANVIO_UNATTENDED is
         the only sign. A marker a killed loop leaves behind only keeps the guard strict in that worktree, and
-        goes with the worktree."""
+        goes with the worktree. The marker is created only where nothing is at its path, so a link or file
+        already there is refused, not written through, and left as it was (#786)."""
         folder, marker = self.agent_git_dir(cwd), None
         if folder is not None:
             self.marked = getattr(self, "marked", 0) + 1
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
-                marker.write_text("an agent scripts/loop.py started is running here\n", encoding="utf-8")
+                # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                with open(marker, "x", encoding="utf-8") as out:
+                    out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:
                 self.log("WARN", "couldn't mark {} as unattended, so only SANVIO_UNATTENDED says so: {}".format(
                     folder, err.strerror or err)[:300])
@@ -5598,6 +5601,12 @@ class Loop:
                   started=started, window=self.windows.get(number),
                   ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
+        # Before the worktree and any agent: an issue the evaluator would refuse, for having no criteria to check,
+        # stops here rather than after a round's build and review (#787). evaluate()'s own refusal stays.
+        if (self.cfg.get("app_browser_command") or "").strip() and not acceptance_criteria(issue.get("body")):
+            return self.block(number, "the issue has no ## Acceptance Criteria section with text under it, and the "
+                                      "evaluator checks that section. Add it, then put {} back".format(
+                                          self.cfg["ready_label"]))
         # Before the worktree and any agent: a fork the loop may not push to stops the issue with nothing done.
         why = self.fork_problem()
         if why:

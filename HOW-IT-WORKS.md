@@ -595,8 +595,10 @@ it did and saw, and ends with `VERDICT: PASS` or `VERDICT: FIX`.
 
 The round goes back to the build when the evaluator says `VERDICT: FIX`, gives
 no verdict, exits non-zero, or writes FAIL on any line, even under a
-`VERDICT: PASS`. An issue with no `## Acceptance Criteria` gets no evaluator
-run and goes back the same way. The report goes to
+`VERDICT: PASS`. An issue with no `## Acceptance Criteria` section with text
+under it is blocked when the loop takes it, before the planner or any other
+agent runs. The block comment and the log line say to add the section and put
+the ready label back. The report goes to
 `.loop/issue-N/evaluation.md`, and the next build reads it under
 `## Evaluator's report`, quoted, capped at 8,000 characters, and marked as a
 report rather than instructions, since the app's pages shaped it. On a PASS,
