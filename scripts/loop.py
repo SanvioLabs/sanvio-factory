@@ -1259,6 +1259,12 @@ def model_rules_problem(cfg):
             why = command(dict(cfg, **{role: value}), role)[1]
             if why:
                 return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
+            # A caller's planner and reviewer must be readers Loop.argv() can hold to its checkout, whoever names
+            # them: a rule mustn't hand one to codex where caller_config_problem() refused it.
+            if cfg.get("caller") is True and role in ("reader_agent", "review_agent"):
+                why = reader_unheld({role: value}, role)
+                if why:
+                    return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
     return None
 
 
@@ -7288,6 +7294,13 @@ class Loop:
                 if not reports_usage(command(self.cfg, which)[0]):
                     self.log("WARN", "max_issue_tokens is {:,}, but {} ({}) may not report its tokens, "
                              "so the budget can't count them".format(limit, which, self.cfg[which]))
+            # A rule's roles too: the issues it matches run on them (#825).
+            for rule in self.cfg.get("model_rules") or []:
+                for role in MODEL_ROLES:
+                    if role in rule and not reports_usage(command(dict(self.cfg, **{role: rule[role]}), role)[0]):
+                        self.log("WARN", 'max_issue_tokens is {:,}, but rule "{}" gives {} {}, which may not report '
+                                 "its tokens, so the budget can't count them".format(
+                                     limit, marked(rule["name"], cap=60), role, marked(rule[role], cap=100)))
         idle = False
         running = {}  # issue number -> its worker thread
         most = workers(self.cfg)

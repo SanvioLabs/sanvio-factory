@@ -17081,6 +17081,29 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(seen, [(runner.cfg, "reader_agent", None)])
 
 
+class TestModelRulesProblem(unittest.TestCase):
+    """model_rules_problem() (#825) for what a run can't reach through a stand-in agent."""
+
+    def rule(self, **roles):
+        return {"model_rules": [dict({"name": "r", "labels": ["x"]}, **roles)]}
+
+    def test_a_callers_rule_cant_make_codex_its_planner_or_reviewer(self):
+        for role in ("reader_agent", "review_agent"):
+            with self.subTest(role=role):
+                why = loop.model_rules_problem(dict(self.rule(**{role: "codex"}), caller=True))
+                self.assertIsNotNone(why)
+                self.assertIn('rule "r" gives {} codex'.format(role), why)
+                self.assertIn("must be claude or ollama", why)
+
+    def test_a_callers_rule_may_give_claude_or_ollama_readers_and_codex_a_build(self):
+        for roles in ({"reader_agent": "claude:m"}, {"review_agent": "ollama:qwen3:8b"}, {"agent": "codex"}):
+            with self.subTest(roles=roles):
+                self.assertIsNone(loop.model_rules_problem(dict(self.rule(**roles), caller=True)))
+
+    def test_codex_readers_are_fine_outside_a_caller(self):
+        self.assertIsNone(loop.model_rules_problem(self.rule(reader_agent="codex", review_agent="codex")))
+
+
 class TestModelRulesReview(ReviewFixture, unittest.TestCase):
     """The review watcher and review --pr take no issue, so no model rule reaches their reviewer (#825)."""
 
