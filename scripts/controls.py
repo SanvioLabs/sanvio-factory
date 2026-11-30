@@ -198,6 +198,18 @@ def evidence_date(folder, path):
     return git_out(folder, ["log", "-1", "--format=%cs", "--", path]) or "not in git"
 
 
+def shown_path(path):
+    """path as a report shows it: from the top of its git repo, or its name alone outside one, so a report
+    handed to someone never carries the folders of the machine it was made on."""
+    folder = os.path.dirname(path)
+    top = git_out(folder, ["rev-parse", "--show-toplevel"])
+    if top:
+        relative = os.path.relpath(os.path.realpath(path), os.path.realpath(top))
+        if not relative.startswith(os.pardir):
+            return relative
+    return os.path.basename(path)
+
+
 def setup(entry):
     return clean(entry["setup"]) if text(entry, "setup") else ""
 
@@ -207,7 +219,7 @@ def markdown(entries, path):
     folder = os.path.dirname(path)
     lines = [NOTICE, "",
              "Date: " + datetime.date.today().isoformat(),
-             "Register: " + clean(path),
+             "Register: " + clean(shown_path(path)),
              "Commit: " + (git_out(folder, ["rev-parse", "--verify", "HEAD"]) or "not in git"),
              ""]
     if not entries:

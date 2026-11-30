@@ -368,13 +368,17 @@ class Report(unittest.TestCase):
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, env=clean_env(), capture_output=True,
                               text=True).stdout.strip()
         self.assertEqual(out[4], "Commit: " + head)
+        # In a repo, the register's path from the repo's top, never the folders above it.
+        self.assertEqual(out[3], "Register: controls.json")
 
     def test_the_header_lines_give_the_date_the_register_and_not_in_git(self):
         path = self.write([control("AC-5")])
         code, out = self.run_report(path)
         self.assertEqual(code, 0, out)
-        self.assertEqual(out[1:6], ["", "Date: " + datetime.date.today().isoformat(), "Register: " + str(path),
+        # The register's name alone outside a repo: a report never carries the machine's own folders.
+        self.assertEqual(out[1:6], ["", "Date: " + datetime.date.today().isoformat(), "Register: " + path.name,
                                     "Commit: not in git", ""])
+        self.assertNotIn(str(path.parent), "\n".join(out))
         self.assertIn("  - Evidence: a.md (not in git)", out)
 
     def test_an_empty_register_says_so_between_the_notices(self):

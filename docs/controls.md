@@ -75,8 +75,9 @@ moves. See [`skills/review-pr/SKILL.md`](../skills/review-pr/SKILL.md).
 compliance, in Markdown or, with `--format csv`, as CSV. Both formats open and
 close with a notice that the report isn't an assessment, a certification or an
 audit. The notice is written into the script, and no flag or field changes it.
-In Markdown the notice is followed by the date, the register's path and the
-commit its folder is at, or `not in git`. Then *What you have to do* lists each
+In Markdown the notice is followed by the date, the register's path from the
+top of its repo (its name alone outside one, so no report carries your own
+folders), and the commit its folder is at, or `not in git`. Then *What you have to do* lists each
 `configured` control with its `setup`, then each `gap-customer` and `gap-limit`
 control with its `summary`, in register order, or says `Nothing listed.`. Each
 framework then gets a section, in the order it first appears, with its controls
@@ -103,7 +104,7 @@ reads:
 This report is not a compliance assessment, certification or audit, and it does not say that you meet any control. It lists what this factory does toward each control in its register, in the factory's own words. Do your own compliance check, with someone qualified to make it, before you rely on any of it.
 
 Date: 2026-11-29
-Register: /home/you/sanvio-factory/controls.json
+Register: controls.json
 Commit: 2a7787a68fde1edbc56fe576719b7d6634497e61
 
 ## What you have to do
