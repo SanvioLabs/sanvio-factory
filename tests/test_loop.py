@@ -2899,7 +2899,8 @@ class TestAPass(unittest.TestCase):
 
     @contextlib.contextmanager
     def validate_clock(self):
-        """loop.clock on a counter that only the test command (3 seconds) and the reviewer (7) move."""
+        """loop.clock on a counter that only the test command (3 seconds), the reviewer (7) and the evaluator (5)
+        move. Yields the counter, a one-item list, so a stand-in app_up() can move it too."""
         now = [0.0]
         own_command, agent = loop.Loop.own_command, loop.Loop.agent
 
@@ -2909,14 +2910,13 @@ class TestAPass(unittest.TestCase):
             return own_command(this, command, tree, partial)
 
         def timed_agent(this, which, prompt, cwd, **kwargs):
-            if kwargs.get("step") == "review":
-                now[0] += 7
+            now[0] += {"review": 7, "evaluate": 5}.get(kwargs.get("step"), 0)
             return agent(this, which, prompt, cwd, **kwargs)
 
         with mock.patch.object(loop, "clock", lambda: now[0]), \
                 mock.patch.object(loop.Loop, "own_command", timed_command), \
                 mock.patch.object(loop.Loop, "agent", timed_agent):
-            yield
+            yield now
 
     def test_a_history_line_times_validates_tests_and_review_over_every_round(self):
         (self.state / "fix-once").write_text("")  # round 1's review says FIX, so there is a round 2
@@ -2934,6 +2934,17 @@ class TestAPass(unittest.TestCase):
         line = self.history()[0]
         self.assertEqual(line["outcome"], "blocked")
         self.assertEqual(line["validate_seconds"], {})
+
+    def test_a_run_blocked_over_budget_after_its_tests_keeps_the_tests_part(self):
+        self.report_usage()
+        self.cfg["max_issue_tokens"] = 250  # the planner's 200 is under it; the build takes it to 400
+        with self.validate_clock():
+            self.go()
+        line = self.history()[0]
+        self.assertEqual(line["outcome"], "blocked")
+        self.assertIn("over max_issue_tokens 250", self.comments()[0])
+        # The tests ran before the budget check stopped the round, so they count; the review never started.
+        self.assertEqual(line["validate_seconds"], {"tests": 3})
 
     def test_each_issues_history_line_has_only_its_own_validate_parts(self):
         (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
@@ -12269,7 +12280,8 @@ class TestEvaluator(unittest.TestCase):
     lines, raw_lines, calls, go, tearDown, claude_agents, settings_for, started_steps = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown,
         TestAPass.claude_agents, TestAPass.settings_for, TestAPass.started_steps)
-    comments, status = TestAPass.comments, TestAPass.status
+    comments, status, history, validate_clock = (
+        TestAPass.comments, TestAPass.status, TestAPass.history, TestAPass.validate_clock)
     app, app_pids, assert_gone, errors, created_pr = (
         TestApp.app, TestApp.app_pids, TestApp.assert_gone, TestApp.errors, TestApp.created_pr)
 
@@ -12342,6 +12354,41 @@ class TestEvaluator(unittest.TestCase):
         self.assertIsNone(loop.app_problem(dict(loop.DEFAULTS, **self.cfg)))
         self.assertIsNone(loop.app_problem(dict(loop.DEFAULTS, app_browser_command="playwright-mcp",
                                                 app_command="npm start", app_url=self.URL)))
+
+    # -- how long VALIDATE's app and evaluate parts took (#817) ------------------------
+
+    def test_the_app_part_stops_when_the_app_answers_and_the_evaluators_run_is_its_own_part(self):
+        with self.validate_clock() as now:
+            def up(this, tree, while_up=None):
+                now[0] += 2  # the app starting, until it answers
+                while_up()  # the evaluator's run, 5 seconds on the clock
+                now[0] += 11  # ending the app, which neither part counts
+                return True
+
+            with mock.patch.object(loop.Loop, "app_up", autospec=True, side_effect=up):
+                self.assertEqual(self.go(), 0)
+        self.assertTrue(self.created_pr())
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["rounds"]), ("pr", 1))
+        self.assertEqual(line["validate_seconds"], {"tests": 3, "review": 7, "app": 2, "evaluate": 5})
+
+    def test_with_no_evaluator_the_app_part_runs_until_app_up_returns_in_every_round(self):
+        self.cfg["app_browser_command"] = ""
+        answers = [False, True]  # round 1's app doesn't answer, which sends the round back; round 2's does
+        with self.validate_clock() as now:
+            def up(this, tree, while_up=None):
+                self.assertIsNone(while_up)
+                now[0] += 4
+                return answers.pop(0)
+
+            with mock.patch.object(loop.Loop, "app_up", autospec=True, side_effect=up):
+                self.go()
+        self.assertEqual(answers, [])
+        self.assertTrue(self.created_pr())
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["rounds"]), ("pr", 2))
+        # The round whose app didn't answer still counts its 4 seconds; no evaluator ran, so there's no evaluate part.
+        self.assertEqual(line["validate_seconds"], {"tests": 6, "review": 14, "app": 8})
 
     # -- what the evaluator runs with ---------------------------------------------
 
@@ -14427,6 +14474,18 @@ class TestCallerCommands(unittest.TestCase):
         self.assertIn("moved loop/issue-12's HEAD", blocked[0])
         self.assertEqual(self.pull_requests(), [])
         self.assertFalse([line for line in self.log() if " SCALE " in line], self.log())
+
+    def test_a_callers_tests_that_move_head_still_count_their_time_in_the_history_line(self):
+        commit = 'git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "the tests\' own"'
+        self.caller(**dict(self.FACTORY, test_command=self.FACTORY["test_command"] + " && " + commit))
+        with TestAPass.validate_clock(self):
+            self.go()
+        self.assertEqual(len(self.blocked()), 1, self.log())
+        path = loop.state_dir(self.harness, "app") / "history.jsonl"
+        line = json.loads(path.read_text().splitlines()[-1])
+        self.assertEqual(line["outcome"], "blocked")
+        # The HEAD check stopped the round after its tests and before its review.
+        self.assertEqual(line["validate_seconds"], {"tests": 3})
 
     def test_every_git_call_in_a_caller_project_runs_with_hooks_and_fsmonitor_off(self):
         self.caller(**self.FACTORY)

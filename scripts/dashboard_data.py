@@ -108,8 +108,8 @@
                      step_seconds in history.jsonl have none, so they aren't counted.
                      validate_parts splits VALIDATE the same way, from the same lines and by the
                      same rules, into tests, app, evaluate and review, from each run's
-                     validate_seconds: runs from before the loop kept it aren't counted, and its why
-                     values are loop_steps'.
+                     validate_seconds: runs from before the loop kept it aren't counted. With no
+                     history, or none that can be read, it gives the same why as loop_steps.
                      pull_requests asks gh for the merged pull requests, its own call apart from
                      loop_rework's, and keeps the loop's (branch loop/issue-N) merged since --since:
                      merged and median_hours_to_merge, from opened to merged, then reviewed and
@@ -945,18 +945,20 @@ def minute_medians(lines, field, names):
     return out
 
 
-def loop_steps(root, since):
+def loop_steps(root, since, lines=None):
     """For each of STAGE_STEPS, the median minutes the loop's runs started since `since` spent at it, and how many
     runs that is. It counts runs, not issues: an issue run twice in the period counts twice. Each run is a line of
-    a history.jsonl, and only a whole number in its step_seconds counts for a step."""
-    lines = stage_lines(root, since)
+    a history.jsonl, and only a whole number in its step_seconds counts for a step. lines, when given, is what
+    stage_lines() returned, so a caller that wants validate_parts() too reads the files once."""
+    lines = stage_lines(root, since) if lines is None else lines
     return lines if isinstance(lines, dict) else minute_medians(lines, "step_seconds", STAGE_STEPS)
 
 
-def validate_parts(root, since):
+def validate_parts(root, since, lines=None):
     """For each of VALIDATE_PARTS, the median minutes the loop's runs started since `since` spent on that part of
-    VALIDATE, and how many runs that is, by loop_steps()'s rules. A line with no validate_seconds adds nothing."""
-    lines = stage_lines(root, since)
+    VALIDATE, and how many runs that is, by loop_steps()'s rules. A line with no validate_seconds adds nothing.
+    lines is as for loop_steps()."""
+    lines = stage_lines(root, since) if lines is None else lines
     return lines if isinstance(lines, dict) else minute_medians(lines, "validate_seconds", VALIDATE_PARTS)
 
 
@@ -1005,8 +1007,9 @@ def slowest(steps, prs):
 
 
 def stage_times(root, since):
-    steps, prs = loop_steps(root, since), stage_pull_requests(root, since)
-    return {"loop_steps": steps, "validate_parts": validate_parts(root, since), "pull_requests": prs,
+    lines = stage_lines(root, since)  # read once, for both
+    steps, prs = loop_steps(root, since, lines), stage_pull_requests(root, since)
+    return {"loop_steps": steps, "validate_parts": validate_parts(root, since, lines), "pull_requests": prs,
             "slowest": slowest(steps, prs)}
 
 
