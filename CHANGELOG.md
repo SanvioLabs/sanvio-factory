@@ -52,6 +52,42 @@ Files: [`scripts/controls.py`](scripts/controls.py), [`tests/test_controls.py`](
 
 **Do:** nothing
 
+## 2026-11-29: The dashboard counts blocked issues a person finished
+
+`python3 scripts/dashboard_data.py --json` has a new section, `hand_finishes`. It lists this repo's issues whose last loop run ended blocked since `--since` and that were then closed by a merged pull request from a branch other than the issue's own `loop/issue-N`. For each issue it gives the hours from the block to that merge and the loop's tokens and cost over all its runs, and it gives the count, the median hours and the totals. It makes one `gh` call per blocked issue and caches only a merge time and a yes or no, in `.sanvio/cache/hand_finishes.json`. If any call fails, the section reads `gh failed` instead of a count that leaves issues out. Projects' loops aren't counted, and the pane doesn't show the section yet.
+
+**Needs:** 2026-11-28: The dashboard shows where issues waited; 2026-11-21: Sending the usage bundle
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-11-29: Stage times come from each run's history line
+
+Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole seconds that run spent at SHAPE, BUILD, VALIDATE and SCALE, and no other step. The dashboard's stage times read those lines, this repo's and each project's, rather than `status.json`. They count every run started since `--since`, not only the 20 issues `status.json` keeps, and an issue run twice counts twice. The line stays version 2. With no history file, `loop_steps` now says `"no run history"` where it said `"no status.json"`.
+
+**Needs:** 2026-11-02: Loop history in the dashboard data; 2026-11-12: Stage times on the factory dashboard; 2026-11-28: The loop records when an issue was ready and held
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), [`docs/factory-dashboard.svg`](docs/factory-dashboard.svg), `CHANGELOG.md`.
+
+**Do:** pull it and restart your loops. Runs from before this change have no stage times in their lines and aren't counted, so the stage times stay empty until runs finish on it.
+
+## 2026-11-29: Factory activity has a project picker and pull requests by project
+
+*Factory activity* has two additions:
+- A **Project** picker at the top. Choose one project or several, and every panel narrows to them: the hourly runs, the tokens, the hours of the day, the last week and the *Work done* list. It starts on all of them.
+- A bar chart, *Pull requests opened, by project*. Each bar counts one project's pull requests in the time range. An issue the loop ran more than once counts once, because it updates the same pull request. It counts pull requests opened, not merged: merging happens on GitHub, and the bundle doesn't carry it.
+
+Every activity panel now also counts only the runs in its time range, so *Work done* over the last 24 hours lists only those runs.
+
+The SQL files are unchanged in shape: `render.py` adds the picker and the time range when it writes the dashboard, so each file still runs as it is in DuckDB.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image. Nothing changes on your machines.
+
 ## 2026-11-29: Sandboxed commands can't repoint their worktree's git
 
 In the default sandbox, a `test_command`, `generate_command`, `setup_command` or `app_command` can no longer write anywhere in the loop's checkouts or under the `.git/worktrees/` of the factory's clone or a project's, except its own worktree and git's folder for it. That holds for a process it leaves running too, so a worktree the loop makes later is out of its reach. In its own folder it can't write `commondir`, `gitdir`, `config`, `config.worktree` or `hooks`, nor its worktree's `.git` file, nor a project clone's `.git/config`, `config.worktree`, `commondir` or `hooks/`, whether or not each is there, and neither its worktree nor that folder can be renamed aside. Before, a command could point the worktree's `.git` file or its `commondir` at a repository of its own, and the loop's git read that repository's config and hooks, outside the sandbox, when it next committed there. Caller projects and `sandbox_strict` already held these files. The rest of that folder (its index, `HEAD`, logs and refs) stays writable, so a command that commits in the worktree still works.
