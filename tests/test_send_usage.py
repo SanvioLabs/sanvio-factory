@@ -300,7 +300,8 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(loops["factory"], {"label": "factory", "alive": True, "on_purpose": False, "waiting": 1,
                                             "issue": 7, "tokens": 1200, "budget": 5000, "repo": None,
                                             "work": [{"issue": 7, "step": "", "round": 0, "max_rounds": None,
-                                                      "pr": None, "since": None, "tokens": 1200}]})
+                                                      "pr": None, "since": None, "tokens": 1200}],
+                                            "prs": []})
         # an unlisted project's loop says nothing of its issues
         self.assertEqual([l["work"] for l in got["loops"] if l["label"].startswith("project-")], [[]])
         self.assertEqual(loops["web-app"]["alive"], False)

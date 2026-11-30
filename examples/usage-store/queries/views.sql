@@ -65,7 +65,7 @@ CREATE OR REPLACE VIEW heartbeats AS
 SELECT node, ts, factory, loops FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
     'v': 'INTEGER', 'kind': 'VARCHAR', 'node': 'VARCHAR', 'ts': 'TIMESTAMPTZ',
     'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
-    'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[])[]'
+    'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[], prs STRUCT(issue BIGINT, pr BIGINT, state VARCHAR, opened TIMESTAMPTZ, closed TIMESTAMPTZ)[])[]'
 })
 WHERE kind = 'heartbeat';
 
@@ -76,3 +76,9 @@ SELECT node, ts, l.* FROM (
         SELECT *, row_number() OVER (PARTITION BY node ORDER BY ts DESC) AS newest FROM heartbeats
     ) WHERE newest = 1
 );
+
+-- RQ-9: each pull request a loop opened, from its node's latest heartbeat, for a project the machine lists. The
+-- project is the loop's label, "factory" for the factory's own loop, as in loop_runs.
+CREATE OR REPLACE VIEW loop_prs AS
+SELECT node, label AS project, repo, p.issue, p.pr, p.state, p.opened, p.closed
+FROM (SELECT node, label, repo, unnest(prs) AS p FROM loop_beats WHERE len(coalesce(prs, [])) > 0);

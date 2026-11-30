@@ -44,8 +44,9 @@ ACTIVITY_PANELS = [
     ("activity-hour-of-day.sql", "Average loop runs by hour of day, on each node's clock", "barchart", None,
      0, 9, 14, 9, {}),
     ("activity-tokens-per-day.sql", "Tokens each day, by project", "timeseries", "project", 14, 9, 10, 9, {}),
-    ("activity-prs-by-project.sql", "Pull requests opened, by project", "barchart", None, 0, 18, 10, 9,
-     {"xfield": "project", "decimals": 0, "values": True}),
+    ("activity-prs-by-project.sql", "Pull requests opened, merged and closed, by project", "barchart", None,
+     0, 18, 10, 9, {"xfield": "project", "decimals": 0, "values": True,
+                    "colors": {"opened": "blue", "merged": "green", "closed": "red"}}),
     ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 10, 18, 14, 9,
      {"timeFrom": "7d"}),
     ("activity-work-done.sql", "Work done: each run, newest first", "table", None, 0, 27, 24, 16, {}),
@@ -58,6 +59,10 @@ ACTIVITY_NOTE = ("Times are each node's own clock, as the loop wrote them. The P
 PROJECT_PICK = ("(SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) "
                 "AND $__timeFilter(CAST(started AS TIMESTAMP)))")
 PROJECTS = "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1"
+# A query that reads loop_prs narrows it the same way, and its window becomes the panel's time range.
+PRS_PICK = "(SELECT * FROM loop_prs WHERE project IN (${project:sqlstring}))"
+WINDOW = "TIMESTAMPTZ '2000-01-01 00:00:00+00' AS lo, now() AS hi"
+PICKED_WINDOW = "CAST($__timeFrom() AS TIMESTAMPTZ) AS lo, CAST($__timeTo() AS TIMESTAMPTZ) AS hi"
 
 # The health dashboard: what's failing now, and the runs that failed before. The four SQL panels are as in
 # ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
@@ -119,7 +124,8 @@ def target(name, ds, fmt, picked=False):
     text = sql(name)
     if picked:
         assert text.count("FROM loop_runs") >= 1, name + " doesn't read loop_runs"
-        text = text.replace("FROM loop_runs", "FROM " + PROJECT_PICK)
+        text = text.replace("FROM loop_runs", "FROM " + PROJECT_PICK).replace("FROM loop_prs", "FROM " + PRS_PICK)
+        text = text.replace(WINDOW, PICKED_WINDOW)
     return {"refId": "A", "datasource": {"type": PLUGIN, "uid": ds}, "rawSql": text, "format": fmt,
             "editorMode": "code", "rawQuery": True}
 
@@ -141,7 +147,10 @@ def chart(pid, spec, note, picked=False):
              "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
              "targets": [target(name, GENERAL, fmt, picked)]}
     if kind == "barchart":
-        panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": decimals}, "overrides": []}
+        panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": decimals}, "overrides": [
+            {"matcher": {"id": "byName", "options": series}, "properties": [
+                {"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
+            for series, color in sorted(colors.items())]}
         panel["options"] = {"xField": xfield, "orientation": "vertical", "showValue": "always" if values else "never",
                             "groupWidth": 0.8, "barWidth": 0.9,
                             "legend": {"showLegend": True, "placement": "bottom"}}

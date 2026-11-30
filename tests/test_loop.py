@@ -1459,8 +1459,16 @@ elif args[:2] == ["pr", "view"]:
     path, head = os.path.join(state, "pr-state"), os.path.join(state, "pr-head")
     fields = [open(path).read().strip() if os.path.exists(path) else "OPEN",
               open(head).read().strip() if os.path.exists(head) else ""]
-    # Only when asked for: tidy() splits this line once at its first space, so a third value would reach its head.
-    if "baseRefName" in args[args.index("--json") + 1]:
+    asked = args[args.index("--json") + 1].split(",")
+    if "closedAt" in asked:
+        # tidy() and close_tidied(): the fields asked for, in order. pr-closed is GitHub's time, a fixed one by default.
+        closed = os.path.join(state, "pr-closed")
+        when = open(closed).read().strip() if os.path.exists(closed) else (
+            "2026-11-29T20:00:00Z" if fields[0] in ("MERGED", "CLOSED") else "")
+        print(*[{"state": fields[0], "headRefOid": fields[1], "closedAt": when}[name] for name in asked])
+        sys.exit(0)
+    # Only when asked for: a caller splitting this line once at its first space would get a third value in its head.
+    if "baseRefName" in asked:
         base = os.path.join(state, "pr-base")
         fields.append(open(base).read().strip() if os.path.exists(base) else "main")
     print(*fields)
@@ -4121,6 +4129,32 @@ class TestAPass(unittest.TestCase):
         cleanup = [l for l in self.lines() if l.split()[2] == "CLEANUP"]
         self.assertEqual(len(cleanup), 1)
         self.assertIn("#12", cleanup[0])
+
+    def test_a_merged_pull_request_keeps_githubs_close_time_on_its_row(self):
+        """The heartbeat counts pull requests closed from this: the state and GitHub's time, on the row."""
+        self.open_then_idle("MERGED")
+        (self.state / "pr-closed").write_text("2026-11-29T21:05:00Z")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["pr_state"], row["pr_closed_at"]), ("merged", "2026-11-29T21:05:00Z"))
+
+    def test_a_pull_request_closed_after_its_worktree_went_is_looked_up_once_a_run(self):
+        self.open_then_idle("MERGED")
+        self.go()  # tidies the worktree and keeps the close
+        runner = loop.Loop(self.work, self.cfg)
+        row = runner.status["issues"][0]
+        row.pop("pr_state"), row.pop("pr_closed_at")
+        (self.state / "pr-state").write_text("CLOSED")
+        with mock.patch.object(runner, "gh", wraps=runner.gh) as gh:
+            runner.tidy()
+            runner.tidy()
+        self.assertEqual((row["pr_state"], row["pr_closed_at"]), ("closed", "2026-11-29T20:00:00Z"))
+        self.assertEqual(len([c for c in gh.call_args_list if c.args[:2] == ("pr", "view")]), 1)
+
+    def test_an_open_pull_request_has_no_close_on_its_row(self):
+        self.open_then_idle("OPEN")
+        self.go()
+        self.assertNotIn("pr_state", self.status()["issues"][0])
 
     def test_a_worktree_with_changes_is_kept(self):
         tree = self.open_then_idle("CLOSED")

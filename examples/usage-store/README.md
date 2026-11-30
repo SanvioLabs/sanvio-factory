@@ -40,8 +40,9 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 
 *Factory activity* shows when the loop works and on what: runs started each hour over 90 days and tokens
 each day, both split by project, the average runs at each hour of the day on weekdays and at weekends,
-the last week's runs each hour by node, *Pull requests opened, by project*, a bar for each project counting
-each issue once however often the loop ran it, and *Work done*, a list of each run, newest first, with its
+the last week's runs each hour by node, *Pull requests opened, merged and closed, by project*, three bars for
+each project: opened counts each issue once however often the loop ran it, and merged and closed (without
+merging) come from each node's latest heartbeat, by GitHub's time, for the projects a machine lists, and *Work done*, a list of each run, newest first, with its
 machine, project, issue, outcome, rounds, tokens, cost and minutes. The *Project* picker at the top narrows
 every panel to the projects chosen, and every panel counts only the runs in its time range: [`render.py`](render.py) puts
 both into the dashboard's SQL, so each `activity-*.sql` file still runs unchanged in DuckDB. A project shows under the label its

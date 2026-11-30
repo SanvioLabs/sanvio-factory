@@ -54,6 +54,20 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scrip
 
 **Do:** pull it and restart your loops. Runs from before this change have no stage times in their lines and aren't counted, so the stage times stay empty until runs finish on it.
 
+## 2026-11-29: Pull requests merged and closed, by project
+
+*Factory activity*'s pull request chart now has three bars for each project: **opened**, **merged** and **closed** without merging, each counted in the dashboard's time range (SPEC-004 RQ-9, AC-019).
+
+To know what merged, the loop now keeps it. When it sees an issue's pull request merged or closed, it writes the state and GitHub's time on the issue's row in `.loop/status.json`, once:
+- On its idle polls, while it tidies the worktree.
+- For a pull request whose worktree went before this change, once each run.
+
+The heartbeat then carries, for each project the machine lists, the pull requests its loop opened in the last 90 days: by issue and number, with their state, when each was opened, and when it was merged or closed. That's numbers and times, never a title. No new credentials are involved: the loop already asks GitHub for each pull request's state.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_usage_store.py`](tests/test_usage_store.py), [`tests/test_send_usage.py`](tests/test_send_usage.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, update it before your machines (build and push a new image and apply, or rebuild the local image and run `validator.py --folder`). A store on the old shape rejects the new heartbeats. Then pull on each machine and restart its loops while they're idle. Until a loop restarts, its merged pull requests count as open.
+
 ## 2026-11-29: Factory activity has a project picker and pull requests by project
 
 *Factory activity* has two additions:
