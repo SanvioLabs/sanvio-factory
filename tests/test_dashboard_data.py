@@ -2541,11 +2541,11 @@ class LoopRules(Factory):
 
     def test_a_rule_with_merges_gives_its_cost_per_merged_pull_request(self):
         self.assertEqual(self.row("small"), {"rule": "small", "runs": 3, "issues": 3, "merged": 2, "cost_usd": 9.0,
-                                             "cost_per_merged_pr": 4.5, "first_round_pass": 0.67, "stepped_up": 1})
+                                             "cost_left_out": 0, "cost_per_merged_pr": 4.5, "first_round_pass": 0.67, "stepped_up": 1})
 
     def test_a_rule_with_no_merges_has_no_cost_per_merged_pull_request(self):
         self.assertEqual(self.row("big"), {"rule": "big", "runs": 1, "issues": 1, "merged": 0, "cost_usd": 5.0,
-                                           "cost_per_merged_pr": None, "first_round_pass": 0.0, "stepped_up": 0})
+                                           "cost_left_out": 0, "cost_per_merged_pr": None, "first_round_pass": 0.0, "stepped_up": 0})
 
     def test_rows_by_name_with_no_rule_last(self):
         self.assertEqual([r["rule"] for r in self.rules()["rules"]], ["big", "small", "no rule"])
@@ -2553,7 +2553,7 @@ class LoopRules(Factory):
     def test_no_key_null_and_anything_but_text_all_count_under_no_rule(self):
         self.assertNotIn("model_rule", self.harness[4])
         self.assertEqual(self.row("no rule"), {"rule": "no rule", "runs": 2, "issues": 2, "merged": 1, "cost_usd": 2.0,
-                                               "cost_per_merged_pr": 2.0, "first_round_pass": 1.0, "stepped_up": 0})
+                                               "cost_left_out": 0, "cost_per_merged_pr": 2.0, "first_round_pass": 1.0, "stepped_up": 0})
         self.harness = [finished(4, "2026-10-23T10:00:00"), ruled(None, finished(6, "2026-10-23T11:00:00")),
                         ruled("", finished(7, "2026-10-23T12:00:00")), ruled(5, finished(8, "2026-10-23T13:00:00"))]
         self.fill_rules()
@@ -2565,6 +2565,8 @@ class LoopRules(Factory):
         found = self.row("small")
         self.assertEqual((found["runs"], found["issues"], found["cost_usd"], found["cost_per_merged_pr"]),
                          (4, 4, 9.0, 4.5))
+        self.assertEqual(found["cost_left_out"], 1)
+        self.assertEqual([r["cost_left_out"] for r in self.rules()["rules"] if r["rule"] != "small"], [0, 0])
         self.assertEqual(self.rules()["cost_left_out"], 1)
 
     def test_a_rule_whose_runs_have_no_cost_has_null_cost(self):
@@ -2572,7 +2574,8 @@ class LoopRules(Factory):
         self.fill_rules()
         found = self.rules()
         self.assertEqual((found["rules"][0]["cost_usd"], found["rules"][0]["cost_per_merged_pr"]), (None, None))
-        self.assertEqual((found["rules"][0]["merged"], found["cost_left_out"]), (1, 1))
+        self.assertEqual((found["rules"][0]["merged"], found["rules"][0]["cost_left_out"], found["cost_left_out"]),
+                         (1, 1, 1))
 
     def test_stepped_up_counts_only_a_whole_round_and_the_first_round_share(self):
         self.harness += [ruled("small", finished(7, "2026-10-24T10:00:00"), stepped_up_at=None),

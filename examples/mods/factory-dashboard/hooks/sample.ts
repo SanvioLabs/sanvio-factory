@@ -528,6 +528,7 @@ export const SAMPLE: Doc = {
     "cost_left_out": 0,
     "rules": [
       {
+        "cost_left_out": 0,
         "cost_per_merged_pr": 9.325,
         "cost_usd": 18.65,
         "first_round_pass": 0.75,
@@ -538,6 +539,7 @@ export const SAMPLE: Doc = {
         "stepped_up": 1
       },
       {
+        "cost_left_out": 0,
         "cost_per_merged_pr": 13.9,
         "cost_usd": 13.9,
         "first_round_pass": 0.5,

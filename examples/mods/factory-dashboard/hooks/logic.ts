@@ -230,8 +230,9 @@ export function spend(doc: Doc): Section {
 
 // Each model rule's cost per pull request merged under it, how many merged, the share of its runs that passed
 // their first round, and how many moved up to a stronger model. A rule with nothing merged says so, and one whose
-// merges have no cost shows ?. Nothing is drawn when the script doesn't give the section, couldn't fill it, or has
-// no row but "no rule", which says nothing about a rule.
+// merges have no cost shows ?. A cost that leaves out runs with no cost of their own, or doesn't say whether it
+// does, ends in +: it's at least that much, never read as the whole. Nothing is drawn when the script doesn't give
+// the section, couldn't fill it, or has no row but "no rule", which says nothing about a rule.
 export function byRule(doc: Doc): Table[] {
   const r = obj(doc.loop_rules)
   if (missing(doc.loop_rules) || !r) return []
@@ -242,7 +243,8 @@ export function byRule(doc: Doc): Table[] {
       const per = num(x.cost_per_merged_pr)
       const merged = num(x.merged)
       const pass = num(x.first_round_pass)
-      return [str(x.rule) ?? '?', per !== null ? `~${money(per)}` : merged === 0 ? 'none merged' : '?',
+      const partial = num(x.cost_left_out) !== 0 ? '+' : ''
+      return [str(x.rule) ?? '?', per !== null ? `~${money(per)}${partial}` : merged === 0 ? 'none merged' : '?',
         String(merged ?? '?'), pass === null ? '?' : `${Math.round(pass * 100)}%`, String(num(x.stepped_up) ?? '?')]
     }) }]
 }

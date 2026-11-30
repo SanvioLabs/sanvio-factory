@@ -254,8 +254,8 @@ group('work by type', () => {
 
 group('cost per merged pull request by rule', () => {
   const row = (rule: string, merged: number, cost_usd: number | null, cost_per_merged_pr: number | null,
-    first_round_pass: number, stepped_up: number) =>
-    ({ rule, runs: 4, issues: 3, merged, cost_usd, cost_per_merged_pr, first_round_pass, stepped_up })
+    first_round_pass: number, stepped_up: number, cost_left_out: number = cost_usd === null ? 4 : 0) =>
+    ({ rule, runs: 4, issues: 3, merged, cost_usd, cost_left_out, cost_per_merged_pr, first_round_pass, stepped_up })
   const RULES = { rules: [row('big-change', 0, 5, null, 0, 1), row('small-change', 2, 9, 4.5, 0.67, 1),
     row('no rule', 1, null, null, 1, 0)], cost_left_out: 1 }
   const ruled = (loop_rules: unknown) => spend({ ...DOC, loop_rules })
@@ -265,6 +265,12 @@ group('cost per merged pull request by rule', () => {
     expect(table(RULES)?.head).toEqual(['By rule', 'Per merged PR', 'Merged', 'First pass', 'Stepped up'])
     expect(table(RULES)?.rows).toEqual([['big-change', 'none merged', '0', '0%', '1'],
       ['small-change', '~$4.50', '2', '67%', '1'], ['no rule', '?', '1', '100%', '0']])
+  })
+  test('a cost that leaves out runs with no cost, or has no count of them, ends in +', () => {
+    const { cost_left_out: _, ...uncounted } = row('small-change', 2, 9, 4.5, 0.67, 1)
+    const rows = table({ rules: [row('big-change', 1, 5, 5, 0, 0, 1), uncounted,
+      row('tiny-change', 2, 4, 2, 1, 0, 0)], cost_left_out: 1 })?.rows
+    expect(rows?.map(r => r[1])).toEqual(['~$5.00+', '~$4.50+', '~$2.00'])
   })
   test('only the no rule row, an empty list, or a missing section draws no table', () => {
     expect(table({ rules: [row('no rule', 1, 2, 2, 1, 0)], cost_left_out: 0 })).toBeUndefined()
