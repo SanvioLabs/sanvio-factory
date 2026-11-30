@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-30: A second reader steps back from the plan
+
+With `step_back: true` in the factory's `loop.json`, a second reader steps back from each issue's plan after Shape and before the first build. It answers five questions in `.loop/issue-N/step-back.md` (problem or symptom, what the repo already has, what it touches outside the Scope, another approach, what a person would ask) and ends `VERDICT: PROCEED` or `VERDICT: REPLAN`. A REPLAN plans once more with the answer as evidence, keeping the first plan as `plan-1.md`. The answer reaches the build and review prompts as quoted notes, and the pull request gets a `## Step back` section. It never blocks an issue: a step-back that fails, gives no verdict or goes over the budget is logged and the run goes on. `step_back_agent` names the reader, `reader_agent` when empty. `loop.log` gets a `STEPBACK` line, its usage is under `step-back`, and each `.loop/history.jsonl` line gains `step_back`. Off by default. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. To try it, set `"step_back": true` in your factory's `loop.json` and restart the loop.
+
 ## 2026-11-29: A caller's commands start from a sandbox that denies everything
 
 A caller project's `test_command`, `generate_command` and `setup_command` now run in a `sandbox-exec` profile that starts from `(deny default)` and allows back only what spike #666 measured a typical test suite needing on macOS 26.6.2: its own processes, reading (still narrowed by the caller's rules), a few devices, `sysctl` reads, POSIX semaphores, the network, and seven macOS services for logging, temp folders, user lookups and certificate checks. Any other macOS service or operation is refused, where before only the ones the profile named were. A command that fails now ends its output with up to 20 of the refusals the kernel reported for its own sandbox while it ran, read with `log stream`.
