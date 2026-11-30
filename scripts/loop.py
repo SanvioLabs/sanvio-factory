@@ -67,6 +67,7 @@ import json
 import os
 import plistlib
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -1750,6 +1751,13 @@ def env_for_tests(environ):
 
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# macOS's log, whose stream reads the kernel's sandbox reports without root (#807): how a caller's command that
+# was refused something can say what. REFUSALS_SHOWN is how many distinct ones its output names at most.
+LOG = "/usr/bin/log"
+REFUSALS_SHOWN = 20
+REFUSAL_WIDTH = 300
+REFUSALS_HEADER_WAIT = 5.0  # seconds for log stream to say it's filtering before the command runs without it
+REFUSALS_FLUSH = 1.0  # seconds a failed command's last reports are given to reach the stream
 # What test_command, generate_command and setup_command may not read or write inside the sandbox: credential
 # files under the home folder, then the factory's own data under its root. A file or a folder, each with all
 # it holds. Each .config/ entry is denied under XDG_CONFIG_HOME too, where that's set.
@@ -2104,6 +2112,26 @@ CALLER_SOCKETS = ("/private/var/run/mDNSResponder",)
 # What hands work to a process outside the sandbox: LaunchServices (open), launchd jobs, Apple events, and
 # preferences, which cfprefsd writes. A preferences write already didn't land when checked live; this keeps it so.
 CALLER_OUTSIDE_DENIED = ("lsopen", "job-creation", "appleevent-send", "user-preference-write")
+# What a caller's command may do at all, before caller_profile() narrows it, on a (deny default) base (#807). Measured
+# by spike #666 on macOS 26.6.2 (arm64) with git, Python's unittest, node --test, uv and npm: forking and running
+# programs, signals and process information within its own sandbox, reading (the file rules narrow it), the devices
+# a program's start-up writes, sysctl reads, POSIX semaphores, and the network (#806 narrows it). The mach services
+# are those that logging, temp folders, user lookups and certificate checks over TLS ask for; without them the
+# workload still passes, but logs dozens of refusals. Any other service, and any operation not named, is refused.
+CALLER_MACH_ALLOWED = ("com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership",
+                       "com.apple.bsd.dirhelper", "com.apple.logd", "com.apple.diagnosticd",
+                       "com.apple.system.notification_center", "com.apple.trustd.agent")
+CALLER_ALLOWED = ("(allow process-fork process-exec)",
+                  "(allow signal (target same-sandbox))",
+                  "(allow process-info* (target same-sandbox))",
+                  "(allow file-read*)",
+                  '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))',
+                  '(allow file-ioctl (literal "/dev/dtracehelper"))',
+                  "(allow sysctl-read)",
+                  "(allow ipc-posix-sem)",
+                  "(allow mach-lookup {})".format(" ".join('(global-name "{}")'.format(name)
+                                                           for name in CALLER_MACH_ALLOWED)),
+                  "(allow network*)")
 # Under the tool folders caller_read_allow lets a command read, the files that can hold a package index's token.
 CALLER_TOOL_SECRETS = ("~/.local/share/uv/credentials",)
 CALLER_TOOL_SECRET_PATTERNS = (r"/\.(nvm|volta)/.*/etc/npmrc$",)
@@ -2182,10 +2210,11 @@ def worktree_git_dir(tree, clone):
 
 
 def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=(), write_allow=(), environ=None,
-                   extra=()):
+                   extra=(), tag=None):
     """sandbox-exec's profile for a caller project's test_command, generate_command or setup_command (#639).
-    sandbox-exec takes the last rule that matches a path, so the order is the guarantee, and each step is
-    checked live on a Mac by tests/test_loop.py:
+    It starts from (deny default) and allows back CALLER_ALLOWED alone, so an operation or a macOS service nobody
+    named is refused (#807). sandbox-exec takes the last rule that matches a path, so the order is the guarantee,
+    and each step is checked live on a Mac by tests/test_loop.py:
 
     1. Reading is denied under the home folder, the factory's root, each folder in trees (where the loop
        keeps checkouts) and CALLER_SHARED_DENIED; writing is denied everywhere.
@@ -2201,7 +2230,9 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
        tool folders, then CALLER_TERMINALS. Writing: the worktree itself and its .git file, so neither can be renamed or replaced, the
        clone's .git itself and CALLER_GIT_DENIED in it; and unlinking the folders sandbox_profile() guards.
 
-    Each path is resolved, as the sandbox matches the real one, and named whether or not it exists."""
+    Each path is resolved, as the sandbox matches the real one, and named whether or not it exists. With tag, every
+    deny rule, and a (deny default) after them all, carries it as the message the kernel puts in each refusal's
+    report, so refusals() finds this command's alone; the rules and their order are the same."""
     def real(path):
         path = str(path)
         return (Path(home) / path[2:] if path.startswith("~/") else Path(path)).resolve()
@@ -2212,7 +2243,7 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
     worktree_git = worktree_git_dir(tree, clone)
     tree, clone = real(tree), real(clone)
     denied, folders = sandbox_denials(home, root, environ, extra)
-    rules = ["(version 1)(allow default)"]
+    rules = ["(version 1)(deny default)"] + list(CALLER_ALLOWED)
     rules += rule("deny file-read*", "subpath", [real(home), real(root)] + [real(path) for path in trees]
                   + [real(path) for path in CALLER_SHARED_DENIED])
     rules.append('(deny file-write* (subpath "/"))')
@@ -2249,7 +2280,52 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
     # repository there, and its config, when it looked inside a submodule (#640).
     rules.append('(deny file-write* (regex #"^{}/(.*/)?\\.[Gg][Ii][Tt](/|$)"))'.format(sbpl_regex(tree)))
     rules += rule("deny file-write-unlink", "literal", folders)
+    if tag:
+        message = ' (with message "{}")'.format(sbpl(tag))
+        rules = [line[:-1] + message + ")" if line.startswith("(deny ") else line for line in rules]
+        rules.append("(deny default{})".format(message))
     return "\n".join(rules)
+
+
+def stop_process(proc, wait=2.0):
+    """Ends proc, a Popen this loop started, and waits for it: terminate, then kill. Never raises."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(wait)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(wait)
+
+
+DUPLICATE_REPORT = re.compile(r"^\d+ duplicate reports? for ")
+
+
+def refusal_lines(path):
+    """The distinct sandbox refusals in path, log stream's ndjson, in the order they came: each report's first line,
+    a duplicate's count dropped, cut to REFUSAL_WIDTH, at most REFUSALS_SHOWN. Lines that aren't a report are
+    left out, and a file that can't be read gives none (#807)."""
+    found = []
+    try:
+        with open(str(path), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    message = json.loads(line).get("eventMessage")
+                except (ValueError, AttributeError):
+                    continue
+                if not isinstance(message, str):
+                    continue
+                first = DUPLICATE_REPORT.sub("", message.split("\n", 1)[0]).strip()[:REFUSAL_WIDTH]
+                if " deny(" in first and first not in found:
+                    found.append(first)
+                    if len(found) == REFUSALS_SHOWN:
+                        break
+    except OSError:
+        return []
+    return found
 
 
 def caller_env(env, scratch):
@@ -4787,21 +4863,77 @@ class Loop:
 
     def caller_command(self, command, tree, env, timeout, partial):
         """own_command() for a caller project (#639): held to its own folders, reads and writes, with a temp
-        folder and caches of its own, removed after."""
+        folder and caches of its own, removed after. One that fails says what the sandbox refused it (#807)."""
         scratch = tempfile.mkdtemp(prefix="sanvio-caller-")
+        tag = "sanvio-" + secrets.token_hex(8)  # this command's alone, so another worker's refusals aren't named
         try:
             profile = caller_profile(Path.home(), self.root, tree, self.repo, scratch, self.checkout_folders(),
                                      state_dir(self.root, self.project.name if self.project else None),
                                      self.cfg.get("caller_read_allow") or (), self.cfg.get("caller_write_allow") or (),
-                                     extra=caller_denied(self.root, self.repo))
+                                     extra=caller_denied(self.root, self.repo), tag=tag)
             argv = [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command]
             # Its git reads and writes a copy of the worktree's index, which it can't write (#640).
             env = caller_env(env, scratch)
             env["GIT_INDEX_FILE"] = self.index_copy(tree, scratch)
-            # held: no stdin, no terminal, and nothing it started still running when scratch is removed.
-            return self.sh(argv, cwd=tree, timeout=timeout, env=env, partial=partial, held=True)
+            env["PWD"] = str(tree)  # the shell checks it, and the loop's own folder would be a refusal of no use
+            with self.refusals(tag) as refused:
+                # held: no stdin, no terminal, and nothing it started still running when scratch is removed.
+                code, out = self.sh(argv, cwd=tree, timeout=timeout, env=env, partial=partial, held=True)
+                lines = refused() if code != 0 else []
+            if lines:
+                out = ("{}{}the sandbox refused this command {} operation{} while it ran, which may or may not be "
+                       "why it failed (#807):\n{}\n").format(
+                    out, "\n" if out and not out.endswith("\n") else "", len(lines), "" if len(lines) == 1 else "s",
+                    "\n".join(lines))
+            return code, out
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+
+    @contextlib.contextmanager
+    def refusals(self, tag):
+        """Yields a function giving the distinct refusals, at most REFUSALS_SHOWN, that the kernel reported for a
+        sandbox whose profile carries tag, while the with block ran (#807). It reads them from log stream, run
+        outside the command's session and writing to a file outside its folders, and stopped through its own
+        process when the block ends. Where log can't start or doesn't say it's filtering, the function gives
+        none, and the loop says once a run that refusals won't be named."""
+        handle, path = tempfile.mkstemp(prefix="sanvio-refusals-")
+        proc = None
+        try:
+            predicate = 'processID == 0 AND sender == "Sandbox" AND eventMessage CONTAINS "{}"'.format(tag)
+            with os.fdopen(handle, "wb") as out:
+                try:
+                    proc = subprocess.Popen([LOG, "stream", "--style", "ndjson", "--predicate", predicate],
+                                            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                            start_new_session=True)
+                except OSError:
+                    proc = None
+            began = time.monotonic()
+            while proc is not None and os.path.getsize(path) == 0:
+                if proc.poll() is not None or time.monotonic() - began > REFUSALS_HEADER_WAIT:
+                    stop_process(proc)
+                    proc = None
+                    break
+                time.sleep(0.02)
+            if proc is None:
+                with self.write_lock:
+                    warned, self.refusals_warned = getattr(self, "refusals_warned", False), True
+                if not warned:
+                    self.log("WARN", "{} stream couldn't start, so a caller's command that fails won't say what "
+                                     "the sandbox refused it".format(LOG))
+
+            def read():
+                if proc is None:
+                    return []
+                time.sleep(REFUSALS_FLUSH)
+                stop_process(proc)
+                return refusal_lines(path)
+
+            yield read
+        finally:
+            if proc is not None:
+                stop_process(proc)
+            with contextlib.suppress(OSError):
+                os.unlink(path)
 
     @contextlib.contextmanager
     def strict_launch(self, command, tree, env, allow):
