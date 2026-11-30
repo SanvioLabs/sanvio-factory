@@ -54,6 +54,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing. A project whose build changes files inside a submodule should commit them in the submodule, so the loop stages its new commit.
 
+## 2026-11-29: Models by path and size
+
+A `model_rules` rule can now match on where a change lands and how big it is, not only on labels: `paths` matches a path the issue's Scope names, or a folder holding one, `max_files` caps how many paths the Scope names, and `max_criteria` caps the unchecked `- [ ]` acceptance criteria. A rule needs at least one of the four, and matches when all the ones it carries hold. An issue whose Scope names no path meets no `paths` or `max_files`. Before each round's review, a rule above the one picked that carries `paths` and a `review_agent` and matches a file the branch changes reviews that round on its `review_agent`, with one `MODELS` line in `loop.log` saying so. The builder and tester keep the picked models. Each `.loop/history.jsonl` line gains `review_rules`, still version 2. A rule with no labels now fails with `carries none of labels, paths, max_files or max_criteria` unless it carries another condition.
+
+**Needs:** 2026-11-29: Models by label
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want path or size rules: add them to `model_rules` in the factory's `loop.json` (*Models by label, path and size* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)), important paths first, and restart your loops.
+
 ## 2026-11-29: A second worked workflow, event contacts
 
 A second example beside supplier-terms, built from its blueprint the way `build-workflow` says. Someone at an event sends the assistant a photo of a badge or a business card in a direct message. The agent reads only the printed text and drafts a contact card, each field citing the printed line it came from, and the person replies save with one line on what they talked about. The card becomes one row in the team's event contacts sheet, with a Likely: note on the company that links every claim. Nothing is sent to the contact. Its gate refuses the event or a sponsor taken as the company, a misread or looked-up field, a decoded QR code, a face described, a client on the do-not-name list, a late save and an unsourced note, across 29 gate cases and 3 review cases. It shows a workflow whose real inputs are photos, and what the team wires itself: the chat app, the web search tool and the sheet. The build, blueprint and orientation skills now point at it beside supplier-terms.
