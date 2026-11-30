@@ -36,11 +36,14 @@ call. Each tool has its own place for this; check its docs.
 ## In the loop
 
 The loop's roles follow the same three tiers. `model_rules` in the factory's
-`loop.json` picks each issue's models from its labels (see *Models by label*
-in [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md)), so a docs fix can build on a cheaper model and a
+`loop.json` picks each issue's models from its labels, the paths its Scope
+names and how big it is (see *Models by label, path and size* in
+[`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md)), so a docs fix can build on a cheaper model and a
 security change on the strongest. `review_agent` included: a reviewer is the
 last reader before a person merges, so a rule never moves the review of work a
-miss would let through to a customer below the strongest model.
+miss would let through to a customer below the strongest model. A review steps
+up to a higher rule's `review_agent` when the branch changes a file that rule's
+`paths` name.
 
 ## Don't switch the main session's model to save money
 
