@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Models by label
+
+A new `model_rules` key in the factory's `loop.json` picks each issue's models from its labels, once, when the loop picks it up: the first rule whose labels are all on the issue sets the roles it names (`agent`, `tester_agent`, `reader_agent`, `review_agent`) for every round of that run, and the rest keep the project's settings. So `security` issues can build and review on the strongest model while `documentation` issues build on a cheaper one. `loop.log` gets a `MODELS` line naming the rule and each role's model, and each `.loop/history.jsonl` line gains `model_rule` and `models`, still version 2. A rule that can't be used stops `run` with one `ERROR` line naming it. With no rules set, the loop runs as before.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want rules: add `model_rules` to the factory's `loop.json` (*Models by label* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
+
 ## 2026-11-29: A compliance report from the control register
 
 New: `python3 scripts/controls.py report` prints the control register as a report in Markdown, or as CSV with `--format csv`. `--out <path>` writes it to a file instead and prints only the path. The Markdown gives the date, the register's path from the top of its repo, never the folders above it, and its commit. It then lists what a customer has to do: each `configured` control's setup, and each gap's summary. After that comes each framework's controls, grouped by status with what the status means, and each evidence file with the date of its last commit. Each report opens and closes with a fixed notice that it isn't a compliance assessment, a certification or an audit, and doesn't say anyone meets a control. Entry text is put on one line so it can't start a heading or a fake last line, and a CSV cell that starts like a spreadsheet formula gets a `'` in front. A register that fails `check`, or isn't there, prints the notice and why, exits 1 and writes no report. `--file` reports on a project's own register. [`docs/controls.md`](docs/controls.md) has samples of both formats.
