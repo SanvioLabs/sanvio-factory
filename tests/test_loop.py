@@ -6582,6 +6582,7 @@ class TestSubmoduleSafe(unittest.TestCase):
         self.assertEqual(self.ran(), 0)
         self.assertNotIn("a.txt", self.plain(self.tree, "diff", "--cached", "--name-only"))
 
+    @unittest.skipUnless(sys.platform == "darwin", "git turns an argument's NFD into NFC only on a Mac")
     def test_add_all_refuses_where_git_says_an_exclusion_misses_a_submodule(self):
         # Whatever unsafe_link() lets through, git's own reading of the exclusions decides: here the NFD path
         # gets past a check that vouches for every path, and ls-files still lists the submodule.
