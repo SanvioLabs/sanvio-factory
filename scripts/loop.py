@@ -1231,6 +1231,8 @@ def configured_model(cfg, which):
 
 # The roles a model rule may set (#825), in the order the MODELS line and the history line give them.
 MODEL_ROLES = ("agent", "tester_agent", "reader_agent", "review_agent")
+# What a model rule may match on (#826): a rule matches when every one it carries holds.
+RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 
 
 def model_rules_problem(cfg):
@@ -1248,10 +1250,25 @@ def model_rules_problem(cfg):
         if not isinstance(name, str) or not name.strip():
             return "rule {} has no name".format(place)
         which = 'rule "{}"'.format(marked(name, cap=60))
-        labels = rule.get("labels")
-        if not (isinstance(labels, list) and labels and all(isinstance(l, str) and l.strip() for l in labels)):
-            return "{} has no labels: it needs a list of the label names an issue must carry".format(which)
-        other = sorted(set(rule) - {"name", "labels"} - set(MODEL_ROLES), key=str)
+        # At least one condition (#826): a rule with none would match every issue, which the project's own settings
+        # already say.
+        if not any(key in rule for key in RULE_CONDITIONS):
+            return "{} carries none of labels, paths, max_files or max_criteria".format(which)
+        if "labels" in rule:
+            labels = rule["labels"]
+            if not (isinstance(labels, list) and labels and all(isinstance(l, str) and l.strip() for l in labels)):
+                return "{} has no labels: it needs a list of the label names an issue must carry".format(which)
+        if "paths" in rule:
+            paths = rule["paths"]
+            if not (isinstance(paths, list) and paths and all(isinstance(p, str) and p.strip() for p in paths)):
+                return "{} gives paths {}, which isn't a list of path globs, each a non-empty string".format(
+                    which, marked(repr(paths), cap=100))
+        for key in ("max_files", "max_criteria"):
+            # A bool is an int to Python, and true isn't a count.
+            if key in rule and (isinstance(rule[key], bool) or not isinstance(rule[key], int) or rule[key] < 1):
+                return "{} gives {} {}, which isn't a whole number of 1 or more".format(
+                    which, key, marked(repr(rule[key]), cap=100))
+        other = sorted(set(rule) - {"name"} - set(RULE_CONDITIONS) - set(MODEL_ROLES), key=str)
         if other:
             return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
                 which, marked(other[0], cap=60))
@@ -1274,15 +1291,79 @@ def model_rules_problem(cfg):
     return None
 
 
-def pick_models(cfg, labels):
-    """(the name of the first rule in cfg's model_rules whose labels are all in labels, and the roles it sets), or
-    (None, {}) when none matches (#825). Labels match exactly, as GitHub names them. Only for a cfg that
-    model_rules_problem() passed."""
-    have = set(labels)
-    for rule in cfg.get("model_rules") or []:
-        if set(rule["labels"]) <= have:
-            return rule["name"], {role: rule[role] for role in MODEL_ROLES if role in rule}
-    return None, {}
+def scope_under(path, globs):
+    """Whether a Scope path matches one of globs, or is a folder holding what one names (#826): the glob's fixed
+    start, the text before its first * or ?, begins with path/. So a Scope of `scripts` meets scripts/** and
+    scripts/loop.py without the issue listing the folder's files."""
+    if path_matches(path, globs):
+        return True
+    return any(re.split(r"[*?]", glob, maxsplit=1)[0].startswith(path + "/") for glob in globs)
+
+
+def open_criteria(body):
+    """How many lines under the issue's ## Acceptance Criteria start with - [ ], an unchecked box (#826)."""
+    return sum(1 for line in acceptance_criteria(body).splitlines() if line.startswith("- [ ]"))
+
+
+def rule_holds(rule, labels, body):
+    """Whether every condition a model rule carries holds for an issue with these labels and this body (#826).
+    An issue whose Scope names no path meets no paths and no max_files; one with no unchecked criteria meets no
+    max_criteria."""
+    if "labels" in rule and not set(rule["labels"]) <= set(labels):
+        return False
+    paths = scope_paths(body) if "paths" in rule or "max_files" in rule else []
+    if "paths" in rule and not any(scope_under(path, rule["paths"]) for path in paths):
+        return False
+    if "max_files" in rule and not 1 <= len(paths) <= rule["max_files"]:
+        return False
+    if "max_criteria" in rule and not 1 <= open_criteria(body) <= rule["max_criteria"]:
+        return False
+    return True
+
+
+def rule_place(cfg, labels, body=None):
+    """The index in cfg's model_rules of the first rule rule_holds() for, or None when none does (#825, #826).
+    Only for a cfg that model_rules_problem() passed."""
+    for place, rule in enumerate(cfg.get("model_rules") or []):
+        if rule_holds(rule, labels, body):
+            return place
+    return None
+
+
+def rule_models(cfg, place):
+    """(the name of the rule at place in cfg's model_rules, and the roles it sets), or (None, {}) for None."""
+    if place is None:
+        return None, {}
+    rule = cfg["model_rules"][place]
+    return rule["name"], {role: rule[role] for role in MODEL_ROLES if role in rule}
+
+
+def pick_models(cfg, labels, body=None):
+    """(the name of the first rule in cfg's model_rules whose conditions all hold, and the roles it sets), or
+    (None, {}) when none does (#825, #826). Labels match exactly, as GitHub names them; paths and max_files read the
+    body's Scope, max_criteria its acceptance criteria. Only for a cfg that model_rules_problem() passed."""
+    return rule_models(cfg, rule_place(cfg, labels, body))
+
+
+def step_up_rule(cfg, place, changed):
+    """(name, review_agent, file) for the first rule above place in cfg's model_rules that carries both paths and
+    review_agent and whose paths match one of changed, the files the branch changes; None when none does (#826).
+    Above is every rule before place, or all of them when place is None. Only the rule's paths count, not its
+    labels or limits, and file is the first of changed that matched."""
+    rules = cfg.get("model_rules") or []
+    for rule in rules if place is None else rules[:place]:
+        if not (rule.get("paths") and rule.get("review_agent")):
+            continue
+        for path in changed:
+            if path_matches(path, rule["paths"]):
+                return rule["name"], rule["review_agent"], path
+    return None
+
+
+def can_step_up(cfg, place):
+    """Whether any rule above place could step a review up, so a factory without one runs no git for it."""
+    rules = cfg.get("model_rules") or []
+    return any(rule.get("paths") and rule.get("review_agent") for rule in (rules if place is None else rules[:place]))
 
 
 def command_name(value):
@@ -3799,8 +3880,10 @@ class Loop:
         # issue number -> {round: {"tests", "verdict"}}, for its retro. Apart from self.rounds, which the run's
         # last mark() pops before lesson() runs on a pass.
         self.outcomes = {}
-        # The model rule this thread's issue matched at pickup, as .rule and .models (#825). Workers share this Loop
-        # on threads of their own, so one issue's models never reach another's, nor the review watcher's.
+        # The model rule this thread's issue matched at pickup, as .rule and .models (#825), its index in model_rules
+        # as .place, and while a review steps up to a rule above it, (name, review_agent) as .step_up (#826).
+        # Workers share this Loop on threads of their own, so one issue's models never reach another's, nor the
+        # review watcher's.
         self.picked = threading.local()
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
@@ -3974,7 +4057,7 @@ class Loop:
         """
         number, started = row["number"], row["started"]
         rounds = self.rounds.pop(number, {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [],
-                                          "round_ends": [], "validate_seconds": {}})
+                                          "round_ends": [], "validate_seconds": {}, "review_rules": []})
         with self.write_lock:
             try:
                 tokens, cost = usage_totals([e for e in self.usage(number) if e.get("run_started") == started])
@@ -3986,7 +4069,8 @@ class Loop:
                 spent = row.get("step_seconds") if isinstance(row.get("step_seconds"), dict) else {}
                 stages = {k: v for k, v in spent.items()
                           if k in STAGE_STEPS and isinstance(v, int) and not isinstance(v, bool)}
-                # Still v 2 with model_rule and models (#825): they only add keys, which a v 2 reader skips.
+                # Still v 2 with model_rule and models (#825), and review_rules, the rule each round's review stepped
+                # up to or null (#826): they only add keys, which a v 2 reader skips.
                 roles = self.role_cfg()
                 line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
@@ -3999,6 +4083,7 @@ class Loop:
                         "reviewer": command_name(roles.get(self.reviewer())),
                         "model_rule": self.picked_rule(),
                         "models": {role: configured_model(roles, role) for role in MODEL_ROLES},
+                        "review_rules": list(rounds.get("review_rules", [])),
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
                         "step_seconds": stages,
@@ -4972,8 +5057,13 @@ class Loop:
     def role_cfg(self):
         """self.cfg with the roles of the model rule this thread's issue matched at pickup over it (#825), or
         self.cfg itself where nothing was picked: no rule matched, or a thread that took no issue, as the review
-        watcher's and the main thread's are. Every read of an agent's setting during a run goes through this."""
-        found = getattr(getattr(self, "picked", None), "models", None)
+        watcher's and the main thread's are. Every read of an agent's setting during a run goes through this.
+        While a review steps up (#826), the higher rule's review_agent goes over that, for that review alone."""
+        picked = getattr(self, "picked", None)
+        found = getattr(picked, "models", None)
+        step_up = getattr(picked, "step_up", None)
+        if step_up:
+            return dict(self.cfg, **dict(found or {}, review_agent=step_up[1]))
         return dict(self.cfg, **found) if found else self.cfg
 
     def models_line(self):
@@ -4982,6 +5072,27 @@ class Loop:
         cfg, rule = self.role_cfg(), self.picked_rule()
         return "{}: {}".format("rule " + marked(rule, cap=60) if rule else "no rule", " ".join(
             "{}={}".format(role, marked(configured_model(cfg, role) or "default", cap=100)) for role in MODEL_ROLES))
+
+    def step_up(self, tree, number):
+        """Step this round's review up to a rule above the one picked (#826), and return that rule's name, or None.
+
+        The first rule above the pick, or any rule when none was picked, that carries paths and a review_agent and
+        whose paths match a file the branch changes against its base: its review_agent reviews this round, through
+        role_cfg(), until the caller clears .step_up. A git that fails proves nothing, so nothing steps up."""
+        self.picked.step_up = None
+        place = getattr(self.picked, "place", None)
+        if not can_step_up(self.cfg, place):
+            return None
+        code, out = self.git("diff", "--name-only", "--no-renames", "-z", "origin/{}...HEAD".format(self.cfg["base"]),
+                             cwd=tree)
+        found = step_up_rule(self.cfg, place, [p for p in out.split("\0") if p]) if code == 0 else None
+        if found is None:
+            return None
+        name, review_agent, path = found
+        self.picked.step_up = (name, review_agent)
+        self.log("MODELS", 'review steps up to rule "{}" for {}'.format(marked(name, cap=60), marked(path, cap=200)),
+                 number)
+        return name
 
     def reviewer(self):
         """The config key whose command reviews: review_agent when it's set, reader_agent otherwise."""
@@ -6082,13 +6193,15 @@ class Loop:
 
     def process(self, issue):
         # Nothing picked until this issue's own pick below, so an earlier issue's on this thread can't carry over.
-        self.picked.rule, self.picked.models = None, {}
+        self.picked.rule, self.picked.models, self.picked.place, self.picked.step_up = None, {}, None, None
         issue = self.fresh(issue)
         if issue is not None:
-            # Once, from the labels the issue had when it was picked up: a relabel mid-run changes no model (#825).
-            # Never cleared here: worker() may block the issue after this returns, and its history line needs them.
-            self.picked.rule, self.picked.models = pick_models(self.cfg, [
-                label.get("name") for label in issue.get("labels", []) if isinstance(label, dict)])
+            # Once, from the labels and the text the issue had when it was picked up: a relabel or an edit mid-run
+            # changes no model (#825, #826). Never cleared here: worker() may block the issue after this returns,
+            # and its history line needs them.
+            self.picked.place = rule_place(self.cfg, [
+                label.get("name") for label in issue.get("labels", []) if isinstance(label, dict)], issue.get("body"))
+            self.picked.rule, self.picked.models = rule_models(self.cfg, self.picked.place)
         # Again on the text as it is now: a "Depends on" line added after discover saw it still counts.
         if issue is None or self.held(issue) != "ok":
             return
@@ -6104,7 +6217,7 @@ class Loop:
         # started: when this run of the issue began, for the pane's clock. A relabelled issue starts again.
         # window: the tmux window following its agent.log, None outside tmux.
         self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": [],
-                               "validate_seconds": {}}
+                               "validate_seconds": {}, "review_rules": []}
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
@@ -6163,6 +6276,7 @@ class Loop:
         last_code = None  # the last round's test exit code, None until the loop has run them on this issue
         replanned = None  # the round after a bug's replan (#715), None until one happens: there is only one
         for round_no in range(1, self.cfg["max_rounds"] + 1):
+            self.picked.step_up = None  # a round's review steps up only on what that round's branch changes
             if self.stopped():
                 self.mark(number, state="stopped", note="stopped before round {}".format(round_no))
                 return self.log("STOPPED", "before round {}".format(round_no), number)
@@ -6313,12 +6427,17 @@ class Loop:
             why = self.over_budget(number)
             if why:
                 return self.block(number, why)
+            # After the budget check, so a block there records the picked reviewer, never a stepped-up one.
+            review_rule = self.step_up(tree, number)
             # Read tools only: the worktree's settings and hooks are the build agent's to write.
             review_started = clock()
-            rcode, review = self.agent(self.reviewer(),
-                                       review_prompt(plan, diff, tout or "(no output)", tcode, self.rules, generate,
-                                                     fixed, reached),
-                                       tree, confine=True, number=number, step="review", round_no=round_no)
+            try:
+                rcode, review = self.agent(self.reviewer(),
+                                           review_prompt(plan, diff, tout or "(no output)", tcode, self.rules,
+                                                         generate, fixed, reached),
+                                           tree, confine=True, number=number, step="review", round_no=round_no)
+            finally:
+                self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
             self.add_part(number, "review", clock() - review_started)
             self.discard_edits(tree, "REVIEW", "reviewer", number)
             (folder / "review.md").write_text(review, encoding="utf-8")
@@ -6340,6 +6459,7 @@ class Loop:
                 round_no, "passed" if tcode == 0 else "failed ({})".format(tcode), verdict), number)
             self.rounds[number]["tests"].append("passed" if tcode == 0 else "failed")
             self.rounds[number]["verdicts"].append(verdict)
+            self.rounds[number].setdefault("review_rules", []).append(review_rule)
             self.rounds[number]["fix_reasons"].append(reasons)
             self.rounds[number]["tests_changed"].append(tests_changed)
             self.rounds[number].setdefault("round_ends", []).append(now_stamp())

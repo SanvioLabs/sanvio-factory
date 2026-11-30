@@ -222,7 +222,8 @@ column. Entries written before this read as `unknown`.
 numbers and labels only: `v` (2), `run` (the issue and when the run started),
 `issue`, `project` (`null` for this repo), `started`, `ended`, `outcome`,
 `rounds`, `tests` and `verdicts` (one per round that reached its review), the
-same rounds' `fix_reasons` and `tests_changed`, the run's `tokens` and
+same rounds' `fix_reasons`, `tests_changed` and `review_rules` (the model rule
+the round's review stepped up to, or `null`), the run's `tokens` and
 `cost_usd` (`null` when not reported), and the `agent` and
 `reviewer` command names, never a path. A round's `fix_reasons` is what the
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
@@ -318,7 +319,7 @@ keeps its default:
 | `caller_write_allow` | `[]` | What those commands may write besides the issue's worktree, the run's temp folder and git's folder for that worktree: a list of absolute or `~/` paths. Empty by default: a cache one caller can write is one another project's build reads, so the loop points each run's caches at its own temp folder instead. Nothing under the factory becomes writable through it, and a path the sandbox denies stays denied. Anything but a list of such paths stops `run` with an `ERROR` line. Only the factory's `loop.json` or its `projects` entry sets it |
 | `test_first` | `false` | Only `true` turns it on. A separate agent writes failing tests, in new files only, after the planner and before round 1, and the build has to make them pass without changing them. The issue blocks if the tester changes nothing, changes or deletes a file that already existed, changes a path outside `test_paths` or a lockfile, or its tests already pass. A build that changes or deletes one of its files blocks too. A branch with a `round 0 (tests)` commit skips the tester and keeps that commit's files fixed |
 | `tester_agent` | empty | The command that writes the tests, named the same way as `agent`. Empty means `agent` |
-| `model_rules` | `[]` | Rules that pick an issue's models from its labels, once, when the loop picks it up: a list of objects, each with a `name`, a non-empty `labels` list and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`), never a command line. The first rule whose labels are all on the issue applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label changed mid-run counts from the issue's next run. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule` and `models`. A rule that can't be used, such as one with no name, no labels, an unknown role, a command line, `ollama` as a build, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label* below has an example |
+| `model_rules` | `[]` | Rules that pick an issue's models from its labels, where its change lands and how big it is, once, when the loop picks it up: a list of objects, each with a `name`, at least one of the conditions `labels`, `paths`, `max_files` and `max_criteria`, and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`), never a command line. The first rule whose conditions all hold applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label or Scope changed mid-run counts from the issue's next run. A round's review can step up to a rule above the one picked when the branch changes a file that rule's `paths` name; *Models by label, path and size* below has how. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule`, `models` and `review_rules`. A rule that can't be used, such as one with no name, no condition, an empty `labels` or `paths`, a `max_files` or `max_criteria` that isn't a whole number of 1 or more, an unknown role, a command line, `ollama` as a build, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label, path and size* below has an example |
 | `test_paths` | `["tests/**"]` | Globs for the files the tester may write. `*` stays within a folder and `**` crosses folders. For a project, set it in the factory's `projects` entry |
 | `base`, `max_rounds` | `main`, `5` | Where branches start, and rounds before giving up |
 | `builder_runs_tests` | `false` | Only `true` turns it on, and only for a `claude` build agent. The build agent may then run `test_command`, and nothing else new, inside its round, and is asked to fix what fails before it finishes. The loop still runs the tests after it and the reviewer still reads them. Measured on a local model, it took fewer rounds and about a quarter less time for the same scores |
@@ -360,19 +361,51 @@ A name can carry a model, as in `claude:<model>` or `codex:<model>`. Ollama
 needs one. A name that can't do its job, `ollama` as `agent` or `ollama` with
 no model, stops the run before it takes an issue, and the log says why.
 
-**Models by label.** To build and review `security` issues on the strongest
-model and build `documentation` issues on a mid-tier one, with every other
-issue on the settings above:
+**Models by label, path and size.** Here, changes to the loop and its hooks
+build and review on the strongest model, `security` issues do too, and
+`documentation` issues and small changes build on a mid-tier one. Every other
+issue runs on the settings above:
 
     "model_rules": [
+      {"name": "loop", "paths": ["scripts/loop.py", ".claude/hooks/**"],
+       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
       {"name": "security", "labels": ["security"],
        "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
-      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-5"}
+      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-5"},
+      {"name": "small", "max_files": 2, "max_criteria": 3, "agent": "claude:claude-sonnet-5-5"}
     ]
 
-An issue labelled both takes `security`, the first that matches. Order the
-list from the rule whose miss costs most. The docs rule leaves the reviewer
-out, so a docs change is still reviewed on the project's `reader_agent`.
+A rule matches when every condition it carries holds:
+
+- `labels`: every label it lists is on the issue, matched exactly.
+- `paths`: a path the issue's **Scope** names under **In:** matches one of its
+  globs, or is a folder that holds one, so a Scope of [`scripts/`](scripts/) meets
+  [`scripts/loop.py`](scripts/loop.py). A glob's `*` and `?` stay within a folder, and `**/` is any
+  folders or none.
+- `max_files`: the Scope names at least 1 path and no more than this many.
+- `max_criteria`: the issue's `## Acceptance Criteria` has at least 1 and no
+  more than this many lines starting `- [ ]`.
+
+An issue whose Scope names no path meets no `paths` and no `max_files`, so it
+falls through to the next rule. The first rule that matches wins, so order the
+list from the rule whose miss costs most: important paths first, then labels,
+then a small-change rule last, so a small change to the loop still takes
+`loop`.
+
+**The review steps up.** A Scope can miss what the build really changed. Before
+each round's review, the loop lists the files the branch changes against its
+base. The first rule above the one picked that carries both `paths` and a
+`review_agent`, and whose `paths` match one of those files, reviews that round
+on its `review_agent`. With no rule picked, every rule counts as above. Only
+that rule's `paths` count, not its labels or limits. So a `documentation` issue
+whose branch touches [`scripts/loop.py`](scripts/loop.py) is reviewed on `loop`'s model, and
+`loop.log` says `MODELS review steps up to rule "loop" for scripts/loop.py`.
+The builder, the tester and the planner keep the picked models, and the next
+round checks again. A rule below the one picked never steps a review up. Each
+round's rule, or `null`, goes in the history line's `review_rules`.
+
+The docs and small rules leave the reviewer out, so those changes are still
+reviewed on the project's `reader_agent`.
 [`steering/model-selection.md`](steering/model-selection.md) has which work never goes to a cheaper tier.
 
 **Before the first run,** run `python3 scripts/check_setup.py` and fix any FAIL. A

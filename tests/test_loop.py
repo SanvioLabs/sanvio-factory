@@ -2810,7 +2810,7 @@ class TestAPass(unittest.TestCase):
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
-                    "validate_seconds", "model_rule", "models"}
+                    "validate_seconds", "model_rule", "models", "review_rules"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -17080,8 +17080,25 @@ class TestModelRules(unittest.TestCase):
         (["security"], "rule 1 isn't an object"),
         ([{"labels": ["security"], "agent": "codex"}], "rule 1 has no name"),
         ([DOCS, {"name": " ", "labels": ["security"]}], "rule 2 has no name"),
-        ([{"name": "security", "agent": "codex"}], 'rule "security" has no labels'),
+        ([{"name": "security", "agent": "codex"}],
+         'rule "security" carries none of labels, paths, max_files or max_criteria'),
         ([{"name": "security", "labels": [], "agent": "codex"}], 'rule "security" has no labels'),
+        # #826's conditions: each refusal names the rule and what's wrong with the value it gives.
+        ([{"name": "scripts", "paths": "scripts/**", "agent": "codex"}],
+         'rule "scripts" gives paths \'scripts/**\', which isn\'t a list of path globs'),
+        ([{"name": "scripts", "paths": [], "agent": "codex"}], 'rule "scripts" gives paths [], which isn\'t a list'),
+        ([{"name": "scripts", "paths": [""], "agent": "codex"}], 'rule "scripts" gives paths [\'\'], which isn\'t'),
+        ([{"name": "scripts", "paths": [5], "agent": "codex"}], 'rule "scripts" gives paths [5], which isn\'t'),
+        ([{"name": "small", "max_files": 0, "agent": "codex"}],
+         'rule "small" gives max_files 0, which isn\'t a whole number of 1 or more'),
+        ([{"name": "small", "max_files": -1, "agent": "codex"}], 'rule "small" gives max_files -1, which isn\'t'),
+        ([{"name": "small", "max_files": 1.5, "agent": "codex"}], 'rule "small" gives max_files 1.5, which isn\'t'),
+        ([{"name": "small", "max_files": True, "agent": "codex"}], 'rule "small" gives max_files True, which isn\'t'),
+        ([{"name": "small", "max_criteria": 0, "agent": "codex"}],
+         'rule "small" gives max_criteria 0, which isn\'t a whole number of 1 or more'),
+        ([{"name": "small", "max_criteria": True, "agent": "codex"}],
+         'rule "small" gives max_criteria True, which isn\'t'),
+        ([{"name": "small", "agent": "codex"}], 'rule "small" carries none of labels, paths, max_files or max_criteria'),
         ([{"name": "a\nb", "labels": [""]}], 'rule "a?b" has no labels'),
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
@@ -17207,6 +17224,206 @@ class TestModelRulesProblem(unittest.TestCase):
 
     def test_codex_readers_are_fine_outside_a_caller(self):
         self.assertIsNone(loop.model_rules_problem(self.rule(reader_agent="codex", review_agent="codex")))
+
+    def test_a_rule_may_carry_any_one_condition_without_labels(self):
+        for condition in ({"paths": ["scripts/**"]}, {"max_files": 2}, {"max_criteria": 3}):
+            with self.subTest(condition=condition):
+                rule = dict({"name": "r", "agent": "codex"}, **condition)
+                self.assertIsNone(loop.model_rules_problem({"model_rules": [rule]}))
+
+
+def criteria_body(*items, paths=()):
+    """An issue body whose Scope names paths and whose ## Acceptance Criteria lists items, each line as given."""
+    body = scoped(1, *paths)["body"] if paths else "## Objective\n\nAdd it.\n"
+    return body + "\n## Acceptance Criteria\n\n" + "\n".join(items) + "\n"
+
+
+class TestModelRulesConditions(unittest.TestCase):
+    """pick_models() (#826): paths, max_files and max_criteria, alone or with labels, each a condition that must hold."""
+
+    def pick(self, rules, labels=(), body=None):
+        return loop.pick_models({"model_rules": rules}, list(labels), body)
+
+    def test_paths_match_a_scope_path_the_glob_names_and_not_one_outside_it(self):
+        rules = [{"name": "scripts", "paths": ["scripts/**"], "agent": "codex:x"}]
+        self.assertEqual(self.pick(rules, body=scoped(1, "scripts/loop.py")["body"]), ("scripts", {"agent": "codex:x"}))
+        self.assertEqual(self.pick(rules, body=scoped(1, "docs/guide.md")["body"]), (None, {}))
+        self.assertEqual(self.pick(rules, body=scoped(1, "scriptsx/loop.py")["body"]), (None, {}))
+
+    def test_a_folder_scope_matches_a_glob_for_files_under_it(self):
+        for glob in ("scripts/**", "scripts/loop.py", "scripts/*.py"):
+            with self.subTest(glob=glob):
+                rules = [{"name": "scripts", "paths": [glob], "agent": "codex:x"}]
+                self.assertEqual(self.pick(rules, body=scoped(1, "scripts/")["body"])[0], "scripts")
+        rules = [{"name": "scripts", "paths": ["scriptsx/**"], "agent": "codex:x"}]
+        self.assertEqual(self.pick(rules, body=scoped(1, "scripts/")["body"]), (None, {}))
+
+    def test_max_files_counts_the_scope_paths(self):
+        rules = [{"name": "small", "max_files": 2, "agent": "codex:x"}]
+        self.assertEqual(self.pick(rules, body=scoped(1, "a.py", "b.py")["body"])[0], "small")
+        self.assertEqual(self.pick(rules, body=scoped(1, "a.py")["body"])[0], "small")
+        self.assertEqual(self.pick(rules, body=scoped(1, "a.py", "b.py", "c.py")["body"]), (None, {}))
+
+    def test_max_criteria_counts_the_unchecked_boxes_alone(self):
+        rules = [{"name": "small", "max_criteria": 3, "agent": "codex:x"}]
+        three = ["- [ ] one", "- [ ] two", "- [ ] three"]
+        self.assertEqual(self.pick(rules, body=criteria_body(*three))[0], "small")
+        self.assertEqual(self.pick(rules, body=criteria_body(*three, "- [ ] four")), (None, {}))
+        self.assertEqual(self.pick(rules, body=criteria_body(*three, "- [x] done", "- not a box"))[0], "small")
+        self.assertEqual(self.pick(rules, body=criteria_body("- [x] done")), (None, {}))
+        self.assertEqual(self.pick(rules, body="body"), (None, {}))
+
+    def test_labels_and_paths_match_only_when_both_hold(self):
+        rules = [{"name": "docs-scripts", "labels": ["documentation"], "paths": ["scripts/**"], "agent": "codex:x"}]
+        inside = scoped(1, "scripts/loop.py")["body"]
+        self.assertEqual(self.pick(rules, ["documentation"], inside)[0], "docs-scripts")
+        self.assertEqual(self.pick(rules, [], inside), (None, {}))
+        self.assertEqual(self.pick(rules, ["documentation"], scoped(1, "docs/guide.md")["body"]), (None, {}))
+
+    def test_an_issue_with_no_scope_paths_meets_no_paths_or_max_files_and_falls_through(self):
+        rules = [{"name": "scripts", "paths": ["scripts/**"], "agent": "codex:a"},
+                 {"name": "small", "max_files": 5, "agent": "codex:b"},
+                 {"name": "docs", "labels": ["documentation"], "agent": "codex:c"}]
+        for body in ("body", None, "## Scope\n\n**In:** nothing named\n"):
+            with self.subTest(body=body):
+                self.assertEqual(self.pick(rules, ["documentation"], body), ("docs", {"agent": "codex:c"}))
+                self.assertEqual(self.pick(rules, [], body), (None, {}))
+
+    def test_with_no_body_a_labels_rule_still_matches(self):
+        self.assertEqual(loop.pick_models({"model_rules": [DOCS]}, ["documentation"])[0], "docs")
+
+
+# A rule above DOCS for changes under scripts/ (#826): with no labels of its own it never matches a docs issue at
+# pickup, and it reviews on a model of its own when a docs issue's branch reaches into scripts/ after all.
+SCRIPTS = {"name": "scripts", "paths": ["scripts/**"], "review_agent": "codex:scripts-review"}
+
+
+class TestModelRulesStepUp(unittest.TestCase):
+    """A round's review steps up to a rule above the one picked whose paths the branch's changes reach (#826)."""
+
+    setUp, tearDown, go, lines, history, started, models, models_lines = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.go, TestAPass.lines, TestAPass.history,
+        TestModelRules.started, TestModelRules.models, TestModelRules.models_lines)
+
+    def docs_issue(self):
+        """Issue 12, labelled documentation, whose Scope names a file outside scripts/."""
+        found = dict(scoped(12, "docs/guide.md"), labels=[{"name": "loop-ready"}, {"name": "documentation"}])
+        (self.state / "issues.json").write_text(json.dumps([found]))
+
+    def step_up_lines(self):
+        return [l for l in self.lines() if l.split()[2] == "MODELS" and "steps up" in l]
+
+    def reviews(self):
+        return [words for step, words in self.started() if step == "review"]
+
+    def builds(self):
+        return [words for step, words in self.started() if step == "build"]
+
+    def test_a_review_steps_up_for_a_file_a_higher_rule_names_and_the_next_round_doesnt(self):
+        self.docs_issue()
+        self.cfg["model_rules"] = [SCRIPTS, DOCS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        (self.state / "fix-once").write_text("")  # round 1's review says FIX, so there's a round 2
+        original = loop.Loop.agent
+
+        def agent(this, which, *args, **kwargs):
+            found = original(this, which, *args, **kwargs)
+            if kwargs.get("step") == "review" and kwargs.get("round_no") == 1:
+                # Round 2's build takes scripts/loop.py back out, so the branch no longer changes it.
+                (self.state / "build-writes").write_text("-scripts/loop.py\n")
+            return found
+
+        with mock.patch.object(loop.Loop, "agent", agent):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual([step for step, _ in self.started()], ["plan", "build", "review", "build", "review"])
+        reviews = self.reviews()
+        self.assertTrue(reviews[0].endswith("-m scripts-review -"), reviews[0])
+        self.assertTrue(reviews[1].endswith("-m review-model -"), reviews[1])
+        # The builder stays the picked rule's in the stepped-up round and after it.
+        self.assertEqual(self.builds(), ["exec --sandbox workspace-write -m build-model -"] * 2)
+        self.assertEqual(self.models(), [("plan", None), ("build", "build-model"), ("review", "scripts-review"),
+                                         ("build", "build-model"), ("review", "review-model")])
+        steps = self.step_up_lines()
+        self.assertEqual(len(steps), 1, steps)
+        self.assertTrue(steps[0].endswith('#12 MODELS review steps up to rule "scripts" for scripts/loop.py'), steps)
+        line = self.history()[0]
+        self.assertEqual(line["review_rules"], ["scripts", None])
+        self.assertEqual(line["model_rule"], "docs")
+        self.assertEqual(line["models"]["review_agent"], "review-model")
+
+    def test_an_issues_scope_picks_its_rule_at_pickup(self):
+        (self.state / "issues.json").write_text(json.dumps([scoped(12, "scripts/loop.py")]))
+        self.cfg["model_rules"] = [{"name": "scripts", "paths": ["scripts/**"], "agent": "codex:scripts-build"}]
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.models_lines()[0].split(":", 1)[0], "#12 MODELS rule scripts")
+        self.assertEqual(self.builds(), ["exec --sandbox workspace-write -m scripts-build -"])
+        self.assertEqual(self.history()[0]["model_rule"], "scripts")
+
+    def test_with_no_rule_picked_every_rule_is_above(self):
+        self.cfg["model_rules"] = [SCRIPTS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(self.reviews()[0].endswith("-m scripts-review -"), self.reviews())
+        self.assertEqual(self.models_lines()[0].split(":", 1)[0], "#12 MODELS no rule")
+        line = self.history()[0]
+        self.assertEqual((line["model_rule"], line["review_rules"]), (None, ["scripts"]))
+        self.assertIsNone(line["models"]["review_agent"])
+
+    def test_a_matching_rule_below_the_picked_one_doesnt_step_up(self):
+        self.docs_issue()
+        self.cfg["model_rules"] = [DOCS, SCRIPTS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(self.reviews()[0].endswith("-m review-model -"), self.reviews())
+        self.assertEqual(self.step_up_lines(), [])
+        self.assertEqual(self.history()[0]["review_rules"], [None])
+
+    def test_a_matching_rule_with_no_review_agent_doesnt_step_up(self):
+        self.docs_issue()
+        self.cfg["model_rules"] = [{"name": "scripts", "paths": ["scripts/**"], "agent": "codex:scripts-build"}, DOCS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(self.reviews()[0].endswith("-m review-model -"), self.reviews())
+        self.assertEqual(self.builds(), ["exec --sandbox workspace-write -m build-model -"])
+        self.assertEqual(self.step_up_lines(), [])
+
+    def test_labels_only_rules_never_step_up(self):
+        self.docs_issue()
+        self.cfg["model_rules"] = [{"name": "security", "labels": ["security"], "review_agent": "codex:security"},
+                                   DOCS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(self.reviews()[0].endswith("-m review-model -"), self.reviews())
+        self.assertEqual(self.step_up_lines(), [])
+        self.assertEqual(self.history()[0]["review_rules"], [None])
+
+    def test_a_step_up_changes_the_reviewer_alone(self):
+        runner = loop.Loop(self.work, dict(self.cfg, model_rules=[SCRIPTS, DOCS], tester_agent="codex:tester-model"))
+        runner.picked.rule, runner.picked.models = loop.pick_models(runner.cfg, ["documentation"])
+        before = runner.role_cfg()
+        runner.picked.step_up = ("scripts", "codex:scripts-review")
+        during = runner.role_cfg()
+        self.assertEqual(during["review_agent"], "codex:scripts-review")
+        self.assertEqual(runner.reviewer(), "review_agent")
+        for role in ("agent", "tester_agent", "reader_agent"):
+            self.assertEqual(during[role], before[role], role)
+        self.assertEqual(runner.tester(), "tester_agent")
+
+    def test_a_later_issue_on_the_same_thread_doesnt_inherit_a_step_up(self):
+        runner = loop.Loop(self.work, dict(self.cfg, model_rules=[SCRIPTS]))
+        runner.picked.place, runner.picked.step_up = None, ("scripts", "codex:scripts-review")
+        with mock.patch.object(runner, "fresh", return_value=None):
+            runner.process(issue(13))
+        self.assertIsNone(runner.picked.step_up)
+        self.assertEqual(runner.reviewer(), "reader_agent")
+
+    def test_a_git_that_fails_steps_nothing_up(self):
+        runner = loop.Loop(self.work, dict(self.cfg, model_rules=[SCRIPTS]))
+        runner.picked.place = None
+        with mock.patch.object(runner, "git", return_value=(128, "scripts/loop.py\0")):
+            self.assertIsNone(runner.step_up(self.work, 12))
+        self.assertIsNone(runner.picked.step_up)
+        self.assertEqual(runner.reviewer(), "reader_agent")
 
 
 class TestModelRulesReview(ReviewFixture, unittest.TestCase):
