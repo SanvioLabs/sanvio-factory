@@ -115,6 +115,11 @@ DEFAULTS = {
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
     "model_rules": [],
+    # The roles an issue no model rule matched moves up to, once, after a round whose tests failed or whose
+    # review said FIX (#827): an object of any of agent, tester_agent, reader_agent and review_agent, each a name
+    # as above. The next round and every one after it run on them. A rule carries its own on_fail, which this
+    # one never stands in for. Empty means no issue moves up. A machine key, like model_rules.
+    "on_fail": {},
     # Run by this script, never by the agent, so the agent can't grade its own work.
     "test_command": "python3 -m unittest discover -s tests",
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
@@ -1363,26 +1368,48 @@ def model_rules_problem(cfg):
             if key in rule and (isinstance(rule[key], bool) or not isinstance(rule[key], int) or rule[key] < 1):
                 return "{} gives {} {}, which isn't a whole number of 1 or more".format(
                     which, key, marked(repr(rule[key]), cap=100))
-        other = sorted(set(rule) - {"name"} - set(RULE_CONDITIONS) - set(MODEL_ROLES), key=str)
+        other = sorted(set(rule) - {"name", "on_fail"} - set(RULE_CONDITIONS) - set(MODEL_ROLES), key=str)
         if other:
             return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
                 which, marked(other[0], cap=60))
-        for role in MODEL_ROLES:
-            if role not in rule:
-                continue
-            value = rule[role]
-            if not isinstance(value, str) or named(value)[0] is None:
-                return "{} gives {} {}, which isn't claude, codex or ollama with an optional :model".format(
-                    which, role, marked(repr(value), cap=100))
-            why = command(dict(cfg, **{role: value}), role)[1]
+        why = roles_problem(cfg, rule, which)
+        if why:
+            return why
+        if "on_fail" in rule:
+            # A rule's on_fail says what its issues move up to (#827), so it names one role at least.
+            on_fail = rule["on_fail"]
+            if not isinstance(on_fail, dict):
+                return "{} has on_fail {}, which isn't an object of roles".format(
+                    which, marked(repr(on_fail), cap=100))
+            if not on_fail:
+                return ("{} has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent and "
+                        "review_agent").format(which)
+            why = on_fail_roles_problem(cfg, on_fail, "{}'s on_fail".format(which))
+            if why:
+                return why
+    return None
+
+
+def roles_problem(cfg, roles, which):
+    """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
+    must be a name, claude, codex or ollama with an optional :model, never a command line, and one command() can
+    run in that role."""
+    for role in MODEL_ROLES:
+        if role not in roles:
+            continue
+        value = roles[role]
+        if not isinstance(value, str) or named(value)[0] is None:
+            return "{} gives {} {}, which isn't claude, codex or ollama with an optional :model".format(
+                which, role, marked(repr(value), cap=100))
+        why = command(dict(cfg, **{role: value}), role)[1]
+        if why:
+            return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
+        # A caller's planner and reviewer must be readers Loop.argv() can hold to its checkout, whoever names
+        # them: a rule mustn't hand one to codex where caller_config_problem() refused it.
+        if cfg.get("caller") is True and role in ("reader_agent", "review_agent"):
+            why = reader_unheld({role: value}, role)
             if why:
                 return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
-            # A caller's planner and reviewer must be readers Loop.argv() can hold to its checkout, whoever names
-            # them: a rule mustn't hand one to codex where caller_config_problem() refused it.
-            if cfg.get("caller") is True and role in ("reader_agent", "review_agent"):
-                why = reader_unheld({role: value}, role)
-                if why:
-                    return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
     return None
 
 
@@ -1459,6 +1486,32 @@ def can_step_up(cfg, place):
     """Whether any rule above place could step a review up, so a factory without one runs no git for it."""
     rules = cfg.get("model_rules") or []
     return any(rule.get("paths") and rule.get("review_agent") for rule in (rules if place is None else rules[:place]))
+
+
+def on_fail_roles_problem(cfg, on_fail, which):
+    """roles_problem() for an on_fail object (#827), which sets nothing but roles."""
+    other = sorted(set(on_fail) - set(MODEL_ROLES), key=str)
+    if other:
+        return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
+            which, marked(other[0], cap=60))
+    return roles_problem(cfg, on_fail, which)
+
+
+def on_fail_problem(cfg):
+    """Why cfg's machine on_fail can't be used, in one line, or None when it can (#827). Empty, it's off."""
+    on_fail = cfg.get("on_fail", {})
+    if not isinstance(on_fail, dict):
+        return "{} isn't an object of roles".format(marked(repr(on_fail), cap=100))
+    return on_fail_roles_problem(cfg, on_fail, "it") if on_fail else None
+
+
+def pick_on_fail(cfg, place):
+    """The roles an issue moves up to after a failed round (#827): the on_fail of the rule at place in cfg's
+    model_rules, the one rule_place() picked, or {} where that rule has none, or cfg's own on_fail where no rule
+    matched. Only for a cfg that model_rules_problem() and on_fail_problem() passed."""
+    if place is None:
+        return dict(cfg.get("on_fail") or {})
+    return dict(cfg["model_rules"][place].get("on_fail") or {})
 
 
 def command_name(value):
@@ -4271,8 +4324,10 @@ class Loop:
                         "agent": command_name(roles.get("agent")),
                         "reviewer": command_name(roles.get(self.reviewer())),
                         "model_rule": self.picked_rule(),
+                        # The models the run ended on, and the round it moved up to on_fail's from, or None (#827).
                         "models": {role: configured_model(roles, role) for role in MODEL_ROLES},
                         "review_rules": list(rounds.get("review_rules", [])),
+                        "stepped_up_at": getattr(getattr(self, "picked", None), "stepped", None),
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
                         "step_seconds": stages,
@@ -5360,6 +5415,21 @@ class Loop:
         if step_up:
             return dict(self.cfg, **dict(found or {}, review_agent=step_up[1]))
         return dict(self.cfg, **found) if found else self.cfg
+
+    def move_up_on_fail(self, number, round_no, failed):
+        """At the start of round_no, move this thread's issue up to the on_fail roles picked at pickup, once, when
+        failed holds the (round, why) of an earlier round whose tests failed or whose review said FIX (#827). From
+        here role_cfg() hands them to every later agent, so usage.json and the Usage table follow."""
+        on_fail = getattr(self.picked, "on_fail", None)
+        if failed is None or not on_fail or getattr(self.picked, "stepped", None) is not None:
+            return
+        # A new dict: the rule's own and the machine's on_fail belong to cfg, and nothing here changes them.
+        self.picked.models = dict(self.picked.models or {}, **on_fail)
+        self.picked.stepped = round_no
+        cfg = self.role_cfg()
+        self.log("STEPUP", "round {} on on_fail after round {} {}: {}".format(round_no, failed[0], failed[1], " ".join(
+            "{}={}".format(role, marked(configured_model(cfg, role) or "default", cap=100))
+            for role in MODEL_ROLES if role in on_fail)), number)
 
     def models_line(self):
         """The MODELS line's text: the rule picked, or no rule, then each role's model, or default where its
@@ -6489,6 +6559,8 @@ class Loop:
     def process(self, issue):
         # Nothing picked until this issue's own pick below, so an earlier issue's on this thread can't carry over.
         self.picked.rule, self.picked.models, self.picked.place, self.picked.step_up = None, {}, None, None
+        # Nor an earlier issue's step up after a failed round (#827).
+        self.picked.on_fail, self.picked.stepped = {}, None
         issue = self.fresh(issue)
         if issue is not None:
             # Once, from the labels and the text the issue had when it was picked up: a relabel or an edit mid-run
@@ -6497,6 +6569,7 @@ class Loop:
             self.picked.place = rule_place(self.cfg, [
                 label.get("name") for label in issue.get("labels", []) if isinstance(label, dict)], issue.get("body"))
             self.picked.rule, self.picked.models = rule_models(self.cfg, self.picked.place)
+            self.picked.on_fail = pick_on_fail(self.cfg, self.picked.place)
         # Again on the text as it is now: a "Depends on" line added after discover saw it still counts.
         if issue is None or self.held(issue) != "ok":
             return
@@ -6570,6 +6643,7 @@ class Loop:
         bug = is_bug(issue)
         last_code = None  # the last round's test exit code, None until the loop has run them on this issue
         replanned = None  # the round after a bug's replan (#715), None until one happens: there is only one
+        failed = None  # (round, why) for the first round whose tests failed or whose review said FIX (#827)
         for round_no in range(1, self.cfg["max_rounds"] + 1):
             self.picked.step_up = None  # a round's review steps up only on what that round's branch changes
             if self.stopped():
@@ -6578,6 +6652,7 @@ class Loop:
             why = self.over_budget(number)
             if why:
                 return self.block(number, why)
+            self.move_up_on_fail(number, round_no, failed)
             self.mark(number, step="BUILD", round=round_no)
 
             # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
@@ -6807,6 +6882,10 @@ class Loop:
                         continue
             if passed:
                 return self.scale(issue, branch, round_no, problems, fixed, reviewed=reviewed)
+            # Only the tests and the review count: an app that didn't answer and an evaluator's FIX went on above.
+            # The tests run first, so a round where both failed counts as the tests'.
+            if failed is None and (tcode != 0 or verdict == "FIX"):
+                failed = (round_no, "tests failed" if tcode != 0 else "review FIX")
             problems.append("round {}: {}".format(
                 round_no, findings(review) if rcode == 0 else "review did not run"))
 
@@ -7594,10 +7673,15 @@ class Loop:
                          "settings to it, and it loads every plugin this machine enables".format(which))
         # A model rule can name claude where none of those does, and its agent needs the list as much (#825). A
         # rule's roles are names, never a command line, so none gives --settings of its own.
+        # So can an on_fail, a rule's or the machine's, that an issue moves up to (#827).
         rules = self.cfg.get("model_rules")
-        for rule in rules if isinstance(rules, list) else ():
+        sets = [rule for rule in (rules if isinstance(rules, list) else ()) if isinstance(rule, dict)]
+        sets += [rule["on_fail"] for rule in sets if isinstance(rule.get("on_fail"), dict)]
+        if isinstance(self.cfg.get("on_fail"), dict):
+            sets.append(self.cfg["on_fail"])
+        for roles in sets:
             for role in MODEL_ROLES:
-                value = rule.get(role) if isinstance(rule, dict) else None
+                value = roles.get(role)
                 if isinstance(value, str) and named(value)[0] == "claude":
                     claudes.append(["claude"])
         if not claudes:
@@ -7657,6 +7741,10 @@ class Loop:
         why = model_rules_problem(self.cfg)
         if why:
             self.log("ERROR", "model_rules in loop.json: {}, so no issue is taken".format(why))
+            return 1
+        why = on_fail_problem(self.cfg)
+        if why:
+            self.log("ERROR", "on_fail in loop.json: {}, so no issue is taken".format(why))
             return 1
         paths = self.cfg.get("test_paths")
         if test_first and not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):
@@ -7752,12 +7840,17 @@ class Loop:
                     self.log("WARN", "max_issue_tokens is {:,}, but {} ({}) may not report its tokens, "
                              "so the budget can't count them".format(limit, which, self.cfg[which]))
             # A rule's roles too: the issues it matches run on them (#825).
-            for rule in self.cfg.get("model_rules") or []:
+            # And an on_fail's, a rule's or the machine's: a failed round moves the issue up to them (#827).
+            sets = [('rule "{}"'.format(marked(rule["name"], cap=60)), rule)
+                    for rule in self.cfg.get("model_rules") or []]
+            sets += [("{}'s on_fail".format(whose), rule["on_fail"]) for whose, rule in sets if rule.get("on_fail")]
+            sets.append(("on_fail", self.cfg.get("on_fail") or {}))
+            for whose, roles in sets:
                 for role in MODEL_ROLES:
-                    if role in rule and not reports_usage(command(dict(self.cfg, **{role: rule[role]}), role)[0]):
-                        self.log("WARN", 'max_issue_tokens is {:,}, but rule "{}" gives {} {}, which may not report '
+                    if role in roles and not reports_usage(command(dict(self.cfg, **{role: roles[role]}), role)[0]):
+                        self.log("WARN", "max_issue_tokens is {:,}, but {} gives {} {}, which may not report "
                                  "its tokens, so the budget can't count them".format(
-                                     limit, marked(rule["name"], cap=60), role, marked(rule[role], cap=100)))
+                                     limit, whose, role, marked(roles[role], cap=100)))
         idle = False
         running = {}  # issue number -> its worker thread
         most = workers(self.cfg)

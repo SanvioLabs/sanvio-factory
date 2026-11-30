@@ -2811,7 +2811,7 @@ class TestAPass(unittest.TestCase):
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
-                    "validate_seconds", "model_rule", "models", "review_rules"}
+                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -17974,6 +17974,230 @@ class TestModelRulesIsAMachineKey(unittest.TestCase):
         self.assertTrue(err.startswith("ERROR "), err)
         self.assertIn("model_rules", err)
         built.assert_not_called()
+
+
+# A test command that fails while the count in the state folder's tests-fail is above 0, taking one off each time.
+TESTS_FAIL = ('n=$(cat "{0}/tests-fail" 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then '
+              'echo $((n - 1)) > "{0}/tests-fail"; echo the tests broke; exit 1; fi; test -f feature.txt')
+
+# DOCS's builder and reviewer, moving the builder up to a stronger model after a failed round (#827).
+STEPS = dict(DOCS, on_fail={"agent": "codex:strong-model"})
+
+
+class TestOnFail(unittest.TestCase):
+    """on_fail (#827): after a round whose tests failed or whose review said FIX, the next round and every one
+    after it run on the roles on_fail names, once."""
+
+    setUp, tearDown, go, go_workers, lines, raw_lines, status, calls, history = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.go, TestAPass.go_workers, TestAPass.lines,
+        TestAPass.raw_lines, TestAPass.status, TestAPass.calls, TestAPass.history)
+    label, started, models = TestModelRules.label, TestModelRules.started, TestModelRules.models
+
+    def fail_tests(self, rounds):
+        """The test command fails the first `rounds` times it runs."""
+        (self.state / "tests-fail").write_text(str(rounds))
+        self.cfg["test_command"] = TESTS_FAIL.format(self.state)
+
+    def builds(self, number=12):
+        return [model for step, model in self.models(number) if step == "build"]
+
+    def reviews(self, number=12):
+        return [model for step, model in self.models(number) if step == "review"]
+
+    def stepups(self):
+        return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "STEPUP"]
+
+    def test_tests_that_fail_move_every_later_build_up_to_the_rules_on_fail(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.fail_tests(1)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), ["build-model", "strong-model"])
+        body = (self.state / "gh-calls").read_text().split("pr create", 1)[1]
+        for row in ("| build 1 | build-model |", "| build 2 | strong-model |"):
+            self.assertIn(row, body)
+        self.assertEqual(self.stepups(), ["#12 STEPUP round 2 on on_fail after round 1 tests failed: agent=strong-model"])
+
+    def test_a_review_that_says_fix_moves_the_next_round_up_too(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        (self.state / "fix-once").write_text("")  # round 1's tests pass and its review says FIX
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), ["build-model", "strong-model"])
+        self.assertEqual(self.stepups(), ["#12 STEPUP round 2 on on_fail after round 1 review FIX: agent=strong-model"])
+
+    def test_a_first_round_that_passes_moves_nothing(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), ["build-model"])
+        self.assertEqual(self.stepups(), [])
+        self.assertIsNone(self.history()[0]["stepped_up_at"])
+
+    def test_it_moves_up_once_and_a_second_failure_keeps_the_models_it_moved_to(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.cfg["max_rounds"] = 3
+        self.fail_tests(2)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), ["build-model", "strong-model", "strong-model"])
+        self.assertEqual(len(self.stepups()), 1)
+        self.assertEqual(self.history()[0]["stepped_up_at"], 2)
+
+    def test_a_role_on_fail_leaves_out_keeps_its_model_in_every_round(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.fail_tests(1)
+        self.go()
+        self.assertEqual(self.reviews(), ["review-model", "review-model"])
+        self.assertEqual([model for step, model in self.models() if step == "plan"], [None])
+
+    def test_with_no_rule_matched_the_machines_on_fail_moves_it_up(self):
+        self.cfg["model_rules"] = [STEPS]  # issue 12 isn't labelled documentation
+        self.cfg["on_fail"] = {"agent": "codex:machine-model"}
+        self.fail_tests(1)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), [None, "machine-model"])
+        self.assertEqual(self.stepups(), [
+            "#12 STEPUP round 2 on on_fail after round 1 tests failed: agent=machine-model"])
+
+    def test_with_no_rules_at_all_the_machines_on_fail_moves_it_up(self):
+        self.cfg["on_fail"] = {"agent": "codex:machine-model", "review_agent": "codex:machine-review"}
+        (self.state / "fix-once").write_text("")
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), [None, "machine-model"])
+        self.assertEqual(self.reviews(), [None, "machine-review"])
+
+    def test_a_matched_rule_without_on_fail_never_takes_the_machines(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [DOCS]
+        self.cfg["on_fail"] = {"agent": "codex:machine-model"}
+        self.fail_tests(1)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), ["build-model", "build-model"])
+        self.assertEqual(self.stepups(), [])
+        self.assertIsNone(self.history()[0]["stepped_up_at"])
+
+    def test_with_no_on_fail_anywhere_nothing_moves(self):
+        self.fail_tests(1)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.builds(), [None, None])
+        self.assertEqual(self.stepups(), [])
+        self.assertIsNone(self.history()[0]["stepped_up_at"])
+
+    def test_the_next_issue_on_the_same_thread_starts_on_its_own_models(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation")),
+                                                            issue(13)]))
+        self.cfg["model_rules"] = [STEPS]
+        self.cfg["on_fail"] = {"agent": "codex:machine-model"}
+        self.fail_tests(1)  # issue 12's round 1, the first the loop takes
+        seen = []
+
+        def inline(this, found):
+            # Each issue on this one thread, as a worker's thread would carry it, then a thread that has ended.
+            seen.append(threading.current_thread())
+            this.worker(found, None)
+            ended = threading.Thread(target=lambda: None)
+            ended.start()
+            ended.join()
+            return ended
+
+        with mock.patch.object(loop.Loop, "start", inline):
+            self.go_workers(workers=1)
+        self.assertEqual(len(seen), 2)
+        self.assertIs(seen[0], seen[1])
+        self.assertEqual(self.builds(12), ["build-model", "strong-model"])
+        self.assertEqual(self.builds(13), [None])
+        self.assertEqual({line["issue"]: line["stepped_up_at"] for line in self.history()}, {12: 2, 13: None})
+
+    def test_a_last_round_that_fails_moves_nothing(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.cfg["max_rounds"] = 1
+        self.fail_tests(1)
+        self.go()
+        self.assertEqual(self.builds(), ["build-model"])
+        self.assertEqual(self.stepups(), [])
+        line = self.history()[0]
+        self.assertIsNone(line["stepped_up_at"])
+        self.assertEqual(line["models"]["agent"], "build-model")
+
+    def test_the_history_line_says_which_round_moved_up_and_the_models_it_ended_on(self):
+        self.label(12, "documentation")
+        self.cfg["model_rules"] = [STEPS]
+        self.fail_tests(1)
+        self.go()
+        line = self.history()[0]
+        self.assertEqual(line["stepped_up_at"], 2)
+        self.assertEqual(line["model_rule"], "docs")
+        self.assertEqual(line["models"], {"agent": "strong-model", "tester_agent": None, "reader_agent": None,
+                                          "review_agent": "review-model"})
+
+    RULE_REFUSED = (
+        ("codex", 'rule "docs" has on_fail \'codex\', which isn\'t an object of roles'),
+        ({}, 'rule "docs" has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent and '
+             'review_agent'),
+        ({"planner": "codex"},
+         'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
+        ({"agent": "claude -p --model x"},
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
+        ({"review_agent": 5}, 'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex or ollama'),
+        ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
+        ({"tester_agent": "ollama:qwen3"},
+         'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
+        ({"reader_agent": "ollama"}, 'rule "docs"\'s on_fail gives reader_agent ollama: a model is needed'),
+    )
+
+    MACHINE_REFUSED = (
+        ("codex", "'codex' isn't an object of roles"),
+        (["agent"], "['agent'] isn't an object of roles"),
+        ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex or ollama"),
+        ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
+        ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
+        ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
+    )
+
+    def refused(self, key, why):
+        """The run stopped with one ERROR line, about key, saying why, and started no agent."""
+        self.assertEqual(self.go(), 1)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(" - ERROR {} in loop.json: {}".format(key, why), errors[0])
+        self.assertTrue(errors[0].endswith(", so no issue is taken"), errors[0])
+        self.assertFalse((self.state / "agents-started").exists())
+
+    def test_a_rules_on_fail_that_cant_be_used_stops_the_run_with_one_error_naming_the_rule(self):
+        log = self.work / ".loop" / "loop.log"
+        for value, why in self.RULE_REFUSED:
+            with self.subTest(value=value):
+                log.unlink(missing_ok=True)
+                self.cfg["model_rules"] = [dict(DOCS, on_fail=value)]
+                self.refused("model_rules", why)
+
+    def test_a_machine_on_fail_that_cant_be_used_stops_the_run_with_one_error_naming_it(self):
+        log = self.work / ".loop" / "loop.log"
+        for value, why in self.MACHINE_REFUSED:
+            with self.subTest(value=value):
+                log.unlink(missing_ok=True)
+                self.cfg["on_fail"] = value
+                self.refused("on_fail", why)
+
+    def test_a_callers_on_fail_cant_make_codex_its_planner_or_reviewer(self):
+        for role in ("reader_agent", "review_agent"):
+            with self.subTest(role=role):
+                rule = {"model_rules": [{"name": "r", "labels": ["x"], "on_fail": {role: "codex"}}], "caller": True}
+                why = loop.model_rules_problem(rule)
+                self.assertIn('rule "r"\'s on_fail gives {} codex'.format(role), why)
+                self.assertIn("must be claude or ollama", why)
+                why = loop.on_fail_problem({"on_fail": {role: "codex"}, "caller": True})
+                self.assertIn("it gives {} codex".format(role), why)
+                self.assertIn("must be claude or ollama", why)
+
+    def test_an_empty_or_missing_machine_on_fail_is_off(self):
+        self.assertIsNone(loop.on_fail_problem({"on_fail": {}}))
+        self.assertIsNone(loop.on_fail_problem({}))
+        self.assertEqual(loop.DEFAULTS["on_fail"], {})
 
 
 if __name__ == "__main__":

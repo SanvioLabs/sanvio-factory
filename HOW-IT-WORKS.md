@@ -320,6 +320,7 @@ keeps its default:
 | `test_first` | `false` | Only `true` turns it on. A separate agent writes failing tests, in new files only, after the planner and before round 1, and the build has to make them pass without changing them. The issue blocks if the tester changes nothing, changes or deletes a file that already existed, changes a path outside `test_paths` or a lockfile, or its tests already pass. A build that changes or deletes one of its files blocks too. A branch with a `round 0 (tests)` commit skips the tester and keeps that commit's files fixed |
 | `tester_agent` | empty | The command that writes the tests, named the same way as `agent`. Empty means `agent` |
 | `model_rules` | `[]` | Rules that pick an issue's models from its labels, where its change lands and how big it is, once, when the loop picks it up: a list of objects, each with a `name`, at least one of the conditions `labels`, `paths`, `max_files` and `max_criteria`, and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`), never a command line. The first rule whose conditions all hold applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label or Scope changed mid-run counts from the issue's next run. A round's review can step up to a rule above the one picked when the branch changes a file that rule's `paths` name; *Models by label, path and size* below has how. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule`, `models` and `review_rules`. A rule that can't be used, such as one with no name, no condition, an empty `labels` or `paths`, a `max_files` or `max_criteria` that isn't a whole number of 1 or more, an unknown role, a command line, `ollama` as a build, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label, path and size* below has an example |
+| `on_fail` | `{}` | The roles an issue moves up to after a failed round: an object with one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each named as in `model_rules`. A rule in `model_rules` can carry its own `on_fail`, which must name one role at least, and this top-level one applies only to an issue no rule matched: a matched rule without one never moves up. After a round whose tests failed or whose review said FIX, the next round and every one after it run on those roles, once per run, and a role it leaves out keeps the model it had. An app that didn't answer or an evaluator's FIX doesn't count, and a failed last round moves nothing, as no round is left. `loop.log` gets a `STEPUP` line, such as `round 2 on on_fail after round 1 tests failed: agent=claude-opus-5-5`, and the issue's `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on them, or `null`, beside `models`, the models the run ended on. One that can't be used stops `run` before it takes an issue, with one `ERROR` line naming the rule or `on_fail`. Empty means no issue moves up. Set like `model_rules`, never in a project's own `loop.json` |
 | `test_paths` | `["tests/**"]` | Globs for the files the tester may write. `*` stays within a folder and `**` crosses folders. For a project, set it in the factory's `projects` entry |
 | `base`, `max_rounds` | `main`, `5` | Where branches start, and rounds before giving up |
 | `builder_runs_tests` | `false` | Only `true` turns it on, and only for a `claude` build agent. The build agent may then run `test_command`, and nothing else new, inside its round, and is asked to fix what fails before it finishes. The loop still runs the tests after it and the reviewer still reads them. Measured on a local model, it took fewer rounds and about a quarter less time for the same scores |
@@ -407,6 +408,20 @@ round's rule, or `null`, goes in the history line's `review_rules`.
 The docs and small rules leave the reviewer out, so those changes are still
 reviewed on the project's `reader_agent`.
 [`steering/model-selection.md`](steering/model-selection.md) has which work never goes to a cheaper tier.
+
+**Moving up after a failed round.** To build small changes on a mid-tier
+model and move one up to the strongest when its tests fail or its review says
+FIX:
+
+    "model_rules": [
+      {"name": "small", "labels": ["small"], "agent": "claude:claude-sonnet-5-5",
+       "on_fail": {"agent": "claude:claude-opus-5-5"}}
+    ],
+    "on_fail": {"agent": "claude:claude-opus-5-5"}
+
+A `small` issue whose round 1 fails builds round 2 and every later round on
+the strongest model. The top-level `on_fail` does the same for an issue no
+rule matched. It moves up once, and a second failure stays where it moved to.
 
 **Before the first run,** run `python3 scripts/check_setup.py` and fix any FAIL. A
 warning the harness's session-start hook prints (an unset `core.hooksPath`, for

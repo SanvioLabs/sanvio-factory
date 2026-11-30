@@ -54,6 +54,28 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, unless a caller's tests need a macOS service or operation off the list: they now fail. Read the lines after `the sandbox refused this command` at the end of the issue's `test-output.txt`, or `setup-output.txt`, and open an issue naming what it was refused.
 
+## 2026-11-29: The dashboard shows cost per merged pull request for each model rule
+
+The factory dashboard's Loop spend has a **By rule** table after the models: for each model rule this repo's runs matched since the range's first day, the estimated cost per loop pull request merged, how many merged, the share of runs that passed their first round, and how many moved up to a stronger model. A cost that leaves out runs that recorded none ends in **+**, so it reads as at least that much. A merge counts under the rule of the issue's latest run. [`scripts/dashboard_data.py`](scripts/dashboard_data.py) gives it as a new `loop_rules` section, from `.loop/history.jsonl` and the same `gh` list `loop_rework` reads, now asked for once. Runs with no rule are `no rule`, and the table isn't drawn when no run matched one. Projects' histories aren't counted.
+
+**Needs:** 2026-11-29: Models by label; 2026-11-29: Stage times come from each run's history line
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/logic.ts`](examples/mods/factory-dashboard/hooks/logic.ts), [`examples/mods/factory-dashboard/hooks/logic.test.ts`](examples/mods/factory-dashboard/hooks/logic.test.ts), [`examples/mods/factory-dashboard/README.md`](examples/mods/factory-dashboard/README.md), [`examples/mods/factory-dashboard/.claude-plugin/plugin.json`](examples/mods/factory-dashboard/.claude-plugin/plugin.json), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** run `claude plugin update factory-dashboard@sanvio-factory` and start a new session. The table appears once your loop's runs match a rule in `model_rules`.
+
+## 2026-11-29: A failing run moves up to a stronger model once
+
+A model rule in `loop.json` can carry `on_fail`, the roles its issues move up to after a round whose tests failed or whose review said FIX, such as `"on_fail": {"agent": "claude:claude-opus-5-5"}` on a rule that builds on a mid-tier model. The next round and every one after it run on them, once per run, and the roles it leaves out keep their models. A new top-level `on_fail` does the same for an issue no rule matched. `loop.log` gets a `STEPUP` line naming the round and why, and each `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on the new models, or `null`, still version 2. An `on_fail` that can't be used stops `run` with one `ERROR` line naming it. With no `on_fail` set, the loop runs as before.
+
+**Needs:** 2026-11-29: Models by label; 2026-11-29: VALIDATE's time is split into its parts
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want it: add `on_fail` to a rule or to the factory's `loop.json` (*Moving up after a failed round* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
+
 ## 2026-11-29: The loop's git never looks inside a repository left in a worktree
 
 A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs in a worktree has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD`, read from its files without running git there, instead of letting `git add` look inside it. A submodule entry at a path git might not match exactly blocks the issue with nothing staged. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.

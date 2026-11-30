@@ -211,7 +211,7 @@ class Layout(Factory):
         found = json.loads(out)
         self.assertEqual(list(found), ["schema", "generated", "since", "loop_spend", "loop_throughput", "activity",
                                        "evals", "conversations", "bill", "waiting", "loop_rework", "stage_times",
-                                       "waits", "hand_finishes", "loop_history", "work_by_type", "all_in",
+                                       "waits", "hand_finishes", "loop_history", "loop_rules", "work_by_type", "all_in",
                                        "last_review", "last_send"])
         self.assertEqual(found["schema"], 2)
         self.assertEqual(found["since"], SINCE)
@@ -2062,21 +2062,24 @@ class Sample(GitHarness):
         # The same issues as they ended, each outcome, round count and stage time agreeing with status.json above.
         # Issue 40 is still building, so it has no line yet. 34's end carries its zone, as status.json's updated
         # does, so its hours to the merge that closed it read the same in every zone the sample is checked in.
+        # 31, 33, 36 and 38 matched the small-change rule, and 33 moved up for its second round. 32 and 34
+        # name no rule, as lines written before the loop kept one don't.
+        small = {"model_rule": "small-change"}
         lines(self.root, ".loop/history.jsonl", [
-            finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65,
-                     step_seconds=kept(260, 1180, 2900, 70)),
+            dict(finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65,
+                          step_seconds=kept(260, 1180, 2900, 70)), **small),
             finished(32, "2026-10-20T09:40:00", started="2026-10-19T09:00:00", tokens=3_220_000, cost=4.75,
                      step_seconds=kept(300, 1500, 3700, 80)),
-            finished(33, "2026-10-21T10:30:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
-                     started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30,
-                     step_seconds=kept(220, 2600, 5400, 65)),
+            dict(finished(33, "2026-10-21T10:30:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
+                          started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30,
+                          step_seconds=kept(220, 2600, 5400, 65)), stepped_up_at=2, **small),
             finished(34, "2026-10-23T16:00:00Z", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
                      started="2026-10-22T09:00:00", tokens=6_160_000, cost=9.15,
                      step_seconds=kept(280, 5200, 12000)),
-            finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20,
-                     step_seconds=kept(240, 1300, 3300, 75)),
-            finished(38, "2026-10-27T08:48:00", started="2026-10-26T13:00:00", tokens=3_020_000, cost=4.50,
-                     step_seconds=kept(250, 1400, 3500, 70))])
+            dict(finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20,
+                          step_seconds=kept(240, 1300, 3300, 75)), **small),
+            dict(finished(38, "2026-10-27T08:48:00", started="2026-10-26T13:00:00", tokens=3_020_000, cost=4.50,
+                          step_seconds=kept(250, 1400, 3500, 70)), **small)])
         lines(self.root, ".loop/projects/app/history.jsonl", [
             finished(3, "2026-10-22T15:10:00", started="2026-10-22T14:00:00", tokens=880_000, cost=1.30, project="app",
                      step_seconds=kept(200, 1100, 2500, 60))])
@@ -2480,6 +2483,10 @@ class LoopHistory(Factory):
         # hand_finishes reads it too: issue 8 ends blocked, and this gh answers every call with a pull request list.
         self.assertEqual(before.pop("hand_finishes"), {"value": None, "why": "no run history"})
         self.assertEqual(after.pop("hand_finishes"), {"value": None, "why": "gh failed"})
+        # loop_rules too: none of these lines names a rule, and no row of this gh's list is a merged loop branch.
+        self.assertEqual(before.pop("loop_rules"), {"value": None, "why": "no run history"})
+        self.assertEqual([(r["rule"], r["runs"], r["merged"]) for r in after.pop("loop_rules")["rules"]],
+                         [("no rule", 4, 0)])
         # stage_times' loop_steps reads them too: version 1 lines have no step_seconds, so no step counts any.
         self.assertEqual(before["stage_times"].pop("loop_steps"), {"value": None, "why": "no run history"})
         self.assertEqual(after["stage_times"].pop("loop_steps"),
@@ -2489,6 +2496,150 @@ class LoopHistory(Factory):
         self.assertEqual(after["stage_times"].pop("validate_parts"),
                          {part: {"median_minutes": None, "issues": 0} for part in dashboard_data.VALIDATE_PARTS})
         self.assertEqual(before, after)
+
+
+def ruled(rule, line, **more):
+    """A history line with its model_rule, as loop.py writes it from #825 on, and any other keys given."""
+    return dict(line, model_rule=rule, **more)
+
+
+def loop_pr(number, issue, merged="2026-10-25T12:00:00Z"):
+    """One row of gh pr list --state merged, as merged_loop_prs asks for it, off issue's loop branch."""
+    return {"number": number, "title": LEAK, "headRefName": "loop/issue-{}".format(issue), "mergedAt": merged}
+
+
+class LoopRules(Factory):
+    """Runs under two rules and none, and the loop's pull requests merged for some of their issues."""
+
+    def setUp(self):
+        super().setUp()
+        self.answer_gh()
+        self.harness = [
+            ruled("small", finished(1, "2026-10-20T10:00:00", cost=2.0)),
+            ruled("small", finished(2, "2026-10-21T10:00:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
+                                    cost=3.0), stepped_up_at=2),
+            ruled("small", finished(5, "2026-10-22T10:00:00", cost=4.0)),
+            ruled("big", finished(3, "2026-10-22T11:00:00", "blocked", tests=("failed",), verdicts=("FIX",), cost=5.0)),
+            finished(4, "2026-10-23T10:00:00"),  # written before the loop kept model_rule: no key at all
+            ruled(None, finished(6, "2026-10-23T11:00:00")),
+            ruled("small", finished(1, "2026-10-01T10:00:00", cost=50.0))]  # before SINCE
+        self.prs = [loop_pr(101, 1), loop_pr(102, 2), loop_pr(104, 4),
+                    loop_pr(103, 9),  # an issue with no run in the period
+                    loop_pr(99, 3, merged="2026-10-01T12:00:00Z"),  # merged before SINCE
+                    {"number": 105, "title": LEAK, "headRefName": "fix-" + LEAK, "mergedAt": "2026-10-25T12:00:00Z"}]
+        self.fill_rules()
+
+    def fill_rules(self):
+        lines(self.root, ".loop/history.jsonl", self.harness)
+        write(self.bin, "prs.json", self.prs)
+
+    def rules(self):
+        return dashboard_data.loop_rules(self.root, SINCE, dashboard_data.merged_loop_prs(self.root, SINCE))
+
+    def row(self, name):
+        return [r for r in self.rules()["rules"] if r["rule"] == name][0]
+
+    def test_a_rule_with_merges_gives_its_cost_per_merged_pull_request(self):
+        self.assertEqual(self.row("small"), {"rule": "small", "runs": 3, "issues": 3, "merged": 2, "cost_usd": 9.0,
+                                             "cost_left_out": 0, "cost_per_merged_pr": 4.5, "first_round_pass": 0.67, "stepped_up": 1})
+
+    def test_a_rule_with_no_merges_has_no_cost_per_merged_pull_request(self):
+        self.assertEqual(self.row("big"), {"rule": "big", "runs": 1, "issues": 1, "merged": 0, "cost_usd": 5.0,
+                                           "cost_left_out": 0, "cost_per_merged_pr": None, "first_round_pass": 0.0, "stepped_up": 0})
+
+    def test_rows_by_name_with_no_rule_last(self):
+        self.assertEqual([r["rule"] for r in self.rules()["rules"]], ["big", "small", "no rule"])
+
+    def test_no_key_null_and_anything_but_text_all_count_under_no_rule(self):
+        self.assertNotIn("model_rule", self.harness[4])
+        self.assertEqual(self.row("no rule"), {"rule": "no rule", "runs": 2, "issues": 2, "merged": 1, "cost_usd": 2.0,
+                                               "cost_left_out": 0, "cost_per_merged_pr": 2.0, "first_round_pass": 1.0, "stepped_up": 0})
+        self.harness = [finished(4, "2026-10-23T10:00:00"), ruled(None, finished(6, "2026-10-23T11:00:00")),
+                        ruled("", finished(7, "2026-10-23T12:00:00")), ruled(5, finished(8, "2026-10-23T13:00:00"))]
+        self.fill_rules()
+        self.assertEqual([(r["rule"], r["runs"]) for r in self.rules()["rules"]], [("no rule", 4)])
+
+    def test_a_run_with_no_cost_counts_as_a_run_but_not_in_the_cost(self):
+        self.harness.append(ruled("small", finished(7, "2026-10-24T10:00:00", cost=None)))
+        self.fill_rules()
+        found = self.row("small")
+        self.assertEqual((found["runs"], found["issues"], found["cost_usd"], found["cost_per_merged_pr"]),
+                         (4, 4, 9.0, 4.5))
+        self.assertEqual(found["cost_left_out"], 1)
+        self.assertEqual([r["cost_left_out"] for r in self.rules()["rules"] if r["rule"] != "small"], [0, 0])
+        self.assertEqual(self.rules()["cost_left_out"], 1)
+
+    def test_a_rule_whose_runs_have_no_cost_has_null_cost(self):
+        self.harness = [ruled("small", finished(1, "2026-10-20T10:00:00", cost=None))]
+        self.fill_rules()
+        found = self.rules()
+        self.assertEqual((found["rules"][0]["cost_usd"], found["rules"][0]["cost_per_merged_pr"]), (None, None))
+        self.assertEqual((found["rules"][0]["merged"], found["rules"][0]["cost_left_out"], found["cost_left_out"]),
+                         (1, 1, 1))
+
+    def test_stepped_up_counts_only_a_whole_round_and_the_first_round_share(self):
+        self.harness += [ruled("small", finished(7, "2026-10-24T10:00:00"), stepped_up_at=None),
+                         ruled("small", finished(8, "2026-10-24T11:00:00"), stepped_up_at=True),
+                         ruled("small", finished(10, "2026-10-24T12:00:00", tests=("passed",), verdicts=("FIX", "PASS")))]
+        self.fill_rules()
+        found = self.row("small")
+        # 1, 5, 7 and 8 passed their first round; 2's tests failed and 10's review said FIX.
+        self.assertEqual((found["runs"], found["first_round_pass"], found["stepped_up"]), (6, 0.67, 1))
+
+    def test_a_merge_for_an_issue_with_no_run_in_the_period_counts_nowhere(self):
+        self.assertEqual(sum(r["merged"] for r in self.rules()["rules"]), 3)
+
+    def test_an_issue_run_under_two_rules_counts_its_merge_under_its_latest(self):
+        # 5 ran under small, then again under big later, though its line comes first in the file.
+        self.harness.insert(0, ruled("big", finished(5, "2026-10-25T10:00:00", cost=1.0)))
+        self.prs.append(loop_pr(106, 5))
+        self.fill_rules()
+        small, big = self.row("small"), self.row("big")
+        self.assertEqual((small["runs"], small["cost_usd"], small["merged"]), (3, 9.0, 2))
+        self.assertEqual((big["runs"], big["cost_usd"], big["merged"], big["cost_per_merged_pr"]), (2, 6.0, 1, 6.0))
+
+    def test_a_projects_history_counts_in_no_row(self):
+        before = self.rules()
+        lines(self.root, ".loop/projects/app/history.jsonl", [
+            ruled("small", finished(1, "2026-10-24T10:00:00", project="app")),
+            ruled("app-rule", finished(2, "2026-10-24T11:00:00", project="app"))])
+        self.assertEqual(self.rules(), before)
+
+    def test_gh_failing_is_gh_failed_here_and_in_loop_rework(self):
+        write(self.bin, "fail", "")
+        found = self.build()
+        self.assertEqual(found["loop_rules"], {"value": None, "why": "gh failed"})
+        self.assertEqual(found["loop_rework"], {"value": None, "why": "gh failed"})
+        # One read of the list the two share, not one each: stage_times asks for other fields on its own.
+        calls = [c for c in (self.bin / "calls").read_text().splitlines()
+                 if c.startswith("pr list --state merged --json number,title,headRefName,mergedAt ")]
+        self.assertEqual(len(calls), 1)
+
+    def test_no_history_and_an_unreadable_one_come_before_gh(self):
+        write(self.bin, "fail", "")
+        history = self.root / ".loop" / "history.jsonl"
+        history.unlink()
+        self.assertEqual(self.rules(), {"value": None, "why": "no run history"})
+        history.mkdir()
+        self.assertEqual(self.rules(), {"value": None, "why": "unreadable"})
+
+    def test_an_empty_history_is_no_rows(self):
+        write(self.root, ".loop/history.jsonl", "")
+        self.assertEqual(self.rules(), {"rules": [], "cost_left_out": 0})
+
+    def test_it_is_in_the_whole_document_after_loop_history_and_carries_no_title_or_branch(self):
+        write(self.bin, "commits.json", {str(n): [[commit("Loop: issue #1")]] for n in (101, 102, 103, 104)})
+        code, out = self.main()
+        found = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(found).index("loop_rules"), list(found).index("loop_history") + 1)
+        self.assertEqual([r["rule"] for r in found["loop_rules"]["rules"]], ["big", "small", "no rule"])
+        self.assertNotIn(LEAK, json.dumps(found["loop_rules"]))
+
+    def test_the_docstring_has_the_section(self):
+        doc = " ".join(dashboard_data.__doc__.split())
+        self.assertIn("loop_rules what each model rule's runs cost", doc)
+        self.assertIn("Projects' histories aren't read, because their pull requests are in other repos.", doc)
 
 
 class Privacy(Factory):
