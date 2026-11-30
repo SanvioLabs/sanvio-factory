@@ -17301,8 +17301,8 @@ SCRIPTS = {"name": "scripts", "paths": ["scripts/**"], "review_agent": "codex:sc
 class TestModelRulesStepUp(unittest.TestCase):
     """A round's review steps up to a rule above the one picked whose paths the branch's changes reach (#826)."""
 
-    setUp, tearDown, go, lines, history, started, models, models_lines = (
-        TestAPass.setUp, TestAPass.tearDown, TestAPass.go, TestAPass.lines, TestAPass.history,
+    setUp, tearDown, go, lines, raw_lines, history, started, models, models_lines = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.go, TestAPass.lines, TestAPass.raw_lines, TestAPass.history,
         TestModelRules.started, TestModelRules.models, TestModelRules.models_lines)
 
     def docs_issue(self):
