@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The loop's git never looks inside a repository left in a worktree
+
+A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs in a worktree has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD`, read from its files without running git there, instead of letting `git add` look inside it. A submodule entry at a path git might not match exactly blocks the issue with nothing staged. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
+
+**Needs:** 2026-11-29: Sandboxed commands can't repoint their worktree's git; 2026-11-29: A held command fails when its session can't be confirmed empty
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing. A project whose build changes files inside a submodule should commit them in the submodule, so the loop stages its new commit.
+
 ## 2026-11-29: Models by path and size
 
 A `model_rules` rule can now match on where a change lands and how big it is, not only on labels: `paths` matches a path the issue's Scope names, or a folder holding one, `max_files` caps how many paths the Scope names, and `max_criteria` caps the unchecked `- [ ]` acceptance criteria. A rule needs at least one of the four, and matches when all the ones it carries hold. An issue whose Scope names no path meets no `paths` or `max_files`. Before each round's review, a rule above the one picked that carries `paths` and a `review_agent` and matches a file the branch changes reviews that round on its `review_agent`, with one `MODELS` line in `loop.log` saying so. The builder and tester keep the picked models. Each `.loop/history.jsonl` line gains `review_rules`, still version 2. A rule with no labels now fails with `carries none of labels, paths, max_files or max_criteria` unless it carries another condition.

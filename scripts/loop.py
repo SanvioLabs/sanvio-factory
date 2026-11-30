@@ -79,6 +79,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -376,6 +377,18 @@ CALLER_GIT_SAFE = NO_HOOKS + ("-c", "core.fsmonitor=false", "-c", "core.useRepla
 # program and no textconv either, as those come from config too (#640).
 CALLER_GIT_FLAGS = {"status": ("--ignore-submodules=all",),
                     "diff": ("--ignore-submodules=all", "--no-ext-diff", "--no-textconv")}
+# Before the subcommand, for every git the loop runs in a project that's neither a caller's nor strict (#822): a
+# command or a build can leave a repository in the worktree, staged as a submodule, and a submodule's own config
+# (its fsmonitor, or a filter its .gitattributes names) would run when git looks inside it, outside any sandbox.
+# So git never runs fsmonitor or goes into a submodule. Not NO_HOOKS or the driver settings caller mode turns
+# off: a project's own hooks and lfs keep working as they did.
+SUBMODULE_SAFE = ("-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
+                  "-c", "push.recurseSubmodules=no", "-c", "diff.ignoreSubmodules=dirty",
+                  "-c", "status.submoduleSummary=false")
+# After the subcommand there, as a .gitmodules can override diff.ignoreSubmodules but not this flag. dirty, not
+# all: a submodule's commit still shows, so a build that moves one isn't read as no change, and its own worktree,
+# where git status would run, is never looked at (#822).
+SUBMODULE_FLAGS = {"status": ("--ignore-submodules=dirty",), "diff": ("--ignore-submodules=dirty",)}
 # git's options before its subcommand that take the next word as their value.
 GIT_VALUE_OPTIONS = ("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
 # What turns off each driver git's config names, by its section: a caller's .gitattributes can name any one of
@@ -671,6 +684,87 @@ def catch_signals(handler):
         if sig is not None:
             caught[sig] = signal.signal(sig, handler)
     return caught
+
+
+def unsafe_link(path):
+    """Why git add might not match a submodule path from ls-files by its bytes, or None (#822). On a Mac git turns
+    an argument's NFD into NFC before matching it, and an index entry written by hand needn't be a plain path."""
+    if "\ufffd" in path:
+        return "isn't UTF-8"
+    if unicodedata.normalize("NFC", path) != path:
+        return "isn't in NFC"
+    if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
+        return "isn't a plain relative path"
+    return None
+
+
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def submodule_head(where, within):
+    """The commit a repository at where names in its HEAD, read from its .git's files, or None where they don't
+    say plainly (#822). git isn't run there: it would read that repository's config, and peeling HEAD in a partial
+    clone whose commit is missing starts a fetch that runs a program its config names. Each file is read only
+    where it's a regular file, never through a link at its end or from a pipe or a device, which would stall the
+    loop, and only from git folders under one of within, so a gitfile or a commondir can't make the loop stage a
+    commit from a repository elsewhere."""
+    roots = [os.path.realpath(str(root)) for root in within]
+
+    def inside(folder):
+        real = os.path.realpath(str(folder))
+        return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+    def read(path, size=4096):
+        if not inside(path):  # a link to a folder elsewhere, anywhere along the way
+            return None
+        # A regular file before it's opened, so a pipe isn't waited on, and still one once it is. A pipe swapped
+        # in between needs a process a command left running.
+        try:
+            if not stat.S_ISREG(os.lstat(str(path)).st_mode):
+                return None
+            with open(str(path), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
+                return handle.read(size).decode("utf-8").strip()
+        except (OSError, ValueError):
+            return None
+
+    dot = Path(where, ".git")
+    if dot.is_dir() and not dot.is_symlink():
+        folder = dot
+    else:
+        named = read(dot) if dot.is_file() and not dot.is_symlink() else None
+        if not named or not named.startswith("gitdir: "):
+            return None
+        folder = Path(where, named[len("gitdir: "):].strip())
+    if not inside(folder):
+        return None
+    folders = [folder]
+    common = read(folder / "commondir")
+    if common:
+        folders.append(Path(folder, common))
+        if not inside(folders[-1]):
+            return None
+    value = read(folder / "HEAD")
+    for _ in range(5):  # a symbolic ref can name another
+        if value is None:
+            return None
+        if SHA.fullmatch(value):
+            return value
+        if not value.startswith("ref: "):
+            return None
+        ref = value[len("ref: "):].strip()
+        if not ref.startswith("refs/") or any(part in ("", ".", "..") for part in ref.split("/")):
+            return None
+        value = next((found for found in (read(place / ref) for place in folders) if found), None)
+        if value is None:
+            for place in folders:
+                packed = read(place / "packed-refs", size=1 << 20) or ""
+                for line in packed.splitlines():
+                    sha, _, name = line.partition(" ")
+                    if name == ref and SHA.fullmatch(sha):
+                        return sha
+    return None
 
 
 def now_stamp():
@@ -4787,7 +4881,8 @@ class Loop:
         doesn't run where index_problem() finds anything (#721), and finding it marks the project, so no git runs
         once the project is marked, as for a caller (#755). In or below a folder where a held command's session
         couldn't be confirmed empty, or naming a path there, as git -C or git worktree remove from the clone does, no
-        git runs at all, in any mode (#765)."""
+        git runs at all, in any mode (#765). In any other project a git command gets SUBMODULE_SAFE before its
+        subcommand and SUBMODULE_FLAGS after it, so it never runs fsmonitor or looks inside a submodule (#822)."""
         if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
             held = self.unconfirmed_under(cwd) or next(
                 (top for top in (self.unconfirmed_under(arg) for arg in cmd[1:] if os.path.isabs(str(arg))) if top),
@@ -4840,6 +4935,13 @@ class Loop:
             if at is not None and args[at] in CALLER_GIT_FLAGS:
                 args[at + 1:at + 1] = CALLER_GIT_FLAGS[args[at]]
             cmd = [cmd[0], *CALLER_GIT_SAFE, *args]
+        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+            # #822: a repository a command or a build left in a worktree is never looked inside.
+            args = list(cmd[1:])
+            at = git_subcommand(args)
+            if at is not None and args[at] in SUBMODULE_FLAGS:
+                args[at + 1:at + 1] = SUBMODULE_FLAGS[args[at]]
+            cmd = [cmd[0], *SUBMODULE_SAFE, *args]
         try:
             if held:
                 return self.ran_held(cmd, cwd, timeout, stderr, env, partial)
@@ -4916,6 +5018,46 @@ class Loop:
 
     def git(self, *args, cwd=None):
         return self.sh(["git"] + list(args), cwd=cwd or self.repo)
+
+    def add_all(self, tree):
+        """git add -A in tree, never looking inside a submodule (#822): None, or why it refused, for the caller to
+        block the issue on. git add runs git status inside each submodule the index names, whatever config or
+        flags say, and that status runs what the submodule's own config names, such as a clean filter, outside any
+        sandbox: a command or a build can leave a repository there and stage it. So each submodule the index names
+        is left out of the add, and its commit is staged from its HEAD, read by submodule_head() without running
+        git there, with update-index --cacheinfo, which looks inside nothing; one whose folder is gone is taken out
+        of the index, and one whose HEAD can't be read is left as it was. The exclusion matches an index entry by
+        its bytes, so a path unsafe_link() can't vouch for refuses the add with nothing staged. A new repository
+        add -A finds is staged as a submodule without being looked inside. A failed git add, as before, isn't a
+        refusal: the caller's diff shows what's staged."""
+        code, out = self.git("ls-files", "--stage", "-z", cwd=tree)
+        if code != 0:
+            return "the worktree's index couldn't be listed (git exit {}), so nothing was staged".format(code)
+        links = []
+        for entry in out.split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("160000 ") and path:
+                why = unsafe_link(path)
+                if why:
+                    return ("the worktree's index has a submodule at a path that {}, which git add could look "
+                            "inside, so nothing was staged".format(why))
+                links.append((meta.split()[1], path))
+        excludes = [":(exclude,literal){}".format(path) for _, path in links]
+        # And git confirms it: ls-files reads the same pathspecs as add, and looks inside nothing.
+        code, out = self.git("ls-files", "--stage", "-z", "--", ".", *excludes, cwd=tree)
+        if code != 0 or any(entry.startswith("160000 ") for entry in out.split("\0")):
+            return ("the worktree's index has a submodule git add might not leave out, which it could look inside, "
+                    "so nothing was staged")
+        self.git("add", "-A", "--", ".", *excludes, cwd=tree)
+        for staged, path in links:
+            where = Path(tree, path)
+            if not os.path.lexists(str(where)):
+                self.git("update-index", "--force-remove", "--", path, cwd=tree)
+                continue
+            head = submodule_head(where, (tree, Path(self.repo) / ".git"))
+            if head and head != staged:
+                self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
+        return None
 
     def gh(self, *args, stdin=None, timeout=None):
         """In self.repo, so {owner}/{repo} and every list, edit and pull request are its GitHub repo's. Once a
@@ -6336,7 +6478,9 @@ class Loop:
                 gcode = self.own_command(generate, tree)[0]
                 if gcode != 0:
                     self.log("GENERATE", "round {} exit {}".format(round_no, gcode), number)
-            self.git("add", "-A", cwd=tree)
+            why = self.add_all(tree)
+            if why:
+                return self.block(number, why, said=said)
             # -z keeps a path with spaces whole; --no-renames makes a renamed lockfile a deletion too.
             changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                            cwd=tree)[1].split("\0") if p]
@@ -6586,7 +6730,9 @@ class Loop:
         if code != 0:
             return reject("tester failed (agent exit {})".format(code))
 
-        self.git("add", "-A", cwd=tree)
+        why = self.add_all(tree)
+        if why:
+            return reject(why)
         changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                        cwd=tree)[1].split("\0") if p]
         if not changed:
@@ -6642,9 +6788,9 @@ class Loop:
         commit under an open pull request (from_remote): both block for a person instead.
         """
         who = "tester" if step == "test" else "build"
-        self.git("add", "-A", cwd=tree)
+        refused = self.add_all(tree)
         staged = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
-                                      cwd=tree)[1].split("\0") if p]
+                                      cwd=tree)[1].split("\0") if p] if not refused else []
         ccode = 0
         if staged:
             ccode = self.git(*NO_HOOKS, "commit", "-q", "-m", stop_message(number, round_no), cwd=tree)[0]
@@ -6652,6 +6798,8 @@ class Loop:
         self.log("BUDGET", "{} round {} stopped at {:,} tokens".format(step, round_no, total), number)
         # over_budget() is None only if the stopped run's usage couldn't be written: say what is known.
         why = self.over_budget(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
+        if refused:
+            return self.block(number, "{}; the {} was stopped part way, and {}".format(why, who, refused))
         if not staged:
             return self.block(number, "{}; the {} was stopped part way, before it had changed anything".format(
                 why, who))
@@ -6858,6 +7006,8 @@ class Loop:
             if code != 0:
                 self.log_once("KEPT", "{} has commits the pull request doesn't".format(branch), number)
                 continue
+            # git refuses to remove a worktree with a submodule in it before its own status could look inside one,
+            # and with none there that status has nothing to look inside (#822).
             code, out = self.git("worktree", "remove", str(path))
             if code != 0:
                 self.log("ERROR", "could not remove the worktree: " + out.strip()[:200], number)
