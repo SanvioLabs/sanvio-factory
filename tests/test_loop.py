@@ -13385,13 +13385,18 @@ def stand_in_sandbox(test, bin_dir):
     path.write_text(SANDBOX_STAND_IN)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     # A caller's worktrees must be on APFS (#667), and off a Mac there's no diskutil to say so: TestCallerDisk
-    # tests the check itself.
+    # tests the check itself. The stand-in runs nothing in a sandbox, so there's no sandbox for end_sandbox() to
+    # sweep or for the run's start to find (#805): TestEscapedProcesses tests both.
     for name, kwargs in (("SANDBOX_EXEC", {"new": str(path)}), ("sandbox_available", {"return_value": True}),
                          ("sandbox_probe", {"return_value": None}),
-                         ("disk_format", {"return_value": ("apfs", Path("/"), None)})):
+                         ("disk_format", {"return_value": ("apfs", Path("/"), None)}),
+                         ("end_sandbox", {"return_value": True})):
         patcher = mock.patch.object(loop, name, **kwargs)
         patcher.start()
         test.addCleanup(patcher.stop)
+    patcher = mock.patch.object(loop.Loop, "sandbox_find_problem", return_value=None)
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 REAL_DISK_FORMAT = loop.disk_format  # before stand_in_sandbox() puts a stand-in in for it
@@ -14410,6 +14415,201 @@ class TestHeldCommands(unittest.TestCase):
         self.assertEqual(self.lp.git("-C", str(other), "--version")[0], 0)
 
 
+class TestEscapedProcesses(unittest.TestCase):
+    """A process a caller's command starts with setsid leaves the command's session but never its sandbox, so once
+    the command ends end_sandbox() finds it by asking the kernel which processes the sandbox refuses a marker file
+    and allows its sibling, and kills it; nothing outside that sandbox is touched, and run takes no issue for a
+    caller where the check can't work (#805). The live tests need a Mac where sandbox-exec applies a profile."""
+
+    setUp, tearDown, real_sandbox, at_home = TestSandbox.setUp, TestSandbox.tearDown, TestSandbox.real_sandbox, \
+        TestSandbox.at_home
+    caller_layout, caller_run = TestCallerSandbox.caller_layout, TestCallerSandbox.caller_run
+
+    ESCAPE = ("import os, time\n"
+              "if os.fork() == 0:\n"
+              "    os.setsid()\n"
+              "    if os.fork() == 0:\n"
+              "        time.sleep(0.2)\n"
+              "        open('escaped.pid', 'w').write(str(os.getpid()))\n"
+              "        time.sleep(60)\n"
+              "    os._exit(0)\n"
+              "os.wait()\n"
+              "while not (os.path.exists('escaped.pid') and open('escaped.pid').read()):\n"
+              "    time.sleep(0.05)\n"
+              "print('left', os.getsid(int(open('escaped.pid').read())) != os.getsid(0))\n")
+
+    def gone(self, pid, wait=5.0):
+        ends = time.monotonic() + wait
+        while loop.pid_alive(pid) and time.monotonic() < ends:
+            time.sleep(0.05)
+        return not loop.pid_alive(pid)
+
+    def started(self, argv):
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        self.addCleanup(loop.stop_process, proc)
+        return proc
+
+    def test_on_a_real_mac_a_process_that_left_the_session_is_gone_and_nothing_outside_the_sandbox_is(self):
+        self.real_sandbox()
+        outside = self.started(["/bin/sleep", "60"])
+        # Another sandbox with marks of its own, as another worker's command would have.
+        others = loop.Loop(self.root, dict(loop.DEFAULTS)).sandbox_marks(self.root, self.root / "none")
+        self.assertIsInstance(others, loop.Marks)
+        self.addCleanup(shutil.rmtree, others.folder, ignore_errors=True)
+        profile = "(version 1)(allow default)\n" + "\n".join(loop.caller_profile(
+            self.root / "h", self.root / "f", self.root / "t", self.root / "c", self.root / "s", [], self.root / "x",
+            marks=others).splitlines()[-3:])
+        neighbour = self.started([loop.SANDBOX_EXEC, "-p", profile, "/bin/sleep", "60"])
+        made = []
+        real_marks = loop.Loop.sandbox_marks
+
+        def recorded(this, tree, scratch):
+            made.append(real_marks(this, tree, scratch))
+            return made[-1]
+
+        with mock.patch.object(loop.Loop, "sandbox_marks", recorded):
+            code, out, _, _, tree = self.caller_run(
+                "escape", "cat > sub/escape.py <<'EOF'\n" + self.ESCAPE + "EOF\n{python} sub/escape.py")
+        self.assertEqual(code, 0, out)
+        self.assertIn("left True", out)  # so the test means something: it really left the session
+        escaped = int((tree / "escaped.pid").read_text())
+        self.assertTrue(self.gone(escaped, wait=1.0), "a process that left the command's session outlived it")
+        self.assertIsNone(outside.poll(), "a process outside any sandbox was killed")
+        self.assertIsNone(neighbour.poll(), "a process in another command's sandbox was killed")
+        self.assertEqual(len(made), 1)
+        self.assertNotIn(made[0].marker, out)
+        self.assertNotIn(made[0].folder, out)
+        self.assertFalse(os.path.exists(made[0].folder), "the marks outlived the command")
+
+    def test_on_a_real_mac_the_run_start_check_finds_its_own_process_and_no_other(self):
+        self.real_sandbox()
+        base = self.root / "check"
+        _, factory, clone, _ = self.caller_layout(base)
+        lp = loop.Loop(factory, dict(loop.DEFAULTS, caller=True, worktree_dir=str(base / "trees")), project=clone)
+        before = set(os.listdir(tempfile.gettempdir()))
+        self.assertIsNone(lp.sandbox_find_problem())
+        self.assertFalse([n for n in set(os.listdir(tempfile.gettempdir())) - before if n.startswith("sanvio-")])
+
+    # -- off a Mac: the sweep's decisions, with the kernel's answers made up -----------------------------------
+
+    def marks(self):
+        folder = Path(tempfile.mkdtemp(dir=str(self.root)))
+        marker, sibling = folder / "m", folder / "s"
+        marker.write_text("")
+        sibling.write_text("")
+        return loop.Marks(str(folder), str(marker), str(sibling), (os.lstat(marker).st_ino, os.lstat(sibling).st_ino))
+
+    def sweep(self, answers, processes, marks=None, kills=None):
+        """end_sandbox() with sandbox_check's answers from answers, {(pid, which): [answer, ...]}, each list
+        popped from the front and its last answer repeated, and processes as the listing."""
+        marks = marks or self.marks()
+        kills = [] if kills is None else kills
+
+        def check(pid, path):
+            which = "marker" if path == marks.marker else "sibling"
+            said = answers.get((pid, which), [1 if which == "marker" else 1])
+            return said.pop(0) if len(said) > 1 else said[0]
+
+        with mock.patch.object(loop, "user_processes", return_value=processes), \
+                mock.patch.object(loop.os, "kill", side_effect=lambda pid, sig: kills.append((pid, sig))), \
+                mock.patch.object(loop.time, "sleep"):
+            return loop.end_sandbox(marks, leader=50, check=check), kills
+
+    def test_a_member_is_stopped_checked_again_and_killed_and_one_that_stopped_being_one_is_let_go(self):
+        own = os.getpid()
+        answers = {(101, "marker"): [1], (101, "sibling"): [0, 0, 1],      # a member, then gone
+                   (102, "marker"): [1, 0], (102, "sibling"): [0],         # its pid taken before the stop
+                   (50, "marker"): [1], (50, "sibling"): [0],              # the leader: never touched
+                   (own, "marker"): [1], (own, "sibling"): [0],            # the loop: never touched
+                   (103, "marker"): [1], (103, "sibling"): [0]}            # exited (Z): can't act, never touched
+        done, kills = self.sweep(answers, [(101, "S"), (102, "S"), (50, "S"), (own, "S"), (103, "Z+"), (104, "S")])
+        self.assertTrue(done)
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (102, signal.SIGSTOP), (101, signal.SIGKILL),
+                                 (102, signal.SIGCONT)])
+
+    def test_a_check_that_errs_on_the_second_look_lets_the_process_go_and_fails(self):
+        done, kills = self.sweep({(101, "marker"): [1, -1], (101, "sibling"): [0]}, [(101, "S")])
+        self.assertFalse(done)
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (101, signal.SIGCONT)])
+
+    def test_anything_that_cant_tell_fails_the_sweep_and_kills_nothing(self):
+        for name, answers, processes, spoil in (
+                ("a check that errs", {(101, "marker"): [-1]}, [(101, "S")], None),
+                ("no listing", {}, None, None),
+                ("a marker gone", {}, [(101, "S")], "marker"),
+                ("a sibling replaced", {}, [(101, "S")], "sibling")):
+            with self.subTest(name):
+                marks = self.marks()
+                if spoil:
+                    path = getattr(marks, spoil)
+                    os.unlink(path)
+                    if spoil == "sibling":
+                        Path(path).write_text("")  # same name, another file
+                done, kills = self.sweep(answers, processes, marks=marks)
+                self.assertFalse(done)
+                self.assertEqual(kills, [])
+        with mock.patch.object(loop, "sandbox_checker", return_value=None):
+            self.assertFalse(loop.end_sandbox(self.marks()))
+
+    def test_one_that_never_goes_fails_after_its_sweeps(self):
+        done, kills = self.sweep({(101, "marker"): [1], (101, "sibling"): [0]}, [(101, "S")])
+        self.assertFalse(done)
+        self.assertEqual(kills.count((101, signal.SIGKILL)), 6)
+
+    def test_the_marks_come_last_and_a_tag_leaves_them_last_before_its_deny_default(self):
+        marks = self.marks()
+        args = dict(home=self.root / "h", root=self.root / "f", tree=self.root / "t", clone=self.root / "c",
+                    scratch=self.root / "s", trees=[], state=self.root / "x")
+        plain = loop.caller_profile(**args).splitlines()
+        marked = loop.caller_profile(marks=marks, **args).splitlines()
+        sibling, marker = (loop.sbpl(Path(p).resolve()) for p in (marks.sibling, marks.marker))
+        self.assertEqual(marked[:-3], plain)
+        self.assertEqual(marked[-3:], ['(allow file-read* (literal "{}"))'.format(sibling),
+                                       '(deny file-write* (literal "{}"))'.format(sibling),
+                                       '(deny file-read* file-write* (literal "{}"))'.format(marker)])
+        tagged = loop.caller_profile(marks=marks, tag="sanvio-0123abcd", **args).splitlines()
+        self.assertEqual(tagged[-1], '(deny default (with message "sanvio-0123abcd"))')
+        self.assertEqual(tagged[-2], '(deny file-read* file-write* (literal "{}") (with message '
+                                     '"sanvio-0123abcd"))'.format(marker))
+
+    def test_marks_where_the_command_could_write_are_refused_and_removed(self):
+        tree, scratch, allowed = self.root / "tree", self.root / "scratch", self.root / "allowed"
+        for folder in (tree, scratch, allowed):
+            folder.mkdir()
+        lp = loop.Loop(self.root, dict(loop.DEFAULTS, caller_write_allow=[str(allowed)]))
+        for where in (tree, scratch, allowed):
+            with self.subTest(where=where.name):
+                inside = where / "mark"
+                with mock.patch.object(loop.tempfile, "mkdtemp", lambda prefix="": (inside.mkdir(), str(inside))[1]):
+                    said = lp.sandbox_marks(tree, scratch)
+                self.assertIsInstance(said, str)
+                self.assertIn("where the command can write", said)
+                self.assertFalse(inside.exists())
+        marks = lp.sandbox_marks(tree, scratch)
+        self.addCleanup(shutil.rmtree, marks.folder, ignore_errors=True)
+        self.assertNotEqual(Path(marks.marker).name, Path(marks.sibling).name)
+        self.assertEqual(Path(marks.marker).read_bytes(), b"")
+
+    def test_a_command_whose_marks_cant_be_made_doesnt_run(self):
+        lp = loop.Loop(self.root, dict(loop.DEFAULTS, caller=True), project=self.root)
+        with mock.patch.object(loop.Loop, "sandbox_marks", return_value="refused: made up"), \
+                mock.patch.object(loop.Loop, "sh") as sh:
+            self.assertEqual(lp.caller_command("true", self.root, dict(os.environ), 10, False), (1, "refused: made up"))
+        sh.assert_not_called()
+
+    def test_a_sandbox_that_cant_be_confirmed_empty_fails_the_command_and_holds_git_there(self):
+        lp = loop.Loop(self.root, dict(loop.DEFAULTS))
+        with mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
+            code, out = lp.sh(["/bin/sh", "-c", "echo hi"], cwd=self.root, held=True, marks=self.marks())
+        self.assertTrue(swept.called)
+        self.assertIn(os.path.realpath(str(self.root)), lp.unconfirmed)
+        self.assertTrue(lp.unconfirmed_under(self.root))
+        with mock.patch.object(loop, "end_sandbox") as swept:
+            lp.sh(["/bin/sh", "-c", "echo hi"], cwd=self.root / "..", held=True)
+        swept.assert_not_called()
+
+
 class TestCallerIntake(unittest.TestCase):
     """caller true: an issue waits until a person here accepts it, is blocked if it changed since or hides an HTML
     comment, and needs a whole work order, all before any agent runs (SPEC-003 T007 to T010)."""
@@ -14648,6 +14848,43 @@ class TestCallerIntake(unittest.TestCase):
         self.assertIn("WARN acceptors is empty", "\n".join(self.lines()))
         self.assertEqual(self.agents(), [])
         self.said_nothing()
+
+
+class TestEscapeCheckAtStart(unittest.TestCase):
+    """run takes no issue for a caller where end_sandbox() can't find a caller's command's processes (#805)."""
+
+    lines, raw_lines, go, tearDown = TestAPass.lines, TestAPass.raw_lines, TestAPass.go, TestAPass.tearDown
+    calls, agents, submit = TestCallerIntake.calls, TestCallerIntake.agents, TestCallerIntake.submit
+
+    def setUp(self):
+        TestCallerIntake.setUp(self)
+
+    def test_a_caller_where_the_check_fails_is_refused_saying_why(self):
+        with mock.patch.object(loop.Loop, "sandbox_find_problem", return_value="made-up reason"):
+            self.assertEqual(self.go(), 1)
+        errors = [line for line in self.lines() if " ERROR " in line]
+        self.assertEqual(len(errors), 1, self.lines())
+        self.assertIn("made-up reason", errors[0])
+        self.assertIn("no issue is taken", errors[0])
+        self.assertFalse(any(c.startswith("issue list") for c in self.calls()), self.calls())
+        self.assertEqual(self.agents(), [])
+
+    def test_a_caller_where_it_passes_starts_and_one_that_isnt_a_callers_never_asks(self):
+        with mock.patch.object(loop.Loop, "sandbox_find_problem", return_value=None) as asked:
+            self.assertEqual(self.go(), 0)
+        asked.assert_called_once_with()
+        self.cfg["caller"] = False
+        with mock.patch.object(loop.Loop, "sandbox_find_problem", return_value="no") as asked:
+            self.go()
+        asked.assert_not_called()
+
+    def test_with_no_sandbox_check_the_check_says_so(self):
+        with mock.patch.object(loop, "sandbox_checker", return_value=None):
+            lp = loop.Loop(Path(self.tmp.name), dict(loop.DEFAULTS))
+            self.assertIn("has no sandbox_check", REAL_FIND_PROBLEM(lp))
+
+
+REAL_FIND_PROBLEM = loop.Loop.sandbox_find_problem
 
 
 class TestCallerDisk(unittest.TestCase):
