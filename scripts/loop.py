@@ -701,17 +701,33 @@ def unsafe_link(path):
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def submodule_head(where):
+def submodule_head(where, within):
     """The commit a repository at where names in its HEAD, read from its .git's files, or None where they don't
     say plainly (#822). git isn't run there: it would read that repository's config, and peeling HEAD in a partial
-    clone whose commit is missing starts a fetch that runs a program its config names."""
+    clone whose commit is missing starts a fetch that runs a program its config names. Each file is read only
+    where it's a regular file, never through a link at its end or from a pipe or a device, which would stall the
+    loop, and only from git folders under one of within, so a gitfile or a commondir can't make the loop stage a
+    commit from a repository elsewhere."""
+    roots = [os.path.realpath(str(root)) for root in within]
+
+    def inside(folder):
+        real = os.path.realpath(str(folder))
+        return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
 
     def read(path, size=4096):
         try:
-            with open(str(path), encoding="utf-8") as handle:
-                return handle.read(size).strip()
+            fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read(size).decode("utf-8").strip()
         except (OSError, ValueError):
             return None
+        finally:
+            os.close(fd)
 
     dot = Path(where, ".git")
     if dot.is_dir() and not dot.is_symlink():
@@ -725,6 +741,8 @@ def submodule_head(where):
     common = read(folder / "commondir")
     if common:
         folders.append(Path(folder, common))
+    if not all(inside(place) for place in folders):
+        return None
     value = read(folder / "HEAD")
     for _ in range(5):  # a symbolic ref can name another
         if value is None:
@@ -4937,13 +4955,19 @@ class Loop:
                     return ("the worktree's index has a submodule at a path that {}, which git add could look "
                             "inside, so nothing was staged".format(why))
                 links.append((meta.split()[1], path))
-        self.git("add", "-A", "--", ".", *[":(exclude,literal){}".format(path) for _, path in links], cwd=tree)
+        excludes = [":(exclude,literal){}".format(path) for _, path in links]
+        # And git confirms it: ls-files reads the same pathspecs as add, and looks inside nothing.
+        code, out = self.git("ls-files", "--stage", "-z", "--", ".", *excludes, cwd=tree)
+        if code != 0 or any(entry.startswith("160000 ") for entry in out.split("\0")):
+            return ("the worktree's index has a submodule git add might not leave out, which it could look inside, "
+                    "so nothing was staged")
+        self.git("add", "-A", "--", ".", *excludes, cwd=tree)
         for staged, path in links:
             where = Path(tree, path)
             if not os.path.lexists(str(where)):
                 self.git("update-index", "--force-remove", "--", path, cwd=tree)
                 continue
-            head = submodule_head(where)
+            head = submodule_head(where, (tree, Path(self.repo) / ".git"))
             if head and head != staged:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None

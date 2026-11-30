@@ -6582,6 +6582,21 @@ class TestSubmoduleSafe(unittest.TestCase):
         self.assertEqual(self.ran(), 0)
         self.assertNotIn("a.txt", self.plain(self.tree, "diff", "--cached", "--name-only"))
 
+    def test_add_all_refuses_where_git_says_an_exclusion_misses_a_submodule(self):
+        # Whatever unsafe_link() lets through, git's own reading of the exclusions decides: here the NFD path
+        # gets past a check that vouches for every path, and ls-files still lists the submodule.
+        nfd = unicodedata.normalize("NFD", "s\u00e9b")
+        self.plain(self.tree, "update-index", "--force-remove", "sub")
+        (self.tree / "sub").rename(self.tree / nfd)
+        self.plain(self.tree, "-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo",
+                   "160000,{},{}".format(self.head, nfd))
+        with mock.patch.object(loop, "unsafe_link", return_value=None):
+            why = self.lp.add_all(self.tree)
+        self.assertEqual(why, "the worktree's index has a submodule git add might not leave out, which it could "
+                              "look inside, so nothing was staged")
+        self.assertEqual(self.ran(), 0)
+        self.assertNotIn("a.txt", self.plain(self.tree, "diff", "--cached", "--name-only"))
+
     def test_unsafe_link_names_each_path_an_exclusion_might_miss(self):
         for path in ("sub", "a b/c", "s\u00e9b", ":odd", "-x", "a\nb"):
             with self.subTest(path=path):
@@ -6599,20 +6614,20 @@ class TestSubmoduleSafe(unittest.TestCase):
         git = where / ".git"
         (git / "refs" / "heads").mkdir(parents=True)
         (git / "HEAD").write_text(sha + "\n")
-        self.assertEqual(loop.submodule_head(where), sha)
+        self.assertEqual(loop.submodule_head(where, (self.root,)), sha)
         (git / "HEAD").write_text("ref: refs/heads/main\n")
-        self.assertIsNone(loop.submodule_head(where))  # no such ref
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))  # no such ref
         (git / "packed-refs").write_text("# pack-refs with: peeled\n{} refs/heads/main\n".format(other))
-        self.assertEqual(loop.submodule_head(where), other)
+        self.assertEqual(loop.submodule_head(where, (self.root,)), other)
         (git / "refs" / "heads" / "main").write_text(sha + "\n")
-        self.assertEqual(loop.submodule_head(where), sha)  # a loose ref wins over packed-refs
+        self.assertEqual(loop.submodule_head(where, (self.root,)), sha)  # a loose ref wins over packed-refs
         (git / "refs" / "heads" / "main").write_text("ref: refs/heads/next\n")
         (git / "refs" / "heads" / "next").write_text(other + "\n")
-        self.assertEqual(loop.submodule_head(where), other)  # a symbolic ref naming another
+        self.assertEqual(loop.submodule_head(where, (self.root,)), other)  # a symbolic ref naming another
         for head in ("ref: refs/../../x\n", "ref: HEAD\n", "not a commit\n", "ref: refs/heads/.invalid\n"):
             with self.subTest(head=head):
                 (git / "HEAD").write_text(head)
-                self.assertIsNone(loop.submodule_head(where))
+                self.assertIsNone(loop.submodule_head(where, (self.root,)))
         # A .git file, as a submodule's is, naming a folder with a commondir, as a worktree's is.
         moved = self.root / "elsewhere"
         shutil.move(str(git), str(moved / "common"))
@@ -6620,12 +6635,28 @@ class TestSubmoduleSafe(unittest.TestCase):
         (moved / "own" / "HEAD").write_text("ref: refs/heads/next\n")
         (moved / "own" / "commondir").write_text("../common\n")
         git.write_text("gitdir: ../elsewhere/own\n")
-        self.assertEqual(loop.submodule_head(where), other)
+        self.assertEqual(loop.submodule_head(where, (self.root,)), other)
         git.unlink()
         git.symlink_to(moved / "common")
-        self.assertIsNone(loop.submodule_head(where))  # a .git that's a link isn't followed
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))  # a .git that's a link isn't followed
         git.unlink()
-        self.assertIsNone(loop.submodule_head(where))
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))
+        # Only git folders under one of within: a gitfile or a commondir naming one elsewhere gives nothing.
+        git.write_text("gitdir: ../elsewhere/own\n")
+        self.assertEqual(loop.submodule_head(where, (self.root,)), other)
+        self.assertIsNone(loop.submodule_head(where, (where,)))
+        self.assertIsNone(loop.submodule_head(where, (where, moved / "own")))  # its commondir is outside
+        self.assertEqual(loop.submodule_head(where, (where, moved)), other)
+        # A pipe, a link or a device in place of a file is never read, so nothing waits on it.
+        (moved / "own" / "HEAD").unlink()
+        os.mkfifo(str(moved / "own" / "HEAD"))
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))
+        (moved / "own" / "HEAD").unlink()
+        (moved / "own" / "HEAD").symlink_to(moved / "common" / "refs" / "heads" / "next")
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))
+        (moved / "own" / "HEAD").unlink()
+        (moved / "own" / "HEAD").symlink_to("/dev/null")
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))
 
     def test_add_all_stages_a_moved_submodule_and_a_removed_one_and_leaves_an_empty_one(self):
         lp, tree = self.lp, self.tree
