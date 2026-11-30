@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A caller's commands start from a sandbox that denies everything
+
+A caller project's `test_command`, `generate_command` and `setup_command` now run in a `sandbox-exec` profile that starts from `(deny default)` and allows back only what spike #666 measured a typical test suite needing on macOS 26.6.2: its own processes, reading (still narrowed by the caller's rules), a few devices, `sysctl` reads, POSIX semaphores, the network, and seven macOS services for logging, temp folders, user lookups and certificate checks. Any other macOS service or operation is refused, where before only the ones the profile named were. A command that fails now ends its output with up to 20 of the refusals the kernel reported for its own sandbox while it ran, read with `log stream`.
+
+**Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing, unless a caller's tests need a macOS service or operation off the list: they now fail. Read the lines after `the sandbox refused this command` at the end of the issue's `test-output.txt`, or `setup-output.txt`, and open an issue naming what it was refused.
+
 ## 2026-11-29: The loop's git never looks inside a repository left in a worktree
 
 A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs in a worktree has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD`, read from its files without running git there, instead of letting `git add` look inside it. A submodule entry at a path git might not match exactly blocks the issue with nothing staged. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
