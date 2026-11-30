@@ -1638,7 +1638,7 @@ def sandbox_env(env, allow=()):
 
 
 def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, writable=(), network="any", held=(),
-                    held_folders=(), no_git_under=(), sockets=()):
+                    held_folders=(), no_git_under=(), sockets=(), write_extra=(), write_areas=(), write_back=()):
     """sandbox-exec's profile: everything allowed, then reading and writing denied for each path in
     SANDBOX_HOME_DENIED under home and SANDBOX_ROOT_DENIED under root, and for the folders environ moves some
     of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR itself, where either is an
@@ -1673,13 +1673,21 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
     sockets included, those in sockets too, and for "local" loopback addresses allowed back. Any value but
     "any" and "local" is treated as "none". Writing, not reading, is denied on each path in
     SANDBOX_ROOT_WRITE_DENIED under root (#691), there or not, and the folders down to each can't be unlinked,
-    as for the paths above. The denials above come last, so no allow outranks them:
+    as for the paths above, and on each path in write_extra, strict or not, such as a worktree's own git files
+    (#811), with the folders down to each guarded as sandbox_write_denials() says. Off strict, writing is denied
+    first under each folder in write_areas, itself included, then allowed back under each in write_back, before
+    any other denial, so the ones that follow still hold there: the loop's checkouts and the clones'
+    .git/worktrees/, less the command's own worktree and git's folder for it (#811). The denials above come last, so no allow
+    outranks them:
     sandbox-exec takes the last rule that matches. Off, held, held_folders, no_git_under and sockets change
     nothing either."""
     denied, folders = sandbox_denials(home, root, environ, extra, allow)
-    written, written_folders = sandbox_write_denials(home, root)
+    written, written_folders = sandbox_write_denials(home, root, write_extra)
     folders = folders + [folder for folder in written_folders if folder not in folders]
     rules = ["(version 1)(allow default)"]
+    if not strict:
+        rules += ['(deny file-write* (subpath "{}"))'.format(sbpl(Path(path).resolve())) for path in write_areas]
+        rules += ['(allow file-write* (subpath "{}"))'.format(sbpl(Path(path).resolve())) for path in write_back]
     if strict:
         def real(path):
             path = str(path)
@@ -1748,12 +1756,19 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
     return resolved_denials(paths)
 
 
-def sandbox_write_denials(home, root):
+def sandbox_write_denials(home, root, extra=()):
     """(the paths sandbox_profile() denies writing but not reading, the folders it guards from unlinking for
-    them): SANDBOX_ROOT_WRITE_DENIED under root, resolved and guarded as sandbox_denials() does root's paths."""
+    them): SANDBOX_ROOT_WRITE_DENIED under root, resolved and guarded as sandbox_denials() does root's paths,
+    then each path in extra, guarded from root's base where it's under root, home where it's under home, and /
+    otherwise, so no folder that holds it can be renamed aside and another put in its place (#811)."""
     home_real, root_real = Path(home).resolve(), Path(root).resolve()
     root_base = Path(home) if root_real == home_real or home_real in root_real.parents else Path(root)
-    return resolved_denials([(Path(root) / name, root_base) for name in SANDBOX_ROOT_WRITE_DENIED])
+    paths = [(Path(root) / name, root_base) for name in SANDBOX_ROOT_WRITE_DENIED]
+    for path in extra:
+        real = Path(path).resolve()
+        paths.append((Path(path), root_base if real == root_real or root_real in real.parents
+                      else Path(home) if home_real in real.parents else Path(real.anchor)))
+    return resolved_denials(paths)
 
 
 def resolved_denials(paths):
@@ -1881,6 +1896,9 @@ UNATTENDED_MARKER = "sanvio-unattended-"
 # outside the sandbox, would find the repository, its config and its hooks. The index, HEAD, logs/ and refs/
 # stay writable, so the command's own git still works there.
 STRICT_GIT_HELD = ("commondir", "gitdir", "config", "config.worktree", "hooks")
+# In a clone's own .git, what every worktree of it reads, which a default-sandbox command may not write (#811). The
+# factory's own are in SANDBOX_ROOT_WRITE_DENIED too; a project's clone needs them as well.
+CLONE_GIT_HELD = ("config", "config.worktree", "commondir", "hooks")
 
 
 def plain_text(path):
@@ -1892,6 +1910,23 @@ def plain_text(path):
         return Path(path).read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def is_folder(path):
+    """Whether path is a folder itself, not a link to one. Never raises."""
+    try:
+        return stat.S_ISDIR(os.lstat(str(path)).st_mode)
+    except OSError:
+        return False
+
+
+def listed(folder):
+    """The folders in folder, links left out, sorted, or none where it can't be listed. Never raises."""
+    try:
+        names = sorted(os.listdir(str(folder)))
+    except OSError:
+        return []
+    return [Path(folder) / name for name in names if is_folder(Path(folder) / name)]
 
 
 def worktree_git_dir(tree, clone):
@@ -3982,7 +4017,7 @@ class Loop:
     def launch(self, command, tree, env):
         """(cmd, shell, env) for command, shell text, run in tree by own_command() or app_up(), for a project that
         isn't a caller's: where sandboxed() says so, sandbox-exec's argv with sandbox_profile()'s denials less what
-        sandbox_allow lets through, and sandbox_env's git settings, or under sandbox_strict strict_launch()'s; else
+        sandbox_allow lets through and tree_git_held()'s files held (#811), and sandbox_env's git settings, or under sandbox_strict strict_launch()'s; else
         command itself, for the shell, with env as it is. What it makes for the command, such as sandbox_strict's
         temp folder, stays until the with block ends, so an app keeps it while it runs."""
         if not self.sandboxed():
@@ -3994,8 +4029,67 @@ class Loop:
             with self.strict_launch(command, tree, env, allow) as launched:
                 yield launched
             return
-        profile = sandbox_profile(Path.home(), self.root, allow=allow)
+        profile = self.default_profile(tree, allow)
         yield [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command], False, sandbox_env(env, allow)
+
+    def default_profile(self, tree, allow=()):
+        """sandbox_profile() for a default-sandbox command in tree: sandbox_allow's names let through, and tree's
+        git held as tree_git_held() and tree_git_areas() say (#811)."""
+        areas, back = self.tree_git_areas(tree)
+        return sandbox_profile(Path.home(), self.root, allow=allow, write_extra=self.tree_git_held(tree),
+                               write_areas=areas, write_back=back)
+
+    def tree_git_folders(self, tree):
+        """git's folder for tree as the clone finds it, worktree_git_dir(), and the one tree's .git file names,
+        where it's another: an earlier command could have added a folder under .git/worktrees/ whose gitdir names
+        tree, which the clone-side lookup would find, while the loop's git follows the .git file (#811)."""
+        folders = [worktree_git_dir(tree, self.repo)]
+        text = plain_text(Path(tree) / ".git")
+        if text is not None and text.startswith("gitdir:") and text[len("gitdir:"):].strip():
+            named = Path(tree, text[len("gitdir:"):].strip())  # an absolute path stays as it is
+            if named.resolve() not in [folder.resolve() for folder in folders]:
+                folders.append(named)
+        return folders
+
+    def tree_clones(self):
+        """The clones whose git a loop's commands could reach: the factory's, this loop's, and each under
+        projects/, a link to one elsewhere included, once each."""
+        try:
+            projects = [self.root / "projects" / name for name in sorted(os.listdir(str(self.root / "projects")))]
+        except OSError:
+            projects = []
+        clones = []
+        for clone in [self.root, self.repo] + [path for path in projects if path.is_dir()]:
+            if Path(clone).resolve() not in [Path(seen).resolve() for seen in clones]:
+                clones.append(clone)
+        return clones
+
+    def tree_git_held(self, tree):
+        """What a default-sandbox command in tree may not write, as sandbox_strict holds it (#811), so it can't
+        point the loop's own git, which runs there outside the sandbox, at a repository or config of its own:
+        tree's .git file, STRICT_GIT_HELD in each of tree_git_folders(), and in each clone of tree_clones() its
+        own .git's CLONE_GIT_HELD, which every worktree of it reads. sandbox_profile() guards the folders down to
+        each, tree and git's folder for it included, from being renamed aside. tree_git_areas() holds every
+        other worktree. Nothing where tree's .git is a folder, as in a clone's own checkout: holding it would
+        deny the commit itself."""
+        dot_git = Path(tree) / ".git"
+        if is_folder(dot_git):
+            return []
+        held = [folder / name for folder in self.tree_git_folders(tree) for name in STRICT_GIT_HELD] + [dot_git]
+        held += [Path(clone) / ".git" / name for clone in self.tree_clones() for name in CLONE_GIT_HELD
+                 if is_folder(Path(clone) / ".git")]
+        return held
+
+    def tree_git_areas(self, tree):
+        """(write_areas, write_back) for a default-sandbox command in tree (#811): writing denied in each of
+        checkout_folders() and each clone's .git/worktrees/, then allowed back in tree and tree_git_folders(), so
+        no other worktree, one made while a process it left is still running included, can be written or added
+        to. Nothing where tree's .git is a folder, as tree_git_held() says."""
+        if is_folder(Path(tree) / ".git"):
+            return [], []
+        areas = list(self.checkout_folders()) + [Path(clone) / ".git" / "worktrees" for clone in self.tree_clones()
+                                                 if is_folder(Path(clone) / ".git")]
+        return areas, [Path(tree)] + self.tree_git_folders(tree)
 
     def app_up(self, tree, while_up=None):
         """Start app_command in tree, under test_command's sandbox (launch()), and ask app_url until it answers or

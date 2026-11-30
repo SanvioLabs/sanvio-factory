@@ -5283,8 +5283,14 @@ class TestAPass(unittest.TestCase):
         for cmd, kwargs in calls:
             if isinstance(cmd, list) and cmd[:1] == [loop.SANDBOX_EXEC]:
                 how, command = "sandbox", cmd[-1]
-                self.assertEqual(cmd, [loop.SANDBOX_EXEC, "-p", loop.sandbox_profile(Path.home(), self.work),
-                                       "/bin/sh", "-c", command])
+                self.assertEqual(cmd[:2] + cmd[3:], [loop.SANDBOX_EXEC, "-p", "/bin/sh", "-c", command])
+                # Every rule of the profile, and #811's hold on the worktree's own .git file, as the worktrees
+                # held with it depend on which were there when it ran.
+                lines = cmd[2].splitlines()
+                for line in loop.sandbox_profile(Path.home(), self.work).splitlines():
+                    self.assertIn(line, lines)
+                self.assertIn('(deny file-write* (subpath "{}"))'.format(
+                    loop.sbpl((Path(kwargs["cwd"]) / ".git").resolve())), lines)
                 self.assertFalse(kwargs.get("shell"))
             elif kwargs.get("shell"):
                 how, command = "shell", cmd
@@ -6675,6 +6681,143 @@ class TestSandbox(unittest.TestCase):
         for path in ("scripts/x", ".git/hooks/pre-push", ".git/commondir", ".git/config.worktree"):
             self.assertFalse((root / path).exists(), path)
 
+    def test_a_worktrees_own_git_files_are_held_and_a_clones_own_git_folder_isnt(self):
+        """#811: in the default sandbox, tree's .git file and STRICT_GIT_HELD in its git folder can't be written,
+        and every folder down to each can't be renamed, from / for a worktree outside home and the factory."""
+        home, root, tree = self.root / "home", self.root / "home" / "factory", self.root / "trees" / "issue-1"
+        self.make(root, [".git"])
+        tree.mkdir(parents=True)
+        git_dir = loop.worktree_git_dir(tree, root)
+        (tree / ".git").write_text("gitdir: {}\n".format(git_dir))
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        held = lp.tree_git_held(tree)
+        for path in [git_dir / name for name in loop.STRICT_GIT_HELD] + [tree / ".git"]:
+            self.assertIn(path, held)
+        profile = loop.sandbox_profile(home, root, write_extra=held)
+        for path in held:
+            self.assertIn('(deny file-write* (subpath "{}"))'.format(path.resolve()), profile)
+        for folder in (tree, tree.parent, git_dir):
+            self.assertIn('(deny file-write-unlink (literal "{}"))'.format(folder.resolve()), profile)
+        self.assertNotIn('(deny file-write* (subpath "{}"))'.format(git_dir.resolve()), profile)
+        self.assertNotIn('(literal "/")', profile)
+        # Its own checkout: .git is the repository itself, which the commit has to write.
+        self.assertEqual(lp.tree_git_held(root), [])
+        # A project kept elsewhere, linked under projects/: its own .git is held too.
+        elsewhere = self.root / "kept" / "app"
+        self.make(elsewhere, [".git"])
+        (root / "projects").mkdir()
+        (root / "projects" / "app").symlink_to(elsewhere)
+        held = [path.resolve() for path in lp.tree_git_held(tree)]
+        for name in loop.CLONE_GIT_HELD:
+            self.assertIn((elsewhere / ".git" / name).resolve(), held)
+        self.assertIn((elsewhere / ".git" / "worktrees").resolve(),
+                      [path.resolve() for path in lp.tree_git_areas(tree)[0]])
+
+    def test_a_folder_claiming_the_worktree_doesnt_take_the_hold_off_the_one_its_git_file_names(self):
+        """#811: a command adds a folder under .git/worktrees/ whose gitdir names the worktree, sorted first, so
+        worktree_git_dir() finds it. The folder the worktree's .git file names, which the loop's git follows,
+        stays held."""
+        root, tree = self.root / "factory", self.root / "trees" / "issue-1"
+        real, planted = root / ".git" / "worktrees" / "issue-1", root / ".git" / "worktrees" / "aaa"
+        for folder in (real, planted):
+            folder.mkdir(parents=True)
+            (folder / "gitdir").write_text("{}\n".format(tree / ".git"))
+        tree.mkdir(parents=True)
+        (tree / ".git").write_text("gitdir: {}\n".format(real))
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        self.assertEqual(loop.worktree_git_dir(tree, root).name, "aaa")
+        held = [path.resolve() for path in lp.tree_git_held(tree)]
+        for folder in (real, planted):
+            for name in loop.STRICT_GIT_HELD:
+                self.assertIn((folder / name).resolve(), held)
+        self.assertEqual(len([path for path in held if path.parent in (real.resolve(), planted.resolve())]),
+                         2 * len(loop.STRICT_GIT_HELD))
+
+    def test_on_a_real_mac_a_command_cant_repoint_its_worktrees_git_and_can_still_commit(self):
+        """#811, run live: the factory's own loop, its worktree under ~/.sanvio-loop, as run lays them out."""
+        self.real_sandbox()
+        home = self.root / "home"
+        root, tree = home / "factory", home / ".sanvio-loop" / "factory" / "issue-1"
+        root.mkdir(parents=True)
+        (root / "README.md").write_text("start\n")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, HOME=str(home))
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start"],
+                     ["worktree", "add", "-q", "-b", "loop/issue-1", str(tree)],
+                     ["worktree", "add", "-q", "-b", "loop/issue-2", str(tree.parent / "issue-2")]):
+            subprocess.run(["git"] + args, cwd=str(root), env=env, check=True, capture_output=True)
+        git_dir = loop.worktree_git_dir(tree, root)
+        other, other_dir = tree.parent / "issue-2", loop.worktree_git_dir(tree.parent / "issue-2", root)
+        self.assertTrue((git_dir / "commondir").is_file())
+        # A project's clone under projects/, whose own .git every worktree of it reads.
+        project = root / "projects" / "app"
+        subprocess.run(["git", "init", "-q", str(project)], env=env, check=True, capture_output=True)
+        project_config = (project / ".git" / "config").read_text()
+        # A git folder of the command's own, whose config the loop's git would read next.
+        elsewhere = self.root / "elsewhere"
+        subprocess.run(["git", "init", "-q", str(elsewhere)], env=env, check=True, capture_output=True)
+        held = {path: path.read_text() for path in (tree / ".git", git_dir / "commondir", git_dir / "gitdir",
+                                                    other / ".git", other_dir / "commondir")}
+        refused = ['echo "gitdir: {e}/.git" > "{t}/.git"', 'rm "{t}/.git"', 'echo "{e}/.git" > "{g}/commondir"',
+                   'echo x > "{g}/config.worktree"', 'echo "{e}/.git" > "{g}/gitdir"', 'echo x > "{g}/config"',
+                   'mkdir "{g}/hooks"', 'mv "{g}" "{g}.aside"', 'mv "{t}" "{t}.aside"',
+                   'mv "{h}/.sanvio-loop" "{h}/aside"',
+                   # A Mac's disk ignores case, and so does the sandbox's match on it.
+                   'echo "{e}/.git" > "{g}/COMMONDIR"', 'echo "gitdir: {e}/.git" > "{t}/.GIT"',
+                   # A hard link made now to a held file is refused, so it can't be written through.
+                   'ln "{g}/commondir" "{t}/linked"',
+                   # Another issue's worktree waits for the loop's git too.
+                   'echo "gitdir: {e}/.git" > "{o}/.git"', 'echo "{e}/.git" > "{og}/commondir"',
+                   # A project's clone: its own config, hooks and commondir, which its worktrees read.
+                   'echo x >> "{p}/.git/config"', 'git -C "{p}" config core.fsmonitor /tmp/x',
+                   'touch "{p}/.git/hooks/pre-commit"', 'echo "{e}/.git" > "{p}/.git/commondir"',
+                   'mkdir -p "{p}/.git/worktrees/x"']
+        allowed = ["echo made > new.txt && git add new.txt && git -c user.name=t -c user.email=t@example.com "
+                   "commit -q -m made && git log --oneline | wc -l"]
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        with self.at_home(home):
+            for command in refused:
+                with self.subTest(command=command):
+                    code, out = lp.own_command(command.format(t=tree, g=git_dir, e=elsewhere, h=home, o=other,
+                                                              og=other_dir, w=git_dir.parent, p=project), tree)
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Operation not permitted", out)
+            for command in allowed:
+                with self.subTest(command=command):
+                    code, out = lp.own_command(command, tree)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(out.strip(), "2")
+            # No folder can be added under .git/worktrees/ to claim this worktree, nor a checkout for another.
+            for command in ('mkdir "{w}/0"', 'mkdir "{c}/issue-3"', 'echo x > "{c}/new"'):
+                with self.subTest(command=command):
+                    code, out = lp.own_command(command.format(w=git_dir.parent, c=tree.parent), tree)
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Operation not permitted", out)
+            # A process a command leaves running keeps the profile it started with, so a worktree the loop makes
+            # after it is held from it too: here, the command itself waits until the worktree is there.
+            later, marker = tree.parent / "issue-3", self.root / "made"
+            waiting = ('n=0; while [ ! -e "{m}" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; '
+                       'echo "gitdir: {e}/.git" > "{l}/.git"').format(m=marker, e=elsewhere, l=later)
+            result = {}
+            thread = threading.Thread(target=lambda: result.update(out=lp.own_command(waiting, tree)))
+            thread.start()
+            subprocess.run(["git", "worktree", "add", "-q", "-b", "loop/issue-3", str(later)], cwd=str(root),
+                           env=env, check=True, capture_output=True)
+            marker.write_text("")
+            thread.join(60)
+            code, out = result["out"]
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("Operation not permitted", out)
+            self.assertNotIn(str(elsewhere), (later / ".git").read_text())
+        for path, text in held.items():
+            self.assertEqual(path.read_text(), text, path)
+        self.assertEqual((project / ".git" / "config").read_text(), project_config)
+        for path in (git_dir / "config.worktree", git_dir / "config", git_dir / "hooks"):
+            self.assertFalse(path.exists(), path)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(tree), env=env,
+                                        capture_output=True, text=True, check=True).stdout.strip(),
+                         str((root / ".git").resolve()))
+
     def test_sandbox_allow_can_never_let_the_loops_own_state_through(self):
         for allow in ([".loop"], [".npmrc", ".loop"], [".loop", ".npmrc"]):
             with self.subTest(allow=allow):
@@ -6813,7 +6956,7 @@ class TestSandbox(unittest.TestCase):
                 lp = loop.Loop(factory, dict(loop.DEFAULTS, sandbox_allow=bad), project=own)
                 with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", sh):
                     lp.own_command("true", self.root / "tree")
-                self.assertEqual(seen["cmd"][2], loop.sandbox_profile(Path.home(), factory))
+                self.assertEqual(seen["cmd"][2], lp.default_profile(self.root / "tree"))
 
     def test_sandbox_allow_reaches_the_profile_a_projects_command_runs_in(self):
         factory = self.root / "factory"
@@ -6831,7 +6974,7 @@ class TestSandbox(unittest.TestCase):
                 with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", sh):
                     lp.own_command("true", self.root / "tree")
                 self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p",
-                                               loop.sandbox_profile(Path.home(), factory, allow=allow),
+                                               lp.default_profile(self.root / "tree", allow),
                                                "/bin/sh", "-c", "true"])
         self.assertNotEqual(loop.sandbox_profile(Path.home(), factory, allow=[".npmrc"]),
                             loop.sandbox_profile(Path.home(), factory))
@@ -6850,6 +6993,9 @@ class TestSandbox(unittest.TestCase):
         home, tree, factory = self.root / "home", self.root / "tree", self.root / "factory"
         for folder in (home / ".ssh", home / ".config" / "gh", home / ".config" / "git", tree, factory):
             folder.mkdir(parents=True)
+        # tree stands for a checkout whose .git is a folder, which git init fills: a worktree's .git file, which
+        # tree_git_held() holds, would refuse it (#811).
+        (tree / ".git").mkdir()
         (home / ".ssh" / "key").write_text("x")
         (home / ".gitconfig").write_text("[user]\n\tname = Home\n")
         (home / ".config" / "git" / "config").write_text("[user]\n\tname = Xdg\n")
@@ -7317,7 +7463,7 @@ class TestSandboxStrict(unittest.TestCase):
                                              sandbox_network="none"), project=own)
                 seen = self.ran(lp, tree)
                 self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p",
-                                               loop.sandbox_profile(Path.home(), factory, allow=allow),
+                                               lp.default_profile(tree, allow),
                                                "/bin/sh", "-c", "true"])
                 self.assertEqual(seen["env"], loop.sandbox_env(loop.env_for_tests(os.environ)))
                 self.assertNotIn("held", seen["kwargs"])
@@ -7330,8 +7476,9 @@ class TestSandboxStrict(unittest.TestCase):
         self.assertIs(loop.load_project_config(factory, own)["sandbox_strict"], True)
         cfg = loop.load_project_config(factory, site)
         self.assertIs(cfg["sandbox_strict"], False)
-        seen = self.ran(loop.Loop(factory, cfg, project=site), tree)
-        self.assertEqual(seen["cmd"][2], loop.sandbox_profile(Path.home(), factory))
+        lp = loop.Loop(factory, cfg, project=site)
+        seen = self.ran(lp, tree)
+        self.assertEqual(seen["cmd"][2], lp.default_profile(tree))
 
     def test_a_callers_profile_is_the_same_with_strict_on(self):
         factory, own, tree = self.factory_project()
@@ -12849,7 +12996,13 @@ class TestAcceptance(unittest.TestCase):
 
 # What test_on_a_real_mac_a_callers_command_reaches_only_its_own_folders_and_another_projects_reaches_all's
 # refused commands another project's command is refused too: the loop's state (#789) and the guard (#691).
-NON_CALLER_REFUSED = {"write the guard", "write the state folder", "hard link the guard"}
+NON_CALLER_REFUSED = {"write the guard", "write the state folder", "hard link the guard",
+                      # #811: a project clone's own config and hooks, which every worktree of it reads.
+                      "git config --local", "write .git/config", "write a hook",
+                      # #811: the default sandbox holds the worktree's own git files, and the folders holding them.
+                      "rewrite the worktree's .git", "move the worktree's .git", "rewrite gitdir",
+                      "move the clone's .git", "rename git's folder and rebuild it", "write a config in git's folder",
+                      "rename the worktree into temp"}
 NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-read* file-write* (subpath "/nowhere-639/home/.ssh"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/.aws"))
@@ -13043,7 +13196,7 @@ class TestCallerSandbox(unittest.TestCase):
         lp = loop.Loop(factory, dict(loop.DEFAULTS), project=own)
         with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", sh):
             lp.own_command("true", self.root / "tree")
-        self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p", loop.sandbox_profile(Path.home(), factory),
+        self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p", lp.default_profile(self.root / "tree"),
                                        "/bin/sh", "-c", "true"])
         self.assertEqual(seen["env"], loop.sandbox_env(loop.env_for_tests(os.environ)))
         self.assertNotIn("held", seen["kwargs"])
