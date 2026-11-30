@@ -5263,7 +5263,7 @@ class Loop:
             return dict(self.cfg, **dict(found or {}, review_agent=step_up[1]))
         return dict(self.cfg, **found) if found else self.cfg
 
-    def step_up(self, number, round_no, failed):
+    def move_up_on_fail(self, number, round_no, failed):
         """At the start of round_no, move this thread's issue up to the on_fail roles picked at pickup, once, when
         failed holds the (round, why) of an earlier round whose tests failed or whose review said FIX (#827). From
         here role_cfg() hands them to every later agent, so usage.json and the Usage table follow."""
@@ -6499,7 +6499,7 @@ class Loop:
             why = self.over_budget(number)
             if why:
                 return self.block(number, why)
-            self.step_up(number, round_no, failed)
+            self.move_up_on_fail(number, round_no, failed)
             self.mark(number, step="BUILD", round=round_no)
 
             # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
