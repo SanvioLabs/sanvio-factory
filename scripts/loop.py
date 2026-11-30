@@ -717,19 +717,17 @@ def submodule_head(where, within):
     def read(path, size=4096):
         if not inside(path):  # a link to a folder elsewhere, anywhere along the way
             return None
+        # A regular file before it's opened, so a pipe isn't waited on, and still one once it is. A pipe swapped
+        # in between needs a process a command left running.
         try:
-            fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-        except OSError:
-            return None
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            if not stat.S_ISREG(os.lstat(str(path)).st_mode):
                 return None
-            with os.fdopen(fd, "rb", closefd=False) as handle:
+            with open(str(path), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
                 return handle.read(size).decode("utf-8").strip()
         except (OSError, ValueError):
             return None
-        finally:
-            os.close(fd)
 
     dot = Path(where, ".git")
     if dot.is_dir() and not dot.is_symlink():
