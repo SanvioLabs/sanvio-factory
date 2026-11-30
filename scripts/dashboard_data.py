@@ -97,13 +97,15 @@
                      A pull request's commits are cached in .sanvio/cache/loop_rework.json, so
                      each is asked for once
     stage_times      how long the loop's work spends at each stage, in two halves that each fail on their
-                     own, and the slowest stage. loop_steps reads .loop/status.json and each project's,
-                     keeps the issues whose `started` date is on or after --since, and for each of SHAPE,
-                     BUILD, VALIDATE and SCALE gives median_minutes, the median of the issues'
-                     step_seconds for it in minutes to 1 decimal, and issues, how many it covers. An
-                     issue whose step_seconds has no number for a step doesn't count in that step, and
-                     median_minutes is null when no issue does.
-                     status.json keeps only the loop's 20 most recent issues (STATUS_KEEP), so the loop-step medians cover those whatever --since says, the same limit cost_per_pr has.
+                     own, and the slowest stage. loop_steps reads .loop/history.jsonl and each
+                     .loop/projects/*/history.jsonl, the same lines loop_history reads, and counts the
+                     runs whose `started` date is on or after --since. For each of SHAPE, BUILD,
+                     VALIDATE and SCALE it gives median_minutes, the median of the runs' step_seconds
+                     for it in minutes to 1 decimal, and issues, how many runs it covers. It counts
+                     runs, not issues: an issue run twice in the period counts twice. A run whose
+                     step_seconds has no whole number for a step doesn't count in that step, and
+                     median_minutes is null when no run does. Runs from before the loop kept
+                     step_seconds in history.jsonl have none, so they aren't counted.
                      pull_requests asks gh for the merged pull requests, its own call apart from
                      loop_rework's, and keeps the loop's (branch loop/issue-N) merged since --since:
                      merged and median_hours_to_merge, from opened to merged, then reviewed and
@@ -112,8 +114,9 @@
                      covers none, and a pull request whose times can't be read isn't counted. slowest
                      is the stage with the largest median, compared in minutes, among those with 3 or
                      more behind it: SHAPE, BUILD, VALIDATE, SCALE, first_review or merge, or null when
-                     none has 3. Why values: loop_steps' are status.json's, "no status.json" and
-                     "unreadable", and pull_requests' is "gh failed". It prints no title, login or address
+                     none has 3. Why values: loop_steps' are loop_history's, "no run history" for no
+                     files and "unreadable" for none that can be read, and pull_requests' is "gh
+                     failed". It prints no title, login or address
     waits            where the loop's issues waited between ready and merged, from scripts/wait_times.py:
                      for each span (pickup, first_pass, rework, ci, review_wait, changes, merge_wait,
                      other) median_hours, p90_hours and issues, how many it covers; held_hours, the
@@ -188,7 +191,7 @@ cost_per_pr leaves out an issue that ran in the period but has dropped off the l
 stage_times read the 200 most recently merged pull requests, and work_by_type the first 1000 its search
 matches, so a --since far enough back can undercount them. Titles appear only under waiting and loop_rework, and notes only under waiting, printed as they
 were written, so they hold whatever was typed into them. Nowhere else does it print a title or a note:
-stage_times reads the same status.json and pull requests and prints none. Nowhere does it add a pull
+stage_times reads history.jsonl and the same pull requests and prints none. Nowhere does it add a pull
 request's address, a pull request's or review's author, a prompt, a commit's message or author, an eval's reasons or a
 file path other than those in changed, which are from the harness root: counts, dollars, dates, issue
 names, step, model, skill, agent, rule and case names, and a run's outcome, tests and verdicts. The dollars are the loop's estimate at API
@@ -894,18 +897,32 @@ def rounded(value):
 
 
 def loop_steps(root, since):
-    """For each of STAGE_STEPS, the median minutes the issues started since `since` spent at it, and how many."""
-    rows, why = status_rows(root)
-    if rows is None:
-        return missing(why)
-    counted = [row for row in rows.values() if isinstance(row.get("started"), str) and row["started"][:10] >= since]
+    """For each of STAGE_STEPS, the median minutes the loop's runs started since `since` spent at it, and how many
+    runs that is. It counts runs, not issues: an issue run twice in the period counts twice. Each run is a line of
+    a history.jsonl, and only a whole number in its step_seconds counts for a step."""
+    paths = history_paths(root)
+    if not paths:
+        return missing("no run history")
+    counted, read_any = [], False
+    for _, path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        read_any = True
+        for raw in text.splitlines():
+            line = history_line(raw)
+            if line is not None and isinstance(line.get("started"), str) and line["started"][:10] >= since:
+                counted.append(line)
+    if not read_any:
+        return missing("unreadable")
     out = {}
     for step in STAGE_STEPS:
         minutes = []
-        for row in counted:
-            spent = row.get("step_seconds")
-            seconds = number(spent.get(step)) if isinstance(spent, dict) else None
-            if seconds is None:
+        for line in counted:
+            spent = line.get("step_seconds")
+            seconds = spent.get(step) if isinstance(spent, dict) else None
+            if not isinstance(seconds, int) or isinstance(seconds, bool):
                 continue
             try:
                 value = float(seconds) / 60
@@ -1048,12 +1065,18 @@ def outcome_counts(runs):
     return {name: sum(1 for run in runs if run["outcome"] == name) for name in OUTCOMES}
 
 
-def loop_history(root, since, today):
+def history_paths(root):
+    """(prefix, path) for .loop/history.jsonl and each project's, the ones there: "" for this repo's, and
+    "<name>/" for a project's, its folder's name."""
     state = Path(root) / ".loop"
     paths = [("", state / "history.jsonl")]
     paths += [(p.parent.name + "/", p) for p in sorted(state.glob("projects/*/history.jsonl"))]
     # exists(), not is_file(): a directory at that path is a file that can't be read, not one that isn't there.
-    paths = [(prefix, path) for prefix, path in paths if path.exists()]
+    return [(prefix, path) for prefix, path in paths if path.exists()]
+
+
+def loop_history(root, since, today):
+    paths = history_paths(root)
     if not paths:
         return missing("no run history")
     runs, skipped, read_any = [], 0, False

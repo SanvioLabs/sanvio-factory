@@ -2666,6 +2666,52 @@ class TestAPass(unittest.TestCase):
         lines = self.history()
         self.assertEqual(len(lines), 1)
         self.assertEqual(set(lines[0]), self.HISTORY_KEYS)
+        self.assertEqual(lines[0]["step_seconds"], {"SHAPE": 10})
+
+    def test_each_runs_history_line_carries_only_its_own_stage_times(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="BUILD", round=1)
+        self.mark_at(lp, 30, state="blocked", note="stuck")  # the last step's seconds are in before the line
+        self.start_run(lp, 100)
+        self.mark_at(lp, 105, state="pr", pr="https://example.test/pull/1")
+        lines = self.history()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual([(l["started"], l["step_seconds"]) for l in lines],
+                         [(self.at(0), {"SHAPE": 10, "BUILD": 20}), (self.at(100), {"SHAPE": 5})])
+
+    def test_a_history_line_keeps_only_the_four_stages_whole_seconds(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="TEST")
+        self.mark_at(lp, 25, step="BUILD", round=1)
+        lp.status["issues"][0]["step_seconds"].update(VALIDATE=1.5, SCALE=True, other=7)
+        self.mark_at(lp, 30, state="pr", pr="https://example.test/pull/1")
+        self.assertEqual(self.status()["issues"][0]["step_seconds"]["TEST"], 15)
+        self.assertEqual(self.history()[0]["step_seconds"], {"SHAPE": 10, "BUILD": 5})
+
+    def test_another_issues_run_in_between_has_its_own_stage_times(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0, number=12)
+        self.mark_at(lp, 10, number=12, step="BUILD", round=1)
+        self.start_run(lp, 12, number=13)
+        self.mark_at(lp, 15, number=13, state="blocked", note="not taken")
+        self.mark_at(lp, 40, number=12, state="pr", pr="https://example.test/pull/1")
+        lines = {l["issue"]: l["step_seconds"] for l in self.history()}
+        self.assertEqual(lines, {13: {"SHAPE": 3}, 12: {"SHAPE": 10, "BUILD": 30}})
+
+    def test_a_row_with_no_step_seconds_writes_an_empty_one(self):
+        for bad in (None, ["SHAPE", 10]):
+            with self.subTest(bad=bad):
+                lp = self.timed_loop()
+                self.start_run(lp, 0)
+                row = lp.status["issues"][0]
+                if bad is None:
+                    del row["step_seconds"]
+                else:
+                    row["step_seconds"] = bad
+                lp.record_run(row)
+                self.assertEqual(self.history()[-1]["step_seconds"], {})
 
     def test_the_log_lines_it_already_wrote_are_unchanged(self):
         self.go()
@@ -2755,7 +2801,7 @@ class TestAPass(unittest.TestCase):
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
-                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at"}
+                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
