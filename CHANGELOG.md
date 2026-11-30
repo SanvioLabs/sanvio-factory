@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A failing run moves up to a stronger model once
+
+A model rule in `loop.json` can carry `on_fail`, the roles its issues move up to after a round whose tests failed or whose review said FIX, such as `"on_fail": {"agent": "claude:claude-opus-5-5"}` on a rule that builds on a mid-tier model. The next round and every one after it run on them, once per run, and the roles it leaves out keep their models. A new top-level `on_fail` does the same for an issue no rule matched. `loop.log` gets a `STEPUP` line naming the round and why, and each `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on the new models, or `null`, still version 2. An `on_fail` that can't be used stops `run` with one `ERROR` line naming it. With no `on_fail` set, the loop runs as before.
+
+**Needs:** 2026-11-29: Models by label; 2026-11-29: VALIDATE's time is split into its parts
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want it: add `on_fail` to a rule or to the factory's `loop.json` (*Moving up after a failed round* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
+
 ## 2026-11-29: The loop's git never looks inside a repository left in a worktree
 
 A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs in a worktree has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD`, read from its files without running git there, instead of letting `git add` look inside it. A submodule entry at a path git might not match exactly blocks the issue with nothing staged. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
