@@ -7944,9 +7944,11 @@ class TestSandboxStrict(unittest.TestCase):
             seen = self.ran(lp, tree)
             scratch = seen["scratch"].parent  # caller_env's TMPDIR is a folder in the run's temp folder
             self.assertTrue(scratch.name.startswith("sanvio-caller-"), scratch)
-            # Each command's tag is its own (#807), so the two profiles differ in it alone.
+            # Each command's tag (#807) and marks (#805) are its own, so the two profiles differ in them alone.
+            marked = re.sub(r'"[^"]*/sanvio-mark-[^/"]+/[0-9a-f]{32}"', '"MARK"', seen["cmd"][2])
+            self.assertEqual(marked.count('"MARK"'), 3)
             profiles.append(re.sub(r"sanvio-[0-9a-f]{16}", "TAG",
-                                   seen["cmd"][2].replace(loop.sbpl(scratch.resolve()), "SCRATCH")))
+                                   marked.replace(loop.sbpl(scratch.resolve()), "SCRATCH")))
         self.assertEqual(profiles[0], profiles[1])
         self.assertNotIn("(deny network-outbound)", profiles[1])
 
