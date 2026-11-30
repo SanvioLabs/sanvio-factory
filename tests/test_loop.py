@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -6055,6 +6056,22 @@ class TestAPass(unittest.TestCase):
                 self.assertEqual(git(self.tree(), "log", "--format=%s", "origin/main..HEAD").stdout, "")
                 self.assertFalse((self.folder() / "tests-first.json").exists())
 
+    def test_a_refused_add_blocks_the_round_or_the_tester_and_commits_nothing(self):
+        why = "the worktree's index has a submodule at a path that isn't in NFC, which git add could look inside"
+        for test_first in (False, True):
+            with self.subTest(test_first=test_first):
+                self.tearDown()
+                self.setUp()
+                if test_first:
+                    self.cfg["test_first"] = True
+                    self.tests_go_first("tests/test_feature.txt")
+                with mock.patch.object(loop.Loop, "add_all", return_value=why):
+                    self.go()
+                self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+                self.assertIn(why, self.comments()[0])
+                self.assertFalse(self.opened_pr())
+                self.assertEqual(git(self.tree(), "log", "--format=%s", "origin/main..HEAD").stdout, "")
+
     def test_a_tester_that_edits_an_existing_file_blocks_naming_only_that_file(self):
         self.commit_old_test()
         self.tests_go_first("tests/test_old.txt", "tests/test_new.txt")
@@ -6509,7 +6526,7 @@ class TestSubmoduleSafe(unittest.TestCase):
 
     def test_the_loops_own_git_never_runs_what_a_left_repository_names(self):
         lp, tree = self.lp, self.tree
-        self.assertEqual(lp.add_all(tree)[0], 0)
+        self.assertIsNone(lp.add_all(tree))
         changed = lp.git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=tree)[1].split("\0")
         self.assertIn("a.txt", changed)
         self.assertIn("sub", changed)  # its commit still shows: dirty, not all
@@ -6520,7 +6537,7 @@ class TestSubmoduleSafe(unittest.TestCase):
         (tree / "a.txt").write_text("a reader's edit\n")
         lp.discard_edits(tree, "REVIEW", "reviewer", 1)
         self.assertEqual((tree / "a.txt").read_text(), "built\n")
-        self.assertEqual(lp.add_all(tree)[0], 0)
+        self.assertIsNone(lp.add_all(tree))
         self.assertEqual(self.ran(), 0)
 
     def test_tidy_removes_the_worktree_without_its_status_looking_inside(self):
@@ -6532,6 +6549,83 @@ class TestSubmoduleSafe(unittest.TestCase):
         self.assertNotEqual(self.lp.git("worktree", "remove", str(self.tree))[0], 0)
         self.assertTrue(self.tree.is_dir())
         self.assertEqual(self.ran(), 0)
+
+    def test_add_all_runs_no_git_inside_a_repository_whose_head_would_fetch(self):
+        # A partial clone whose HEAD names a commit it hasn't got: peeling HEAD there starts a fetch, which runs
+        # the upload-pack program its config names. add_all reads HEAD from the files and stages it as it is.
+        missing = "1" * 40
+        self.plain(self.sub, "config", "remote.origin.url", str(self.root / "nowhere"))
+        self.plain(self.sub, "config", "remote.origin.promisor", "true")
+        self.plain(self.sub, "config", "remote.origin.uploadpack", str(self.root / "trap.sh"))
+        self.plain(self.sub, "config", "core.repositoryformatversion", "1")
+        self.plain(self.sub, "config", "extensions.partialclone", "origin")
+        (self.sub / ".git" / "refs" / "heads" / "main").write_text(missing + "\n")
+        subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^{commit}"], cwd=str(self.sub),
+                       capture_output=True)
+        self.assertGreater(self.ran(), 0)  # so the check below means something
+        self.marker.unlink()
+        self.assertIsNone(self.lp.add_all(self.tree))
+        self.assertEqual(self.ran(), 0)
+        self.assertIn("160000 {} 0\tsub".format(missing),
+                      self.plain(self.tree, "ls-files", "--stage", "sub"))
+
+    def test_add_all_refuses_a_submodule_path_git_wouldnt_match_by_its_bytes(self):
+        # On a Mac git turns an argument's NFD into NFC, so an exclusion naming an NFD entry misses it.
+        nfd = unicodedata.normalize("NFD", "s\u00e9b")
+        self.plain(self.tree, "update-index", "--force-remove", "sub")
+        (self.tree / "sub").rename(self.tree / nfd)
+        self.plain(self.tree, "-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo",
+                   "160000,{},{}".format(self.head, nfd))
+        why = self.lp.add_all(self.tree)
+        self.assertEqual(why, "the worktree's index has a submodule at a path that isn't in NFC, which git add "
+                              "could look inside, so nothing was staged")
+        self.assertEqual(self.ran(), 0)
+        self.assertNotIn("a.txt", self.plain(self.tree, "diff", "--cached", "--name-only"))
+
+    def test_unsafe_link_names_each_path_an_exclusion_might_miss(self):
+        for path in ("sub", "a b/c", "s\u00e9b", ":odd", "-x", "a\nb"):
+            with self.subTest(path=path):
+                self.assertIsNone(loop.unsafe_link(path))
+        for path, why in (("s\u0065\u0301b", "isn't in NFC"), ("a\ufffdb", "isn't UTF-8"),
+                          ("/abs", "isn't a plain relative path"), ("a//b", "isn't a plain relative path"),
+                          ("./a", "isn't a plain relative path"), ("a/../b", "isn't a plain relative path"),
+                          ("a/", "isn't a plain relative path")):
+            with self.subTest(path=path):
+                self.assertEqual(loop.unsafe_link(path), why)
+
+    def test_submodule_head_reads_only_what_the_files_say_plainly(self):
+        sha, other = "a" * 40, "b" * 64
+        where = self.root / "w"
+        git = where / ".git"
+        (git / "refs" / "heads").mkdir(parents=True)
+        (git / "HEAD").write_text(sha + "\n")
+        self.assertEqual(loop.submodule_head(where), sha)
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        self.assertIsNone(loop.submodule_head(where))  # no such ref
+        (git / "packed-refs").write_text("# pack-refs with: peeled\n{} refs/heads/main\n".format(other))
+        self.assertEqual(loop.submodule_head(where), other)
+        (git / "refs" / "heads" / "main").write_text(sha + "\n")
+        self.assertEqual(loop.submodule_head(where), sha)  # a loose ref wins over packed-refs
+        (git / "refs" / "heads" / "main").write_text("ref: refs/heads/next\n")
+        (git / "refs" / "heads" / "next").write_text(other + "\n")
+        self.assertEqual(loop.submodule_head(where), other)  # a symbolic ref naming another
+        for head in ("ref: refs/../../x\n", "ref: HEAD\n", "not a commit\n", "ref: refs/heads/.invalid\n"):
+            with self.subTest(head=head):
+                (git / "HEAD").write_text(head)
+                self.assertIsNone(loop.submodule_head(where))
+        # A .git file, as a submodule's is, naming a folder with a commondir, as a worktree's is.
+        moved = self.root / "elsewhere"
+        shutil.move(str(git), str(moved / "common"))
+        (moved / "own").mkdir()
+        (moved / "own" / "HEAD").write_text("ref: refs/heads/next\n")
+        (moved / "own" / "commondir").write_text("../common\n")
+        git.write_text("gitdir: ../elsewhere/own\n")
+        self.assertEqual(loop.submodule_head(where), other)
+        git.unlink()
+        git.symlink_to(moved / "common")
+        self.assertIsNone(loop.submodule_head(where))  # a .git that's a link isn't followed
+        git.unlink()
+        self.assertIsNone(loop.submodule_head(where))
 
     def test_add_all_stages_a_moved_submodule_and_a_removed_one_and_leaves_an_empty_one(self):
         lp, tree = self.lp, self.tree
@@ -7092,7 +7186,7 @@ class TestSandbox(unittest.TestCase):
             code, out = lp.own_command(leave, tree)
             self.assertEqual(code, 0, out)
             self.assertFalse(marker.exists())
-            self.assertEqual(lp.add_all(tree)[0], 0)
+            self.assertIsNone(lp.add_all(tree))
             changed = lp.git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=tree)[1].split("\0")
             self.assertIn("README.md", changed)
             self.assertIn("sub", changed)
@@ -10365,6 +10459,19 @@ class TestProject(unittest.TestCase):
         self.assertIn("partial.txt", git(tree, "status", "--porcelain").stdout)
         self.assertEqual(self.pushes(), [])
         self.assertEqual(self.budget_lines(), ["build round 1 stopped at 210 tokens"])
+
+    def test_a_stop_whose_add_is_refused_commits_nothing_and_says_why(self):
+        (self.state / "events-build").write_text("3")
+        (self.state / "linger-build").write_text("30")
+        base = git(self.origin, "rev-parse", "develop").stdout
+        refused = "the worktree's index has a submodule at a path that isn't in NFC"
+        with mock.patch.object(loop.Loop, "add_all", return_value=refused):
+            self.assertLess(self.budget_run(max_issue_tokens=150), 20)
+        self.assertEqual(self.budget_row()["state"], "blocked")
+        self.assertEqual(self.budget_row()["note"], "used 210 tokens this run, over max_issue_tokens 150; the build "
+                                                    "was stopped part way, and " + refused)
+        self.assertEqual(git(self.project, "rev-parse", "loop/issue-12").stdout, base)
+        self.assertEqual(self.pushes(), [])
 
     def test_a_stop_whose_usage_could_not_be_written_still_names_the_budget(self):
         (self.state / "events-build").write_text("3")
