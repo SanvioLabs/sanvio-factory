@@ -6506,6 +6506,28 @@ class Loop:
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
 
+    def record_closed(self, row, state, closed):
+        """Keep on the issue's row that its pull request was merged or closed, and GitHub's time for it, so the
+        heartbeat can count pull requests closed as well as opened. Written once: the row doesn't move."""
+        if row.get("pr_state"):
+            return
+        with self.write_lock:
+            row["pr_state"] = state.lower()
+            row["pr_closed_at"] = closed if re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z", closed) else None
+            self.save_status()
+
+    def close_tidied(self, row):
+        """A pull request whose worktree went before the loop kept its close, or that a person closed: looked
+        up once a run, while the row has no pr_state yet. An open one is looked at again next run."""
+        seen = self.__dict__.setdefault("_closes_looked_up", set())
+        if row.get("pr_state") or row["number"] in seen:
+            return
+        seen.add(row["number"])
+        code, out = self.gh("pr", "view", row["pr"], "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
+        state, _, closed = out.strip().partition(" ")
+        if code == 0 and state in ("MERGED", "CLOSED"):
+            self.record_closed(row, state, closed)
+
     def tidy(self):
         """Remove the worktree and branch of each issue whose pull request is merged or closed.
 
@@ -6520,17 +6542,22 @@ class Loop:
         for row in list(self.status["issues"]):
             number = row["number"]
             path = self.worktrees() / "issue-{}".format(number)
-            if row.get("state") != "pr" or not row.get("pr") or not path.exists():
+            if row.get("state") != "pr" or not row.get("pr"):
+                continue
+            if not path.exists():
+                self.close_tidied(row)
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid",
-                                "-q", '.state + " " + .headRefOid')
+            code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid,closedAt",
+                                "-q", '.state + " " + .headRefOid + " " + (.closedAt // "")')
             if code != 0:
                 self.log_once("ERROR", "could not read the pull request's state: " + out.strip()[:200], number)
                 continue
-            state, _, head = out.strip().partition(" ")
+            state, _, rest = out.strip().partition(" ")
+            head, _, closed = rest.partition(" ")
             if state not in ("MERGED", "CLOSED"):
                 continue
+            self.record_closed(row, state, closed)
             if self.caller():
                 # git worktree remove checks the worktree with a status of its own that looks inside submodules,
                 # and from the index (#640).

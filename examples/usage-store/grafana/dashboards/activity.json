@@ -195,7 +195,7 @@
     {
       "id": 4,
       "type": "barchart",
-      "title": "Pull requests opened, by project",
+      "title": "Pull requests opened, merged and closed, by project",
       "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
         "h": 9,
@@ -214,7 +214,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: pull requests the loop opened, a bar for each project (\"factory\" for the factory's own loop). An\n-- issue the loop ran again counts once, since it updates the same pull request. Opened, not merged: merging is\n-- a person's step on GitHub, and the bundle doesn't carry it.\nSELECT coalesce(project, 'factory') AS project, count(DISTINCT node || '/' || issue) AS pull_requests\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nWHERE outcome = 'pr'\nGROUP BY 1\nORDER BY 2 DESC, 1;",
+          "rawSql": "-- Activity (RQ-9): pull requests the loop opened, and those merged or closed without merging, a group of bars\n-- for each project (\"factory\" for the factory's own loop). Opened comes from the runs, an issue the loop ran\n-- again counted once, since it updates the same pull request. Merged and closed come from each node's latest\n-- heartbeat, by GitHub's time for it, for the projects the machine lists. Each counts what happened in the\n-- window: win is everything to now here, and the dashboard's time range in Grafana.\nWITH win AS (SELECT CAST($__timeFrom() AS TIMESTAMPTZ) AS lo, CAST($__timeTo() AS TIMESTAMPTZ) AS hi),\nopened AS (SELECT coalesce(project, 'factory') AS project, count(DISTINCT node || '/' || issue) AS opened\n           FROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP))) WHERE outcome = 'pr' GROUP BY 1),\nended AS (SELECT project, count(*) FILTER (WHERE state = 'merged') AS merged,\n                 count(*) FILTER (WHERE state = 'closed') AS closed\n          FROM (SELECT * FROM loop_prs WHERE project IN (${project:sqlstring})) AS p, win WHERE p.closed BETWEEN win.lo AND win.hi GROUP BY 1)\nSELECT project, coalesce(opened, 0) AS opened, coalesce(merged, 0) AS merged, coalesce(closed, 0) AS closed\nFROM opened FULL OUTER JOIN ended USING (project)\nORDER BY opened DESC, merged DESC, project;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -225,7 +225,53 @@
           "unit": "short",
           "decimals": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "closed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "merged"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "opened"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "xField": "project",
