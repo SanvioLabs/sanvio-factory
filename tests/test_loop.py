@@ -14543,11 +14543,14 @@ class TestEscapedProcesses(unittest.TestCase):
                 ("a sibling replaced", {}, [(101, "S")], "sibling")):
             with self.subTest(name):
                 marks = self.marks()
-                if spoil:
-                    path = getattr(marks, spoil)
-                    os.unlink(path)
-                    if spoil == "sibling":
-                        Path(path).write_text("")  # same name, another file
+                if spoil == "marker":
+                    os.unlink(marks.marker)
+                elif spoil == "sibling":
+                    # Same name, another file: made while the first still holds its inode, so a disk that reuses a
+                    # freed one, as Linux's do, can't give it the same number.
+                    other = Path(marks.folder) / "other"
+                    other.write_text("")
+                    os.replace(str(other), marks.sibling)
                 done, kills = self.sweep(answers, processes, marks=marks)
                 self.assertFalse(done)
                 self.assertEqual(kills, [])
