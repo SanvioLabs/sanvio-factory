@@ -655,6 +655,11 @@ def end_session(leader, sweeps=5):
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
 SANDBOX_FILTER_PATH = 1
 SANDBOX_SEEN_WAIT = 5.0  # how long a caller's running command has to show as in its sandbox (#805)
+# A caller's agent session: how often the loop looks for its sandbox while a Bash call runs, and how long a call
+# has to run for a look that found no one to count against the session (#852). Longer than the guard's own check,
+# so a call it refused, which never ran in the sandbox, doesn't count.
+AGENT_LOOK_EVERY = 1.0
+AGENT_SEEN_AFTER = 3.0
 Marks = collections.namedtuple("Marks", "folder marker sibling inodes")
 
 
@@ -3584,6 +3589,31 @@ def progress_line(line):
     return "\n".join(shown) if shown else None
 
 
+def bash_calls(line):
+    """(the ids of the Bash calls this line of claude's stream-json starts, the ids of the tool calls it ends), each
+    a set, empty for any other line (#852). A call starts in an assistant event's tool_use block named Bash and ends
+    in a user event's tool_result block naming its id."""
+    started, ended = set(), set()
+    if not line.lstrip().startswith("{"):
+        return started, ended
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return started, ended
+    message = found.get("message") if isinstance(found, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
+        if (found.get("type") == "assistant" and block.get("type") == "tool_use" and block.get("name") == "Bash"
+                and isinstance(block.get("id"), str)):
+            started.add(block["id"])
+        elif found.get("type") == "user" and block.get("type") == "tool_result" and isinstance(
+                block.get("tool_use_id"), str):
+            ended.add(block["tool_use_id"])
+    return started, ended
+
+
 def output_format(cmd):
     """The --output-format a command names, or None when it names none."""
     for at, word in enumerate(cmd):
@@ -4491,6 +4521,9 @@ class Loop:
         # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
         # git of the loop's runs there or below it until this process exits, as what it left may still run (#765).
         self.unconfirmed = set()
+        # Marks whose sandbox end_sandbox() couldn't confirm empty, kept until run() ends so what's left can still
+        # be found by them (#852).
+        self.kept_marks = []
         self.interrupted = threading.Event()  # set by a Ctrl-C: workers then stop without touching GitHub
         self.deadline = None  # with --for, the time.time() after which nothing new starts
         self.for_text = None  # and --for as it was typed, for the log
@@ -5329,8 +5362,8 @@ class Loop:
             return code, out
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-            if isinstance(marks, Marks):
-                shutil.rmtree(marks.folder, ignore_errors=True)
+            if isinstance(marks, Marks) and marks not in self.kept_marks:
+                self.drop_marks(marks)
 
     def sandbox_marks(self, tree, scratch):
         """Marks for one caller's command's sandbox (#805): a folder of the system's temp folder's, made for it, holding
@@ -5682,6 +5715,8 @@ class Loop:
             where = os.path.realpath(str(cwd or self.root))
             with self.write_lock:
                 self.unconfirmed.add(where)
+                if marks:
+                    self.kept_marks.append(marks)  # caller_command() then leaves them for run() to remove (#852)
             self.log("ERROR", "{}: its session{} couldn't be confirmed empty, so it counts as failed and the loop runs "
                               "no git in {} until the loop stops".format(cmd[-1][:200], " or its sandbox" if marks
                                                                          else "", where))
@@ -5956,27 +5991,72 @@ class Loop:
         confine asks for the same where it can be had, and runs any other command as it is: for an
         issue the loop has already checked the author of.
         """
-        cmd, why = self.argv(which, untrusted, confine, folders=self.held_to(which, cwd, untrusted or confine),
-                             checkout=cwd, tools=tools)
+        builder = which in ("agent", "tester_agent") and not (untrusted or confine)
+        folders = self.held_to(which, cwd, untrusted or confine)
+        # A caller's claude build or tester whose shell runs in Claude Code's sandbox: marks, so what that shell
+        # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
+        marks = None
+        if builder and folders and isinstance(self.cfg.get("network_allow"), list):
+            marks = self.sandbox_marks(cwd, cwd)
+            if isinstance(marks, str):
+                self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
+                return REFUSED, marks
+        cmd, why = self.argv(which, untrusted, confine, folders=folders, checkout=cwd, tools=tools, marks=marks)
         if cmd is None:
+            self.drop_marks(marks)
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
             return REFUSED, why
         cmd = cmd + list(extra)
-        builder = which in ("agent", "tester_agent") and not (untrusted or confine)
         hold = (lambda run: self.held_git("the {} agent".format("build" if which == "agent" else "tester"), cwd,
                                           run)) if builder else (lambda run: run())
         if number is None:  # never kept for a session retro either: see stream()
             with self.unattended(cwd):
-                return hold(lambda: self.sh(cmd, cwd=cwd, stdin=prompt, timeout=self.cfg["agent_timeout"],
-                                            stderr=stderr, env=self.agents_env(cwd)))
+                return hold(lambda: self.agent_swept(marks, cwd, which, None, None, lambda: self.sh(
+                    cmd, cwd=cwd, stdin=prompt, timeout=self.cfg["agent_timeout"], stderr=stderr,
+                    env=self.agents_env(cwd))))
         self.halt_if_interrupted()
         folder = self.dir / "issue-{}".format(number)
         folder.mkdir(exist_ok=True)
+        looked = {"seen": False, "unseen": 0.0}  # stream()'s looks for the sandbox while a Bash call ran
         with self.unattended(cwd):
-            result = hold(lambda: self.stream(cmd, cwd, prompt, folder / "agent.log", which, stderr, number, step,
-                                              round_no))
+            result = hold(lambda: self.agent_swept(marks, cwd, which, number, looked, lambda: self.stream(
+                cmd, cwd, prompt, folder / "agent.log", which, stderr, number, step, round_no,
+                marks=marks, looked=looked)))
         self.halt_if_interrupted()  # its exit code is the Ctrl-C's kill, not something it got wrong
         return result
+
+    def drop_marks(self, marks):
+        if isinstance(marks, Marks):
+            shutil.rmtree(marks.folder, ignore_errors=True)
+
+    def agent_swept(self, marks, cwd, which, number, looked, run):
+        """run(), a caller's build or tester session, then, however it ends, end_sandbox() on its marks, before the
+        loop's own git reads cwd (#852). Where the sweep can't confirm the sandbox empty, or the session ran a Bash
+        call for AGENT_SEEN_AFTER seconds or more and stream() never found the sandbox while one ran, which is what
+        a Claude Code whose sandbox no longer answers for the marker would look like, cwd goes into
+        self.unconfirmed, as for a command, one ERROR line says so, and the marks are kept until the loop stops,
+        so what's left can still be found. Without marks, run() alone."""
+        if not marks:
+            return run()
+        swept = False
+        try:
+            return run()
+        finally:
+            swept = end_sandbox(marks)
+            unseen = bool(looked) and not looked["seen"] and looked["unseen"] >= AGENT_SEEN_AFTER
+            if swept and not unseen:
+                self.drop_marks(marks)
+            else:
+                where = os.path.realpath(str(cwd))
+                with self.write_lock:
+                    self.unconfirmed.add(where)
+                    self.kept_marks.append(marks)
+                self.log("ERROR", "the {} agent: {}, so the step counts as failed and the loop runs no git in {} "
+                                  "until the loop stops".format(
+                                      "build" if which == "agent" else "tester",
+                                      "its sandbox couldn't be confirmed empty" if not swept else
+                                      "a Bash call ran {:g} seconds and its sandbox was never found".format(
+                                          looked["unseen"]), where), number)
 
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
@@ -5991,7 +6071,7 @@ class Loop:
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
-    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None):
+    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None, marks=None):
         """(the command agent() runs for which, None), or (None, why it won't run it). See agent().
 
         folders is what held_to() gives: a caller's claude build or tester agent needs it, and is refused
@@ -6003,6 +6083,10 @@ class Loop:
         start_checks() says so.
 
         tools is confined()'s, for a held command: None keeps UNTRUSTED_CLAUDE's --tools.
+
+        marks, for a caller's claude build or tester, puts marks.marker in its sandbox's denyRead and nothing
+        else, so end_sandbox() can find what its shell leaves running (#852). Reading the sibling stays allowed,
+        and neither goes in the permissions.deny rules.
         """
         roles = self.role_cfg()
         cmd, why = command(roles, which)
@@ -6035,6 +6119,8 @@ class Loop:
                 denied = caller_denied(self.root, self.repo)
                 if "sandbox" in settings:
                     settings["sandbox"]["filesystem"]["denyRead"] += denied
+                    if marks:
+                        settings["sandbox"]["filesystem"]["denyRead"].append(marks.marker)
                 settings["permissions"] = {"deny": caller_deny_rules(denied)}
                 # #597: none of the caller's own settings or MCP servers. Its checkout's .claude/ could hold a
                 # hook, which runs outside the sandbox, the deny rules and the guard, or an allow rule. User
@@ -6092,7 +6178,8 @@ class Loop:
             out["enabledPlugins"] = {plugin: False for plugin in sorted(self.plugins - on)}
         return out
 
-    def stream(self, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0):
+    def stream(self, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
+               looked=None):
         """sh() for an agent, with each line it says appended to path as it arrives, for its window to show.
 
         A claude command is asked for --output-format stream-json --verbose, which prints each event as
@@ -6110,6 +6197,10 @@ class Loop:
 
         The model is the one claude's init event names, which the log shows ahead of the first tool
         call and the status row takes. Without one, it's the model cfg[which] names, or None.
+
+        With marks and looked, a caller's build or tester (#852): while a Bash call runs, sandbox_members() looks
+        for the marks' sandbox every AGENT_LOOK_EVERY seconds, and looked["seen"] says whether it ever found one,
+        looked["unseen"] the longest Bash call it never found one during. agent_swept() reads both.
         """
         timeout = self.cfg["agent_timeout"]
         model = configured_model(self.role_cfg(), which)
@@ -6167,6 +6258,20 @@ class Loop:
         base = self.run_tokens(number) if limit else 0
         messages = {}  # message id, or a key of its own for an event with none -> its latest token counts
         stopped = False
+        calls = {}  # the Bash calls running now: id -> when it started
+        done_looking = threading.Event()
+
+        def look():
+            # Each second a Bash call runs, one scan; a scan that can't tell finds nothing.
+            check = sandbox_checker()
+            while not done_looking.wait(AGENT_LOOK_EVERY):
+                if calls and not looked["seen"] and check is not None:
+                    if sandbox_members(marks, check=check):
+                        looked["seen"] = True
+
+        watching = bool(marks) and looked is not None and streaming
+        if watching:
+            threading.Thread(target=look, daemon=True).start()
         with proc:
             self.agents.add(proc)
             if self.interrupted.is_set():
@@ -6191,6 +6296,15 @@ class Loop:
                             handle.flush()
                             continue
                         elif streaming:
+                            if watching:
+                                started, ended = bash_calls(line)
+                                now = time.monotonic()
+                                for ident in started:
+                                    calls[ident] = now
+                                for ident in ended & set(calls):
+                                    if not looked["seen"]:
+                                        looked["unseen"] = max(looked["unseen"], now - calls[ident])
+                                    del calls[ident]
                             session = init_session(line) or session
                             init = init_model(line)
                             if init:
@@ -6231,6 +6345,7 @@ class Loop:
                     # started a session of its own isn't found: HOW-IT-WORKS.md says so.
                     end_session(proc.pid)
             finally:
+                done_looking.set()
                 timer.cancel()
                 self.agents.discard(proc)
                 try:
@@ -8306,7 +8421,11 @@ class Loop:
         return {item["id"] for item in listed}
 
     def run(self, once=False, only=None, dry_run=False, until=None):
-        return self.locked(lambda: self.work(once, only, dry_run), until)
+        try:
+            return self.locked(lambda: self.work(once, only, dry_run), until)
+        finally:
+            for marks in self.kept_marks:  # #852: kept for this run's sake alone
+                self.drop_marks(marks)
 
     def work(self, once, only, dry_run):
         """Start a worker per ready issue, up to max_workers at once. A stop starts nothing new and

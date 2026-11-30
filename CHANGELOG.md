@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-30: A caller's agent's setsid child is ended by its sandbox
+
+A process that a caller project's build or tester agent's shell starts with `setsid`, such as one the caller's tests start when the agent runs them, left the agent's session and kept running after the agent ended. Each caller build or tester session now gets a marker file of its own in its Claude Code sandbox's `denyRead`. When the session ends, however it ends, the loop finds and ends what is still in that sandbox, the same way it does for a caller's commands. While a Bash call runs, the loop looks for the sandbox once a second. If the sandbox can't be confirmed empty, or a Bash call ran 3 seconds or more without the sandbox ever being found, the step fails and the loop runs no git in that worktree until it stops. When a sweep can't confirm a command's or an agent's sandbox empty, the marker files are now kept until the loop stops, so whatever is left can still be found. This was measured on Claude Code 2.1.332.
+
+**Needs:** 2026-11-30: A caller's setsid child is ended by its sandbox
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. A caller project's loop picks it up when it restarts.
+
 ## 2026-11-30: The step-back runs again after two FIX rounds
 
 With `step_back` on, when the reviews of two rounds in a row say FIX, the step-back reader runs once more before the next build, once a run. It gets the ticket, the plan, the branch's diff and both reviews, answers whether the approach itself is the problem in `.loop/issue-N/step-back-round-<round>.md`, and ends `VERDICT: CONTINUE` or `VERDICT: REPLAN`. A REPLAN plans again with the answer as evidence, keeping the plan so far as `plan-<round>.md`; the branch keeps its work and the next build is told it may undo what the new plan doesn't need. A run replans for a step-back once in total. Its `STEPBACK` line names the round, its history entry is `{"at": <round>, "verdict": ...}`, and the pull request quotes it after the plan-time one. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
