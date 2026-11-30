@@ -4586,6 +4586,20 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(len(comments), 1)
         self.assertIn("It re-dated `From the branch` from 2026-01-01 to {}".format(today), comments[0])
 
+    def test_the_comment_on_failing_tests_leaves_out_what_the_sandbox_refused(self):
+        # #807: a caller's failing command ends with its refusals, which name this machine's folders.
+        self.changelog_conflict()
+        self.cfg["test_command"] = ('printf "TESTS-BROKE\\n{}1 operation while it ran:\\n'
+                                    'Sandbox: cat(1) deny(1) file-read-data /Users/somebody/private\\n"; exit 1'
+                                    ).format(loop.REFUSALS_HEADER)
+        self.go()
+        comments = self.pr_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("TESTS-BROKE", comments[0])
+        self.assertNotIn("/Users/somebody", comments[0])
+        self.assertNotIn(loop.REFUSALS_HEADER, comments[0])
+        self.assertIn("/Users/somebody", (self.work / ".loop" / "issue-12" / "update-output.txt").read_text())
+
     def test_failing_tests_push_nothing_and_a_second_poll_neither_tests_nor_comments_again(self):
         tree, before = self.changelog_conflict()
         base = git(self.origin, "rev-parse", "main").stdout.strip()
@@ -14002,6 +14016,42 @@ class TestCallerSandbox(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("workload-ok", out)
         self.assertNotIn("the sandbox refused", out)
+
+    def test_refusal_lines_keeps_only_reports_the_kernel_ended_with_this_commands_tag(self):
+        own, other = "sanvio-" + "a" * 16, "sanvio-" + "b" * 16
+        reports = [
+            "Sandbox: cat(1) deny(1) file-read-data /x\n" + own,
+            "1 duplicate report for Sandbox: cat(1) deny(1) file-read-data /x\n" + own,  # the same refusal
+            "3 duplicate reports for Sandbox: sh(2) deny(1) mach-lookup com.apple.y\n" + own,
+            # Another sandbox naming this tag in a path or a service name: its report ends with its own tag.
+            "Sandbox: py(3) deny(1) mach-lookup forged\n" + own + "\n" + other,
+            "Sandbox: py(3) deny(1) file-read-data /forged " + own + "\n" + other,
+            "Sandbox: py(4) deny(1) file-read-data /x\n" + other,
+            "Sandbox: no tag at all",
+            "not a report\n" + own,
+        ]
+        path = self.root / "stream"
+        lines = ["Filtering the log data using ...", "not json {"] + [json.dumps({"eventMessage": m}) for m in reports]
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: cat(1) deny(1) file-read-data /x",
+                                                         "Sandbox: sh(2) deny(1) mach-lookup com.apple.y"])
+        many = [json.dumps({"eventMessage": "Sandbox: p({}) deny(1) op {}\n{}".format(n, "z" * 400, own)})
+                for n in range(30)]
+        path.write_text("\n".join(many) + "\n")
+        found = loop.refusal_lines(path, own)
+        self.assertEqual(len(found), loop.REFUSALS_SHOWN)
+        self.assertTrue(all(len(line) == loop.REFUSAL_WIDTH for line in found))
+        self.assertEqual(loop.refusal_lines(self.root / "missing", own), [])
+
+    def test_own_output_cuts_the_refusals_off_and_nothing_a_command_printed_mid_line(self):
+        header = loop.REFUSALS_HEADER
+        self.assertEqual(loop.own_output("ok\n"), "ok\n")
+        self.assertEqual(loop.own_output("broke\n" + header + "2 operations:\na\nb\n"), "broke\n")
+        self.assertEqual(loop.own_output(header + "1 operation:\na\n"), "")
+        self.assertEqual(loop.own_output("said " + header + "x\n"), "said " + header + "x\n")
+        # One it printed itself hides only what it printed after: the loop's own block is the last.
+        self.assertEqual(loop.own_output("a\n" + header + "fake\nb\n" + header + "1 operation:\nc\n"),
+                         "a\n" + header + "fake\nb\n")
 
     def test_on_a_real_mac_a_failing_command_names_what_the_sandbox_refused_it(self):
         """#807: the kernel's reports, found by the command's own tag, follow a failing command's output; a

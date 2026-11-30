@@ -1758,6 +1758,8 @@ REFUSALS_SHOWN = 20
 REFUSAL_WIDTH = 300
 REFUSALS_HEADER_WAIT = 5.0  # seconds for log stream to say it's filtering before the command runs without it
 REFUSALS_FLUSH = 1.0  # seconds a failed command's last reports are given to reach the stream
+# The line that starts the refusals after a failing caller command's output, which own_output() cuts off.
+REFUSALS_HEADER = "the sandbox refused this command "
 # What test_command, generate_command and setup_command may not read or write inside the sandbox: credential
 # files under the home folder, then the factory's own data under its root. A file or a folder, each with all
 # it holds. Each .config/ entry is denied under XDG_CONFIG_HOME too, where that's set.
@@ -2302,10 +2304,23 @@ def stop_process(proc, wait=2.0):
 DUPLICATE_REPORT = re.compile(r"^\d+ duplicate reports? for ")
 
 
-def refusal_lines(path):
-    """The distinct sandbox refusals in path, log stream's ndjson, in the order they came: each report's first line,
-    a duplicate's count dropped, cut to REFUSAL_WIDTH, at most REFUSALS_SHOWN. Lines that aren't a report are
-    left out, and a file that can't be read gives none (#807)."""
+def own_output(out):
+    """A command's output without the refusals a failing caller command's ends with (#807), for anywhere it's
+    posted: they name this machine's folders. The last REFUSALS_HEADER at the start of a line, so one the command
+    printed itself only hides what it printed after."""
+    at = out.rfind(REFUSALS_HEADER)
+    while at > 0 and out[at - 1] != "\n":
+        at = out.rfind(REFUSALS_HEADER, 0, at)
+    return out[:at] if at >= 0 else out
+
+
+def refusal_lines(path, tag):
+    """The distinct sandbox refusals in path, log stream's ndjson, in the order they came, for the sandbox whose
+    profile carries tag: each report's first line, a duplicate's count dropped, cut to REFUSAL_WIDTH, at most
+    REFUSALS_SHOWN. A report counts only where its last line is tag alone: the kernel ends each report with the
+    message of the rule that refused it, and every rule in such a profile carries tag, so another sandbox's
+    report ends with its own, whatever path or name it put in its first line. Lines that aren't a report are left
+    out, and a file that can't be read gives none (#807)."""
     found = []
     try:
         with open(str(path), encoding="utf-8", errors="replace") as handle:
@@ -2316,7 +2331,7 @@ def refusal_lines(path):
                     message = json.loads(line).get("eventMessage")
                 except (ValueError, AttributeError):
                     continue
-                if not isinstance(message, str):
+                if not isinstance(message, str) or message.rstrip("\n").rsplit("\n", 1)[-1] != tag:
                     continue
                 first = DUPLICATE_REPORT.sub("", message.split("\n", 1)[0]).strip()[:REFUSAL_WIDTH]
                 if " deny(" in first and first not in found:
@@ -3386,7 +3401,7 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
     if tests is None:
         shown = missing("test-output.txt")
     else:
-        last = [line for line in tests.splitlines() if line.strip()][-PR_TEST_LINES:]
+        last = [line for line in own_output(tests).splitlines() if line.strip()][-PR_TEST_LINES:]
         shown = "~~~~\n{}\n~~~~".format(safe_to_post("\n".join(last))) if last else "The tests printed nothing."
         # List items, so the lines don't run together into one paragraph on GitHub.
         counts = "\n".join("- " + summary for summary in test_counts(tests)) or NO_TEST_COUNTS
@@ -4881,10 +4896,9 @@ class Loop:
                 code, out = self.sh(argv, cwd=tree, timeout=timeout, env=env, partial=partial, held=True)
                 lines = refused() if code != 0 else []
             if lines:
-                out = ("{}{}the sandbox refused this command {} operation{} while it ran, which may or may not be "
-                       "why it failed (#807):\n{}\n").format(
-                    out, "\n" if out and not out.endswith("\n") else "", len(lines), "" if len(lines) == 1 else "s",
-                    "\n".join(lines))
+                out = ("{}{}{}{} operation{} while it ran, which may or may not be why it failed (#807):\n{}\n").format(
+                    out, "\n" if out and not out.endswith("\n") else "", REFUSALS_HEADER, len(lines),
+                    "" if len(lines) == 1 else "s", "\n".join(lines))
             return code, out
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -4893,13 +4907,16 @@ class Loop:
     def refusals(self, tag):
         """Yields a function giving the distinct refusals, at most REFUSALS_SHOWN, that the kernel reported for a
         sandbox whose profile carries tag, while the with block ran (#807). It reads them from log stream, run
-        outside the command's session and writing to a file outside its folders, and stopped through its own
-        process when the block ends. Where log can't start or doesn't say it's filtering, the function gives
-        none, and the loop says once a run that refusals won't be named."""
-        handle, path = tempfile.mkstemp(prefix="sanvio-refusals-")
+        outside the command's session and stopped through its own process when the block ends, into a file in
+        the loop's own state folder, which no sandbox the loop starts can read. The tag isn't in log's arguments,
+        where a process listing would show it, and a report counts only where the kernel ended it with this tag,
+        so no other sandbox can put a line among them (refusal_lines()). Where log can't start or doesn't say
+        it's filtering, the function gives none, and the loop says once a run that refusals won't be named."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        handle, path = tempfile.mkstemp(prefix="refusals-", dir=str(self.dir))
         proc = None
         try:
-            predicate = 'processID == 0 AND sender == "Sandbox" AND eventMessage CONTAINS "{}"'.format(tag)
+            predicate = 'processID == 0 AND sender == "Sandbox" AND eventMessage CONTAINS "sanvio-"'
             with os.fdopen(handle, "wb") as out:
                 try:
                     proc = subprocess.Popen([LOG, "stream", "--style", "ndjson", "--predicate", predicate],
@@ -4926,7 +4943,7 @@ class Loop:
                     return []
                 time.sleep(REFUSALS_FLUSH)
                 stop_process(proc)
-                return refusal_lines(path)
+                return refusal_lines(path, tag)
 
             yield read
         finally:
@@ -7378,7 +7395,7 @@ class Loop:
             write_unfollowed(folder / "update-output.txt", out[-OUTPUT_CAP:])
             if code != 0:
                 self.log("UPDATE", "kept: tests failed after merging {}".format(base), number)
-                last = [line for line in out.splitlines() if line.strip()][-PR_TEST_LINES:]
+                last = [line for line in own_output(out).splitlines() if line.strip()][-PR_TEST_LINES:]
                 shown = "~~~~\n{}\n~~~~".format(safe_to_post("\n".join(last))) if last else "The tests printed nothing."
                 return self.comment_on_pr(row, "The loop tried merging `{}` to keep both `CHANGELOG.md` entries, "
                                                "but the tests failed, so it pushed nothing.\n\n{}".format(base, shown))
