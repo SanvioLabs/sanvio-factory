@@ -2801,7 +2801,8 @@ class TestAPass(unittest.TestCase):
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
-                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds"}
+                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
+                    "validate_seconds"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -2895,6 +2896,52 @@ class TestAPass(unittest.TestCase):
         self.assertEqual((lines[0]["outcome"], lines[0]["rounds"]), ("blocked", 2))
         self.assertEqual((lines[0]["tests"], lines[0]["verdicts"]), (["passed", "passed"], ["FIX", "FIX"]))
         self.assertEqual(lines[0]["rounds"], len(lines[0]["tests"]))
+
+    @contextlib.contextmanager
+    def validate_clock(self):
+        """loop.clock on a counter that only the test command (3 seconds) and the reviewer (7) move."""
+        now = [0.0]
+        own_command, agent = loop.Loop.own_command, loop.Loop.agent
+
+        def timed_command(this, command, tree, partial=False):
+            if command == this.cfg["test_command"]:
+                now[0] += 3
+            return own_command(this, command, tree, partial)
+
+        def timed_agent(this, which, prompt, cwd, **kwargs):
+            if kwargs.get("step") == "review":
+                now[0] += 7
+            return agent(this, which, prompt, cwd, **kwargs)
+
+        with mock.patch.object(loop, "clock", lambda: now[0]), \
+                mock.patch.object(loop.Loop, "own_command", timed_command), \
+                mock.patch.object(loop.Loop, "agent", timed_agent):
+            yield
+
+    def test_a_history_line_times_validates_tests_and_review_over_every_round(self):
+        (self.state / "fix-once").write_text("")  # round 1's review says FIX, so there is a round 2
+        with self.validate_clock():
+            self.go()
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["rounds"]), ("pr", 2))
+        # No app_command, so no app or evaluate part.
+        self.assertEqual(line["validate_seconds"], {"tests": 6, "review": 14})
+
+    def test_a_run_blocked_before_validate_writes_no_parts(self):
+        self.cfg["agent"] = "false"
+        with self.validate_clock():
+            self.go()
+        line = self.history()[0]
+        self.assertEqual(line["outcome"], "blocked")
+        self.assertEqual(line["validate_seconds"], {})
+
+    def test_each_issues_history_line_has_only_its_own_validate_parts(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        with self.validate_clock():
+            self.go_workers(workers=1)
+        # One round each: whichever ran second would read 6 and 14 if the first run's seconds carried over.
+        found = {l["issue"]: l["validate_seconds"] for l in self.history()}
+        self.assertEqual(found, {12: {"tests": 3, "review": 7}, 13: {"tests": 3, "review": 7}})
 
     def test_a_fix_on_failing_tests_records_its_reasons_each_round(self):
         self.cfg["test_command"] = "false"

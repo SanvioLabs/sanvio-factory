@@ -699,7 +699,25 @@ export const SAMPLE: Doc = {
       "merged": 3,
       "reviewed": 3
     },
-    "slowest": "merge"
+    "slowest": "merge",
+    "validate_parts": {
+      "app": {
+        "issues": 0,
+        "median_minutes": null
+      },
+      "evaluate": {
+        "issues": 0,
+        "median_minutes": null
+      },
+      "review": {
+        "issues": 0,
+        "median_minutes": null
+      },
+      "tests": {
+        "issues": 0,
+        "median_minutes": null
+      }
+    }
   },
   "waiting": {
     "blocked": [

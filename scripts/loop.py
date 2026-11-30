@@ -671,6 +671,12 @@ def now_stamp():
     return datetime.now().isoformat(timespec="seconds")
 
 
+def clock():
+    """Seconds on a clock that only goes forward, for timing VALIDATE's parts. Only that timing reads it, so a test
+    can say what time it is without touching app_up()'s wait."""
+    return time.monotonic()
+
+
 def seconds_between(start, end):
     """Whole seconds from one stamp to a later one, a negative gap counting as 0. None if either can't be read."""
     try:
@@ -3902,7 +3908,7 @@ class Loop:
         """
         number, started = row["number"], row["started"]
         rounds = self.rounds.pop(number, {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [],
-                                          "round_ends": []})
+                                          "round_ends": [], "validate_seconds": {}})
         with self.write_lock:
             try:
                 tokens, cost = usage_totals([e for e in self.usage(number) if e.get("run_started") == started])
@@ -3926,12 +3932,20 @@ class Loop:
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
                         "step_seconds": stages,
+                        # VALIDATE's parts over every round, add_part()'s totals: summed as floats, rounded once here.
+                        "validate_seconds": {k: round(v) for k, v in rounds.get("validate_seconds", {}).items()},
                         "round_ends": list(rounds.get("round_ends", [])),
                         "pr_opened_at": row.get("pr_opened_at") if row["state"] == "pr" else None}
                 with open(self.dir / "history.jsonl", "a", encoding="utf-8") as handle:
                     handle.write(json.dumps(line) + "\n")
             except (OSError, ValueError) as err:
                 self.log("ERROR", "could not write history.jsonl: {}".format(type(err).__name__), number)
+
+    def add_part(self, number, name, seconds):
+        """Add a part of VALIDATE's seconds (tests, app, evaluate or review) to this run's totals, as soon as the part
+        ends, so a round that stops partway still counts the parts it reached."""
+        parts = self.rounds.setdefault(number, {}).setdefault("validate_seconds", {})
+        parts[name] = parts.get(name, 0.0) + max(0.0, seconds)
 
     def sandboxed(self):
         """Whether own_command runs in sandbox-exec: sandbox_commands true, on a Mac with sandbox-exec, and
@@ -5990,7 +6004,8 @@ class Loop:
         self.log("DISCOVER", 'picked "{}"'.format(issue["title"]), number)
         # started: when this run of the issue began, for the pane's clock. A relabelled issue starts again.
         # window: the tmux window following its agent.log, None outside tmux.
-        self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": []}
+        self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": [],
+                               "validate_seconds": {}}
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
@@ -6172,8 +6187,11 @@ class Loop:
             (folder / "evaluation.md").unlink(missing_ok=True)
             reviewed = self.git("rev-parse", "HEAD", cwd=tree)[1].strip() if self.caller() else None
 
+            # VALIDATE's tests part: the test command, the HEAD check after it and the register check.
+            tests_started = clock()
             tcode, tout = self.own_command(self.cfg["test_command"], tree)
             if reviewed is not None and self.git("rev-parse", "HEAD", cwd=tree)[1].strip() != reviewed:
+                self.add_part(number, "tests", clock() - tests_started)
                 # A caller's tests committed or moved the branch: what would be pushed isn't what was reviewed.
                 return self.block(number, "the tests moved loop/issue-{}'s HEAD from the commit the review "
                                           "reads, so nothing was pushed".format(number), said=said)
@@ -6187,6 +6205,7 @@ class Loop:
                     tout, "\n" if tout and not tout.endswith("\n") else "", check_code, check_out)
                 if tcode == 0 and check_code != 0:
                     tcode = check_code
+            self.add_part(number, "tests", clock() - tests_started)
             last_code = tcode  # for the next round's build prompt: held here, never read from test-output.txt
             reached = controls_line(self.controls(tree, "touched", "origin/{}".format(self.cfg["base"])))
             write_unfollowed(folder / "test-output.txt", tout[-OUTPUT_CAP:])
@@ -6196,10 +6215,12 @@ class Loop:
             if why:
                 return self.block(number, why)
             # Read tools only: the worktree's settings and hooks are the build agent's to write.
+            review_started = clock()
             rcode, review = self.agent(self.reviewer(),
                                        review_prompt(plan, diff, tout or "(no output)", tcode, self.rules, generate,
                                                      fixed, reached),
                                        tree, confine=True, number=number, step="review", round_no=round_no)
+            self.add_part(number, "review", clock() - review_started)
             self.discard_edits(tree, "REVIEW", "reviewer", number)
             (folder / "review.md").write_text(review, encoding="utf-8")
             verdict = parse_verdict(review) if rcode == 0 else "FIX"
@@ -6237,8 +6258,21 @@ class Loop:
                     why = self.over_budget(number)
                     if why:
                         return self.block(number, why)
-                up = self.app_up(tree, while_up=(lambda ran=ran, round_no=round_no: ran.append(
-                    self.evaluate(issue, tree, number, round_no))) if browser else None)
+                # VALIDATE's app part runs until the app answers, and its evaluate part is the evaluator's run while
+                # the app is up, so neither counts the other's time. With no evaluator, the app's runs until app_up()
+                # returns.
+                answered = []
+
+                def while_up(ran=ran, round_no=round_no, answered=answered):
+                    answered.append(clock())
+                    try:
+                        ran.append(self.evaluate(issue, tree, number, round_no))
+                    finally:
+                        self.add_part(number, "evaluate", clock() - answered[0])
+
+                app_started = clock()
+                up = self.app_up(tree, while_up=while_up if browser else None)
+                self.add_part(number, "app", (answered[0] if answered else clock()) - app_started)
                 self.halt_if_interrupted()  # a Ctrl-C stopped the wait, which isn't an app that didn't answer
                 if up:
                     self.log("APP", "round {} app_url {} answered".format(round_no, self.cfg["app_url"]), number)

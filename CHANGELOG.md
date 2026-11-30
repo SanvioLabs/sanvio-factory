@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: VALIDATE's time is split into its parts
+
+Each run's line in `.loop/history.jsonl` now carries `validate_seconds`: the whole seconds that run's VALIDATE spent, over every round, on the tests (the test command and the register check), the app starting until it answered, the evaluator and the review. A part the run never reached isn't in it, and a run that stopped before VALIDATE has `{}`. The dashboard data's `stage_times` gains `validate_parts`, the median minutes of each of `tests`, `app`, `evaluate` and `review`, and how many runs each covers, by the same rules as `loop_steps`. Runs from before this change have no `validate_seconds` and aren't counted. The line stays version 2.
+
+**Needs:** 2026-11-29: Stage times come from each run's history line
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), `CHANGELOG.md`.
+
+**Do:** nothing
+
 ## 2026-11-29: Stage times come from each run's history line
 
 Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole seconds that run spent at SHAPE, BUILD, VALIDATE and SCALE, and no other step. The dashboard's stage times read those lines, this repo's and each project's, rather than `status.json`. They count every run started since `--since`, not only the 20 issues `status.json` keeps, and an issue run twice counts twice. The line stays version 2. With no history file, `loop_steps` now says `"no run history"` where it said `"no status.json"`.

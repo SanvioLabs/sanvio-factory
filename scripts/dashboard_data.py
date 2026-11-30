@@ -106,6 +106,10 @@
                      step_seconds has no whole number for a step doesn't count in that step, and
                      median_minutes is null when no run does. Runs from before the loop kept
                      step_seconds in history.jsonl have none, so they aren't counted.
+                     validate_parts splits VALIDATE the same way, from the same lines and by the
+                     same rules, into tests, app, evaluate and review, from each run's
+                     validate_seconds: runs from before the loop kept it aren't counted, and its why
+                     values are loop_steps'.
                      pull_requests asks gh for the merged pull requests, its own call apart from
                      loop_rework's, and keeps the loop's (branch loop/issue-N) merged since --since:
                      merged and median_hours_to_merge, from opened to merged, then reviewed and
@@ -246,6 +250,7 @@ MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")  # a bills.json key, YYYY-MM, match
 SPEND_FIELDS = {"skills": "skill_spend", "agents": "agent_spend", "commands": "command_spend"}
 OUTCOMES = ("pr", "blocked", "stopped", "skipped")  # the states a run ends in; see record_run in loop.py
 STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")  # the loop's steps stage_times takes medians of
+VALIDATE_PARTS = ("tests", "app", "evaluate", "review")  # VALIDATE's parts, a history line's validate_seconds keys
 STAGE_PR_FIELDS = "number,headRefName,author,createdAt,mergedAt,reviews"
 SLOWEST_AT = 3  # how many a stage's median needs behind it before it can be named slowest
 LAST_REVIEW = Path("usage") / "last-review"  # under names.state_dir(), written by usage_report.py --review
@@ -896,10 +901,9 @@ def rounded(value):
     return None if value is None else round(value, 1)
 
 
-def loop_steps(root, since):
-    """For each of STAGE_STEPS, the median minutes the loop's runs started since `since` spent at it, and how many
-    runs that is. It counts runs, not issues: an issue run twice in the period counts twice. Each run is a line of
-    a history.jsonl, and only a whole number in its step_seconds counts for a step."""
+def stage_lines(root, since):
+    """The history.jsonl lines of the loop's runs started since `since`, or missing() when there's no history or
+    none of it can be read."""
     paths = history_paths(root)
     if not paths:
         return missing("no run history")
@@ -916,12 +920,18 @@ def loop_steps(root, since):
                 counted.append(line)
     if not read_any:
         return missing("unreadable")
+    return counted
+
+
+def minute_medians(lines, field, names):
+    """For each of names, the median minutes of the lines' `field` seconds for it, and how many lines that is. Only
+    a whole number in a dict `field` counts."""
     out = {}
-    for step in STAGE_STEPS:
+    for name in names:
         minutes = []
-        for line in counted:
-            spent = line.get("step_seconds")
-            seconds = spent.get(step) if isinstance(spent, dict) else None
+        for line in lines:
+            spent = line.get(field)
+            seconds = spent.get(name) if isinstance(spent, dict) else None
             if not isinstance(seconds, int) or isinstance(seconds, bool):
                 continue
             try:
@@ -931,8 +941,23 @@ def loop_steps(root, since):
             # json.loads() takes NaN, which json.dumps() would print as invalid JSON.
             if math.isfinite(value):
                 minutes.append(value)
-        out[step] = {"median_minutes": rounded(median(minutes)), "issues": len(minutes)}
+        out[name] = {"median_minutes": rounded(median(minutes)), "issues": len(minutes)}
     return out
+
+
+def loop_steps(root, since):
+    """For each of STAGE_STEPS, the median minutes the loop's runs started since `since` spent at it, and how many
+    runs that is. It counts runs, not issues: an issue run twice in the period counts twice. Each run is a line of
+    a history.jsonl, and only a whole number in its step_seconds counts for a step."""
+    lines = stage_lines(root, since)
+    return lines if isinstance(lines, dict) else minute_medians(lines, "step_seconds", STAGE_STEPS)
+
+
+def validate_parts(root, since):
+    """For each of VALIDATE_PARTS, the median minutes the loop's runs started since `since` spent on that part of
+    VALIDATE, and how many runs that is, by loop_steps()'s rules. A line with no validate_seconds adds nothing."""
+    lines = stage_lines(root, since)
+    return lines if isinstance(lines, dict) else minute_medians(lines, "validate_seconds", VALIDATE_PARTS)
 
 
 def login(person):
@@ -981,7 +1006,8 @@ def slowest(steps, prs):
 
 def stage_times(root, since):
     steps, prs = loop_steps(root, since), stage_pull_requests(root, since)
-    return {"loop_steps": steps, "pull_requests": prs, "slowest": slowest(steps, prs)}
+    return {"loop_steps": steps, "validate_parts": validate_parts(root, since), "pull_requests": prs,
+            "slowest": slowest(steps, prs)}
 
 
 def percentile_90(values):

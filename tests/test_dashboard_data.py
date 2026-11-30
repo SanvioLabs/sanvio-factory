@@ -892,6 +892,22 @@ class StageTimes(Factory):
             {"number": 5, "state": "pr", "started": "2026-10-25T09:00:00", "step_seconds": {"SHAPE": 99_999}}]})
         self.assertEqual(self.stages()["loop_steps"], before)
 
+    def test_validate_parts_gives_each_parts_median_and_skips_lines_without_them(self):
+        before = self.stages()["loop_steps"]
+        parts = {0: {"tests": 120, "review": 600}, 1: {"tests": 240, "review": 1200},
+                 2: {"tests": 360, "review": 300, "app": "60"},  # not a whole number, so app counts none
+                 3: {"tests": 99_999, "review": 99_999, "app": 99_999}}  # started before SINCE
+        # Lines 4 and 5, and the project's line, have no validate_seconds, as lines written before it was kept.
+        lines(self.root, ".loop/history.jsonl",
+              [dict(line, validate_seconds=parts[i]) if i in parts else line for i, line in enumerate(self.harness)])
+        found = self.stages()
+        self.assertEqual(found["validate_parts"], {
+            "tests": {"median_minutes": 4.0, "issues": 3},
+            "app": {"median_minutes": None, "issues": 0},
+            "evaluate": {"median_minutes": None, "issues": 0},
+            "review": {"median_minutes": 10.0, "issues": 3}})
+        self.assertEqual(found["loop_steps"], before)
+
     def test_no_run_history_leaves_the_pull_requests_filled(self):
         shutil.rmtree(self.root / ".loop")
         found = self.stages()
@@ -2327,6 +2343,10 @@ class LoopHistory(Factory):
         self.assertEqual(before["stage_times"].pop("loop_steps"), {"value": None, "why": "no run history"})
         self.assertEqual(after["stage_times"].pop("loop_steps"),
                          {step: {"median_minutes": None, "issues": 0} for step in dashboard_data.STAGE_STEPS})
+        # validate_parts too: version 1 lines have no validate_seconds, so no part counts any.
+        self.assertEqual(before["stage_times"].pop("validate_parts"), {"value": None, "why": "no run history"})
+        self.assertEqual(after["stage_times"].pop("validate_parts"),
+                         {part: {"median_minutes": None, "issues": 0} for part in dashboard_data.VALIDATE_PARTS})
         self.assertEqual(before, after)
 
 
