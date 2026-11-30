@@ -715,6 +715,8 @@ def submodule_head(where, within):
         return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
 
     def read(path, size=4096):
+        if not inside(path):  # a link to a folder elsewhere, anywhere along the way
+            return None
         try:
             fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         except OSError:
@@ -737,12 +739,14 @@ def submodule_head(where, within):
         if not named or not named.startswith("gitdir: "):
             return None
         folder = Path(where, named[len("gitdir: "):].strip())
+    if not inside(folder):
+        return None
     folders = [folder]
     common = read(folder / "commondir")
     if common:
         folders.append(Path(folder, common))
-    if not all(inside(place) for place in folders):
-        return None
+        if not inside(folders[-1]):
+            return None
     value = read(folder / "HEAD")
     for _ in range(5):  # a symbolic ref can name another
         if value is None:

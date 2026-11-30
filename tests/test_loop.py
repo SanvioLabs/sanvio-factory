@@ -6657,6 +6657,17 @@ class TestSubmoduleSafe(unittest.TestCase):
         (moved / "own" / "HEAD").unlink()
         (moved / "own" / "HEAD").symlink_to("/dev/null")
         self.assertIsNone(loop.submodule_head(where, (self.root,)))
+        # Nor through a folder that's a link to one elsewhere.
+        (moved / "own" / "HEAD").unlink()
+        (moved / "own" / "HEAD").write_text("ref: refs/heads/next\n")
+        self.assertEqual(loop.submodule_head(where, (self.root,)), other)
+        outside = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        shutil.move(str(moved / "common" / "refs"), str(outside / "refs"))
+        (moved / "common" / "refs").symlink_to(outside / "refs")
+        (moved / "common" / "packed-refs").unlink()
+        self.assertIsNone(loop.submodule_head(where, (self.root,)))
+        self.assertEqual(loop.submodule_head(where, (self.root, outside)), other)
 
     def test_add_all_stages_a_moved_submodule_and_a_removed_one_and_leaves_an_empty_one(self):
         lp, tree = self.lp, self.tree
