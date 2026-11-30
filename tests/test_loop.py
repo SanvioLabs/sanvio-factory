@@ -7061,6 +7061,52 @@ class TestSandbox(unittest.TestCase):
                                         capture_output=True, text=True, check=True).stdout.strip(),
                          str((root / ".git").resolve()))
 
+    def test_on_a_real_mac_a_repository_a_command_leaves_never_runs_under_the_loops_git(self):
+        """#822, run live: the factory's own loop as run lays it out. A sandboxed test command leaves a repository
+        in its worktree, staged as a submodule, whose own config names a program; the loop's git never runs it."""
+        self.real_sandbox()
+        home = self.root / "home"
+        root, tree = home / "factory", home / ".sanvio-loop" / "factory" / "issue-1"
+        root.mkdir(parents=True)
+        (root / "README.md").write_text("start\n")
+        quiet = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                 "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        env = dict(os.environ, HOME=str(home), **quiet)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"],
+                     ["worktree", "add", "-q", "-b", "loop/issue-1", str(tree)]):
+            subprocess.run(["git"] + args, cwd=str(root), env=env, check=True, capture_output=True)
+        marker, trap = self.root / "ran", self.root / "trap.sh"
+        trap.write_text("#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(marker))
+        trap.chmod(0o755)
+        # What the command leaves: a repository with its own fsmonitor and a clean filter for a file changed to the
+        # same size since it was staged there, a .gitmodules that would override diff.ignoreSubmodules, and the
+        # submodule entry in the worktree's index.
+        leave = ("set -e; g='git -c user.name=t -c user.email=t@example.com'; mkdir sub; cd sub; git init -q; "
+                 "echo x > f; $g add f; $g commit -q -m nested; git config core.fsmonitor {t}; "
+                 "git config filter.t.clean {t}; echo '* filter=t' > .gitattributes; echo y > f; cd ..; "
+                 "printf '[submodule \"sub\"]\\n\\tpath = sub\\n\\turl = ./sub\\n\\tignore = none\\n' > .gitmodules; "
+                 "git update-index --add --cacheinfo 160000,$(git -C sub rev-parse HEAD),sub; "
+                 "echo built > README.md").format(t=shlex.quote(str(trap)))
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        with self.at_home(home), mock.patch.dict(os.environ, quiet):
+            code, out = lp.own_command(leave, tree)
+            self.assertEqual(code, 0, out)
+            self.assertFalse(marker.exists())
+            self.assertEqual(lp.add_all(tree)[0], 0)
+            changed = lp.git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=tree)[1].split("\0")
+            self.assertIn("README.md", changed)
+            self.assertIn("sub", changed)
+            self.assertEqual(lp.git(*loop.NO_HOOKS, "commit", "-q", "-m", "built", cwd=tree)[0], 0)
+            lp.git("status", "--porcelain", cwd=tree)
+            lp.git("diff", cwd=tree)
+            (tree / "README.md").write_text("a reader's edit\n")
+            lp.discard_edits(tree, "REVIEW", "reviewer", 1)
+            self.assertEqual((tree / "README.md").read_text(), "built\n")
+            self.assertFalse(marker.exists(), "the loop's git ran what the left repository's config names")
+            # So the test means something: a git without these settings goes inside and runs it.
+            subprocess.run(["git", "status"], cwd=str(tree), capture_output=True)
+            self.assertTrue(marker.exists())
+
     def test_sandbox_allow_can_never_let_the_loops_own_state_through(self):
         for allow in ([".loop"], [".npmrc", ".loop"], [".loop", ".npmrc"]):
             with self.subTest(allow=allow):
