@@ -14665,6 +14665,19 @@ class TestEscapedProcesses(unittest.TestCase):
             self.assertIsNone(loop.sandbox_checker())
         self.assertIsNotNone(loop.sandbox_checker())
 
+    def test_marks_that_stop_holding_before_the_kill_kill_nothing_and_let_go_what_was_stopped(self):
+        marks, kills, holds = self.marks(), [], iter([True, False])
+        answers = {(101, "marker"): [1], (101, "sibling"): [0]}
+
+        def check(pid, path):
+            return answers[(pid, "marker" if path == marks.marker else "sibling")][0]
+
+        with mock.patch.object(loop, "user_processes", return_value=[(101, "S")]), \
+                mock.patch.object(loop, "marks_hold", side_effect=lambda m: next(holds, False)), \
+                mock.patch.object(loop.os, "kill", side_effect=lambda pid, sig: kills.append((pid, sig))):
+            self.assertFalse(loop.end_sandbox(marks, check=check))
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (101, signal.SIGCONT)])
+
     def test_one_that_never_goes_fails_after_its_sweeps(self):
         done, kills = self.sweep({(101, "marker"): [1], (101, "sibling"): [0]}, [(101, "S")])
         self.assertFalse(done)
@@ -15048,14 +15061,23 @@ class TestAgentEscapes(unittest.TestCase):
         lp, marks = self.loop(), self.marks()
         with mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
             self.assertEqual(lp.agent_swept(marks, self.tree, "agent", 3, {"seen": False, "unseen": 0.0},
-                                            lambda: (0, "ok")), (0, "ok"))
+                                            lambda: (0, "ok")),
+                             (125, "ok\nthe build agent: its sandbox couldn't be confirmed empty\n"))
         swept.assert_called_once_with(marks)
         self.assertTrue(lp.unconfirmed_under(self.tree))
         self.assertIn(marks, lp.kept_marks)
         self.assertTrue(os.path.exists(marks.folder))
-        with mock.patch.object(loop.Loop, "locked", return_value=0):
+        # As the loop stops, one more sweep, then they go whatever it finds.
+        with mock.patch.object(loop.Loop, "locked", return_value=0), \
+                mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
             self.assertEqual(lp.run(), 0)
+        swept.assert_called_once_with(marks)
         self.assertFalse(os.path.exists(marks.folder))
+        # A sweep that breaks confirms nothing.
+        lp, marks = self.loop(), self.marks()
+        with mock.patch.object(loop, "end_sandbox", side_effect=OSError("broke")):
+            self.assertEqual(lp.agent_swept(marks, self.tree, "agent", 3, None, lambda: (0, ""))[0], 125)
+        self.assertTrue(lp.unconfirmed_under(self.tree))
 
     def test_a_session_whose_long_bash_never_showed_its_sandbox_counts_against_it(self):
         for name, looked, held in (("never seen", {"seen": False, "unseen": loop.AGENT_SEEN_AFTER}, True),
@@ -15064,7 +15086,10 @@ class TestAgentEscapes(unittest.TestCase):
             with self.subTest(name):
                 lp, marks = self.loop(), self.marks()
                 with mock.patch.object(loop, "end_sandbox", return_value=True):
-                    lp.agent_swept(marks, self.tree, "agent", 3, looked, lambda: (0, ""))
+                    code, said = lp.agent_swept(marks, self.tree, "tester_agent", 3, looked, lambda: (0, ""))
+                self.assertEqual(code, 125 if held else 0)
+                if held:
+                    self.assertIn("the tester agent: a Bash call ran 3 seconds and its sandbox was never found", said)
                 self.assertEqual(bool(lp.unconfirmed_under(self.tree)), held)
                 self.assertEqual(os.path.exists(marks.folder), held)
 
@@ -15095,8 +15120,9 @@ class TestAgentEscapes(unittest.TestCase):
         for other in ("not json", "{bad", json.dumps([1]), json.dumps({"type": "result"})):
             self.assertEqual(loop.bash_calls(other), (set(), set()))
 
-    def fake_claude(self, pause):
-        """A claude stand-in printing a Bash call's start, waiting pause seconds, then its end and a result."""
+    def fake_claude(self, pause, ends=True):
+        """A claude stand-in printing a Bash call's start, waiting pause seconds, then its end and a result; with
+        ends False, no end, as a session killed mid-call would."""
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
         lines = [{"type": "assistant", "message": {"content": [
@@ -15106,7 +15132,8 @@ class TestAgentEscapes(unittest.TestCase):
         path = bin_dir / "claude"
         path.write_text("#!{}\nimport json, sys, time\nprint({!r}, flush=True)\ntime.sleep({})\n"
                         "print({!r}, flush=True)\nprint({!r}, flush=True)\n".format(
-                            sys.executable, json.dumps(lines[0]), pause, json.dumps(lines[1]), json.dumps(lines[2])))
+                            sys.executable, json.dumps(lines[0]), pause, json.dumps(lines[1]) if ends else "",
+                            json.dumps(lines[2])))
         path.chmod(0o755)
         return str(path)
 
@@ -15127,6 +15154,29 @@ class TestAgentEscapes(unittest.TestCase):
                     self.assertEqual(looked["unseen"], 0.0)
                 else:
                     self.assertGreaterEqual(looked["unseen"], 0.5)
+
+    def test_a_bash_call_still_running_when_the_session_ends_counts(self):
+        lp, marks = self.loop(), self.marks()
+        looked = {"seen": False, "unseen": 0.0}
+        with mock.patch.object(loop, "AGENT_LOOK_EVERY", 0.05), \
+                mock.patch.object(loop, "sandbox_members", return_value=[]):
+            lp.stream([self.fake_claude(0.6, ends=False)], self.tree, "prompt", self.root / "agent.log", "agent",
+                      number=3, step="build", marks=marks, looked=looked)
+        self.assertGreaterEqual(looked["unseen"], 0.5)
+
+    def test_agent_marks_are_refused_where_claude_codes_sandbox_lets_the_shell_write(self):
+        lp = self.loop()
+        claude_tmp = "/private/tmp/claude-{}".format(os.getuid())
+        for where in (str(self.tree / "mark"), claude_tmp + "/sanvio-mark-x"):
+            with self.subTest(where=where):
+                with mock.patch.object(loop.tempfile, "mkdtemp", return_value=where), \
+                        mock.patch.object(loop.shutil, "rmtree") as removed, \
+                        mock.patch.object(loop.Loop, "stream") as streamed:
+                    code, said = lp.agent("agent", "prompt", self.tree, number=3, step="build")
+                self.assertEqual(code, loop.REFUSED)
+                self.assertIn("where the command can write", said)
+                streamed.assert_not_called()
+                removed.assert_called_with(where, ignore_errors=True)
 
     def test_without_marks_the_session_never_looks(self):
         lp = self.loop()

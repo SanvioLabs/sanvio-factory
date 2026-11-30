@@ -788,6 +788,10 @@ def end_sandbox(marks, leader=None, sweeps=5, check=None):
                 except PermissionError:
                     erred = True  # in the sandbox, and not ours to stop
             for pid in list(stopped):
+                # The marks again first: with a marker gone, every process would answer as a member.
+                if not marks_hold(marks):
+                    erred = True
+                    break
                 still = sandbox_member(check, pid, marks)
                 if still:
                     try:
@@ -5365,7 +5369,7 @@ class Loop:
             if isinstance(marks, Marks) and marks not in self.kept_marks:
                 self.drop_marks(marks)
 
-    def sandbox_marks(self, tree, scratch):
+    def sandbox_marks(self, tree, scratch, also=()):
         """Marks for one caller's command's sandbox (#805): a folder of the system's temp folder's, made for it, holding
         an empty marker and sibling with names no one can guess. A string says why it refused: a folder that resolves
         under tree, scratch or a caller_write_allow path, where the command could replace either file. Under the
@@ -5376,6 +5380,7 @@ class Loop:
         try:
             real = os.path.realpath(folder)
             writable = [tree, scratch] + [os.path.expanduser(str(p)) for p in self.cfg.get("caller_write_allow") or ()]
+            writable += list(also)
             for path in writable:
                 top = os.path.realpath(str(path))
                 if real == top or real.startswith(top.rstrip(os.sep) + os.sep):
@@ -5997,7 +6002,9 @@ class Loop:
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
         if builder and folders and isinstance(self.cfg.get("network_allow"), list):
-            marks = self.sandbox_marks(cwd, cwd)
+            # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
+            # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
+            marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
             if isinstance(marks, str):
                 self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
                 return REFUSED, marks
@@ -6035,14 +6042,18 @@ class Loop:
         call for AGENT_SEEN_AFTER seconds or more and stream() never found the sandbox while one ran, which is what
         a Claude Code whose sandbox no longer answers for the marker would look like, cwd goes into
         self.unconfirmed, as for a command, one ERROR line says so, and the marks are kept until the loop stops,
-        so what's left can still be found. Without marks, run() alone."""
+        so what's left can still be found. The step then fails: the session's result becomes code 125, what it
+        said followed by why, as held_result() does for a command. Without marks, run() alone."""
         if not marks:
             return run()
-        swept = False
+        result, why = None, None
         try:
-            return run()
+            result = run()
         finally:
-            swept = end_sandbox(marks)
+            try:
+                swept = end_sandbox(marks)
+            except Exception:  # a sweep that broke confirmed nothing
+                swept = False
             unseen = bool(looked) and not looked["seen"] and looked["unseen"] >= AGENT_SEEN_AFTER
             if swept and not unseen:
                 self.drop_marks(marks)
@@ -6051,12 +6062,16 @@ class Loop:
                 with self.write_lock:
                     self.unconfirmed.add(where)
                     self.kept_marks.append(marks)
+                why = ("its sandbox couldn't be confirmed empty" if not swept else
+                       "a Bash call ran {:g} seconds and its sandbox was never found".format(round(looked["unseen"])))
                 self.log("ERROR", "the {} agent: {}, so the step counts as failed and the loop runs no git in {} "
-                                  "until the loop stops".format(
-                                      "build" if which == "agent" else "tester",
-                                      "its sandbox couldn't be confirmed empty" if not swept else
-                                      "a Bash call ran {:g} seconds and its sandbox was never found".format(
-                                          looked["unseen"]), where), number)
+                                  "until the loop stops".format("build" if which == "agent" else "tester", why, where),
+                         number)
+        if why is None:
+            return result
+        said = result[1] if isinstance(result, tuple) and len(result) > 1 else ""
+        return 125, "{}{}the {} agent: {}\n".format(said, "\n" if said and not said.endswith("\n") else "",
+                                                     "build" if which == "agent" else "tester", why)
 
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
@@ -6345,6 +6360,11 @@ class Loop:
                     # started a session of its own isn't found: HOW-IT-WORKS.md says so.
                     end_session(proc.pid)
             finally:
+                if watching and not looked["seen"]:
+                    # A call still running when the session ended, as at a timeout or the budget's kill, counts too.
+                    now = time.monotonic()
+                    for began in calls.values():
+                        looked["unseen"] = max(looked["unseen"], now - began)
                 done_looking.set()
                 timer.cancel()
                 self.agents.discard(proc)
@@ -8424,7 +8444,14 @@ class Loop:
         try:
             return self.locked(lambda: self.work(once, only, dry_run), until)
         finally:
-            for marks in self.kept_marks:  # #852: kept for this run's sake alone
+            for marks in self.kept_marks:  # #852: one more sweep, then they go with the run
+                try:
+                    swept = end_sandbox(marks)
+                except Exception:
+                    swept = False
+                if not swept:
+                    self.log("ERROR", "a sandbox the loop couldn't confirm empty still couldn't be as the loop "
+                                      "stopped: look for what a caller's command or agent left running")
                 self.drop_marks(marks)
 
     def work(self, once, only, dry_run):
