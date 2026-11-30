@@ -524,6 +524,33 @@ export const SAMPLE: Doc = {
     ],
     "reworked": 2
   },
+  "loop_rules": {
+    "cost_left_out": 0,
+    "rules": [
+      {
+        "cost_left_out": 0,
+        "cost_per_merged_pr": 9.325,
+        "cost_usd": 18.65,
+        "first_round_pass": 0.75,
+        "issues": 4,
+        "merged": 2,
+        "rule": "small-change",
+        "runs": 4,
+        "stepped_up": 1
+      },
+      {
+        "cost_left_out": 0,
+        "cost_per_merged_pr": 13.9,
+        "cost_usd": 13.9,
+        "first_round_pass": 0.5,
+        "issues": 2,
+        "merged": 1,
+        "rule": "no rule",
+        "runs": 2,
+        "stepped_up": 0
+      }
+    ]
+  },
   "loop_spend": {
     "by_day": [
       {

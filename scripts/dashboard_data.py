@@ -168,6 +168,23 @@
                      Why values: `{"value": null, "why": "no run history"}` and `"unreadable"`.
                      The first is for no files and the second for none that can be read. It prints no
                      title, note, link, path or command name
+    loop_rules       what each model rule's runs cost and what each pull request merged under it cost, from the
+                     runs in .loop/history.jsonl whose `ended` date is on or after --since, as loop_history counts
+                     them. Projects' histories aren't read, because their pull requests are in other repos. A run
+                     goes under its model_rule when that is text that isn't empty, else under "no rule": null, no
+                     key at all (lines written before the loop kept one) or anything else. rules has one row for
+                     each, by name, "no rule" last: rule; runs; issues, how many different ones; merged, how many
+                     of its issues are the N of a loop/issue-N pull request loop_rework counts, each issue's merge
+                     going to the rule of its latest run in the period, the run that opened it, while its earlier
+                     runs still count under their own rules; cost_usd, the runs' cost_usd added over those that
+                     have one, to 4 places, null when none has; cost_left_out, how many of its runs have no cost,
+                     so a cost that leaves runs out says so; cost_per_merged_pr, cost_usd over merged to 4
+                     places, null when merged is 0 or cost_usd is null; first_round_pass, the share of runs whose
+                     first test and first verdict are "passed" and "PASS", to 2 places; and stepped_up, how many
+                     runs have a whole number for stepped_up_at. The section's own cost_left_out counts the runs,
+                     under any rule, with no cost. It reads the same gh list loop_rework does, asked for once. Why
+                     values: "no run history", "unreadable", and "gh failed", never a merged count that leaves
+                     pull requests out. It prints rule names and counts, no title, branch name or login
     work_by_type     this repo's pull requests merged since --since, by type, and what the loop spent on
                      the issues they close. It reads them through work_report.py's GraphQL search, one gh
                      call of up to SEARCH_TIMEOUT seconds, and types each as that script does: the first
@@ -205,8 +222,8 @@
 A section whose source is missing or can't be read is {"value": null, "why": ...}, and the why names
 the kind of problem, never a path or an error's text. The script still exits 0. status.json keeps
 only the loop's 20 most recent issues, so throughput covers those whatever --since says, and
-cost_per_pr leaves out an issue that ran in the period but has dropped off the list. loop_rework and
-stage_times read the 200 most recently merged pull requests, and work_by_type the first 1000 its search
+cost_per_pr leaves out an issue that ran in the period but has dropped off the list. loop_rework,
+loop_rules and stage_times read the 200 most recently merged pull requests, and work_by_type the first 1000 its search
 matches, so a --since far enough back can undercount them. Titles appear only under waiting and loop_rework, and notes only under waiting, printed as they
 were written, so they hold whatever was typed into them. Nowhere else does it print a title or a note:
 stage_times reads history.jsonl and the same pull requests and prints none. Nowhere does it add a pull
@@ -272,6 +289,7 @@ BILL_MONTHS = 3  # how many of the latest billed months bill() shows
 MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")  # a bills.json key, YYYY-MM, matched whole
 SPEND_FIELDS = {"skills": "skill_spend", "agents": "agent_spend", "commands": "command_spend"}
 OUTCOMES = ("pr", "blocked", "stopped", "skipped")  # the states a run ends in; see record_run in loop.py
+NO_RULE = "no rule"  # loop_rules' row for a run whose history line names no model rule
 STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")  # the loop's steps stage_times takes medians of
 VALIDATE_PARTS = ("tests", "app", "evaluate", "review")  # VALIDATE's parts, a history line's validate_seconds keys
 STAGE_PR_FIELDS = "number,headRefName,author,createdAt,mergedAt,reviews"
@@ -870,19 +888,27 @@ def commit_kind(item):
             "merge_from_base": len(parents) > 1 and message.startswith(BASE_MERGES)}
 
 
-def loop_rework(root, since):
-    """The loop's merged pull requests since since, and the ones a commit without the loop's line reached.
-
-    A merged pull request's commits don't change, so each one's are fetched once and cached for good.
-    """
+def merged_loop_prs(root, since):
+    """The loop's pull requests (branch loop/issue-N) merged since since, from one gh call, or None when gh fails
+    or answers in another shape. build() reads it once for loop_rework and loop_rules, so both count the same list."""
     pages = gh(root, "pr", "list", "--state", "merged", "--json", "number,title,headRefName,mergedAt",
                "--limit", "200")
     if pages is None or not all(isinstance(page, list) for page in pages):
+        return None
+    return [pr for page in pages for pr in page
+            if isinstance(pr, dict) and isinstance(number(pr.get("number")), int)
+            and isinstance(pr.get("headRefName"), str) and LOOP_BRANCH.match(pr["headRefName"])
+            and isinstance(pr.get("mergedAt"), str) and pr["mergedAt"][:10] >= since]
+
+
+def loop_rework(root, since, prs):
+    """The loop's merged pull requests since since, prs from merged_loop_prs() or None when gh failed, and the ones
+    a commit without the loop's line reached.
+
+    A merged pull request's commits don't change, so each one's are fetched once and cached for good.
+    """
+    if prs is None:
         return missing("gh failed")
-    prs = [pr for page in pages for pr in page
-           if isinstance(pr, dict) and isinstance(number(pr.get("number")), int)
-           and isinstance(pr.get("headRefName"), str) and LOOP_BRANCH.match(pr["headRefName"])
-           and isinstance(pr.get("mergedAt"), str) and pr["mergedAt"][:10] >= since]
     path = names.state_dir(root) / REWORK_CACHE
     try:
         cache = json.loads(path.read_text())
@@ -1156,6 +1182,56 @@ def loop_history(root, since, today):
     return {"runs": runs, "by_day": by_day, "by_outcome": outcome_counts(runs), "skipped_lines": skipped}
 
 
+def loop_rules(root, since, prs):
+    """What the runs under each model rule cost since `since`, and what each of its merged pull requests cost.
+
+    Reads only this repo's .loop/history.jsonl: prs, merged_loop_prs()'s list or None when gh failed, are this
+    repo's, so a project's issue couldn't be matched to its merge. An issue's merge goes to the rule of its latest
+    run in the period, the run that opened the pull request; its earlier runs still count under their own rules."""
+    path = Path(root) / ".loop" / "history.jsonl"
+    # exists(), not is_file(), as in loop_history(): a directory there is a file that can't be read.
+    if not path.exists():
+        return missing("no run history")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return missing("unreadable")
+    if prs is None:
+        return missing("gh failed")
+    merged = {int(LOOP_BRANCH.match(pr["headRefName"]).group(1)) for pr in prs}
+    runs = [line for line in map(history_line, text.splitlines()) if line is not None and line["ended"][:10] >= since]
+
+    def rule(line):
+        name = line.get("model_rule")
+        return name if isinstance(name, str) and name else NO_RULE
+
+    def first(value):
+        return value[0] if isinstance(value, list) and value else None
+
+    latest = {}
+    for line in sorted(runs, key=lambda line: line["ended"]):
+        issue = number(line.get("issue"))
+        if isinstance(issue, int):
+            latest[issue] = rule(line)
+    groups = {}
+    for line in runs:
+        groups.setdefault(rule(line), []).append(line)
+    rows = []
+    for name in sorted(groups, key=lambda name: (name == NO_RULE, natural(name))):
+        mine = groups[name]
+        issues = {issue for issue in (number(line.get("issue")) for line in mine) if isinstance(issue, int)}
+        won = sum(1 for issue, last in latest.items() if last == name and issue in merged)
+        priced = [cost for cost in (number(line.get("cost_usd")) for line in mine) if cost is not None]
+        cost = round(sum(priced), 4) if priced else None
+        passed = sum(1 for line in mine if first(line.get("tests")) == "passed" and first(line.get("verdicts")) == "PASS")
+        rows.append({"rule": name, "runs": len(mine), "issues": len(issues), "merged": won, "cost_usd": cost,
+                     "cost_left_out": len(mine) - len(priced),
+                     "cost_per_merged_pr": round(cost / won, 4) if won and cost is not None else None,
+                     "first_round_pass": round(passed / len(mine), 2),
+                     "stepped_up": sum(1 for line in mine if type(line.get("stepped_up_at")) is int)})
+    return {"rules": rows, "cost_left_out": sum(1 for line in runs if number(line.get("cost_usd")) is None)}
+
+
 def closing_merge(pages, issue):
     """From gh's answer to HAND_QUERY: {merged_at, by_hand} for the earliest merged pull request that closes
     issue, {} when none has merged, or None when the answer isn't the shape asked for. by_hand is True when that
@@ -1404,10 +1480,12 @@ def build(root, since, today, now=None, projects_dir=TRANSCRIPTS):
     saved = evals(root)
     talk = conversations(root, since, today, projects_dir, names.state_dir(root) / CACHE)
     open_now = waiting(root, now)
-    rework = loop_rework(root, since)
+    merged = merged_loop_prs(root, since)  # one gh call, read by both sections, so their counts agree
+    rework = loop_rework(root, since, merged)
     stages = stage_times(root, since)
     waited = waits(root, since)
     history = loop_history(root, since, today)
+    rules = loop_rules(root, since, merged)
     work = work_by_type(root, since)
     return {"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": since,
             "loop_spend": spent_by_loop,
@@ -1422,6 +1500,7 @@ def build(root, since, today, now=None, projects_dir=TRANSCRIPTS):
             "waits": waited,
             "hand_finishes": hand_finishes(root, since),
             "loop_history": history,
+            "loop_rules": rules,
             "work_by_type": work,
             "all_in": all_in(work, spent_by_loop, talk, root),
             "last_review": last_review(root, today),
