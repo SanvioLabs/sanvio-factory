@@ -4586,6 +4586,20 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(len(comments), 1)
         self.assertIn("It re-dated `From the branch` from 2026-01-01 to {}".format(today), comments[0])
 
+    def test_the_comment_on_failing_tests_leaves_out_what_the_sandbox_refused(self):
+        # #807: a caller's failing command ends with its refusals, which name this machine's folders.
+        self.changelog_conflict()
+        self.cfg["test_command"] = ('printf "TESTS-BROKE\\n{}1 operation while it ran:\\n'
+                                    'Sandbox: cat(1) deny(1) file-read-data /Users/somebody/private\\n"; exit 1'
+                                    ).format(loop.REFUSALS_HEADER)
+        self.go()
+        comments = self.pr_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("TESTS-BROKE", comments[0])
+        self.assertNotIn("/Users/somebody", comments[0])
+        self.assertNotIn(loop.REFUSALS_HEADER, comments[0])
+        self.assertIn("/Users/somebody", (self.work / ".loop" / "issue-12" / "update-output.txt").read_text())
+
     def test_failing_tests_push_nothing_and_a_second_poll_neither_tests_nor_comments_again(self):
         tree, before = self.changelog_conflict()
         base = git(self.origin, "rev-parse", "main").stdout.strip()
@@ -7915,7 +7929,9 @@ class TestSandboxStrict(unittest.TestCase):
             seen = self.ran(lp, tree)
             scratch = seen["scratch"].parent  # caller_env's TMPDIR is a folder in the run's temp folder
             self.assertTrue(scratch.name.startswith("sanvio-caller-"), scratch)
-            profiles.append(seen["cmd"][2].replace(loop.sbpl(scratch.resolve()), "SCRATCH"))
+            # Each command's tag is its own (#807), so the two profiles differ in it alone.
+            profiles.append(re.sub(r"sanvio-[0-9a-f]{16}", "TAG",
+                                   seen["cmd"][2].replace(loop.sbpl(scratch.resolve()), "SCRATCH")))
         self.assertEqual(profiles[0], profiles[1])
         self.assertNotIn("(deny network-outbound)", profiles[1])
 
@@ -13589,14 +13605,50 @@ class TestCallerSandbox(unittest.TestCase):
         specific = [i for i, line in enumerate(lines) if line.startswith("(deny file-read* file-write*")]
         self.assertTrue(allows and specific)
         self.assertLess(max(allows), min(specific), "\n".join(lines))
-        # The broad denials come first, and the factory is denied for writing again after write_allow.
-        self.assertEqual(lines[0], "(version 1)(allow default)")
+        # Deny by default, CALLER_ALLOWED and nothing else allowed back first (#807), then the broad denials,
+        # and the factory is denied for writing again after write_allow.
+        base = 1 + len(loop.CALLER_ALLOWED)
+        self.assertEqual(lines[0], "(version 1)(deny default)")
+        self.assertEqual(lines[1:base], list(loop.CALLER_ALLOWED))
         everywhere = lines.index('(deny file-write* (subpath "/"))')
-        self.assertEqual(everywhere, 5 + len(loop.CALLER_SHARED_DENIED))
-        self.assertTrue(all(line.startswith("(deny file-read* (subpath") for line in lines[1:everywhere]),
-                        lines[1:everywhere])
+        self.assertEqual(everywhere, base + 4 + len(loop.CALLER_SHARED_DENIED))
+        self.assertTrue(all(line.startswith("(deny file-read* (subpath") for line in lines[base:everywhere]),
+                        lines[base:everywhere])
         again = lines.index('(deny file-write* (subpath "{}"))'.format(Path(args["root"]).resolve()))
         self.assertLess(max(i for i in allows if "worktrees" not in lines[i]), again)
+
+    def test_a_tag_marks_every_denial_and_changes_no_rule_or_its_order(self):
+        # #807: the kernel puts the tag in each refusal's report, so refusals() finds this command's alone.
+        plain, _ = self.profile()
+        tagged, _ = self.profile(tag="sanvio-0123abcd")
+        message = ' (with message "sanvio-0123abcd")'
+        self.assertEqual(tagged[0], "(version 1)(deny default)")
+        self.assertEqual(tagged[-1], "(deny default{})".format(message))
+        self.assertEqual(len(tagged), len(plain) + 1)
+        for before, after in zip(plain, tagged):
+            with self.subTest(rule=before):
+                if before.startswith("(deny "):
+                    self.assertEqual(after, before[:-1] + message + ")")
+                else:
+                    self.assertEqual(after, before)
+        self.assertFalse([line for line in tagged if line.startswith("(allow") and "with message" in line])
+
+    def test_each_callers_command_gets_a_tag_of_its_own(self):
+        factory = self.root / "factory"
+        own = factory / "projects" / "app"
+        own.mkdir(parents=True)
+        lp = loop.Loop(factory, dict(loop.DEFAULTS, caller=True), project=own)
+        tags = []
+
+        def sh(cmd, **kwargs):
+            tags.append(re.search(r'\(deny default \(with message "(sanvio-[0-9a-f]{16})"\)\)$', cmd[2]).group(1))
+            return 0, ""
+
+        with mock.patch.object(lp, "sandboxed", return_value=True), mock.patch.object(lp, "sh", sh), \
+                mock.patch.object(lp, "refusals", lambda tag: contextlib.nullcontext(lambda: [])):
+            lp.own_command("true", self.root / "tree")
+            lp.own_command("true", self.root / "tree")
+        self.assertEqual(len(set(tags)), 2, tags)
 
     def test_the_git_files_a_command_could_point_elsewhere_are_denied_last(self):
         lines, args = self.profile()
@@ -13622,7 +13674,8 @@ class TestCallerSandbox(unittest.TestCase):
                 self.assertIn(line, lines)
                 self.assertGreater(lines.index(line), lines.index(index))
         for shared in loop.CALLER_SHARED_DENIED:
-            self.assertIn('(deny file-read* (subpath "{}"))'.format(Path(shared).resolve()), lines[:10])
+            self.assertIn('(deny file-read* (subpath "{}"))'.format(Path(shared).resolve()),
+                          lines[:10 + len(loop.CALLER_ALLOWED)])
 
     def test_git_s_folder_for_the_worktree_is_the_one_the_clone_links_back_to_it(self):
         clone, tree = self.root / "clone", self.root / "trees" / "issue-3"
@@ -13722,7 +13775,9 @@ class TestCallerSandbox(unittest.TestCase):
             lp.own_command("true", self.root / "tree")
         self.assertEqual(seen["cmd"][:2], [loop.SANDBOX_EXEC, "-p"])
         npmrc = loop.sbpl((Path.home() / ".npmrc").resolve())
-        self.assertIn('(deny file-read* file-write* (subpath "{}"))'.format(npmrc), seen["cmd"][2])
+        # Tagged, as every deny rule in a caller's command's profile is (#807).
+        self.assertIn('(deny file-read* file-write* (subpath "{}") (with message "sanvio-'.format(npmrc),
+                      seen["cmd"][2])
 
     def test_the_loops_output_files_never_write_through_a_link(self):
         target = self.root / "elsewhere.txt"
@@ -13890,10 +13945,159 @@ class TestCallerSandbox(unittest.TestCase):
                     else:
                         self.assertEqual(code, 0, out)
 
+    def caller_run(self, name, command, **cfg):
+        """(code, output, the Loop, home, tree) for command run as a caller's in a layout of its own under name,
+        at home there. command may name {home}, {tree} and {python}."""
+        base = self.root / name
+        home, factory, clone, tree = self.caller_layout(base)
+        lp = loop.Loop(factory, dict(loop.DEFAULTS, caller=True, worktree_dir=str(base / "trees"), **cfg),
+                       project=clone)
+        with self.at_home(home):
+            text = command.replace("{home}", str(home)).replace("{tree}", str(tree)).replace("{python}", sys.executable)
+            code, out = lp.own_command(text, tree)
+        return code, out, lp, home, tree
+
+    LOOK_UP = ("import ctypes, sys\n"
+               "lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')\n"
+               "port = ctypes.c_uint()\n"
+               "print(lib.bootstrap_look_up(ctypes.c_uint.in_dll(lib, 'bootstrap_port'), sys.argv[1].encode(),\n"
+               "                            ctypes.byref(port)))\n")
+
+    def test_on_a_real_mac_a_service_off_the_list_is_refused_and_one_on_it_is_reached(self):
+        """#807: under (deny default) a mach service nobody named is refused. 1100 is launchd's
+        BOOTSTRAP_NOT_PRIVILEGED, which a sandbox's refusal returns, and 0 is a lookup that reached it."""
+        self.real_sandbox()
+        for name, expected in (("com.apple.cfprefsd.agent", "1100"), ("com.apple.coreservices.launchservicesd", "1100"),
+                               ("com.apple.logd", "0")):
+            with self.subTest(name=name):
+                code, out, _, _, _ = self.caller_run(
+                    name, "cat > sub/look.py <<'EOF'\n" + self.LOOK_UP + "EOF\n{python} sub/look.py " + name)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(out.strip().splitlines()[-1], expected, out)
+
+    def test_on_a_real_mac_a_typical_workload_passes_under_the_profile(self):
+        """#807: what spike #666 measured, as one caller command: git committing in a repository in its own temp
+        folder (a caller's command can't write the clone's objects, so not in its worktree: #640), Python's
+        unittest with temp files, a subprocess and a unix socket, node --test, uv venv and npm test."""
+        self.real_sandbox()
+        missing = [tool for tool in ("node", "npm", "uv") if not shutil.which(tool)]
+        if missing:
+            self.skipTest("needs {} on PATH".format(", ".join(missing)))
+        python_test = (
+            "import os, socket, subprocess, sys, tempfile, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_temp_files(self):\n"
+            "        with tempfile.TemporaryDirectory() as d:\n"
+            "            with open(os.path.join(d, 'f'), 'w') as f:\n"
+            "                f.write('x')\n"
+            "            with open(os.path.join(d, 'f')) as f:\n"
+            "                self.assertEqual(f.read(), 'x')\n"
+            "    def test_subprocess(self):\n"
+            "        self.assertEqual(subprocess.run([sys.executable, '-c', 'print(2)'], capture_output=True,\n"
+            "                                        text=True).stdout.strip(), '2')\n"
+            "    def test_unix_socket(self):\n"
+            "        d = tempfile.mkdtemp(); p = os.path.join(d, 's')\n"
+            "        s = socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1)\n"
+            "        c = socket.socket(socket.AF_UNIX); c.connect(p); c.close(); s.close(); os.unlink(p); os.rmdir(d)\n")
+        node_test = ("const test = require('node:test'); const assert = require('node:assert');\n"
+                     "test('adds', () => assert.strictEqual(1 + 1, 2));\n")
+        package = '{"name": "w", "version": "1.0.0", "private": true, "scripts": {"test": "node --test w.test.js"}}\n'
+        command = "\n".join([
+            "set -e",
+            "cat > sub/test_w.py <<'EOF'\n" + python_test + "EOF",
+            "cat > sub/w.test.js <<'EOF'\n" + node_test + "EOF",
+            "cat > sub/package.json <<'EOF'\n" + package + "EOF",
+            'repo="$TMPDIR/repo" && git init -q "$repo" && echo a > "$repo/a" && git -C "$repo" add a',
+            'git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q -m a && git -C "$repo" log --oneline',
+            "{python} -m unittest discover -s sub -p 'test_w.py'",
+            "node --test sub/w.test.js",
+            'uv venv -q --python {python} "$TMPDIR/venv" && test -x "$TMPDIR/venv/bin/python"',
+            "(cd sub && npm test --silent)",
+            "echo workload-ok"])
+        code, out, _, _, _ = self.caller_run("workload", command)
+        self.assertEqual(code, 0, out)
+        self.assertIn("workload-ok", out)
+        self.assertNotIn("the sandbox refused", out)
+
+    def test_refusal_lines_keeps_only_reports_the_kernel_ended_with_this_commands_tag(self):
+        own, other = "sanvio-" + "a" * 16, "sanvio-" + "b" * 16
+        reports = [
+            "Sandbox: cat(1) deny(1) file-read-data /x\n" + own,
+            "1 duplicate report for Sandbox: cat(1) deny(1) file-read-data /x\n" + own,  # the same refusal
+            "3 duplicate reports for Sandbox: sh(2) deny(1) mach-lookup com.apple.y\n" + own,
+            # Another sandbox naming this tag in a path or a service name: its report ends with its own tag.
+            "Sandbox: py(3) deny(1) mach-lookup forged\n" + own + "\n" + other,
+            "Sandbox: py(3) deny(1) file-read-data /forged " + own + "\n" + other,
+            "Sandbox: py(4) deny(1) file-read-data /x\n" + other,
+            # One ending with this tag that names another anywhere, as a report the kernel cut short might.
+            "Sandbox: py(5) deny(1) file-read-data /forged\n" + other + "\n" + own,
+            "Sandbox: no tag at all",
+            "not a report\n" + own,
+        ]
+        path = self.root / "stream"
+        lines = ["Filtering the log data using ...", "not json {"] + [json.dumps({"eventMessage": m}) for m in reports]
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: cat(1) deny(1) file-read-data /x",
+                                                         "Sandbox: sh(2) deny(1) mach-lookup com.apple.y"])
+        many = [json.dumps({"eventMessage": "Sandbox: p({}) deny(1) op {}\n{}".format(n, "z" * 400, own)})
+                for n in range(30)]
+        path.write_text("\n".join(many) + "\n")
+        found = loop.refusal_lines(path, own)
+        self.assertEqual(len(found), loop.REFUSALS_SHOWN)
+        self.assertTrue(all(len(line) == loop.REFUSAL_WIDTH for line in found))
+        self.assertEqual(loop.refusal_lines(self.root / "missing", own), [])
+
+    def test_own_output_cuts_the_refusals_off_and_nothing_a_command_printed_mid_line(self):
+        header = loop.REFUSALS_HEADER
+        self.assertEqual(loop.own_output("ok\n"), "ok\n")
+        self.assertEqual(loop.own_output("broke\n" + header + "2 operations:\na\nb\n"), "broke\n")
+        self.assertEqual(loop.own_output(header + "1 operation:\na\n"), "")
+        self.assertEqual(loop.own_output("said " + header + "x\n"), "said " + header + "x\n")
+        # One it printed itself hides only what it printed after: the loop's own block is the last.
+        self.assertEqual(loop.own_output("a\n" + header + "fake\nb\n" + header + "1 operation:\nc\n"),
+                         "a\n" + header + "fake\nb\n")
+
+    def test_on_a_real_mac_a_failing_command_names_what_the_sandbox_refused_it(self):
+        """#807: the kernel's reports, found by the command's own tag, follow a failing command's output; a
+        passing one has none, and another command's refusals never show."""
+        self.real_sandbox()
+        code, out, _, home, _ = self.caller_run("refused", 'cat "{home}/notes.txt"')
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("made-up home text", out)
+        tail = out[out.index("the sandbox refused this command"):]
+        self.assertIn("deny(1) file-read-data {}".format((home / "notes.txt").resolve()), tail)
+        self.assertLessEqual(len(tail.splitlines()) - 1, loop.REFUSALS_SHOWN)
+        code, out, _, _, _ = self.caller_run("passed", 'cat "{home}/notes.txt" || true')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("the sandbox refused", out)
+        # One that fails for its own reasons still says what was refused while it ran, as that could be why, but
+        # never the loop's own folder, which its shell would look at through PWD.
+        code, out, _, _, _ = self.caller_run("own", "echo plain-failure; exit 3")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("plain-failure\n"), out)
+        self.assertNotIn(os.path.realpath(os.getcwd()) + "\n", out)
+
+    def test_on_a_real_mac_without_log_a_command_still_runs_and_the_loop_says_so_once(self):
+        self.real_sandbox()
+        with mock.patch.object(loop, "LOG", str(self.root / "no-log")):
+            base = self.root / "nolog"
+            home, factory, clone, tree = self.caller_layout(base)
+            lp = loop.Loop(factory, dict(loop.DEFAULTS, caller=True, worktree_dir=str(base / "trees")), project=clone)
+            with self.at_home(home), mock.patch.object(lp, "log") as log:
+                first = lp.own_command('cat "{}/notes.txt"'.format(home), tree)
+                second = lp.own_command("echo ran", tree)
+        self.assertNotEqual(first[0], 0, first[1])
+        self.assertNotIn("the sandbox refused", first[1])
+        self.assertEqual(second, (0, "ran\n"))
+        warns = [c for c in log.call_args_list if c.args[0] == "WARN"]
+        self.assertEqual(len(warns), 1, log.call_args_list)
+        self.assertIn("won't say what the sandbox refused", warns[0].args[1])
+
     def test_the_profile_denies_terminals_sockets_the_keychain_the_clipboard_and_work_handed_outside(self):
         lines, args = self.profile()
         tree, scratch = Path(args["tree"]).resolve(), Path(args["scratch"]).resolve()
-        devices = [line for line in lines if line.startswith("(allow file-write* (literal \"/dev/null\")")]
+        devices = [line for line in lines[1 + len(loop.CALLER_ALLOWED):]
+                   if line.startswith("(allow file-write* (literal \"/dev/null\")")]
         self.assertEqual(len(devices), 1, lines)
         self.assertNotIn("/dev/tty", devices[0])
         terminals = "(deny file-read* file-write* {})".format(loop.CALLER_TERMINALS)
@@ -13914,7 +14118,12 @@ class TestCallerSandbox(unittest.TestCase):
         for operation in ("lsopen", "job-creation", "appleevent-send", "user-preference-write"):
             self.assertIn("(deny {})".format(operation), lines)
         self.assertIn('(deny file-read* (subpath "/private/var/tmp"))', lines)
-        self.assertFalse([line for line in lines if line.startswith("(allow mach") or line.startswith("(allow ls")])
+        # The one service allow is CALLER_ALLOWED's, and it names none of those (#807).
+        mach = [line for line in lines if line.startswith("(allow mach")]
+        self.assertEqual(len(mach), 1, lines)
+        self.assertEqual(re.findall(r'\(global-name "([^"]+)"\)', mach[0]), list(loop.CALLER_MACH_ALLOWED))
+        self.assertFalse(set(loop.CALLER_MACH_DENIED) & set(loop.CALLER_MACH_ALLOWED))
+        self.assertFalse([line for line in lines if line.startswith("(allow ls")])
 
     def test_on_a_real_mac_a_callers_command_cant_open_the_terminal(self):
         self.real_sandbox()
@@ -14738,8 +14947,8 @@ class TestCallerCommands(unittest.TestCase):
         # which it allows back after denying the factory (#639).
         profile = (self.state / "sandbox-profile").read_text()
         for path in (self.sibling, self.harness / "loop.json"):
-            self.assertIn('(deny file-read* file-write* (subpath "{}"))'.format(os.path.realpath(str(path))),
-                          profile)
+            self.assertIn('(deny file-read* file-write* (subpath "{}") (with message "sanvio-'.format(
+                os.path.realpath(str(path))), profile)
         own = '(subpath "{}")'.format(os.path.realpath(str(self.project)))
         self.assertIn("(allow file-read* " + own + ")", profile)
         self.assertFalse([line for line in profile.splitlines() if line.startswith("(deny") and own in line])

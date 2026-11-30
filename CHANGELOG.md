@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A caller's commands start from a sandbox that denies everything
+
+A caller project's `test_command`, `generate_command` and `setup_command` now run in a `sandbox-exec` profile that starts from `(deny default)` and allows back only what spike #666 measured a typical test suite needing on macOS 26.6.2: its own processes, reading (still narrowed by the caller's rules), a few devices, `sysctl` reads, POSIX semaphores, the network, and seven macOS services for logging, temp folders, user lookups and certificate checks. Any other macOS service or operation is refused, where before only the ones the profile named were. A command that fails now ends its output with up to 20 of the refusals the kernel reported for its own sandbox while it ran, read with `log stream`.
+
+**Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing, unless a caller's tests need a macOS service or operation off the list: they now fail. Read the lines after `the sandbox refused this command` at the end of the issue's `test-output.txt`, or `setup-output.txt`, and open an issue naming what it was refused.
+
 ## 2026-11-29: The dashboard shows cost per merged pull request for each model rule
 
 The factory dashboard's Loop spend has a **By rule** table after the models: for each model rule this repo's runs matched since the range's first day, the estimated cost per loop pull request merged, how many merged, the share of runs that passed their first round, and how many moved up to a stronger model. A cost that leaves out runs that recorded none ends in **+**, so it reads as at least that much. A merge counts under the rule of the issue's latest run. [`scripts/dashboard_data.py`](scripts/dashboard_data.py) gives it as a new `loop_rules` section, from `.loop/history.jsonl` and the same `gh` list `loop_rework` reads, now asked for once. Runs with no rule are `no rule`, and the table isn't drawn when no run matched one. Projects' histories aren't counted.
