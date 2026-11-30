@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-30: A caller's setsid child is ended by its sandbox
+
+A process a caller project's `test_command`, `setup_command` or `generate_command` starts with `setsid` left the command's session, so it kept running after the command ended. Each command's sandbox now denies reading one empty file and allows another, both with names the command can't guess, and when the command ends or times out the loop asks the kernel which of your processes have a sandbox that answers that way, stops each, asks again and kills it only if it still does. Where it can't tell, or one is still there after its last look, or the command never showed as in its sandbox while it ran, the command fails and the loop runs no git in that worktree, as for a session it can't confirm empty. A `setsid` child of a build or tester agent's shell isn't covered yet and still keeps running. `run` checks at start that this works on the machine and takes no issue from a caller project where it doesn't, with one `ERROR` line saying why. Measured on macOS 26.6.2 on Apple silicon; an Intel Mac isn't tested live, and the start check refuses it if the check doesn't work there.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. A caller project's loop picks it up when it restarts.
+
 ## 2026-11-30: A second reader steps back from the plan
 
 With `step_back: true` in the factory's `loop.json`, a second reader steps back from each issue's plan after Shape and before the first build. It answers five questions in `.loop/issue-N/step-back.md` (problem or symptom, what the repo already has, what it touches outside the Scope, another approach, what a person would ask) and ends `VERDICT: PROCEED` or `VERDICT: REPLAN`. A REPLAN plans once more with the answer as evidence, keeping the first plan as `plan-1.md`. The answer reaches the build and review prompts as quoted notes, and the pull request gets a `## Step back` section. It never blocks an issue: a step-back that fails, gives no verdict or goes over the budget is logged and the run goes on. `step_back_agent` names the reader, `reader_agent` when empty. `loop.log` gets a `STEPBACK` line, its usage is under `step-back`, and each `.loop/history.jsonl` line gains `step_back`. Off by default. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
