@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A Workflows view in factory-floor
+
+The factory floor pane has a third view. Press **Workflows**, beside **List** and **Crew**, and it shows each workflow in the factory's [`workflows/`](workflows/), a line each from its `workflow.json`: name, status, how it runs, owner and description, live first, then drafts, then retired. A `workflow.json` that can't be read shows as a red line naming its folder and why, and with none set up the view says so and names the `blueprint-workflow` skill. It reads only `workflow.json` files and runs nothing in a workflow's folder, and it picks up an added, changed or removed workflow within two seconds while it's drawn.
+
+**Needs:** 2026-11-09: Factory floor mod; 2026-11-09: Crew view in factory-floor; 2026-11-09: Factory floor; 2026-11-13: The factory floor uses the loop's step names; 2026-11-15: All loops in factory-floor; 2026-11-18: Run a workflow by name; 2026-11-20: The dashboard clears on a range switch, and both panes take their mod's name; 2026-11-26: factory-floor redraws only as often as it changes
+
+**Controls:** AC-5
+
+Files: [`examples/mods/factory-floor/`](examples/mods/factory-floor/), [`tests/test_factory_floor.py`](tests/test_factory_floor.py), [`workflows/README.md`](workflows/README.md), [`AGENTS.md`](AGENTS.md), `CHANGELOG.md`.
+
+**Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.0. Then `/factory-floor` and press **Workflows**.
+
 ## 2026-11-29: Models by label
 
 A new `model_rules` key in the factory's `loop.json` picks each issue's models from its labels, once, when the loop picks it up: the first rule whose labels are all on the issue sets the roles it names (`agent`, `tester_agent`, `reader_agent`, `review_agent`) for every round of that run, and the rest keep the project's settings. So `security` issues can build and review on the strongest model while `documentation` issues build on a cheaper one. `loop.log` gets a `MODELS` line naming the rule and each role's model, and each `.loop/history.jsonl` line gains `model_rule` and `models`, still version 2. A rule that can't be used stops `run` with one `ERROR` line naming it. With no rules set, the loop runs as before.

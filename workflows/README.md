@@ -14,7 +14,9 @@ This folder starts empty.
 [`skills/run-workflow/SKILL.md`](../skills/run-workflow/SKILL.md) runs one by name, in a way its `runs` lists. It drafts
 into the workflow's output, runs its gate, has its reviewer read the draft and
 stops at the approval lines. `python3 scripts/workflows.py list` lists the
-workflows here.
+workflows here, and so does the **Workflows** view of the factory floor pane
+(`/factory-floor`, from [`examples/mods/factory-floor/`](../examples/mods/factory-floor/)), which only reads each
+folder's `workflow.json`.
 
 | `runs` | How you start it |
 |---|---|

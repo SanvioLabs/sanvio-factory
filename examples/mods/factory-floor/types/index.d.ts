@@ -87,8 +87,18 @@ export type TestRun = {
 export type Tab = 'queue' | 'active' | 'finished'
 export type View = { tab: Tab; start: number }
 
-// Which view the pane draws: the List of tabs, or the Crew's lanes.
-export type Mode = 'list' | 'crew'
+// Which view the pane draws: the List of tabs, the Crew's lanes, or the factory's workflows.
+export type Mode = 'list' | 'crew' | 'workflows'
+
+// One folder under the factory's workflows/, as the Workflows view draws it, from that folder's
+// workflow.json alone. folder is the folder's name. A manifest that can't be read, isn't JSON or isn't a
+// JSON object is a row with a reason and nothing else: reason is fixed text, never the parser's message,
+// which could quote the file. Otherwise every field is a string from the manifest, or blank when it's
+// missing or isn't one, and name falls back to the folder's name. runs is the strings the manifest's
+// runs lists, in its order, as scripts/workflows.py list keeps them: chat, loop or schedule, any of them.
+export type Workflow =
+  | { folder: string; reason: "can't be read" | "isn't valid JSON" | "isn't a JSON object" }
+  | { folder: string; name: string; status: string; runs: string[]; owner: string; description: string }
 
 declare module 'claude-code' {
   interface PluginState {

@@ -4,6 +4,15 @@ import type { QueueItem, Row, Seen, Status, Tab } from '../types'
 export type Tone = 'now' | 'pass' | 'fail' | 'quiet' | 'idle'
 export type Line = { tone: Tone; text: string }
 
+// How each tone draws, the one copy the List and the Workflows view both use.
+export const COLORS: Record<Tone, { color?: string; bold?: boolean; dimColor?: boolean }> = {
+  now: { color: 'cyan', bold: true },
+  pass: { color: 'green', bold: true },
+  fail: { color: 'red', bold: true },
+  quiet: { dimColor: true },
+  idle: { color: 'green', dimColor: true },
+}
+
 export const PROJECTS_DIR = '.loop/projects'
 // The pane's title in both views, which says which mod it is beside the name Claude Code adds.
 export const TITLE = 'Factory floor'

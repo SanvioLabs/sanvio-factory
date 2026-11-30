@@ -3,10 +3,11 @@
 [`scripts/loop.py`](../../../scripts/loop.py) works without you, which also means you can't see it
 work. This mod opens a pane beside the conversation that shows it.
 
-The pane has two views. **List** shows the loop as a list. **Crew** shows a
-lane for each issue being worked on, with a figure working at its step. The
-two buttons at the top of the pane switch between them. The pane is titled
-**Factory floor** in both.
+The pane has three views. **List** shows the loop as a list. **Crew** shows a
+lane for each issue being worked on, with a figure working at its step.
+**Workflows** shows each workflow in the factory's
+[`workflows/`](../../../workflows/). The three buttons at the top of the pane
+switch between them. The pane is titled **Factory floor** in all three.
 
 It replaces the `loop-pane` and `loop-crew` mods, which are gone. Until a later
 release their commands still work here: `/loop-pane` opens this pane in the
@@ -18,8 +19,8 @@ The list looks like this:
 ```
 starter                                ● Running 2 · up 1h 04m
 
-[ List ] [ Crew ] [ Watch it ] [ Copy attach command ]
-──────────────────────────────────────────────────────────────
+[ List ] [ Crew ] [ Workflows ] [ Watch it ] [ Copy attach command ]
+────────────────────────────────────────────────────────────────────
 [ Queue 1 ] [ Active 2 ] [ Finished 4 ]
 
 ● #14 Gate: an empty Role cell passes
@@ -200,7 +201,7 @@ nothing, and nor does one that dies without ending.
 Press **Crew** and the same pane shows the loop on screen as lanes: one for
 each issue being worked, the steps left to right, each step's time and spend
 under it. **List** goes back to the list, on the loop the Crew had on screen.
-Neither button closes the pane, writes the session's focus or changes the
+No view button closes the pane, writes the session's focus or changes the
 loop.
 
 A lane's figure runs to its step's station when the step changes and works
@@ -228,7 +229,7 @@ how long the issue has spent at each step, and one what each step cost and how
 many tokens it used, from `.loop/issue-N/usage.json`. A dash means none yet.
 
 ```
-[ List ] [ Crew ] [ Watch it ] [ Copy attach command ]
+[ List ] [ Crew ] [ Workflows ] [ Watch it ] [ Copy attach command ]
  discover  shape  test  build  validate  scale
 #14 Gate: an empty Role cell passes · build, round 2 [ Watch ] [ Open pull request ]
   (the lane: a figure at build, each step's time and spend under it)
@@ -239,7 +240,7 @@ In the VS Code panel, with two loops working, on 2026-11-29:
 <img src="../../../docs/factory-floor-crew.png" width="440" alt="The Factory floor panel in VS Code with Crew chosen and All loops picked. Two lanes: sanvio-factory #816, Keep each run's stage times in history.jsonl, at build, round 1, with a figure among falling bricks, 1m and $0.48 at shape and 6m at build; and factory-03 skippy-app #214, Preview Excel and Word files in the chat window, at validate, round 4, with a figure reading a page, 9m and $4.20 at build and 40m, $1.57 and 503k at validate. Each lane has a Watch button.">
 
 The Crew has the list's buttons too, and they do the same: **Watch it** and
-**Copy attach command** beside List and Crew while the loop runs in tmux, and on
+**Copy attach command** beside the view buttons while the loop runs in tmux, and on
 each lane's line **Watch** while the issue has its own window and **Open pull
 request** once it has one. On a narrow terminal the top row wraps and a lane's
 title is cut to leave room for its buttons.
@@ -259,6 +260,51 @@ stops while the Crew is drawn, and the Crew's reads and its animation stop
 while the list is. While the pane is behind another pane, neither view
 redraws: the reads go on, and what changed is drawn once the pane is shown
 again, so a Crew figure that moved meanwhile walks then.
+
+## Workflows view
+
+Press **Workflows** and the pane shows each workflow in the factory's
+[`workflows/`](../../../workflows/), a line each, from its `workflow.json`: its name, its `status`,
+how it `runs`, its `owner` and its `description`, the fields
+`python3 scripts/workflows.py list` prints. `status` is `draft`, `live` or
+`retired`. `runs` is any of `chat`, `loop` and `schedule`.
+
+```
+[ List ] [ Crew ] [ Workflows ]
+────────────────────────────────────────────────────────────
+weekly-orders  live  chat,loop,schedule  Ana Ruiz · Sorts t…
+supplier-terms  draft  chat,loop  Maya Okafor · Checks a su…
+stock-count  retired  chat  Sam Lee · Drafted the monthly s…
+broken  workflow.json isn't valid JSON
+```
+
+Live workflows come first, then drafts, then retired ones, then any with
+another status or none, by name within each. A live one is green, a draft
+plain and a retired one dim. A `workflow.json` that can't be read, isn't valid
+JSON or isn't a JSON object comes last, in red, as its folder's name and which
+of the three it is; nothing from the file is shown. A manifest with no `name`
+shows its folder's name. With no workflows, the view says so in one line,
+which names the `blueprint-workflow` skill that starts one.
+
+In a terminal each line is cut from the right to fit the pane, so the
+description goes first, then the owner, then the runs. The name and the status
+are never cut. Claude Desktop and VS Code wrap a long line instead. The view
+draws at any width: the 42 columns are the Crew's board's.
+
+While it's drawn, it reads the folder again every two seconds and redraws only
+when a workflow was added, changed or removed, so a change shows with no press.
+**List** and **Crew** go back to the loop that was on screen before. It shows
+the factory's own [`workflows/`](../../../workflows/) whichever loop the picker has, never a
+project's.
+
+It reads `workflow.json` files and nothing else in a workflow's folder, and
+runs nothing: not [`scripts/workflows.py`](../../../scripts/workflows.py), not a workflow's gate, skill or any
+file it names. A workflow can be copied in from another repo (#812), so its
+folder is untrusted. A folder or a `workflow.json` that is a link isn't read,
+since it could point outside [`workflows/`](../../../workflows/), and every string from a manifest has
+its control characters removed before it's drawn. While it's drawn the List's
+and the Crew's reads stop, and while either of them is drawn nothing under
+[`workflows/`](../../../workflows/) is read.
 
 ## Other machines
 
@@ -373,7 +419,7 @@ drawn lane's `usage.json` by the same rule as for one loop.
 
 ## What it doesn't do
 
-It only reads the loop's files. It never starts, stops or changes the loop: run
+It only reads files. It never starts, stops or changes the loop: run
 `python3 scripts/loop.py` for that. **Watch it** opens
 `.loop/watch.command`, which `loop.py` writes when a run starts inside tmux
 on macOS and removes when it ends, and a job's **Watch** opens
@@ -385,7 +431,9 @@ rewrites at every step, and checks `.loop/STOP` and `.loop/lock`, with
 same in each project's folder, so a project's `.loop/projects/<name>/` stands in
 for `.loop/` in every path above. The List also lists `.sanvio/tests/` and
 reads its newest 20 `.json` files, for the Tests section. The Crew view also reads each drawn issue's
-`.loop/issue-N/usage.json` for its spend.
+`.loop/issue-N/usage.json` for its spend. The Workflows view lists [`workflows/`](../../../workflows/) and
+reads `workflows/*/workflow.json`, every two seconds while it's drawn, and
+nothing else there; it never starts, runs or changes a workflow.
 
 The one file it writes is the session's focus, `.sanvio/project/<id>`, and only
 when you pick a loop in the pane: the project's name, or nothing for this
@@ -425,7 +473,10 @@ shows without reopening the pane.
 [`hooks/logic.ts`](hooks/logic.ts) holds the decisions as plain functions, so they can be tested.
 [`hooks/register.tsx`](hooks/register.tsx) reads the files and draws the pane. [`hooks/remote.ts`](hooks/remote.ts) is the
 only place that builds or runs `ssh`, for other machines, and both views take their loops from it. The Crew view is
-[`hooks/crew.tsx`](hooks/crew.tsx) and [`hooks/crew-logic.ts`](hooks/crew-logic.ts), brought over from the retired `loop-crew` mod. Both views draw
+[`hooks/crew.tsx`](hooks/crew.tsx) and [`hooks/crew-logic.ts`](hooks/crew-logic.ts), brought over from the retired `loop-crew` mod. The Workflows view is
+[`hooks/workflows.tsx`](hooks/workflows.tsx), tested in [`hooks/workflows.test.ts`](hooks/workflows.test.ts) against the fixtures in
+[`hooks/fixtures/workflows/`](hooks/fixtures/workflows/); [`tests/test_factory_floor.py`](../../../tests/test_factory_floor.py) checks that `scripts/workflows.py list`
+prints the same lines for them. Both loop views draw
 their watch and pull request buttons from one copy, [`hooks/buttons.tsx`](hooks/buttons.tsx). Both views read
 loops through one copy: the Crew imports `parseStatus`, the picker's labels and
 the focus rules from [`hooks/logic.ts`](hooks/logic.ts), and takes a loop as the same `Seen` and `Row`
