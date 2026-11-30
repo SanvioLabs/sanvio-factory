@@ -7929,7 +7929,9 @@ class TestSandboxStrict(unittest.TestCase):
             seen = self.ran(lp, tree)
             scratch = seen["scratch"].parent  # caller_env's TMPDIR is a folder in the run's temp folder
             self.assertTrue(scratch.name.startswith("sanvio-caller-"), scratch)
-            profiles.append(seen["cmd"][2].replace(loop.sbpl(scratch.resolve()), "SCRATCH"))
+            # Each command's tag is its own (#807), so the two profiles differ in it alone.
+            profiles.append(re.sub(r"sanvio-[0-9a-f]{16}", "TAG",
+                                   seen["cmd"][2].replace(loop.sbpl(scratch.resolve()), "SCRATCH")))
         self.assertEqual(profiles[0], profiles[1])
         self.assertNotIn("(deny network-outbound)", profiles[1])
 
@@ -14027,6 +14029,8 @@ class TestCallerSandbox(unittest.TestCase):
             "Sandbox: py(3) deny(1) mach-lookup forged\n" + own + "\n" + other,
             "Sandbox: py(3) deny(1) file-read-data /forged " + own + "\n" + other,
             "Sandbox: py(4) deny(1) file-read-data /x\n" + other,
+            # One ending with this tag that names another anywhere, as a report the kernel cut short might.
+            "Sandbox: py(5) deny(1) file-read-data /forged\n" + other + "\n" + own,
             "Sandbox: no tag at all",
             "not a report\n" + own,
         ]
@@ -14943,8 +14947,8 @@ class TestCallerCommands(unittest.TestCase):
         # which it allows back after denying the factory (#639).
         profile = (self.state / "sandbox-profile").read_text()
         for path in (self.sibling, self.harness / "loop.json"):
-            self.assertIn('(deny file-read* file-write* (subpath "{}"))'.format(os.path.realpath(str(path))),
-                          profile)
+            self.assertIn('(deny file-read* file-write* (subpath "{}") (with message "sanvio-'.format(
+                os.path.realpath(str(path))), profile)
         own = '(subpath "{}")'.format(os.path.realpath(str(self.project)))
         self.assertIn("(allow file-read* " + own + ")", profile)
         self.assertFalse([line for line in profile.splitlines() if line.startswith("(deny") and own in line])

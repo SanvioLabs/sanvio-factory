@@ -2302,6 +2302,7 @@ def stop_process(proc, wait=2.0):
 
 
 DUPLICATE_REPORT = re.compile(r"^\d+ duplicate reports? for ")
+TAG = re.compile(r"sanvio-[0-9a-f]{16}")  # what caller_command() tags a profile with
 
 
 def own_output(out):
@@ -2332,6 +2333,9 @@ def refusal_lines(path, tag):
                 except (ValueError, AttributeError):
                     continue
                 if not isinstance(message, str) or message.rstrip("\n").rsplit("\n", 1)[-1] != tag:
+                    continue
+                # Nor one naming another command's tag anywhere, whatever the kernel does to a long report.
+                if set(TAG.findall(message)) != {tag}:
                     continue
                 first = DUPLICATE_REPORT.sub("", message.split("\n", 1)[0]).strip()[:REFUSAL_WIDTH]
                 if " deny(" in first and first not in found:
