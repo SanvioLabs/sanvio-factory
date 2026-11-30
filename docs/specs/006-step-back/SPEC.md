@@ -1,8 +1,8 @@
 ---
 id: SPEC-006
-status: draft
+status: ready
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-11-30
 owner: Pat
 ---
 
@@ -199,29 +199,23 @@ both reviews? It ends `VERDICT: CONTINUE` or `VERDICT: REPLAN`, with a reason.
   or pass work is out of this spec.
 - **#825 fixes the rubric's roles.** A `model_rules` role for the step-back is a
   follow-up once #825 has merged, not part of this spec.
+- **Built by hand, never on the loop** (Q4). It changes the loop's own steps.
 
 ## Open Questions
 
-Drafted from the ticket choices made on 2026-11-29. Each needs Pat's ruling
-before this spec is `ready`.
+Resolved by Pat on 2026-11-30, each as recommended:
 
-- [ ] Q1: Two points, after the plan and after two FIX rounds in a row, or the
-  plan-time one only until there's evidence it helps? Recommended: both, built
-  in that order, since #834 only adds a trigger to #833's reader.
-- [ ] Q2: Trigger after two FIX rounds, or one? Recommended: two, so an ordinary
-  one-round fix-up doesn't pay for it.
-- [ ] Q3: On a mid-run replan, keep the branch's work or start again from the
-  base? Recommended: keep it and tell the builder it may undo earlier rounds,
-  since earlier rounds often hold tests the new plan keeps. The research's
-  "clean slate" is the alternative, after more failures than this.
-- [ ] Q4: Built on the loop or by hand? SPEC-005 was built by hand because it
-  changed the loop's own records. This changes the loop's steps, and #825 went
-  to the loop and blew its token budget in round 1. Recommended: by hand, or on
-  the loop only once #827's step-up is in.
-- [ ] Q5: How do we decide it's worth keeping? Recommended: after 20 runs with
-  it on, compare rounds to PASS, blocked rate and cost per merged pull request
-  against the same period's runs without a REPLAN. Keep it on if REPLAN runs
-  merge in fewer rounds without costing more per merged pull request.
-- [ ] Q6: Should the step-back also run on the pull request review
-  (`loop.py review --pr`), where a person's own pull request gets the loop's
-  review? Recommended: not in this spec; revisit after Q5.
+- [x] Q1: Both points, built in that order: the plan-time step-back (#833),
+  then the one after two FIX rounds in a row (#834), which only adds a trigger
+  to #833's reader.
+- [x] Q2: The mid-run step-back triggers after two FIX rounds in a row, not
+  one, so an ordinary one-round fix-up doesn't pay for it.
+- [x] Q3: A mid-run replan keeps the branch's work. The next build works on the
+  branch as it stands and is told it may undo earlier rounds.
+- [x] Q4: Built by hand, not on the loop: it changes the loop's own steps, as
+  SPEC-005 did, and #825 to #828 each hit `max_issue_tokens` on the loop.
+- [x] Q5: After 20 runs with it on, compare rounds to PASS, blocked rate and
+  cost per merged pull request for runs with a step-back REPLAN against the
+  rest. Keep it on if REPLAN runs merge in fewer rounds without costing more
+  per merged pull request.
+- [x] Q6: Not on `loop.py review --pr` in this spec. Revisit after Q5.
