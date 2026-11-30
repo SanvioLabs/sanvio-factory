@@ -170,7 +170,8 @@ const total = (v: unknown): { tokens: number | null; cost: number | null } => {
 }
 
 // The loop's spend as tables: today, the last 7 days, since the document's date and per pull
-// request; the costliest issues; each model; and, when the script gives it, what merged by type and
+// request; the costliest issues; each model; each model rule's cost per merged pull request; and, when the
+// script gives it, what merged by type and
 // what the loop spent on it. Then when its records start, if after that date, what a merged pull request
 // cost all in, and the day-by-day chart.
 export function spend(doc: Doc): Section {
@@ -205,6 +206,7 @@ export function spend(doc: Doc): Section {
     tables.push({ key: 'spend-models', head: ['Model', 'Cost', 'Tokens'],
       rows: models.map(m => [m.id === 'null' ? (m.label ?? 'not recorded') : model(m.id), money(m.cost), tokens(m.tokens)]) })
   }
+  tables.push(...byRule(doc))
   const types = workByType(doc)
   tables.push(...types.tables)
   const out: Line[] = []
@@ -224,6 +226,25 @@ export function spend(doc: Doc): Section {
   const labels = points.map(p => [day(p.date), money(p.value), tokens(used.get(p.date) ?? null)])
   return { key: 'spend', title: 'Loop spend', lines: out, tables,
     chart: { key: 'spend-chart', alt, caption: daily(points, money).text, points, unit: 'money', columns: ['Day', 'Cost', 'Tokens'], labels } }
+}
+
+// Each model rule's cost per pull request merged under it, how many merged, the share of its runs that passed
+// their first round, and how many moved up to a stronger model. A rule with nothing merged says so, and one whose
+// merges have no cost shows ?. Nothing is drawn when the script doesn't give the section, couldn't fill it, or has
+// no row but "no rule", which says nothing about a rule.
+export function byRule(doc: Doc): Table[] {
+  const r = obj(doc.loop_rules)
+  if (missing(doc.loop_rules) || !r) return []
+  const rows = list(r.rules).map(obj).filter((x): x is Obj => !!x)
+  if (!rows.some(x => str(x.rule) !== 'no rule')) return []
+  return [{ key: 'spend-rules', head: ['By rule', 'Per merged PR', 'Merged', 'First pass', 'Stepped up'],
+    rows: rows.map(x => {
+      const per = num(x.cost_per_merged_pr)
+      const merged = num(x.merged)
+      const pass = num(x.first_round_pass)
+      return [str(x.rule) ?? '?', per !== null ? `~${money(per)}` : merged === 0 ? 'none merged' : '?',
+        String(merged ?? '?'), pass === null ? '?' : `${Math.round(pass * 100)}%`, String(num(x.stepped_up) ?? '?')]
+    }) }]
 }
 
 // What the period's merges were, by type, and what the loop spent on the issues they close: a row for

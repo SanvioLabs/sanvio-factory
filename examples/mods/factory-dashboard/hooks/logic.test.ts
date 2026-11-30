@@ -252,6 +252,32 @@ group('work by type', () => {
   })
 })
 
+group('cost per merged pull request by rule', () => {
+  const row = (rule: string, merged: number, cost_usd: number | null, cost_per_merged_pr: number | null,
+    first_round_pass: number, stepped_up: number) =>
+    ({ rule, runs: 4, issues: 3, merged, cost_usd, cost_per_merged_pr, first_round_pass, stepped_up })
+  const RULES = { rules: [row('big-change', 0, 5, null, 0, 1), row('small-change', 2, 9, 4.5, 0.67, 1),
+    row('no rule', 1, null, null, 1, 0)], cost_left_out: 1 }
+  const ruled = (loop_rules: unknown) => spend({ ...DOC, loop_rules })
+  const table = (loop_rules: unknown) => ruled(loop_rules).tables?.find(t => t.key === 'spend-rules')
+  test('a table right after the models, a row for each rule with its cost per merged PR, merges, first pass and step-ups', () => {
+    expect(ruled(RULES).tables?.map(t => t.key)).toEqual(['spend-periods', 'spend-issues', 'spend-models', 'spend-rules'])
+    expect(table(RULES)?.head).toEqual(['By rule', 'Per merged PR', 'Merged', 'First pass', 'Stepped up'])
+    expect(table(RULES)?.rows).toEqual([['big-change', 'none merged', '0', '0%', '1'],
+      ['small-change', '~$4.50', '2', '67%', '1'], ['no rule', '?', '1', '100%', '0']])
+  })
+  test('only the no rule row, an empty list, or a missing section draws no table', () => {
+    expect(table({ rules: [row('no rule', 1, 2, 2, 1, 0)], cost_left_out: 0 })).toBeUndefined()
+    expect(table({ rules: [], cost_left_out: 0 })).toBeUndefined()
+    expect(table(GONE('gh failed'))).toBeUndefined()
+    expect(text(ruled(GONE('gh failed')).lines)).not.toContain('gh failed')
+  })
+  test('the models table is the same with the rules table beside it', () => {
+    const models = (doc: Doc) => spend(doc).tables?.find(t => t.key === 'spend-models')
+    expect(models({ ...DOC, loop_rules: RULES })).toEqual(models(DOC))
+  })
+})
+
 group('bill and estimate', () => {
   const row = (month: string, billed_usd: number, estimate_usd: number | null, gap_usd: number | null, gap_pct: number | null) =>
     ({ month, billed_usd, estimate_usd, gap_usd, gap_pct, unpriced: {} })

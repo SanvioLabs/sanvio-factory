@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The dashboard shows cost per merged pull request for each model rule
+
+The factory dashboard's Loop spend has a **By rule** table after the models: for each model rule this repo's runs matched since the range's first day, the estimated cost per loop pull request merged, how many merged, the share of runs that passed their first round, and how many moved up to a stronger model. A merge counts under the rule of the issue's latest run. `scripts/dashboard_data.py` gives it as a new `loop_rules` section, from `.loop/history.jsonl` and the same `gh` list `loop_rework` reads, now asked for once. Runs with no rule are `no rule`, and the table isn't drawn when no run matched one. Projects' histories aren't counted.
+
+**Needs:** 2026-11-29: Models by label; 2026-11-29: Stage times come from each run's history line
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/logic.ts`](examples/mods/factory-dashboard/hooks/logic.ts), [`examples/mods/factory-dashboard/hooks/logic.test.ts`](examples/mods/factory-dashboard/hooks/logic.test.ts), [`examples/mods/factory-dashboard/README.md`](examples/mods/factory-dashboard/README.md), [`examples/mods/factory-dashboard/.claude-plugin/plugin.json`](examples/mods/factory-dashboard/.claude-plugin/plugin.json), `CHANGELOG.md`.
+
+**Do:** run `claude plugin update factory-dashboard@sanvio-factory` and start a new session. The table appears once your loop's runs match a rule in `model_rules`.
+
 ## 2026-11-29: A failing run moves up to a stronger model once
 
 A model rule in `loop.json` can carry `on_fail`, the roles its issues move up to after a round whose tests failed or whose review said FIX, such as `"on_fail": {"agent": "claude:claude-opus-5-5"}` on a rule that builds on a mid-tier model. The next round and every one after it run on them, once per run, and the roles it leaves out keep their models. A new top-level `on_fail` does the same for an issue no rule matched. `loop.log` gets a `STEPUP` line naming the round and why, and each `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on the new models, or `null`, still version 2. An `on_fail` that can't be used stops `run` with one `ERROR` line naming it. With no `on_fail` set, the loop runs as before.
