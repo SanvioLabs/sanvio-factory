@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "marked saveable, but the card has no company (S6)", "why": "A row with no company can't be followed up or found again. The card asks for the company instead."}

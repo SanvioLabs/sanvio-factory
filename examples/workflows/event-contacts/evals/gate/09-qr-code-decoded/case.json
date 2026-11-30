@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "a line reads the QR code or barcode, and S4 never decodes one", "why": "A badge's QR code can carry more than the person chose to print. The agent never reads it."}

@@ -1,0 +1,20 @@
+{
+  "name": "event-contacts",
+  "description": "Reads one photo of a badge or business card sent in a direct message, drafts a contact card from its printed text, and once the person replies save, adds a sourced Likely: note on the company for the team's event contacts sheet",
+  "owner": "Priya, events lead",
+  "status": "draft",
+  "runs": ["chat"],
+  "trigger": "Someone at an event sends the assistant a photo of a badge or a business card in a direct message",
+  "inputs": "inbox/",
+  "output": "out/",
+  "standard": "standard/event-contacts-rules.md",
+  "skill": "skills/draft-contact-card/SKILL.md",
+  "gate": "gates/event_contacts_gate.py",
+  "reviewer": "agents/reviewer.md",
+  "template": "templates/contact-card.md",
+  "approves": "The person who met them, by sending the photo and replying save after reading the card",
+  "receives": "The team, through the shared event contacts sheet",
+  "never": ["sends anything to the contact", "names a client or partner in the sheet or a note", "looks up contact details rather than reading them from the card", "decodes a QR code or reads a face", "fills in the Saved by or Date line"],
+  "restricted_data": "none",
+  "blueprint": "../../blueprints/event-contacts.md"
+}

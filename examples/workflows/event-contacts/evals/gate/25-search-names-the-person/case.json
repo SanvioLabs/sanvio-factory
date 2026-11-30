@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "the search names the person (\"Imani\"), and S9 researches the company only", "why": "Searching for the person is researching the person. The search names the company and nothing else."}

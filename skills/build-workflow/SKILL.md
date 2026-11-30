@@ -14,6 +14,8 @@ is step 2 of building a workflow: `blueprint-workflow` comes before it, and
 
 [`examples/workflows/supplier-terms/`](../../examples/workflows/supplier-terms/) is a folder built this way, from
 [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md). Copy its shape, not its rules.
+[`examples/workflows/event-contacts/`](../../examples/workflows/event-contacts/) is a second, built the same way from
+[`examples/blueprints/event-contacts.md`](../../examples/blueprints/event-contacts.md): its inputs are photos, read for their printed text.
 
 ## Steps
 

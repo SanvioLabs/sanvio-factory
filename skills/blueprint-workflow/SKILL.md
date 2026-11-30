@@ -143,7 +143,8 @@ run, so every question starts from that, never from the general case.
      leaves `rules` in `gaps` and sets `standard_status: not-written`.
    - Below the frontmatter, write the walkthrough from question 3 and the
      exception from question 4 in the person's own words, quoted, not tidied.
-   - [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md) is a finished one. Match its shape.
+   - [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md) is a finished one, and
+     [`examples/blueprints/event-contacts.md`](../../examples/blueprints/event-contacts.md) is another. Match their shape.
 5. **Set the outcome** in `outcome`, and say what comes next:
 
    | `outcome` | When | Next |

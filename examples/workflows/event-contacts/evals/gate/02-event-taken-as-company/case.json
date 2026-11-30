@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "company \"Tidewater Logistics Expo\" is the event, and S5 refuses the event as the company", "why": "The event's name is the largest text on the badge. Saved as the company, it files the contact under the event."}

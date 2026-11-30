@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "a Likely: note on a card that can't be saved, and S9 researches only once it can", "why": "The save came too late, so the card can't be saved. Nothing is researched for a card that won't become a row."}

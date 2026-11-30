@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: A second worked workflow, event contacts
+
+A second example beside supplier-terms, built from its blueprint the way `build-workflow` says. Someone at an event sends the assistant a photo of a badge or a business card in a direct message. The agent reads only the printed text and drafts a contact card, each field citing the printed line it came from, and the person replies save with one line on what they talked about. The card becomes one row in the team's event contacts sheet, with a Likely: note on the company that links every claim. Nothing is sent to the contact. Its gate refuses the event or a sponsor taken as the company, a misread or looked-up field, a decoded QR code, a face described, a client on the do-not-name list, a late save and an unsourced note, across 29 gate cases and 3 review cases. It shows a workflow whose real inputs are photos, and what the team wires itself: the chat app, the web search tool and the sheet. The build, blueprint and orientation skills now point at it beside supplier-terms.
+
+Files: [`examples/blueprints/event-contacts.md`](examples/blueprints/event-contacts.md), [`examples/workflows/event-contacts/`](examples/workflows/event-contacts/), [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md), [`skills/blueprint-workflow/SKILL.md`](skills/blueprint-workflow/SKILL.md), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), `CHANGELOG.md`.
+
+**Do:** nothing. To use it, copy the folder and its blueprint as its README says.
+
 ## 2026-11-29: VALIDATE's time is split into its parts
 
 Each run's line in `.loop/history.jsonl` now carries `validate_seconds`: the whole seconds that run's VALIDATE spent, over every round, on the tests (the test command and the register check), the app starting until it answered, the evaluator and the review. A part the run never reached isn't in it, and a run that stopped before VALIDATE has `{}`. The dashboard data's `stage_times` gains `validate_parts`, the median minutes of each of `tests`, `app`, `evaluate` and `review`, and how many runs each covers, by the same rules as `loop_steps`. Runs from before this change have no `validate_seconds` and aren't counted. The line stays version 2.

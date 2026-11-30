@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "date 2026-10-21 isn't in any source", "why": "No input gives a date for a follow-up. A date no input writes down is never stated."}

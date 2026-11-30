@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "names Hartwell Grocers, which is on the do-not-name list (S13)", "why": "A client's badge is never saved or named, even in the card that stays in the direct message."}
