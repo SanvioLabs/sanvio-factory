@@ -612,7 +612,7 @@ def end_session(leader, sweeps=5):
     listed member counts as found whether or not its kill lands, so a sweep that killed nothing only because the pid
     it listed had just exited sweeps again, a tenth of a second later, so a kill sent lands and what it killed is
     reaped before the next look. The loop's own group is never killed. A process that started a session of its own,
-    with setsid, is in none of these and isn't found: HOW-IT-WORKS.md says so. leader is a child that has exited but
+    with setsid, is in none of these and isn't found here: end_sandbox() finds a caller's command's (#805). leader is a child that has exited but
     isn't reaped yet (wait_unreaped()), so its pid, and so its session's and its group's id, can't be taken by a new
     process while this sweeps, and leader itself is never killed by the sweep."""
     try:
