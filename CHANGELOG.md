@@ -48,6 +48,8 @@ The factory floor pane has a third view. Press **Workflows**, beside **List** an
 
 **Needs:** 2026-11-09: Factory floor mod; 2026-11-09: Crew view in factory-floor; 2026-11-09: Factory floor; 2026-11-13: The factory floor uses the loop's step names; 2026-11-15: All loops in factory-floor; 2026-11-18: Run a workflow by name; 2026-11-20: The dashboard clears on a range switch, and both panes take their mod's name; 2026-11-26: factory-floor redraws only as often as it changes
 
+**Controls:** AC-5
+
 Files: [`examples/mods/factory-floor/`](examples/mods/factory-floor/), [`tests/test_factory_floor.py`](tests/test_factory_floor.py), [`workflows/README.md`](workflows/README.md), [`AGENTS.md`](AGENTS.md), `CHANGELOG.md`.
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.0. Then `/factory-floor` and press **Workflows**.
