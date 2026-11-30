@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The dashboard counts blocked issues a person finished
+
+`python3 scripts/dashboard_data.py --json` has a new section, `hand_finishes`. It lists this repo's issues whose last loop run ended blocked since `--since` and that were then closed by a merged pull request from a branch other than the issue's own `loop/issue-N`. For each issue it gives the hours from the block to that merge and the loop's tokens and cost over all its runs, and it gives the count, the median hours and the totals. It makes one `gh` call per blocked issue and caches only a merge time and a yes or no, in `.sanvio/cache/hand_finishes.json`. If any call fails, the section reads `gh failed` instead of a count that leaves issues out. Projects' loops aren't counted, and the pane doesn't show the section yet.
+
+**Needs:** 2026-11-28: The dashboard shows where issues waited; 2026-11-21: Sending the usage bundle
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-11-29: Stage times come from each run's history line
 
 Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole seconds that run spent at SHAPE, BUILD, VALIDATE and SCALE, and no other step. The dashboard's stage times read those lines, this repo's and each project's, rather than `status.json`. They count every run started since `--since`, not only the 20 issues `status.json` keeps, and an issue run twice counts twice. The line stays version 2. With no history file, `loop_steps` now says `"no run history"` where it said `"no status.json"`.
