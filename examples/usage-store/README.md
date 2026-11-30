@@ -40,8 +40,11 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 
 *Factory activity* shows when the loop works and on what: runs started each hour over 90 days and tokens
 each day, both split by project, the average runs at each hour of the day on weekdays and at weekends,
-the last week's runs each hour by node, and *Work done*, a list of each run, newest first, with its
-machine, project, issue, outcome, rounds, tokens, cost and minutes. A project shows under the label its
+the last week's runs each hour by node, *Pull requests opened, by project*, a bar for each project counting
+each issue once however often the loop ran it, and *Work done*, a list of each run, newest first, with its
+machine, project, issue, outcome, rounds, tokens, cost and minutes. The *Project* picker at the top narrows
+every panel to the projects chosen, and every panel counts only the runs in its time range: [`render.py`](render.py) puts
+both into the dashboard's SQL, so each `activity-*.sql` file still runs unchanged in DuckDB. A project shows under the label its
 machine's `export_projects` gives it, and the factory's own loop as `factory`. The loop writes a run's start
 in its node's own clock, with no time zone, so the dashboard shows times in UTC, which leaves them as
 written. Nodes in different time zones share one axis.
