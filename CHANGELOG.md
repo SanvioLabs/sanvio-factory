@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: The loop's git never looks inside a repository left in a worktree
+
+A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD` instead of letting `git add` look inside it. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
+
+**Needs:** 2026-11-29: Sandboxed commands can't repoint their worktree's git; 2026-11-29: A held command fails when its session can't be confirmed empty
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing. A project whose build changes files inside a submodule should commit them in the submodule, so the loop stages its new commit.
+
 ## 2026-11-29: A second worked workflow, event contacts
 
 A second example beside supplier-terms, built from its blueprint the way `build-workflow` says. Someone at an event sends the assistant a photo of a badge or a business card in a direct message. The agent reads only the printed text and drafts a contact card, each field citing the printed line it came from, and the person replies save with one line on what they talked about. The card becomes one row in the team's event contacts sheet, with a Likely: note on the company that links every claim. Nothing is sent to the contact. Its gate refuses the event or a sponsor taken as the company, a misread or looked-up field, a decoded QR code, a face described, a client on the do-not-name list, a late save and an unsourced note, across 29 gate cases and 3 review cases. It shows a workflow whose real inputs are photos, and what the team wires itself: the chat app, the web search tool and the sheet. The build, blueprint and orientation skills now point at it beside supplier-terms.

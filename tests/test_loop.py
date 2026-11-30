@@ -6449,6 +6449,111 @@ class TestControlsLine(unittest.TestCase):
         self.assertTrue(held.endswith("DIFF:\n+x\nControls touched: SOC 2 CC6.1\n"), held[-200:])
 
 
+@unittest.skipIf(os.name == "nt", "the trap is a shell script")
+class TestSubmoduleSafe(unittest.TestCase):
+    """#822: a repository a command or a build left in a worktree, staged as a submodule, whose own config names
+    a program: the loop's own git never runs it, in a project that's neither a caller's nor strict."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                                                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                                                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.factory, self.tree = self.root / "factory", self.root / "trees" / "issue-1"
+        self.factory.mkdir()
+        (self.factory / "a.txt").write_text("a\n")
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"],
+                     ["worktree", "add", "-q", "-b", "loop/issue-1", str(self.tree)]):
+            self.plain(self.factory, *args)
+        self.marker = self.root / "ran"
+        trap = self.root / "trap.sh"
+        trap.write_text("#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(self.marker))
+        trap.chmod(0o755)
+        # The repository a command leaves: its own fsmonitor, and a clean filter its .gitattributes names for a
+        # file changed since it was staged there to the same size, so a git status inside it has to run the filter
+        # to compare it, and runs the trap.
+        self.sub = self.tree / "sub"
+        self.sub.mkdir()
+        self.plain(self.sub, "init", "-q", "-b", "main")
+        (self.sub / "f").write_text("x\n")
+        self.plain(self.sub, "add", "f")
+        self.plain(self.sub, "commit", "-q", "-m", "nested")
+        self.plain(self.sub, "config", "core.fsmonitor", str(trap))
+        self.plain(self.sub, "config", "filter.t.clean", str(trap))
+        (self.sub / ".gitattributes").write_text("* filter=t\n")
+        (self.sub / "f").write_text("y\n")
+        # A .gitmodules that would override diff.ignoreSubmodules, and the entry the command staged itself.
+        (self.tree / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n')
+        self.head = self.plain(self.sub, "rev-parse", "HEAD")
+        self.plain(self.tree, "update-index", "--add", "--cacheinfo", "160000,{},sub".format(self.head))
+        (self.tree / "a.txt").write_text("built\n")
+        self.lp = loop.Loop(self.factory, dict(loop.DEFAULTS))
+
+    def plain(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def ran(self):
+        return self.marker.read_text().count("ran") if self.marker.exists() else 0
+
+    def test_the_trap_runs_for_a_git_without_these_settings(self):
+        # So the test below means something: each of these, run plain, goes inside and runs it.
+        for args in (["status", "--porcelain"], ["diff"], ["add", "-A"]):
+            with self.subTest(args=args):
+                self.marker.unlink(missing_ok=True)
+                subprocess.run(["git", *args], cwd=str(self.tree), capture_output=True)
+                self.assertGreater(self.ran(), 0)
+
+    def test_the_loops_own_git_never_runs_what_a_left_repository_names(self):
+        lp, tree = self.lp, self.tree
+        self.assertEqual(lp.add_all(tree)[0], 0)
+        changed = lp.git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=tree)[1].split("\0")
+        self.assertIn("a.txt", changed)
+        self.assertIn("sub", changed)  # its commit still shows: dirty, not all
+        self.assertEqual(lp.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "built", cwd=tree)[0], 0)
+        lp.git("status", "--porcelain", cwd=tree)
+        lp.git("diff", cwd=tree)
+        lp.git("diff", "--name-only", "--no-renames", "-z", "HEAD~1", "HEAD", cwd=tree)
+        (tree / "a.txt").write_text("a reader's edit\n")
+        lp.discard_edits(tree, "REVIEW", "reviewer", 1)
+        self.assertEqual((tree / "a.txt").read_text(), "built\n")
+        self.assertEqual(lp.add_all(tree)[0], 0)
+        self.assertEqual(self.ran(), 0)
+
+    def test_tidy_removes_the_worktree_without_its_status_looking_inside(self):
+        self.lp.add_all(self.tree)
+        self.lp.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "built", cwd=self.tree)
+        # As tidy() does: its own status, then the removal, which git refuses with a submodule there before its
+        # own status looks inside it.
+        self.assertEqual(self.lp.git("status", "--porcelain", cwd=self.tree)[1].strip(), "")
+        self.assertNotEqual(self.lp.git("worktree", "remove", str(self.tree))[0], 0)
+        self.assertTrue(self.tree.is_dir())
+        self.assertEqual(self.ran(), 0)
+
+    def test_add_all_stages_a_moved_submodule_and_a_removed_one_and_leaves_an_empty_one(self):
+        lp, tree = self.lp, self.tree
+        (self.sub / "g").write_text("g\n")
+        self.plain(self.sub, "add", "g")
+        self.plain(self.sub, "commit", "-q", "-m", "two")
+        moved = self.plain(self.sub, "rev-parse", "HEAD")
+        self.marker.unlink(missing_ok=True)  # the test's own git there ran it; only the loop's counts below
+        lp.add_all(tree)
+        self.assertIn("160000 {} 0\tsub".format(moved), self.plain(tree, "ls-files", "--stage", "sub"))
+        lp.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "moved", cwd=tree)
+        # A folder holding no repository keeps its entry, as git leaves an uninitialised submodule.
+        shutil.rmtree(str(self.sub / ".git"))
+        lp.add_all(tree)
+        self.assertIn("sub", self.plain(tree, "ls-files", "--stage", "sub"))
+        # A folder that's gone is taken out.
+        shutil.rmtree(str(self.sub))
+        lp.add_all(tree)
+        self.assertEqual(self.plain(tree, "ls-files", "--stage", "sub"), "")
+        self.assertEqual(self.ran(), 0)
+
+
 class TestSandbox(unittest.TestCase):
     """sandbox_commands: on a Mac, test_command, generate_command and setup_command run inside sandbox-exec,
     which keeps them from reading credential files and the factory's own data. The runs are in TestAPass."""
@@ -7695,10 +7800,14 @@ class TestSandboxStrict(unittest.TestCase):
                 code, out, calls = self.git_ran(lp, tree, *args)
                 self.assertEqual(code, 0, out)
                 self.assertEqual([cmd for cmd, _ in calls], [["git", *loop.CALLER_GIT_SAFE, *expected]])
+        # Off, only the settings and flags every git the loop runs has (#822).
         lp, tree, folder = self.linked_by_hand(project=False)
-        for args in (("diff", "a"), ("status", "--porcelain"), ("log", "-1")):
+        for args, expected in ((("diff", "a"), ["diff", "--ignore-submodules=dirty", "a"]),
+                               (("status", "--porcelain"), ["status", "--ignore-submodules=dirty", "--porcelain"]),
+                               (("log", "-1"), ["log", "-1"])):
             with self.subTest(strict=False, args=args):
-                self.assertEqual([cmd for cmd, _ in self.git_ran(lp, tree, *args)[2]], [["git", *args]])
+                self.assertEqual([cmd for cmd, _ in self.git_ran(lp, tree, *args)[2]],
+                                 [["git", *loop.SUBMODULE_SAFE, *expected]])
 
     def test_under_strict_a_git_file_naming_another_folder_runs_no_git(self):
         lp, tree, folder = self.linked_by_hand(sandbox_strict=True)
@@ -7755,9 +7864,10 @@ class TestSandboxStrict(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(calls, [(["git", *loop.CALLER_GIT_SAFE, "fetch", "-q", "origin"], None)])
 
-    def test_off_and_for_a_project_without_it_the_loops_git_runs_as_it_did(self):
+    def test_off_and_for_a_project_without_it_the_loops_git_gets_only_the_submodule_settings(self):
         lp, tree, folder = self.linked_by_hand()
-        self.assertEqual(self.git_ran(lp, tree, "status")[2], [(["git", "status"], None)])
+        self.assertEqual(self.git_ran(lp, tree, "status")[2],
+                         [(["git", *loop.SUBMODULE_SAFE, "status", *loop.SUBMODULE_FLAGS["status"]], None)])
         # Another project in the same factory, without it, while one has it.
         factory = lp.root
         site = factory / "projects" / "site"
@@ -7767,7 +7877,7 @@ class TestSandboxStrict(unittest.TestCase):
         site_tree = tree.parent.parent / "site" / "issue-3"
         site_tree.mkdir(parents=True)
         self.assertEqual(self.git_ran(loop.Loop(factory, cfg, project=site), site_tree, "status")[2],
-                         [(["git", "status"], None)])
+                         [(["git", *loop.SUBMODULE_SAFE, "status", *loop.SUBMODULE_FLAGS["status"]], None)])
 
     def test_a_callers_git_is_the_same_with_strict_on(self):
         runs = []
@@ -7849,7 +7959,7 @@ class TestSandboxStrict(unittest.TestCase):
 
     def test_off_and_for_a_project_without_it_an_index_reader_runs_with_no_check_first(self):
         lp, own, tree = self.indexed_worktree(sandbox_strict=False)
-        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", "checkout", "--", "."], None)])
+        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", *loop.SUBMODULE_SAFE, "checkout", "--", "."], None)])
         # Another project in the same factory, without it, while one has it.
         factory = lp.root
         site = factory / "projects" / "site"
@@ -7859,7 +7969,7 @@ class TestSandboxStrict(unittest.TestCase):
         site_tree = tree.parent.parent / "site" / "issue-3"
         site_tree.mkdir(parents=True)
         self.assertEqual(self.git_ran(loop.Loop(factory, cfg, project=site), site_tree, "checkout", "--", ".")[2],
-                         [(["git", "checkout", "--", "."], None)])
+                         [(["git", *loop.SUBMODULE_SAFE, "checkout", "--", "."], None)])
 
     def test_under_strict_tidy_marks_a_worktree_whose_index_is_bad_keeps_it_and_logs_the_mark_once(self):
         lp, own, tree = self.indexed_worktree()
@@ -7951,11 +8061,11 @@ class TestSandboxStrict(unittest.TestCase):
     def test_off_a_mark_and_a_bad_index_change_nothing(self):
         lp, own, tree = self.indexed_worktree(sandbox_strict=False)
         raw_index(own, tree, self.bad_entries(tree)[0][1])
-        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", "checkout", "--", "."], None)])
+        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", *loop.SUBMODULE_SAFE, "checkout", "--", "."], None)])
         self.assertFalse(os.path.lexists(str(lp.tampered_mark())))
         lp.tampered_mark().parent.mkdir(parents=True, exist_ok=True)
         lp.tampered_mark().write_text("by hand\n")
-        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", "checkout", "--", "."], None)])
+        self.assertEqual(self.git_ran(lp, tree, "checkout", "--", ".")[2], [(["git", *loop.SUBMODULE_SAFE, "checkout", "--", "."], None)])
         self.assertEqual(lp.tampered_mark().read_text(), "by hand\n")
 
     def test_under_strict_one_projects_mark_doesnt_stop_anothers_git(self):
@@ -7973,8 +8083,8 @@ class TestSandboxStrict(unittest.TestCase):
                 other = loop.Loop(factory, cfg, project=site)
                 self.assertNotEqual(other.tampered_mark(), lp.tampered_mark())
                 self.assertEqual(self.git_ran(other, None, "status")[2],
-                                 [(["git", *(loop.CALLER_GIT_SAFE if strict else ()), "status",
-                                    *(loop.CALLER_GIT_FLAGS["status"] if strict else ())], None)])
+                                 [(["git", *(loop.CALLER_GIT_SAFE if strict else loop.SUBMODULE_SAFE), "status",
+                                    *(loop.CALLER_GIT_FLAGS if strict else loop.SUBMODULE_FLAGS)["status"]], None)])
         self.assertEqual(self.git_ran(lp, None, "status"), (1, self.marked_refusal(lp), []))
 
     # -- a tampered strict project takes no issue and says why (#767) ----------
@@ -8482,7 +8592,7 @@ class TestSandboxStrict(unittest.TestCase):
         self.assertIn("the worktree's index: isn't a regular file", mark.read_text())
         # Off, nothing checks it.
         off = loop.Loop(lp.root, dict(lp.cfg, sandbox_strict=False), project=own)
-        self.assertEqual(self.git_ran(off, tree, "checkout", "--", ".")[2], [(["git", "checkout", "--", "."], None)])
+        self.assertEqual(self.git_ran(off, tree, "checkout", "--", ".")[2], [(["git", *loop.SUBMODULE_SAFE, "checkout", "--", "."], None)])
         # A worktree with no index yet has nothing in it to refuse.
         index.unlink()
         self.assertIsNone(lp.index_problem(tree, lp.strict_git_env(tree, None)[1]))
@@ -14537,12 +14647,12 @@ class TestCallerCommands(unittest.TestCase):
         for cmd in gits:
             with self.subTest(cmd=cmd[:6]):
                 self.assertEqual(cmd[1:1 + len(loop.CALLER_GIT_SAFE)], list(loop.CALLER_GIT_SAFE))
-        # Outside caller mode, git's commands are as they were.
+        # Outside caller mode, git gets only the submodule settings every git the loop runs has (#822).
         lp = loop.Loop(self.harness, dict(loop.DEFAULTS), project=self.project)
         ran.clear()
         with mock.patch.object(loop.subprocess, "run", run):
             lp.git("status", "--porcelain")
-        self.assertEqual(ran[0][:2], ["git", "status"])
+        self.assertEqual(ran[0][:len(loop.SUBMODULE_SAFE) + 2], ["git", *loop.SUBMODULE_SAFE, "status"])
 
     def test_a_replace_ref_in_the_clone_doesnt_change_what_the_loops_git_shows(self):
         repo = Path(tempfile.mkdtemp())
@@ -14646,11 +14756,8 @@ class TestCallerCommands(unittest.TestCase):
                 with self.subTest(caller=caller, args=args), mock.patch.dict(os.environ, quiet):
                     (self.state / "filter-ran").unlink(missing_ok=True)
                     loop.Loop(self.harness, cfg, project=self.project).git(*args, cwd=tree)
-                    # Outside caller mode the plant works, which is what shows the caller's git is held.
-                    if args != ("diff", "--name-only"):
-                        self.assertEqual(self.ran("filter-ran"), not caller)
-                    elif caller:
-                        self.assertFalse(self.ran("filter-ran"))
+                    # Outside caller mode too, since #822. TestSubmoduleSafe shows the plant works on a plain git.
+                    self.assertFalse(self.ran("filter-ran"))
 
     def test_a_callers_status_and_diff_ignore_submodules_and_a_diff_runs_no_driver_of_its_own(self):
         self.caller(**self.FACTORY)

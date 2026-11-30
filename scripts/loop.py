@@ -376,6 +376,18 @@ CALLER_GIT_SAFE = NO_HOOKS + ("-c", "core.fsmonitor=false", "-c", "core.useRepla
 # program and no textconv either, as those come from config too (#640).
 CALLER_GIT_FLAGS = {"status": ("--ignore-submodules=all",),
                     "diff": ("--ignore-submodules=all", "--no-ext-diff", "--no-textconv")}
+# Before the subcommand, for every git the loop runs in a project that's neither a caller's nor strict (#822): a
+# command or a build can leave a repository in the worktree, staged as a submodule, and a submodule's own config
+# (its fsmonitor, or a filter its .gitattributes names) would run when git looks inside it, outside any sandbox.
+# So git never runs fsmonitor or goes into a submodule. Not NO_HOOKS or the driver settings caller mode turns
+# off: a project's own hooks and lfs keep working as they did.
+SUBMODULE_SAFE = ("-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
+                  "-c", "push.recurseSubmodules=no", "-c", "diff.ignoreSubmodules=dirty",
+                  "-c", "status.submoduleSummary=false")
+# After the subcommand there, as a .gitmodules can override diff.ignoreSubmodules but not this flag. dirty, not
+# all: a submodule's commit still shows, so a build that moves one isn't read as no change, and its own worktree,
+# where git status would run, is never looked at (#822).
+SUBMODULE_FLAGS = {"status": ("--ignore-submodules=dirty",), "diff": ("--ignore-submodules=dirty",)}
 # git's options before its subcommand that take the next word as their value.
 GIT_VALUE_OPTIONS = ("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
 # What turns off each driver git's config names, by its section: a caller's .gitattributes can name any one of
@@ -4702,7 +4714,8 @@ class Loop:
         doesn't run where index_problem() finds anything (#721), and finding it marks the project, so no git runs
         once the project is marked, as for a caller (#755). In or below a folder where a held command's session
         couldn't be confirmed empty, or naming a path there, as git -C or git worktree remove from the clone does, no
-        git runs at all, in any mode (#765)."""
+        git runs at all, in any mode (#765). In any other project a git command gets SUBMODULE_SAFE before its
+        subcommand and SUBMODULE_FLAGS after it, so it never runs fsmonitor or looks inside a submodule (#822)."""
         if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
             held = self.unconfirmed_under(cwd) or next(
                 (top for top in (self.unconfirmed_under(arg) for arg in cmd[1:] if os.path.isabs(str(arg))) if top),
@@ -4755,6 +4768,13 @@ class Loop:
             if at is not None and args[at] in CALLER_GIT_FLAGS:
                 args[at + 1:at + 1] = CALLER_GIT_FLAGS[args[at]]
             cmd = [cmd[0], *CALLER_GIT_SAFE, *args]
+        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+            # #822: a repository a command or a build left in a worktree is never looked inside.
+            args = list(cmd[1:])
+            at = git_subcommand(args)
+            if at is not None and args[at] in SUBMODULE_FLAGS:
+                args[at + 1:at + 1] = SUBMODULE_FLAGS[args[at]]
+            cmd = [cmd[0], *SUBMODULE_SAFE, *args]
         try:
             if held:
                 return self.ran_held(cmd, cwd, timeout, stderr, env, partial)
@@ -4831,6 +4851,38 @@ class Loop:
 
     def git(self, *args, cwd=None):
         return self.sh(["git"] + list(args), cwd=cwd or self.repo)
+
+    def add_all(self, tree):
+        """git add -A in tree, as (exit code, output), never looking inside a submodule (#822). git add runs git
+        status inside each submodule the index names, whatever config or flags say, and that status runs what
+        the submodule's own config names, such as a clean filter, outside any sandbox: a command or a build can
+        leave a repository there and stage it. So each submodule the index names is left out of the add, and
+        its commit is staged from its HEAD with update-index --cacheinfo, which looks inside nothing; one whose
+        folder is gone is taken out of the index, and one whose folder holds no repository is left as it was. A
+        new repository add -A finds is staged as a submodule without being looked inside."""
+        code, out = self.git("ls-files", "--stage", "-z", cwd=tree)
+        if code != 0:
+            return code, out
+        links = []
+        for entry in out.split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("160000 ") and path:
+                links.append((meta.split()[1], path))
+        code, out = self.git("add", "-A", "--", ".", *[":(exclude,literal){}".format(path) for _, path in links],
+                             cwd=tree)
+        for staged, path in links:
+            where = Path(tree, path)
+            if not os.path.lexists(str(where)):
+                self.git("update-index", "--force-remove", "--", path, cwd=tree)
+                continue
+            if not os.path.lexists(str(where / ".git")):
+                continue
+            hcode, head = self.git(*NO_HOOKS, "-C", str(where), "rev-parse", "--verify", "-q", "HEAD^{commit}",
+                                   cwd=tree)
+            head = head.strip()
+            if hcode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) and head != staged:
+                self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
+        return code, out
 
     def gh(self, *args, stdin=None, timeout=None):
         """In self.repo, so {owner}/{repo} and every list, edit and pull request are its GitHub repo's. Once a
@@ -6222,7 +6274,7 @@ class Loop:
                 gcode = self.own_command(generate, tree)[0]
                 if gcode != 0:
                     self.log("GENERATE", "round {} exit {}".format(round_no, gcode), number)
-            self.git("add", "-A", cwd=tree)
+            self.add_all(tree)
             # -z keeps a path with spaces whole; --no-renames makes a renamed lockfile a deletion too.
             changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                            cwd=tree)[1].split("\0") if p]
@@ -6466,7 +6518,7 @@ class Loop:
         if code != 0:
             return reject("tester failed (agent exit {})".format(code))
 
-        self.git("add", "-A", cwd=tree)
+        self.add_all(tree)
         changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                        cwd=tree)[1].split("\0") if p]
         if not changed:
@@ -6522,7 +6574,7 @@ class Loop:
         commit under an open pull request (from_remote): both block for a person instead.
         """
         who = "tester" if step == "test" else "build"
-        self.git("add", "-A", cwd=tree)
+        self.add_all(tree)
         staged = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                       cwd=tree)[1].split("\0") if p]
         ccode = 0
@@ -6738,6 +6790,8 @@ class Loop:
             if code != 0:
                 self.log_once("KEPT", "{} has commits the pull request doesn't".format(branch), number)
                 continue
+            # git refuses to remove a worktree with a submodule in it before its own status could look inside one,
+            # and with none there that status has nothing to look inside (#822).
             code, out = self.git("worktree", "remove", str(path))
             if code != 0:
                 self.log("ERROR", "could not remove the worktree: " + out.strip()[:200], number)
