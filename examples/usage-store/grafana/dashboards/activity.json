@@ -13,7 +13,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Loop runs started each hour, by project",
-      "description": "Times are each node's own clock, as the loop wrote them.",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
         "h": 9,
         "w": 24,
@@ -31,7 +31,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: loop runs started each hour, a series for each project (\"factory\" for the factory's own loop). A\n-- run's start is its node's own clock, as the loop writes it, with no time zone.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project, count(*) AS runs\nFROM loop_runs\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "rawSql": "-- Activity: loop runs started each hour, a series for each project (\"factory\" for the factory's own loop). A\n-- run's start is its node's own clock, as the loop writes it, with no time zone.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project, count(*) AS runs\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nGROUP BY 1, 2\nORDER BY 1, 2;",
           "format": 0,
           "editorMode": "code",
           "rawQuery": true
@@ -81,7 +81,7 @@
       "id": 2,
       "type": "barchart",
       "title": "Average loop runs by hour of day, on each node's clock",
-      "description": "Times are each node's own clock, as the loop wrote them.",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
         "h": 9,
         "w": 14,
@@ -99,7 +99,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: loop runs started at each hour of the day, on the node's own clock, averaged over every weekday\n-- and every weekend day from the first run in the store to the last, quiet days included.\nWITH r AS (SELECT CAST(started AS TIMESTAMP) AS t FROM loop_runs),\nspan AS (SELECT unnest(generate_series(lo, hi, INTERVAL 1 DAY)) AS day\n         FROM (SELECT CAST(min(t) AS DATE) AS lo, CAST(max(t) AS DATE) AS hi FROM r) WHERE lo IS NOT NULL),\nd AS (SELECT count(*) FILTER (WHERE dayofweek(day) NOT IN (0, 6)) AS weekdays,\n             count(*) FILTER (WHERE dayofweek(day) IN (0, 6)) AS weekend_days FROM span)\nSELECT lpad(CAST(h.hour AS VARCHAR), 2, '0') AS hour,\n       round(count(r.t) FILTER (WHERE dayofweek(r.t) NOT IN (0, 6)) / nullif(any_value(d.weekdays), 0), 2) AS weekday,\n       round(count(r.t) FILTER (WHERE dayofweek(r.t) IN (0, 6)) / nullif(any_value(d.weekend_days), 0), 2) AS weekend\nFROM range(24) h(hour) CROSS JOIN d LEFT JOIN r ON hour(r.t) = h.hour\nGROUP BY h.hour\nORDER BY h.hour;",
+          "rawSql": "-- Activity: loop runs started at each hour of the day, on the node's own clock, averaged over every weekday\n-- and every weekend day from the first run in the store to the last, quiet days included.\nWITH r AS (SELECT CAST(started AS TIMESTAMP) AS t FROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))),\nspan AS (SELECT unnest(generate_series(lo, hi, INTERVAL 1 DAY)) AS day\n         FROM (SELECT CAST(min(t) AS DATE) AS lo, CAST(max(t) AS DATE) AS hi FROM r) WHERE lo IS NOT NULL),\nd AS (SELECT count(*) FILTER (WHERE dayofweek(day) NOT IN (0, 6)) AS weekdays,\n             count(*) FILTER (WHERE dayofweek(day) IN (0, 6)) AS weekend_days FROM span)\nSELECT lpad(CAST(h.hour AS VARCHAR), 2, '0') AS hour,\n       round(count(r.t) FILTER (WHERE dayofweek(r.t) NOT IN (0, 6)) / nullif(any_value(d.weekdays), 0), 2) AS weekday,\n       round(count(r.t) FILTER (WHERE dayofweek(r.t) IN (0, 6)) / nullif(any_value(d.weekend_days), 0), 2) AS weekend\nFROM range(24) h(hour) CROSS JOIN d LEFT JOIN r ON hour(r.t) = h.hour\nGROUP BY h.hour\nORDER BY h.hour;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -128,7 +128,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Tokens each day, by project",
-      "description": "Times are each node's own clock, as the loop wrote them.",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
         "h": 9,
         "w": 10,
@@ -146,7 +146,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: the loop's tokens each day, a series for each project (\"factory\" for the factory's own loop).\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project,\n       CAST(sum(tokens) AS DOUBLE) AS tokens\nFROM loop_runs\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "rawSql": "-- Activity: the loop's tokens each day, a series for each project (\"factory\" for the factory's own loop).\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, coalesce(project, 'factory') AS project,\n       CAST(sum(tokens) AS DOUBLE) AS tokens\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nGROUP BY 1, 2\nORDER BY 1, 2;",
           "format": 0,
           "editorMode": "code",
           "rawQuery": true
@@ -194,12 +194,12 @@
     },
     {
       "id": 4,
-      "type": "timeseries",
-      "title": "Last 7 days, loop runs each hour by node",
-      "description": "Times are each node's own clock, as the loop wrote them.",
+      "type": "barchart",
+      "title": "Pull requests opened, by project",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
-        "h": 8,
-        "w": 24,
+        "h": 9,
+        "w": 10,
         "x": 0,
         "y": 18
       },
@@ -214,7 +214,54 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: loop runs started each hour over the last week, a series for each node. Eight days, so a node\n-- whose clock is ahead of the viewer's still shows its whole week.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, node, count(*) AS runs\nFROM loop_runs\nWHERE CAST(started AS TIMESTAMP) > now() - INTERVAL 8 DAY\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "rawSql": "-- Activity: pull requests the loop opened, a bar for each project (\"factory\" for the factory's own loop). An\n-- issue the loop ran again counts once, since it updates the same pull request. Opened, not merged: merging is\n-- a person's step on GitHub, and the bundle doesn't carry it.\nSELECT coalesce(project, 'factory') AS project, count(DISTINCT node || '/' || issue) AS pull_requests\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nWHERE outcome = 'pr'\nGROUP BY 1\nORDER BY 2 DESC, 1;",
+          "format": 1,
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "xField": "project",
+        "orientation": "vertical",
+        "showValue": "always",
+        "groupWidth": 0.8,
+        "barWidth": 0.9,
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Last 7 days, loop runs each hour by node",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
+      "gridPos": {
+        "h": 9,
+        "w": 14,
+        "x": 10,
+        "y": 18
+      },
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "usage"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "usage"
+          },
+          "rawSql": "-- Activity: loop runs started each hour over the last week, a series for each node. Eight days, so a node\n-- whose clock is ahead of the viewer's still shows its whole week.\nSELECT date_trunc('hour', CAST(started AS TIMESTAMP)) AS time, node, count(*) AS runs\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nWHERE CAST(started AS TIMESTAMP) > now() - INTERVAL 8 DAY\nGROUP BY 1, 2\nORDER BY 1, 2;",
           "format": 0,
           "editorMode": "code",
           "rawQuery": true
@@ -262,15 +309,15 @@
       "timeFrom": "7d"
     },
     {
-      "id": 5,
+      "id": 6,
       "type": "table",
       "title": "Work done: each run, newest first",
-      "description": "Times are each node's own clock, as the loop wrote them.",
+      "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
-        "h": 12,
+        "h": 16,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 27
       },
       "datasource": {
         "type": "motherduck-duckdb-datasource",
@@ -283,7 +330,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity: each loop run, newest first: when, on which machine, which project and issue, how it ended, and\n-- what it took. The project is the label the machine's export_projects gives it, \"factory\" for the factory's\n-- own loop. No title or text: the bundle carries none.\nSELECT CAST(started AS TIMESTAMP) AS started, node, coalesce(project, 'factory') AS project, issue, outcome,\n       rounds, tokens, round(cost_usd, 2) AS cost_usd,\n       date_diff('minute', CAST(started AS TIMESTAMP), CAST(ended AS TIMESTAMP)) AS minutes\nFROM loop_runs\nORDER BY started DESC\nLIMIT 500;",
+          "rawSql": "-- Activity: each loop run, newest first: when, on which machine, which project and issue, how it ended, and\n-- what it took. The project is the label the machine's export_projects gives it, \"factory\" for the factory's\n-- own loop. No title or text: the bundle carries none.\nSELECT CAST(started AS TIMESTAMP) AS started, node, coalesce(project, 'factory') AS project, issue, outcome,\n       rounds, tokens, round(cost_usd, 2) AS cost_usd,\n       date_diff('minute', CAST(started AS TIMESTAMP), CAST(ended AS TIMESTAMP)) AS minutes\nFROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\nORDER BY started DESC\nLIMIT 500;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -302,5 +349,34 @@
   "tags": [
     "sanvio-factory",
     "usage"
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "query",
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "usage"
+        },
+        "query": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "definition": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      }
+    ]
+  }
 }

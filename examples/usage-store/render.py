@@ -44,11 +44,20 @@ ACTIVITY_PANELS = [
     ("activity-hour-of-day.sql", "Average loop runs by hour of day, on each node's clock", "barchart", None,
      0, 9, 14, 9, {}),
     ("activity-tokens-per-day.sql", "Tokens each day, by project", "timeseries", "project", 14, 9, 10, 9, {}),
-    ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 0, 18, 24, 8,
+    ("activity-prs-by-project.sql", "Pull requests opened, by project", "barchart", None, 0, 18, 10, 9,
+     {"xfield": "project", "decimals": 0, "values": True}),
+    ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 10, 18, 14, 9,
      {"timeFrom": "7d"}),
-    ("activity-work-done.sql", "Work done: each run, newest first", "table", None, 0, 26, 24, 12, {}),
+    ("activity-work-done.sql", "Work done: each run, newest first", "table", None, 0, 27, 24, 16, {}),
 ]
-ACTIVITY_NOTE = "Times are each node's own clock, as the loop wrote them."
+ACTIVITY_NOTE = ("Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows "
+                 "every panel to the projects chosen, and each panel counts only the runs in its time range.")
+
+# The activity board's picker: every activity query reads loop_runs, and render.py narrows that one view to the
+# chosen projects and the panel's time range, so each SQL file still runs unchanged in DuckDB.
+PROJECT_PICK = ("(SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) "
+                "AND $__timeFilter(CAST(started AS TIMESTAMP)))")
+PROJECTS = "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1"
 
 # The health dashboard: what's failing now, and the runs that failed before. The four SQL panels are as in
 # ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
@@ -106,15 +115,23 @@ def dashboard(uid, title, panels):
                       indent=2) + "\n"
 
 
-def target(name, ds, fmt):
-    return {"refId": "A", "datasource": {"type": PLUGIN, "uid": ds}, "rawSql": sql(name), "format": fmt,
+def target(name, ds, fmt, picked=False):
+    text = sql(name)
+    if picked:
+        assert text.count("FROM loop_runs") >= 1, name + " doesn't read loop_runs"
+        text = text.replace("FROM loop_runs", "FROM " + PROJECT_PICK)
+    return {"refId": "A", "datasource": {"type": PLUGIN, "uid": ds}, "rawSql": text, "format": fmt,
             "editorMode": "code", "rawQuery": True}
 
 
-def chart(pid, spec, note):
-    """One SQL panel: a table, a bar chart, or bars over time split into a stacked series per label."""
+def chart(pid, spec, note, picked=False):
+    """One SQL panel: a table, a bar chart, or bars over time split into a stacked series per label. picked
+    narrows its runs to the board's Project picker and the panel's time range."""
     name, title, kind, series_by, x, y, w, h, extra = spec
     extra = dict(extra)
+    xfield = extra.pop("xfield", "hour")  # a bar chart's category column
+    decimals = extra.pop("decimals", 1)
+    values = extra.pop("values", False)  # print each bar's value on it
     colors = extra.pop("colors", {})  # a fixed color for a series, by its name
     links = extra.pop("links", {})  # a column whose value opens that GitHub issue or pull request, by the row's repo
     hide = extra.pop("hide", [])  # columns a link needs but nobody needs to read
@@ -122,10 +139,10 @@ def chart(pid, spec, note):
     fmt = SERIES if series_by else TABLE
     panel = {"id": pid, "type": kind, "title": title, "description": note,
              "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
-             "targets": [target(name, GENERAL, fmt)]}
+             "targets": [target(name, GENERAL, fmt, picked)]}
     if kind == "barchart":
-        panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": 1}, "overrides": []}
-        panel["options"] = {"xField": "hour", "orientation": "vertical", "showValue": "never",
+        panel["fieldConfig"] = {"defaults": {"unit": "short", "decimals": decimals}, "overrides": []}
+        panel["options"] = {"xField": xfield, "orientation": "vertical", "showValue": "always" if values else "never",
                             "groupWidth": 0.8, "barWidth": 0.9,
                             "legend": {"showLegend": True, "placement": "bottom"}}
     elif kind == "table":
@@ -157,15 +174,26 @@ def chart(pid, spec, note):
     return panel
 
 
-def board(uid, title, panels, time_from="now-90d"):
-    return json.dumps({"uid": uid, "title": title, "editable": False, "schemaVersion": 39, "timezone": "utc",
-                       "time": {"from": time_from, "to": "now"}, "panels": panels,
-                       "tags": ["sanvio-factory", "usage"]}, indent=2) + "\n"
+def board(uid, title, panels, time_from="now-90d", variables=()):
+    out = {"uid": uid, "title": title, "editable": False, "schemaVersion": 39, "timezone": "utc",
+           "time": {"from": time_from, "to": "now"}, "panels": panels, "tags": ["sanvio-factory", "usage"]}
+    if variables:
+        out["templating"] = {"list": list(variables)}
+    return json.dumps(out, indent=2) + "\n"
+
+
+def project_picker():
+    """Every project with a run, all chosen to start with. The DuckDB plugin takes a variable's query as the SQL
+    text itself, not as a query object."""
+    return {"name": "project", "label": "Project", "type": "query", "datasource": {"type": PLUGIN, "uid": GENERAL},
+            "query": PROJECTS, "definition": PROJECTS, "refresh": 2, "multi": True, "includeAll": True, "sort": 1,
+            "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "options": []}
 
 
 def activity():
     return board("factory-activity", "Factory activity",
-                 [chart(i + 1, spec, ACTIVITY_NOTE) for i, spec in enumerate(ACTIVITY_PANELS)])
+                 [chart(i + 1, spec, ACTIVITY_NOTE, picked=True) for i, spec in enumerate(ACTIVITY_PANELS)],
+                 variables=[project_picker()])
 
 
 def health():
