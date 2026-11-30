@@ -307,6 +307,28 @@ def work_of(rows):
     return out
 
 
+PR_DAYS = 90  # the pull requests a heartbeat carries: those opened in the store's own 90 days
+
+
+def prs_of(rows, now=None):
+    """The pull requests a loop opened in the last PR_DAYS, by issue and number, with whether each is open, merged
+    or closed and when: the loop keeps GitHub's close time on the row (loop.py's record_closed). Never a title."""
+    cutoff = (now or datetime.datetime.now(datetime.timezone.utc)) - datetime.timedelta(days=PR_DAYS)
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or export.whole(row.get("number")) is None or pr_number(row.get("pr")) is None:
+            continue
+        opened = utc_of(row.get("pr_opened_at") or row.get("updated") or row.get("started"))
+        if opened and opened < cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"):
+            continue
+        state = row.get("pr_state") if row.get("pr_state") in ("merged", "closed") else "open"
+        closed = row.get("pr_closed_at") if state != "open" else None
+        closed = closed if isinstance(closed, str) and usage_shape.TS_RE.match(closed) else None
+        out.append({"issue": export.whole(row.get("number")), "pr": pr_number(row.get("pr")), "state": state,
+                    "opened": opened, "closed": closed})
+    return out
+
+
 def beat(folder, label, budget, detail, clone=None):
     """One loop's heartbeat record. Without detail, only whether it's alive and how many issues wait. With it,
     also the issues it's working on, and its clone's GitHub repository, so a dashboard can link to each."""
@@ -327,7 +349,7 @@ def beat(folder, label, budget, detail, clone=None):
     return {"label": label, "alive": alive, "on_purpose": on_purpose(folder, status, alive), "waiting": len(queue),
             "issue": issue, "tokens": tokens, "budget": (budget or None) if detail else None,
             "repo": github_repo(clone) if detail and clone is not None else None,
-            "work": work_of(rows) if detail and alive else []}
+            "work": work_of(rows) if detail and alive else [], "prs": prs_of(rows) if detail else []}
 
 
 def heartbeat(root, now=None):

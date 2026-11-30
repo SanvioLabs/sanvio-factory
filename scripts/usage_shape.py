@@ -32,6 +32,7 @@ QUESTIONS = {
     "RQ-5": "Is every node's loop running, and when did each last report?",
     "RQ-6": "Which shell commands do agents run most, and which get refused or asked about?",
     "RQ-8": "What is each node's loop working on now, at which step, and where can someone review it?",
+    "RQ-9": "How many pull requests does the loop open, and how many get merged or closed, by project?",
 }
 
 
@@ -211,8 +212,13 @@ DETAILED_KEYS = {"commands": ListOf(COMMAND)}  # in a detailed bundle only, and 
 # when the step began, and its tokens so far. Numbers and names only: never its title or text.
 WORK = Obj({"issue": INT, "step": OneOf(*STEPS), "round": INT, "max_rounds": Maybe(INT), "pr": Maybe(INT),
             "since": Maybe(TS), "tokens": Maybe(INT)})
+# A pull request a loop opened: its issue and number, whether it's open, merged or closed, when it was opened and
+# GitHub's time it was merged or closed. Numbers and times only.
+PULL = Obj({"issue": INT, "pr": INT, "state": OneOf("open", "merged", "closed"), "opened": Maybe(TS),
+            "closed": Maybe(TS)})
 LOOP_BEAT = Obj({"label": LABEL, "alive": BOOL, "on_purpose": Optional(BOOL), "waiting": INT, "issue": Maybe(INT), "tokens": Maybe(INT),
-                 "budget": Maybe(INT), "repo": Optional(Maybe(REPO)), "work": Optional(ListOf(WORK))})
+                 "budget": Maybe(INT), "repo": Optional(Maybe(REPO)), "work": Optional(ListOf(WORK)),
+                 "prs": Optional(ListOf(PULL))})
 HEARTBEAT_KEYS = {"v": OneOf(V), "kind": OneOf("heartbeat"), "node": NAME, "ts": TS, "factory": FACTORY,
                   "loops": ListOf(LOOP_BEAT)}
 
@@ -243,6 +249,8 @@ SERVES = {
     "loops.repo": ["RQ-8"], "loops.work": ["RQ-8"], "loops.work.issue": ["RQ-8"], "loops.work.step": ["RQ-8"],
     "loops.work.round": ["RQ-8"], "loops.work.max_rounds": ["RQ-8"], "loops.work.pr": ["RQ-8"],
     "loops.work.since": ["RQ-8"], "loops.work.tokens": ["RQ-8"],
+    "loops.prs": ["RQ-9"], "loops.prs.issue": ["RQ-9"], "loops.prs.pr": ["RQ-9"], "loops.prs.state": ["RQ-9"],
+    "loops.prs.opened": ["RQ-9"], "loops.prs.closed": ["RQ-9"],
 }
 
 

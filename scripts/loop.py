@@ -106,6 +106,13 @@ DEFAULTS = {
     # The agent that reviews, held to read tools the same way. Empty means reader_agent reviews.
     # Named the same way as reader_agent.
     "review_agent": "",
+    # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
+    # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
+    # reader_agent and review_agent, each a name as above (claude, codex or ollama, with an optional :model),
+    # never a command line. The first rule that matches sets those roles for the whole run, and the roles it
+    # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
+    # clone anyone can push to mustn't choose what runs here or what it costs.
+    "model_rules": [],
     # Run by this script, never by the agent, so the agent can't grade its own work.
     "test_command": "python3 -m unittest discover -s tests",
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
@@ -1220,6 +1227,62 @@ def named(value):
 def configured_model(cfg, which):
     """The model cfg[which] names, as in claude:claude-opus-5-5 or ollama:qwen3:8b, else None."""
     return named(cfg.get(which))[1] or None
+
+
+# The roles a model rule may set (#825), in the order the MODELS line and the history line give them.
+MODEL_ROLES = ("agent", "tester_agent", "reader_agent", "review_agent")
+
+
+def model_rules_problem(cfg):
+    """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
+    when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex or ollama
+    with an optional :model, never a command line, and one that can do that role's job, as command() says: so
+    never ollama for a build, and never ollama with no model."""
+    rules = cfg.get("model_rules", [])
+    if not isinstance(rules, list):
+        return "{} isn't a list of rules".format(marked(repr(rules), cap=100))
+    for place, rule in enumerate(rules, 1):
+        if not isinstance(rule, dict):
+            return "rule {} isn't an object".format(place)
+        name = rule.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return "rule {} has no name".format(place)
+        which = 'rule "{}"'.format(marked(name, cap=60))
+        labels = rule.get("labels")
+        if not (isinstance(labels, list) and labels and all(isinstance(l, str) and l.strip() for l in labels)):
+            return "{} has no labels: it needs a list of the label names an issue must carry".format(which)
+        other = sorted(set(rule) - {"name", "labels"} - set(MODEL_ROLES), key=str)
+        if other:
+            return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
+                which, marked(other[0], cap=60))
+        for role in MODEL_ROLES:
+            if role not in rule:
+                continue
+            value = rule[role]
+            if not isinstance(value, str) or named(value)[0] is None:
+                return "{} gives {} {}, which isn't claude, codex or ollama with an optional :model".format(
+                    which, role, marked(repr(value), cap=100))
+            why = command(dict(cfg, **{role: value}), role)[1]
+            if why:
+                return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
+            # A caller's planner and reviewer must be readers Loop.argv() can hold to its checkout, whoever names
+            # them: a rule mustn't hand one to codex where caller_config_problem() refused it.
+            if cfg.get("caller") is True and role in ("reader_agent", "review_agent"):
+                why = reader_unheld({role: value}, role)
+                if why:
+                    return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
+    return None
+
+
+def pick_models(cfg, labels):
+    """(the name of the first rule in cfg's model_rules whose labels are all in labels, and the roles it sets), or
+    (None, {}) when none matches (#825). Labels match exactly, as GitHub names them. Only for a cfg that
+    model_rules_problem() passed."""
+    have = set(labels)
+    for rule in cfg.get("model_rules") or []:
+        if set(rule["labels"]) <= have:
+            return rule["name"], {role: rule[role] for role in MODEL_ROLES if role in rule}
+    return None, {}
 
 
 def command_name(value):
@@ -3736,6 +3799,9 @@ class Loop:
         # issue number -> {round: {"tests", "verdict"}}, for its retro. Apart from self.rounds, which the run's
         # last mark() pops before lesson() runs on a pass.
         self.outcomes = {}
+        # The model rule this thread's issue matched at pickup, as .rule and .models (#825). Workers share this Loop
+        # on threads of their own, so one issue's models never reach another's, nor the review watcher's.
+        self.picked = threading.local()
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
         # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
@@ -3920,6 +3986,8 @@ class Loop:
                 spent = row.get("step_seconds") if isinstance(row.get("step_seconds"), dict) else {}
                 stages = {k: v for k, v in spent.items()
                           if k in STAGE_STEPS and isinstance(v, int) and not isinstance(v, bool)}
+                # Still v 2 with model_rule and models (#825): they only add keys, which a v 2 reader skips.
+                roles = self.role_cfg()
                 line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
                         "started": started, "ended": datetime.now().isoformat(timespec="seconds"),
@@ -3927,8 +3995,10 @@ class Loop:
                         "tests": rounds["tests"], "verdicts": rounds["verdicts"],
                         "fix_reasons": rounds.get("fix_reasons", []), "tests_changed": rounds.get("tests_changed", []),
                         "tokens": tokens, "cost_usd": cost,
-                        "agent": command_name(self.cfg.get("agent")),
-                        "reviewer": command_name(self.cfg.get(self.reviewer())),
+                        "agent": command_name(roles.get("agent")),
+                        "reviewer": command_name(roles.get(self.reviewer())),
+                        "model_rule": self.picked_rule(),
+                        "models": {role: configured_model(roles, role) for role in MODEL_ROLES},
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
                         "step_seconds": stages,
@@ -4202,7 +4272,7 @@ class Loop:
         if self.caller():
             # work() refuses a caller with app_browser_command set; this holds for any path that reaches here anyway.
             return REFUSED, "A caller project runs no evaluator."
-        if confined(command(self.cfg, "reader_agent")[0]) is None:
+        if confined(command(self.role_cfg(), "reader_agent")[0]) is None:
             return REFUSED, "reader_agent isn't a claude command, so it can't be held to the browser tools."
         tmp = tempfile.mkdtemp(prefix="sanvio-eval-")
         try:
@@ -4895,13 +4965,31 @@ class Loop:
         except OSError:
             path.unlink(missing_ok=True)  # the pane falls back to copying the attach command
 
+    def picked_rule(self):
+        """The name of the model rule this thread's issue matched at pickup, or None (#825)."""
+        return getattr(getattr(self, "picked", None), "rule", None)
+
+    def role_cfg(self):
+        """self.cfg with the roles of the model rule this thread's issue matched at pickup over it (#825), or
+        self.cfg itself where nothing was picked: no rule matched, or a thread that took no issue, as the review
+        watcher's and the main thread's are. Every read of an agent's setting during a run goes through this."""
+        found = getattr(getattr(self, "picked", None), "models", None)
+        return dict(self.cfg, **found) if found else self.cfg
+
+    def models_line(self):
+        """The MODELS line's text: the rule picked, or no rule, then each role's model, or default where its
+        setting names none."""
+        cfg, rule = self.role_cfg(), self.picked_rule()
+        return "{}: {}".format("rule " + marked(rule, cap=60) if rule else "no rule", " ".join(
+            "{}={}".format(role, marked(configured_model(cfg, role) or "default", cap=100)) for role in MODEL_ROLES))
+
     def reviewer(self):
         """The config key whose command reviews: review_agent when it's set, reader_agent otherwise."""
-        return "review_agent" if self.cfg.get("review_agent") else "reader_agent"
+        return "review_agent" if self.role_cfg().get("review_agent") else "reader_agent"
 
     def tester(self):
         """The config key whose command writes the tests first: tester_agent when it's set, agent otherwise."""
-        return "tester_agent" if self.cfg.get("tester_agent") else "agent"
+        return "tester_agent" if self.role_cfg().get("tester_agent") else "agent"
 
     def agent(self, which, prompt, cwd, untrusted=False, confine=False, stderr=True, number=None,
               step="", round_no=0, extra=(), tools=None):
@@ -4929,7 +5017,7 @@ class Loop:
         cmd, why = self.argv(which, untrusted, confine, folders=self.held_to(which, cwd, untrusted or confine),
                              checkout=cwd, tools=tools)
         if cmd is None:
-            self.record_usage(number, step, round_no, None, configured_model(self.cfg, which))
+            self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
             return REFUSED, why
         cmd = cmd + list(extra)
         builder = which in ("agent", "tester_agent") and not (untrusted or confine)
@@ -4956,7 +5044,7 @@ class Loop:
         the guard doesn't see."""
         if reader or not self.caller() or which not in ("agent", "tester_agent"):
             return None
-        cmd = command(self.cfg, which)[0]
+        cmd = command(self.role_cfg(), which)[0]
         if cmd is None or Path(cmd[0]).name != "claude":
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
@@ -4974,10 +5062,11 @@ class Loop:
 
         tools is confined()'s, for a held command: None keeps UNTRUSTED_CLAUDE's --tools.
         """
-        cmd, why = command(self.cfg, which)
+        roles = self.role_cfg()
+        cmd, why = command(roles, which)
         if cmd is None:
             return None, "{} can't run: {}".format(which, why)
-        name = named(self.cfg[which])[0]
+        name = named(roles[which])[0]
         claude = Path(cmd[0]).name == "claude"
         plugins = self.plugin_settings(checkout) if claude and not own_settings(cmd) else {}
         held = confined(cmd, tools)
@@ -5081,7 +5170,7 @@ class Loop:
         call and the status row takes. Without one, it's the model cfg[which] names, or None.
         """
         timeout = self.cfg["agent_timeout"]
-        model = configured_model(self.cfg, which)
+        model = configured_model(self.role_cfg(), which)
         # Unless the command already chose a format: that's kept as written, and usage is read only if
         # it's json or stream-json.
         if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
@@ -5992,7 +6081,14 @@ class Loop:
         return code, plan
 
     def process(self, issue):
+        # Nothing picked until this issue's own pick below, so an earlier issue's on this thread can't carry over.
+        self.picked.rule, self.picked.models = None, {}
         issue = self.fresh(issue)
+        if issue is not None:
+            # Once, from the labels the issue had when it was picked up: a relabel mid-run changes no model (#825).
+            # Never cleared here: worker() may block the issue after this returns, and its history line needs them.
+            self.picked.rule, self.picked.models = pick_models(self.cfg, [
+                label.get("name") for label in issue.get("labels", []) if isinstance(label, dict)])
         # Again on the text as it is now: a "Depends on" line added after discover saw it still counts.
         if issue is None or self.held(issue) != "ok":
             return
@@ -6002,6 +6098,9 @@ class Loop:
         (folder / "ticket.md").write_text("# #{}: {}\n\n{}\n".format(
             number, issue["title"], issue.get("body") or ""), encoding="utf-8")
         self.log("DISCOVER", 'picked "{}"'.format(issue["title"]), number)
+        # Only with rules set, so a factory without them logs what it always did.
+        if self.cfg.get("model_rules"):
+            self.log("MODELS", self.models_line(), number)
         # started: when this run of the issue began, for the pane's clock. A relabelled issue starts again.
         # window: the tmux window following its agent.log, None outside tmux.
         self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": [],
@@ -6540,6 +6639,28 @@ class Loop:
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
 
+    def record_closed(self, row, state, closed):
+        """Keep on the issue's row that its pull request was merged or closed, and GitHub's time for it, so the
+        heartbeat can count pull requests closed as well as opened. Written once: the row doesn't move."""
+        if row.get("pr_state"):
+            return
+        with self.write_lock:
+            row["pr_state"] = state.lower()
+            row["pr_closed_at"] = closed if re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z", closed) else None
+            self.save_status()
+
+    def close_tidied(self, row):
+        """A pull request whose worktree went before the loop kept its close, or that a person closed: looked
+        up once a run, while the row has no pr_state yet. An open one is looked at again next run."""
+        seen = self.__dict__.setdefault("_closes_looked_up", set())
+        if row.get("pr_state") or row["number"] in seen:
+            return
+        seen.add(row["number"])
+        code, out = self.gh("pr", "view", row["pr"], "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
+        state, _, closed = out.strip().partition(" ")
+        if code == 0 and state in ("MERGED", "CLOSED"):
+            self.record_closed(row, state, closed)
+
     def tidy(self):
         """Remove the worktree and branch of each issue whose pull request is merged or closed.
 
@@ -6554,17 +6675,22 @@ class Loop:
         for row in list(self.status["issues"]):
             number = row["number"]
             path = self.worktrees() / "issue-{}".format(number)
-            if row.get("state") != "pr" or not row.get("pr") or not path.exists():
+            if row.get("state") != "pr" or not row.get("pr"):
+                continue
+            if not path.exists():
+                self.close_tidied(row)
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid",
-                                "-q", '.state + " " + .headRefOid')
+            code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid,closedAt",
+                                "-q", '.state + " " + .headRefOid + " " + (.closedAt // "")')
             if code != 0:
                 self.log_once("ERROR", "could not read the pull request's state: " + out.strip()[:200], number)
                 continue
-            state, _, head = out.strip().partition(" ")
+            state, _, rest = out.strip().partition(" ")
+            head, _, closed = rest.partition(" ")
             if state not in ("MERGED", "CLOSED"):
                 continue
+            self.record_closed(row, state, closed)
             if self.caller():
                 # git worktree remove checks the worktree with a status of its own that looks inside submodules,
                 # and from the index (#640).
@@ -7043,6 +7169,14 @@ class Loop:
             if own_settings(cmd):
                 self.log("WARN", "plugins: {} in loop.json gives its own --settings, so the loop adds no plugin "
                          "settings to it, and it loads every plugin this machine enables".format(which))
+        # A model rule can name claude where none of those does, and its agent needs the list as much (#825). A
+        # rule's roles are names, never a command line, so none gives --settings of its own.
+        rules = self.cfg.get("model_rules")
+        for rule in rules if isinstance(rules, list) else ():
+            for role in MODEL_ROLES:
+                value = rule.get(role) if isinstance(rule, dict) else None
+                if isinstance(value, str) and named(value)[0] == "claude":
+                    claudes.append(["claude"])
         if not claudes:
             return
         # They share this machine's install, so the first one's claude answers for all of them.
@@ -7096,6 +7230,11 @@ class Loop:
             if why:
                 self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(which, why))
                 return 1
+        # Here alone: the review watcher and review --pr take no issue, so no rule applies to them (#825).
+        why = model_rules_problem(self.cfg)
+        if why:
+            self.log("ERROR", "model_rules in loop.json: {}, so no issue is taken".format(why))
+            return 1
         paths = self.cfg.get("test_paths")
         if test_first and not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):
             self.log("ERROR", "test_paths in loop.json: {} isn't a non-empty list of strings, "
@@ -7189,6 +7328,13 @@ class Loop:
                 if not reports_usage(command(self.cfg, which)[0]):
                     self.log("WARN", "max_issue_tokens is {:,}, but {} ({}) may not report its tokens, "
                              "so the budget can't count them".format(limit, which, self.cfg[which]))
+            # A rule's roles too: the issues it matches run on them (#825).
+            for rule in self.cfg.get("model_rules") or []:
+                for role in MODEL_ROLES:
+                    if role in rule and not reports_usage(command(dict(self.cfg, **{role: rule[role]}), role)[0]):
+                        self.log("WARN", 'max_issue_tokens is {:,}, but rule "{}" gives {} {}, which may not report '
+                                 "its tokens, so the budget can't count them".format(
+                                     limit, marked(rule["name"], cap=60), role, marked(rule[role], cap=100)))
         idle = False
         running = {}  # issue number -> its worker thread
         most = workers(self.cfg)

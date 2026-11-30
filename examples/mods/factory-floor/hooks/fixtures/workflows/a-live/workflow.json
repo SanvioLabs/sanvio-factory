@@ -1,0 +1,8 @@
+{
+  "name": "a-live",
+  "description": "Sorts the week's orders by supplier and drafts an order sheet for each",
+  "owner": "Ana Ruiz, kitchen lead",
+  "status": "live",
+  "runs": ["chat", "loop", "schedule"],
+  "restricted_data": "none"
+}

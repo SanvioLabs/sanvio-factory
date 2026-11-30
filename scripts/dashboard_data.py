@@ -131,6 +131,20 @@
                      recorded ready times) and open (not merged or closed yet); and by_project, the
                      same for each project by its folder name. --project NAME prints only that
                      project's waits. Times only: no title, login or link
+    hand_finishes    the issues a person finished after the loop gave up: this repo's issues whose last run
+                     in .loop/history.jsonl ended blocked on or after --since, and whose earliest merged
+                     closing pull request, read through one gh call per issue, is off a branch other than
+                     that issue's own loop/issue-N. Projects' histories aren't read. count, how many;
+                     median_hours_to_merge, from the blocked run's ended to that merge, to 1 decimal, null
+                     when none; tokens and cost_usd, totals over them; and issues, each with issue (its
+                     number), hours_to_merge, and tokens and cost_usd over all its runs in the file on every
+                     date, since the spend before a block often starts before --since. A total is null when
+                     any run it covers has no number, so it never leaves a run out. An issue still open, or closed with no merged pull request, isn't
+                     counted. An issue whose closing pull request merged is kept in
+                     .sanvio/cache/hand_finishes.json as its merge time and whether it was by hand, so it's
+                     asked for once. Why values: "no run history", "unreadable", and "gh failed" when any
+                     call fails or answers in another shape, never a count that leaves issues out. It
+                     prints no title, branch name, login or body
     loop_history     every loop run that ended since --since, from .loop/history.jsonl and each
                      .loop/projects/*/history.jsonl, as runs, by_day, by_outcome and skipped_lines.
                      It keys on `ended`, where loop_spend keys on when the loop picked the issue up.
@@ -239,6 +253,15 @@ PR_FIELDS = "number,title,createdAt,headRefName,isDraft,statusCheckRollup,mergea
 FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}
 LOOP_BRANCH = re.compile(r"^loop/issue-(\d+)$")
 REWORK_CACHE = Path("cache") / "loop_rework.json"
+HAND_CACHE = Path("cache") / "hand_finishes.json"
+# An issue's closing pull requests, closed ones included, so a merged one is never left out.
+HAND_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { merged mergedAt headRefName } }
+    }
+  }
+}"""
 BASE_MERGES = ("Merge branch 'main'", "Merge remote-tracking branch 'origin/main'")
 ACTIVITY_CACHE = Path("cache") / "activity.json"
 ACTIVITY_KEEP = datetime.timedelta(minutes=15)  # how long a read of the transcripts is used again
@@ -1133,6 +1156,98 @@ def loop_history(root, since, today):
     return {"runs": runs, "by_day": by_day, "by_outcome": outcome_counts(runs), "skipped_lines": skipped}
 
 
+def closing_merge(pages, issue):
+    """From gh's answer to HAND_QUERY: {merged_at, by_hand} for the earliest merged pull request that closes
+    issue, {} when none has merged, or None when the answer isn't the shape asked for. by_hand is True when that
+    pull request's branch isn't loop/issue-<issue>. The branch name is only compared here and kept nowhere."""
+    def at(value, *keys):
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return value
+
+    if not (isinstance(pages, list) and len(pages) == 1):
+        return None
+    nodes = at(pages[0], "data", "repository", "issue", "closedByPullRequestsReferences", "nodes")
+    if not isinstance(nodes, list):
+        return None
+    merged = [node for node in nodes if isinstance(node, dict) and node.get("merged") is True]
+    if not all(isinstance(node.get("mergedAt"), str) and isinstance(node.get("headRefName"), str) for node in merged):
+        return None
+    if not merged:
+        return {}
+    first = min(merged, key=lambda node: node["mergedAt"])
+    branch = LOOP_BRANCH.match(first["headRefName"])
+    return {"merged_at": first["mergedAt"], "by_hand": not (branch and int(branch.group(1)) == issue)}
+
+
+def whole_sum(values, places=None):
+    """The sum of values, or None when there are none or any one is None: a total that left a run out would
+    read as complete when it isn't. Rounded to places when given."""
+    if not values or any(value is None for value in values):
+        return None
+    return sum(values) if places is None else round(sum(values), places)
+
+
+def hand_finishes(root, since, tz=None):
+    """The issues in this repo whose last loop run ended blocked since `since` and that a person then finished:
+    the earliest merged pull request closing the issue is off a branch other than its own loop/issue-N.
+
+    One gh call per blocked issue, run in root so it reads root's repo. An issue whose closing pull request has
+    merged is cached for good, as only its merge time and whether it was by hand, since neither can change. One
+    with none merged yet is asked about again next time. tz reads the loop's local times, local time when None."""
+    tz = tz or datetime.datetime.now().astimezone().tzinfo
+    path = Path(root) / ".loop" / "history.jsonl"
+    # exists(), not is_file(), as in loop_history(): a directory there is a file that can't be read.
+    if not path.exists():
+        return missing("no run history")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return missing("unreadable")
+    runs = {}
+    for raw in text.splitlines():
+        line = history_line(raw)
+        issue = number(line.get("issue")) if line else None
+        if isinstance(issue, int):
+            runs.setdefault(issue, []).append(line)
+    for found in runs.values():
+        found.sort(key=lambda line: line["ended"])
+    blocked = sorted(issue for issue, found in runs.items()
+                     if found[-1].get("outcome") == "blocked" and found[-1]["ended"][:10] >= since)
+    cache_path = names.state_dir(root) / HAND_CACHE
+    try:
+        cache = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    fetched, rows = {}, []
+    for issue in blocked:
+        merge = cache.get(str(issue))
+        if not (isinstance(merge, dict) and isinstance(merge.get("merged_at"), str)
+                and isinstance(merge.get("by_hand"), bool)):
+            merge = closing_merge(gh(root, "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+                                     "-F", "number={}".format(issue), "-f", "query=" + HAND_QUERY), issue)
+            if merge is None:
+                if fetched:
+                    save(cache_path, dict(cache, **fetched))  # keep what this run did read
+                return missing("gh failed")
+            if merge:
+                fetched[str(issue)] = merge
+        if not merge.get("by_hand"):
+            continue
+        ended, merged = wait_times.stamp(runs[issue][-1]["ended"], tz), wait_times.stamp(merge["merged_at"], tz)
+        rows.append({"issue": issue,
+                     "hours_to_merge": None if ended is None or merged is None else hours(merged - ended),
+                     "tokens": whole_sum([number(line.get("tokens")) for line in runs[issue]]),
+                     "cost_usd": whole_sum([number(line.get("cost_usd")) for line in runs[issue]], 4)})
+    if fetched:
+        save(cache_path, dict(cache, **fetched))  # the counts stand without the cache; the next run asks gh again
+    took = [row["hours_to_merge"] for row in rows if row["hours_to_merge"] is not None]
+    return {"count": len(rows), "median_hours_to_merge": rounded(median(took)),
+            "tokens": whole_sum([row["tokens"] for row in rows]),
+            "cost_usd": whole_sum([row["cost_usd"] for row in rows], 4), "issues": rows}
+
+
 def work_by_type(root, since):
     """This repo's pull requests merged since `since`, by type, with what the loop spent on the issues they close.
 
@@ -1305,6 +1420,7 @@ def build(root, since, today, now=None, projects_dir=TRANSCRIPTS):
             "loop_rework": rework,
             "stage_times": stages,
             "waits": waited,
+            "hand_finishes": hand_finishes(root, since),
             "loop_history": history,
             "work_by_type": work,
             "all_in": all_in(work, spent_by_loop, talk, root),

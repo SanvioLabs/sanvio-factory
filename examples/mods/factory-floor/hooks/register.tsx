@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { ALL, PAGE,PROJECTS_DIR, TABS, TITLE, pulseDue, single, allActive, allHeader, changes, clip, clock, describe, dot, downOption, findRoot, firstTab, focusFile, focusName, header, isPulsing, lists, lockPid, loopButtonLabel, loopCounts, loopDir, loopOptions, loopValue, openingLoop, page, parseStatus, projectName, projectNames, sameSeen, waitingOn } from './logic'
+import { ALL, COLORS, PAGE,PROJECTS_DIR, TABS, TITLE, pulseDue, single, allActive, allHeader, changes, clip, clock, describe, dot, downOption, findRoot, firstTab, focusFile, focusName, header, isPulsing, lists, lockPid, loopButtonLabel, loopCounts, loopDir, loopOptions, loopValue, openingLoop, page, parseStatus, projectName, projectNames, sameSeen, waitingOn } from './logic'
 import { issueButtons, loopButtons } from './buttons'
-import type { Down, Lists, Tagged, Tone } from './logic'
+import type { Down, Lists, Tagged } from './logic'
 import { PANE, crewShown, openCrew, renderCrew, stopCrew } from './crew'
+import { renderWorkflows, stopWorkflows } from './workflows'
 import { MIN_COLUMNS } from './crew-logic'
 import { pollRemote, remoteNow, resetRemote } from './remote'
 import { TESTS_DIR, parseRun, runDot, runEnded, runFiles, runLine, runRows, runTitle, runsShown } from './runs'
@@ -32,7 +33,7 @@ const loopsAtom = atom({ plugin: 'factory-floor', key: 'loops' } as const, null)
 const pickedAtom = atom({ plugin: 'factory-floor', key: 'picked' } as const, null)
 // The project in focus as last read from this session's file, or null, so a read can tell it changed.
 const focusAtom = atom({ plugin: 'factory-floor', key: 'focus' } as const, null)
-// The view the person picked with the List and Crew buttons. Each /factory-floor opens on the List.
+// The view the person picked with the List, Crew and Workflows buttons. Each /factory-floor opens on the List.
 const modeAtom = atom({ plugin: 'factory-floor', key: 'mode' } as const, 'list')
 // The view the pane last drew. Only that view's poll runs and asks for redraws: the other's values
 // wait until it's drawn again. Not an atom: a write would redraw the pane.
@@ -58,14 +59,6 @@ let runsMissed = false
 // raises none twice, while the loops on screen wait for the pane to be shown. Null after a reload or once
 // the Crew was drawn, when the loops on screen are what's compared. Not an atom, like runsSeen.
 let toldLoops: Seen[] | null = null
-
-const COLORS: Record<Tone, { color?: string; bold?: boolean; dimColor?: boolean }> = {
-  now: { color: 'cyan', bold: true },
-  pass: { color: 'green', bold: true },
-  fail: { color: 'red', bold: true },
-  quiet: { dimColor: true },
-  idle: { color: 'green', dimColor: true },
-}
 
 // A working job's dot, on alternate ticks. Bright and dim rather than on and off: a dot that vanishes
 // every other frame reads as a redraw glitch.
@@ -276,7 +269,7 @@ async function refresh($: EngineInterface, isShown = true): Promise<void> {
   if ((stored === ALL ? ALL : before ? loopValue(before) : '') !== pick) await update($, viewAtom, () => null)
   await update($, loopsAtom, () => loops)
   await update($, seenAtom, () => shown)
-  if (drawnView !== 'crew') $.ui.invalidate('ui.render')
+  if (drawnView !== 'crew' && drawnView !== 'workflows') $.ui.invalidate('ui.render')
 }
 
 // The engine's time, which the remote reads and the Tests section keep theirs by, for how long ago a machine that's down last
@@ -361,7 +354,7 @@ function startPolling($: EngineInterface): void {
     const isRunPulsing = !!runsSeen?.some(r => runDot(r, runNow).isPulsing)
     const hasRunning = !!runsSeen?.some(r => r.state === 'running')
     const wants = drawn.some(isPulsing) || isRunPulsing || (isRead && (hasRunning || drawn.some(l => l.isLocked)))
-    if (drawnView === 'crew' || !wants) return
+    if (drawnView === 'crew' || drawnView === 'workflows' || !wants) return
     // Behind another pane, or sooner than its surface takes them, the pulse and the clock wait.
     if (!pulseDue(drawnSurface, pane.isShown, pulsedAt, at)) return
     pulsedAt = at
@@ -390,18 +383,24 @@ function stopList(): void {
 // before the view changes, so its reads ask for no redraws of their own; the change of mode draws it.
 async function toCrew($: EngineInterface): Promise<void> {
   if (drawnView === 'crew') return
+  stopWorkflows()
   const seen = await read($, seenAtom)
   await openCrew($, (await read($, pickedAtom)) === ALL ? ALL : seen ? loopValue(seen) : '')
   await update($, modeAtom, () => 'crew')
 }
 
 // The List button: the loop the Crew has on screen, in the List, without writing the session's focus.
-// The focus as it stands is kept, so the List's next read doesn't move it off that loop. Neither button
-// closes the pane.
+// The focus as it stands is kept, so the List's next read doesn't move it off that loop. From the
+// Workflows view it's the loop the List last had, as the List left it. No view button closes the pane.
 async function toList($: EngineInterface): Promise<void> {
-  if (drawnView === 'list' && (await read($, modeAtom)) === 'list') return
-  const shown = await crewShown($)
-  await update($, pickedAtom, () => shown)
+  const mode = await read($, modeAtom)
+  if (drawnView === 'list' && mode === 'list') return
+  // Before the List reads, so nothing under workflows/ is read once the List is up.
+  stopWorkflows()
+  if (mode !== 'workflows') {
+    const shown = await crewShown($)
+    await update($, pickedAtom, () => shown)
+  }
   const root = await rootOf($)
   if (root) {
     const focus = await readFocus($, root)
@@ -412,6 +411,22 @@ async function toList($: EngineInterface): Promise<void> {
   await $.ui.open({ id: PANE, title: TITLE })
   await refresh($)
   startPolling($)
+}
+
+// The Workflows button: the factory's workflows, in the pane already open. The List's and the Crew's
+// reads stop first, so neither reads a loop's files while it's drawn. From the Crew, the List's pick
+// becomes the loop the Crew had on screen, as the List button would make it, so List shows that loop
+// next. It writes no focus and closes nothing.
+async function toWorkflows($: EngineInterface): Promise<void> {
+  const mode = await read($, modeAtom)
+  if (drawnView === 'workflows' && mode === 'workflows') return
+  if (mode === 'crew') {
+    const shown = await crewShown($)
+    if (shown !== (await read($, pickedAtom))) await update($, pickedAtom, () => shown)
+  }
+  stopList()
+  stopCrew()
+  await update($, modeAtom, () => 'workflows')
 }
 
 const CANT_OPEN = "The loop pane couldn't open. .loop/loop.log has the same story: tail -f .loop/loop.log"
@@ -425,6 +440,7 @@ async function openPane($: EngineInterface): Promise<{ text: string; isOpen: boo
     const root = await rootOf($)
     if (!root) return { text: `No scripts/loop.py at or above ${await $.session.root()}, so there is no loop to show.`, isOpen: false }
     stopCrew()
+    stopWorkflows()
     drawnView = null
     // Other machines are read again from the poll's first read, as if for the first time.
     resetRemote()
@@ -475,8 +491,9 @@ export const register: Register = on => {
       if ((await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)) {
         try {
           await $.ui.close({ id: PANE })
-          // Closed in either view, it opens on the List next time.
+          // Closed in any view, it opens on the List next time.
           stopCrew()
+          stopWorkflows()
           drawnView = null
           await update($, modeAtom, () => 'list')
           return { text: 'Loop pane closed.' }
@@ -508,8 +525,8 @@ export const register: Register = on => {
   // The wheel and scroll keys move the tab's list, under a header that stays put. At either end of the
   // list, or with nothing to move, the pane scrolls as usual.
   on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    // The Crew's lanes have no list to move: the pane scrolls as usual.
-    if (drawnView === 'crew') return next(e)
+    // The Crew's lanes and the Workflows view have no list to move: the pane scrolls as usual.
+    if (drawnView === 'crew' || drawnView === 'workflows') return next(e)
     const moved = e.by !== 0 && (await move($, Math.sign(e.by), e.bodyRows).catch(() => false))
     return moved ? {} : next(e)
   })
@@ -521,12 +538,15 @@ export const register: Register = on => {
     // back. The other surfaces draw the board at any width.
     const mode = await read($, modeAtom)
     const isCrew = mode === 'crew' && (e.surface !== 'terminal' || e.props.bodyColumns >= MIN_COLUMNS)
+    // The Workflows view draws at any width: the 42 columns are the Crew's board's.
+    const isWorkflows = mode === 'workflows'
+    const isList = !isCrew && !isWorkflows
     const modeButtons = [
       <Button
         key="mode-list"
         label="List"
-        variant={isCrew ? undefined : 'primary'}
-        dimColor={isCrew}
+        variant={isList ? 'primary' : undefined}
+        dimColor={!isList}
         onPress={() => toList($)}
       />,
       <Button
@@ -536,7 +556,22 @@ export const register: Register = on => {
         dimColor={!isCrew}
         onPress={() => toCrew($)}
       />,
+      <Button
+        key="mode-workflows"
+        label="Workflows"
+        variant={isWorkflows ? 'primary' : undefined}
+        dimColor={!isWorkflows}
+        onPress={() => toWorkflows($)}
+      />,
     ]
+    if (isWorkflows) {
+      drawnView = 'workflows'
+      stopList()
+      stopCrew()
+      // The factory's root, as the List finds it, whichever loop the picker has.
+      return renderWorkflows($, e, modeButtons, await rootOf($))
+    }
+    stopWorkflows()
     if (isCrew) {
       drawnView = 'crew'
       stopList()

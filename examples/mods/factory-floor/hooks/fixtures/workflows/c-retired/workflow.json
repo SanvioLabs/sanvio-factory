@@ -1,0 +1,7 @@
+{
+  "name": "c-retired",
+  "description": "Drafted the monthly stock count, before the till exported one",
+  "owner": "Sam Lee, operations",
+  "status": "retired",
+  "runs": ["chat"]
+}

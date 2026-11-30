@@ -54,6 +54,48 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scrip
 
 **Do:** nothing
 
+## 2026-11-29: A Workflows view in factory-floor
+
+The factory floor pane has a third view. Press **Workflows**, beside **List** and **Crew**, and it shows each workflow in the factory's [`workflows/`](workflows/), a line each from its `workflow.json`: name, status, how it runs, owner and description, live first, then drafts, then retired. A `workflow.json` that can't be read shows as a red line naming its folder and why, and with none set up the view says so and names the `blueprint-workflow` skill. It reads only `workflow.json` files and runs nothing in a workflow's folder, and it picks up an added, changed or removed workflow within two seconds while it's drawn.
+
+**Needs:** 2026-11-09: Factory floor mod; 2026-11-09: Crew view in factory-floor; 2026-11-09: Factory floor; 2026-11-13: The factory floor uses the loop's step names; 2026-11-15: All loops in factory-floor; 2026-11-18: Run a workflow by name; 2026-11-20: The dashboard clears on a range switch, and both panes take their mod's name; 2026-11-26: factory-floor redraws only as often as it changes
+
+**Controls:** AC-5
+
+Files: [`examples/mods/factory-floor/`](examples/mods/factory-floor/), [`tests/test_factory_floor.py`](tests/test_factory_floor.py), [`workflows/README.md`](workflows/README.md), [`AGENTS.md`](AGENTS.md), `CHANGELOG.md`.
+
+**Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.0. Then `/factory-floor` and press **Workflows**.
+
+## 2026-11-29: Models by label
+
+A new `model_rules` key in the factory's `loop.json` picks each issue's models from its labels, once, when the loop picks it up: the first rule whose labels are all on the issue sets the roles it names (`agent`, `tester_agent`, `reader_agent`, `review_agent`) for every round of that run, and the rest keep the project's settings. So `security` issues can build and review on the strongest model while `documentation` issues build on a cheaper one. `loop.log` gets a `MODELS` line naming the rule and each role's model, and each `.loop/history.jsonl` line gains `model_rule` and `models`, still version 2. A rule that can't be used stops `run` with one `ERROR` line naming it. With no rules set, the loop runs as before.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want rules: add `model_rules` to the factory's `loop.json` (*Models by label* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
+
+## 2026-11-29: A compliance report from the control register
+
+New: `python3 scripts/controls.py report` prints the control register as a report in Markdown, or as CSV with `--format csv`. `--out <path>` writes it to a file instead and prints only the path. The Markdown gives the date, the register's path from the top of its repo, never the folders above it, and its commit. It then lists what a customer has to do: each `configured` control's setup, and each gap's summary. After that comes each framework's controls, grouped by status with what the status means, and each evidence file with the date of its last commit. Each report opens and closes with a fixed notice that it isn't a compliance assessment, a certification or an audit, and doesn't say anyone meets a control. Entry text is put on one line so it can't start a heading or a fake last line, and a CSV cell that starts like a spreadsheet formula gets a `'` in front. A register that fails `check`, or isn't there, prints the notice and why, exits 1 and writes no report. `--file` reports on a project's own register. [`docs/controls.md`](docs/controls.md) has samples of both formats.
+
+**Needs:** 2026-11-16: A control register that fails CI when its evidence moves
+
+Files: [`scripts/controls.py`](scripts/controls.py), [`tests/test_controls.py`](tests/test_controls.py), [`docs/controls.md`](docs/controls.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
+## 2026-11-29: The dashboard counts blocked issues a person finished
+
+`python3 scripts/dashboard_data.py --json` has a new section, `hand_finishes`. It lists this repo's issues whose last loop run ended blocked since `--since` and that were then closed by a merged pull request from a branch other than the issue's own `loop/issue-N`. For each issue it gives the hours from the block to that merge and the loop's tokens and cost over all its runs, and it gives the count, the median hours and the totals. It makes one `gh` call per blocked issue and caches only a merge time and a yes or no, in `.sanvio/cache/hand_finishes.json`. If any call fails, the section reads `gh failed` instead of a count that leaves issues out. Projects' loops aren't counted, and the pane doesn't show the section yet.
+
+**Needs:** 2026-11-28: The dashboard shows where issues waited; 2026-11-21: Sending the usage bundle
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-11-29: Stage times come from each run's history line
 
 Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole seconds that run spent at SHAPE, BUILD, VALIDATE and SCALE, and no other step. The dashboard's stage times read those lines, this repo's and each project's, rather than `status.json`. They count every run started since `--since`, not only the 20 issues `status.json` keeps, and an issue run twice counts twice. The line stays version 2. With no history file, `loop_steps` now says `"no run history"` where it said `"no status.json"`.
@@ -65,6 +107,20 @@ Each run's line in `.loop/history.jsonl` now carries `step_seconds`: the whole s
 Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`examples/mods/factory-dashboard/`](examples/mods/factory-dashboard/), [`docs/factory-dashboard.svg`](docs/factory-dashboard.svg), `CHANGELOG.md`.
 
 **Do:** pull it and restart your loops. Runs from before this change have no stage times in their lines and aren't counted, so the stage times stay empty until runs finish on it.
+
+## 2026-11-29: Pull requests merged and closed, by project
+
+*Factory activity*'s pull request chart now has three bars for each project: **opened**, **merged** and **closed** without merging, each counted in the dashboard's time range (SPEC-004 RQ-9, AC-019).
+
+To know what merged, the loop now keeps it. When it sees an issue's pull request merged or closed, it writes the state and GitHub's time on the issue's row in `.loop/status.json`, once:
+- On its idle polls, while it tidies the worktree.
+- For a pull request whose worktree went before this change, once each run.
+
+The heartbeat then carries, for each project the machine lists, the pull requests its loop opened in the last 90 days: by issue and number, with their state, when each was opened, and when it was merged or closed. That's numbers and times, never a title. No new credentials are involved: the loop already asks GitHub for each pull request's state.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_usage_store.py`](tests/test_usage_store.py), [`tests/test_send_usage.py`](tests/test_send_usage.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, update it before your machines (build and push a new image and apply, or rebuild the local image and run `validator.py --folder`). A store on the old shape rejects the new heartbeats. Then pull on each machine and restart its loops while they're idle. Until a loop restarts, its merged pull requests count as open.
 
 ## 2026-11-29: Factory activity has a project picker and pull requests by project
 

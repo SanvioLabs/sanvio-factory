@@ -472,17 +472,20 @@ class Queries(Fixture):
         self.rq7([run_line(1, "2026-11-20T10:00:00"), run_line(1, "2026-11-21T10:00:00"),
                   run_line(2, "2026-11-21T11:00:00", outcome="blocked"), run_line(3, "2026-11-21T12:00:00")])
         (prs,) = self.rows("activity-prs-by-project.sql")
-        self.assertEqual((prs["project"], prs["pull_requests"]), ("factory", 2))  # issue 1 ran twice, one PR
+        self.assertEqual((prs["project"], prs["opened"]), ("factory", 2))  # issue 1 ran twice, one PR
         db = self.connect()
         window = "$__timeFilter(CAST(started AS TIMESTAMP))"
         for panel in json.loads(render.activity())["panels"]:
             text = panel["targets"][0]["rawSql"]
             self.assertIn("${project:sqlstring}", text, panel["title"])
             self.assertIn(window, text, panel["title"])
+            if "loop_prs" in text:
+                self.assertIn("$__timeFrom()", text, panel["title"])
             counts = {}
             for picked in ("'factory'", "'another'"):
                 run = text.replace("${project:sqlstring}", picked).replace(
-                    window, "CAST(started AS TIMESTAMP) IS NOT NULL")
+                    window, "CAST(started AS TIMESTAMP) IS NOT NULL").replace(
+                    "$__timeFrom()", "'2000-01-01T00:00:00Z'").replace("$__timeTo()", "'2100-01-01T00:00:00Z'")
                 cursor = db.execute(run)
                 head = [d[0] for d in cursor.description]
                 counts[picked] = [dict(zip(head, row)) for row in cursor.fetchall()]
@@ -490,6 +493,26 @@ class Queries(Fixture):
                 self.assertEqual((len(counts["'factory'"]), len(counts["'another'"])), (4, 0))
             if panel["title"].startswith("Pull requests"):
                 self.assertEqual(counts["'another'"], [])
+
+    def test_rq9_counts_pull_requests_merged_and_closed_from_the_heartbeat(self):
+        """RQ-9: opened from the runs, merged and closed from the latest heartbeat, by project."""
+        self.rq7([run_line(1, "2026-11-20T10:00:00"), run_line(2, "2026-11-21T10:00:00"),
+                  run_line(3, "2026-11-21T11:00:00")])
+        rows = [{"number": 1, "state": "pr", "pr": "https://github.com/o/r/pull/11", "pr_opened_at": "2026-11-20T10:00:00",
+                 "pr_state": "merged", "pr_closed_at": "2026-11-21T09:00:00Z"},
+                {"number": 2, "state": "pr", "pr": "https://github.com/o/r/pull/12", "pr_opened_at": "2026-11-21T10:00:00",
+                 "pr_state": "closed", "pr_closed_at": "2026-11-21T12:00:00Z"},
+                {"number": 3, "state": "pr", "pr": "https://github.com/o/r/pull/13", "pr_opened_at": "2026-11-21T11:00:00"}]
+        (self.repo / ".loop").mkdir(exist_ok=True)
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}))
+        with mock.patch.object(send_usage, "PR_DAYS", 100000):
+            send_usage.send_heartbeat(self.repo)
+        validator.sort_all(validator.FolderStore(self.store))
+        states = sorted(self.connect().execute("SELECT issue, state FROM loop_prs").fetchall())
+        self.assertEqual(states, [(1, "merged"), (2, "closed"), (3, "open")])
+        (prs,) = self.rows("activity-prs-by-project.sql")
+        self.assertEqual({k: prs[k] for k in ("project", "opened", "merged", "closed")},
+                         {"project": "factory", "opened": 3, "merged": 1, "closed": 1})
 
     def test_a_node_name_with_a_space_is_accepted_under_its_safe_name(self):
         cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text())

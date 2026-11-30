@@ -70,7 +70,8 @@ def fake_gh(folder, script):
     path.chmod(0o755)
 
 # A stand-in for gh, found on PATH. It logs each call, answers pr list from prs-<state>.json for its
-# --state, or prs.json when there's none ([] when neither is there), api graphql by printing each page
+# --state, or prs.json when there's none ([] when neither is there), hand_finishes's api graphql for an issue's
+# number=<n> from closes-<n>.json (failing when there's none), any other api graphql by printing each page
 # in search.json (failing when there's none), and pulls/<n>/commits from commits.json's pages for n, and
 # exits 1 while a file named fail exists.
 GH = """#!PYTHON
@@ -87,6 +88,12 @@ if args[:2] == ["pr", "list"]:
     if not os.path.exists(path):
         path = os.path.join(folder, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
+elif args[:2] == ["api", "graphql"] and any(a.startswith("number=") for a in args):
+    asked = [a[len("number="):] for a in args if a.startswith("number=")][0]
+    path = os.path.join(folder, "closes-" + asked + ".json")
+    if not os.path.exists(path):
+        sys.exit(1)
+    print(open(path).read())
 elif args[:2] == ["api", "graphql"]:
     path = os.path.join(folder, "search.json")
     if not os.path.exists(path):
@@ -204,8 +211,8 @@ class Layout(Factory):
         found = json.loads(out)
         self.assertEqual(list(found), ["schema", "generated", "since", "loop_spend", "loop_throughput", "activity",
                                        "evals", "conversations", "bill", "waiting", "loop_rework", "stage_times",
-                                       "waits", "loop_history", "work_by_type", "all_in", "last_review",
-                                       "last_send"])
+                                       "waits", "hand_finishes", "loop_history", "work_by_type", "all_in",
+                                       "last_review", "last_send"])
         self.assertEqual(found["schema"], 2)
         self.assertEqual(found["since"], SINCE)
         self.assertIsNotNone(datetime.datetime.fromisoformat(found["generated"]).tzinfo)
@@ -762,6 +769,133 @@ class Waits(Factory):
         code, out = self.main()
         self.assertEqual(json.loads(out)["waits"]["issues"], 5)
         self.assertNotIn(LEAK, json.dumps(json.loads(out)["waits"]))
+
+
+# A stand-in for the gh api graphql call hand_finishes makes, found on PATH. It logs each call's number= argument
+# to calls, answers with closers.json's closing pull requests for that number, and exits 1 for any other call,
+# for a number closers.json has no answer for, and while a file named fail exists.
+CLOSERS_GH = """#!PYTHON
+import json, os, sys
+folder = FOLDER
+args = sys.argv[1:]
+asked = [a[len("number="):] for a in args if a.startswith("number=")]
+with open(os.path.join(folder, "calls"), "a") as f:
+    f.write((asked[0] if asked else " ".join(args[:2])) + "\\n")
+if os.path.exists(os.path.join(folder, "fail")) or args[:2] != ["api", "graphql"] or not asked:
+    sys.exit(1)
+nodes = json.load(open(os.path.join(folder, "closers.json"))).get(asked[0])
+if nodes is None:
+    sys.exit(1)
+print(json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": nodes}}}}}))
+"""
+
+
+def closer(branch, merged_at=None):
+    """One closing pull request as HAND_QUERY reads it, merged when merged_at is given."""
+    return {"merged": merged_at is not None, "mergedAt": merged_at, "headRefName": branch}
+
+
+class HandFinishes(Factory):
+    """Issues whose last loop run ended blocked, and the pull requests that closed them afterwards."""
+
+    def setUp(self):
+        super().setUp()
+        fake = self.bin / "gh"
+        fake.write_text(CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
+        fake.chmod(0o755)
+        lines(self.root, ".loop/history.jsonl", [
+            finished(5, "2026-10-01T10:00:00", "blocked", tokens=100, cost=1.0),  # before SINCE, still summed
+            finished(6, "2026-10-21T10:00:00", "blocked", tokens=50, cost=0.5),
+            finished(5, "2026-10-20T10:00:00", "blocked", tokens=300, cost=2.5),
+            finished(7, "2026-10-21T12:00:00", "blocked"),
+            finished(8, "2026-10-19T10:00:00", "blocked"),
+            finished(8, "2026-10-22T10:00:00", "pr"),
+            finished(9, "2026-10-23T08:00:00", "blocked"),
+            finished(10, "2026-10-10T10:00:00", "blocked")])  # blocked before SINCE
+        write(self.bin, "closers.json", {
+            # 5: a person's branch merged first, 10 hours after the block; the loop's own merged later.
+            "5": [closer("loop/issue-5", "2026-10-25T00:00:00Z"), closer("fix-5-" + LEAK, "2026-10-20T20:00:00Z"),
+                  closer("loop/issue-5")],
+            "6": [closer("loop/issue-6", "2026-10-22T10:00:00Z")],
+            "7": [closer("fix-7-" + LEAK)],  # closed or open, never merged
+            "9": [closer("loop/issue-5", "2026-10-23T12:00:00Z")]})  # another issue's loop branch
+
+    def hand(self):
+        return dashboard_data.hand_finishes(self.root, SINCE, tz=datetime.timezone.utc)
+
+    def asked(self):
+        return (self.bin / "calls").read_text().splitlines()
+
+    def test_counts_the_blocked_issues_a_branch_other_than_their_own_closed(self):
+        self.assertEqual(self.hand()["issues"], [
+            {"issue": 5, "hours_to_merge": 10.0, "tokens": 400, "cost_usd": 3.5},
+            {"issue": 9, "hours_to_merge": 4.0, "tokens": 100, "cost_usd": 1.0}])
+
+    def test_the_median_and_totals_are_over_the_counted_issues(self):
+        found = self.hand()
+        self.assertEqual((found["count"], found["median_hours_to_merge"], found["tokens"], found["cost_usd"]),
+                         (2, 7.0, 500, 4.5))
+
+    def test_asks_only_about_issues_whose_last_run_since_ended_blocked(self):
+        self.hand()
+        self.assertEqual(self.asked(), ["5", "6", "7", "9"])
+
+    def test_caches_merged_answers_and_asks_about_an_unmerged_issue_again(self):
+        first = self.hand()
+        (self.bin / "calls").unlink()
+        self.assertEqual(self.hand(), first)
+        self.assertEqual(self.asked(), ["7"])
+        cache = (self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text()
+        self.assertEqual(json.loads(cache), {
+            "5": {"merged_at": "2026-10-20T20:00:00Z", "by_hand": True},
+            "6": {"merged_at": "2026-10-22T10:00:00Z", "by_hand": False},
+            "9": {"merged_at": "2026-10-23T12:00:00Z", "by_hand": True}})
+        self.assertNotIn(LEAK, cache)
+
+    def test_gh_failing_is_missing_and_never_a_count_of_0(self):
+        write(self.bin, "fail", "")
+        self.assertEqual(self.hand(), {"value": None, "why": "gh failed"})
+
+    def test_a_failed_call_keeps_the_answers_already_read_in_the_cache(self):
+        closers = json.loads((self.bin / "closers.json").read_text())
+        del closers["9"]  # the stand-in fails on 9, after reading 5, 6 and 7
+        write(self.bin, "closers.json", closers)
+        self.assertEqual(self.hand(), {"value": None, "why": "gh failed"})
+        cache = json.loads((self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text())
+        self.assertEqual(sorted(cache), ["5", "6"])
+
+    def test_an_answer_in_another_shape_is_gh_failed(self):
+        self.gh(PRS)  # a pull request list, for every call
+        self.assertEqual(self.hand(), {"value": None, "why": "gh failed"})
+
+    def test_no_history_and_an_unreadable_one_are_missing(self):
+        history = self.root / ".loop" / "history.jsonl"
+        history.unlink()
+        self.assertEqual(self.hand(), {"value": None, "why": "no run history"})
+        history.mkdir()
+        self.assertEqual(self.hand(), {"value": None, "why": "unreadable"})
+
+    def test_a_run_with_no_number_makes_its_totals_null_and_never_a_partial_sum(self):
+        history = self.root / ".loop" / "history.jsonl"
+        with history.open("a") as f:  # an earlier run of 5 that reported no usage
+            f.write(json.dumps(finished(5, "2026-09-01T10:00:00", "blocked", tokens=None, cost=None)) + "\n")
+        found = self.hand()
+        self.assertEqual(found["issues"], [
+            {"issue": 5, "hours_to_merge": 10.0, "tokens": None, "cost_usd": None},
+            {"issue": 9, "hours_to_merge": 4.0, "tokens": 100, "cost_usd": 1.0}])
+        self.assertEqual((found["count"], found["median_hours_to_merge"], found["tokens"], found["cost_usd"]),
+                         (2, 7.0, None, None))
+
+    def test_nothing_blocked_is_a_count_of_0(self):
+        lines(self.root, ".loop/history.jsonl", [finished(5, "2026-10-20T10:00:00")])
+        self.assertEqual(self.hand(), {"count": 0, "median_hours_to_merge": None, "tokens": None, "cost_usd": None,
+                                       "issues": []})
+
+    def test_it_is_in_the_whole_document_and_carries_no_branch_name(self):
+        code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hand_finishes"]["count"], 2)
+        self.assertNotIn(LEAK, json.dumps(json.loads(out)))
 
 
 class StageTimes(Factory):
@@ -1926,7 +2060,8 @@ class Sample(GitHarness):
             {"number": 3, "title": "Add a health check", "state": "pr", "round": 1, "pr": "https://github.com/o/app/pull/4",
              "started": "2026-10-22T14:00:00", "step_seconds": steps(200, 1100, 2500, 60)}]})
         # The same issues as they ended, each outcome, round count and stage time agreeing with status.json above.
-        # Issue 40 is still building, so it has no line yet.
+        # Issue 40 is still building, so it has no line yet. 34's end carries its zone, as status.json's updated
+        # does, so its hours to the merge that closed it read the same in every zone the sample is checked in.
         lines(self.root, ".loop/history.jsonl", [
             finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65,
                      step_seconds=kept(260, 1180, 2900, 70)),
@@ -1935,7 +2070,7 @@ class Sample(GitHarness):
             finished(33, "2026-10-21T10:30:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
                      started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30,
                      step_seconds=kept(220, 2600, 5400, 65)),
-            finished(34, "2026-10-23T16:00:00", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
+            finished(34, "2026-10-23T16:00:00Z", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
                      started="2026-10-22T09:00:00", tokens=6_160_000, cost=9.15,
                      step_seconds=kept(280, 5200, 12000)),
             finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20,
@@ -2032,6 +2167,9 @@ class Sample(GitHarness):
                       title="README: fix two links", author="a-person"),
             search_pr(47, "tidy", "2026-10-23T15:00:00Z", title="Tidy the scripts folder", author="a-person")]
         write(self.bin, "search.json", [search_page(merged, len(merged))])
+        # The loop gave up on 34, and a person's branch closed it the next day, for hand_finishes.
+        write(self.bin, "closes-34.json", {"data": {"repository": {"issue": {"closedByPullRequestsReferences": {
+            "nodes": [{"merged": True, "mergedAt": "2026-10-24T13:00:00Z", "headRefName": "readme-loop-link"}]}}}}})
         # Replies at noon UTC fall on the same day in UTC and in Los Angeles. reply() gives 10n tokens a reply.
         checkouts = self.root.parent / "loop-checkouts"
         write(self.root, "loop.json", {"worktree_dir": str(checkouts)})
@@ -2339,6 +2477,9 @@ class LoopHistory(Factory):
         self.assertEqual(len(after.pop("loop_history")["runs"]), 6)
         # waits reads the history too: these are all version 1 lines, with no ready time, so all left out.
         self.assertEqual((before.pop("waits")["left_out"], after.pop("waits")["left_out"]), (0, 6))
+        # hand_finishes reads it too: issue 8 ends blocked, and this gh answers every call with a pull request list.
+        self.assertEqual(before.pop("hand_finishes"), {"value": None, "why": "no run history"})
+        self.assertEqual(after.pop("hand_finishes"), {"value": None, "why": "gh failed"})
         # stage_times' loop_steps reads them too: version 1 lines have no step_seconds, so no step counts any.
         self.assertEqual(before["stage_times"].pop("loop_steps"), {"value": None, "why": "no run history"})
         self.assertEqual(after["stage_times"].pop("loop_steps"),

@@ -33,6 +33,15 @@ Skills run on whatever model the session uses. You pin a model on a subagent:
 in Claude Code, in the `model:` field of `.claude/agents/<name>.md`, or per
 call. Each tool has its own place for this; check its docs.
 
+## In the loop
+
+The loop's roles follow the same three tiers. `model_rules` in the factory's
+`loop.json` picks each issue's models from its labels (see *Models by label*
+in [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md)), so a docs fix can build on a cheaper model and a
+security change on the strongest. `review_agent` included: a reviewer is the
+last reader before a person merges, so a rule never moves the review of work a
+miss would let through to a customer below the strongest model.
+
 ## Don't switch the main session's model to save money
 
 Prompt caches belong to one model. Switching mid-session pays for the whole

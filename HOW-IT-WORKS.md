@@ -318,6 +318,7 @@ keeps its default:
 | `caller_write_allow` | `[]` | What those commands may write besides the issue's worktree, the run's temp folder and git's folder for that worktree: a list of absolute or `~/` paths. Empty by default: a cache one caller can write is one another project's build reads, so the loop points each run's caches at its own temp folder instead. Nothing under the factory becomes writable through it, and a path the sandbox denies stays denied. Anything but a list of such paths stops `run` with an `ERROR` line. Only the factory's `loop.json` or its `projects` entry sets it |
 | `test_first` | `false` | Only `true` turns it on. A separate agent writes failing tests, in new files only, after the planner and before round 1, and the build has to make them pass without changing them. The issue blocks if the tester changes nothing, changes or deletes a file that already existed, changes a path outside `test_paths` or a lockfile, or its tests already pass. A build that changes or deletes one of its files blocks too. A branch with a `round 0 (tests)` commit skips the tester and keeps that commit's files fixed |
 | `tester_agent` | empty | The command that writes the tests, named the same way as `agent`. Empty means `agent` |
+| `model_rules` | `[]` | Rules that pick an issue's models from its labels, once, when the loop picks it up: a list of objects, each with a `name`, a non-empty `labels` list and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`), never a command line. The first rule whose labels are all on the issue applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label changed mid-run counts from the issue's next run. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule` and `models`. A rule that can't be used, such as one with no name, no labels, an unknown role, a command line, `ollama` as a build, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label* below has an example |
 | `test_paths` | `["tests/**"]` | Globs for the files the tester may write. `*` stays within a folder and `**` crosses folders. For a project, set it in the factory's `projects` entry |
 | `base`, `max_rounds` | `main`, `5` | Where branches start, and rounds before giving up |
 | `builder_runs_tests` | `false` | Only `true` turns it on, and only for a `claude` build agent. The build agent may then run `test_command`, and nothing else new, inside its round, and is asked to fix what fails before it finishes. The loop still runs the tests after it and the reviewer still reads them. Measured on a local model, it took fewer rounds and about a quarter less time for the same scores |
@@ -358,6 +359,21 @@ To build with Claude and review with a model on your own machine:
 A name can carry a model, as in `claude:<model>` or `codex:<model>`. Ollama
 needs one. A name that can't do its job, `ollama` as `agent` or `ollama` with
 no model, stops the run before it takes an issue, and the log says why.
+
+**Models by label.** To build and review `security` issues on the strongest
+model and build `documentation` issues on a mid-tier one, with every other
+issue on the settings above:
+
+    "model_rules": [
+      {"name": "security", "labels": ["security"],
+       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
+      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-5"}
+    ]
+
+An issue labelled both takes `security`, the first that matches. Order the
+list from the rule whose miss costs most. The docs rule leaves the reviewer
+out, so a docs change is still reviewed on the project's `reader_agent`.
+[`steering/model-selection.md`](steering/model-selection.md) has which work never goes to a cheaper tier.
 
 **Before the first run,** run `python3 scripts/check_setup.py` and fix any FAIL. A
 warning the harness's session-start hook prints (an unset `core.hooksPath`, for

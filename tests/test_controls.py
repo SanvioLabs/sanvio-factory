@@ -1,4 +1,8 @@
 """Run with: python3 -m unittest discover -s tests"""
+import csv
+import datetime
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -11,6 +15,17 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "controls.py"
 NIST = "NIST SP 800-53 Rev. 5"
 OWASP = "OWASP Top 10 for LLM Applications"
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("controls_script", str(SCRIPT))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CONTROLS = load_script()
+NOTICE = CONTROLS.NOTICE
 
 
 def control(ident, framework=NIST, status="core", evidence=("a.md",), **extra):
@@ -28,9 +43,14 @@ def clean_env():
 
 
 def run(*args, cwd=None, **env):
+    code, out = run_raw(*args, cwd=cwd, **env)
+    return code, out.splitlines()
+
+
+def run_raw(*args, cwd=None, **env):
     done = subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=cwd, env=dict(clean_env(), **env),
                           capture_output=True, text=True)
-    return done.returncode, done.stdout.splitlines()
+    return done.returncode, done.stdout
 
 
 class Check(unittest.TestCase):
@@ -255,6 +275,274 @@ class ReviewPrSkill(unittest.TestCase):
         text = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text()
         self.assertIn("python3 scripts/controls.py touched origin/<base>", text)
         self.assertIn("Controls touched:", text)
+
+
+THE_NOTICE = ("This report is not a compliance assessment, certification or audit, and it does not say that you meet "
+              "any control. It lists what this factory does toward each control in its register, in the factory's own "
+              "words. Do your own compliance check, with someone qualified to make it, before you rely on any of it.")
+NO_CONTROLS = "This register lists no controls."
+HEADER = ["framework", "id", "name", "status", "summary", "setup", "evidence"]
+SHIPPED = ("AC-5", "AT-2", "AU-9", "SA-9", "prompt-injection")
+HOSTILE = '=1+1, "quoted"\n# Heading\n' + NOTICE
+
+
+def rows_of(raw):
+    return list(csv.reader(io.StringIO(raw)))
+
+
+def block(lines, first):
+    """The lines of one entry in a Markdown report: its bullet and the indented lines under it."""
+    start = lines.index(first)
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("  - "):
+        end += 1
+    return lines[start:end]
+
+
+class Report(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "plain"
+        self.dir.mkdir()
+        for name in ("a.md", "b.md"):
+            (self.dir / name).write_text("x\n")
+        # git may not look above the temp folder, so these registers are never in git.
+        self.ceiling = os.path.realpath(self.tmp.name)
+
+    def write(self, entries, name="controls.json"):
+        path = self.dir / name
+        path.write_text(entries if isinstance(entries, str) else json.dumps(entries))
+        return path
+
+    def run_report(self, path, *args, raw=False):
+        runner = run_raw if raw else run
+        return runner("report", "--file", str(path), *args, cwd=self.dir, GIT_CEILING_DIRECTORIES=self.ceiling)
+
+    def markdown(self, entries):
+        return self.run_report(self.write(entries))
+
+    def csv(self, entries):
+        code, raw = self.run_report(self.write(entries), "--format", "csv", raw=True)
+        return code, rows_of(raw)
+
+    def test_the_notice_is_word_for_word_and_each_status_has_a_meaning(self):
+        self.assertEqual(NOTICE, THE_NOTICE)
+        self.assertEqual(tuple(CONTROLS.MEANINGS), CONTROLS.STATUSES)
+
+    def test_the_notice_opens_and_closes_every_report_in_both_formats(self):
+        registers = {"empty": [], "one entry": [control("AC-5")]}
+        for label, entries in registers.items():
+            with self.subTest(register=label, format="markdown"):
+                code, out = self.markdown(entries)
+                self.assertEqual((code, out[0], out[-1]), (0, NOTICE, NOTICE), out)
+            with self.subTest(register=label, format="csv"):
+                code, rows = self.csv(entries)
+                self.assertEqual((code, rows[0], rows[-1]), (0, [NOTICE], [NOTICE]), rows)
+        with self.subTest(register="shipped", format="markdown"):
+            code, out = run("report", cwd=ROOT)
+            self.assertEqual((code, out[0], out[-1]), (0, NOTICE, NOTICE), out)
+        with self.subTest(register="shipped", format="csv"):
+            code, raw = run_raw("report", "--format", "csv", cwd=ROOT)
+            rows = rows_of(raw)
+            self.assertEqual((code, rows[0], rows[1], rows[-1]), (0, [NOTICE], HEADER, [NOTICE]), rows)
+            self.assertEqual([row[1] for row in rows[2:-1]], list(SHIPPED))
+
+    def test_the_shipped_report_says_what_you_have_to_do_and_lists_all_five(self):
+        code, out = run("report", cwd=ROOT)
+        self.assertEqual(code, 0, out)
+        start = out.index("## What you have to do")
+        end = next(i for i in range(start + 1, len(out)) if out[i].startswith("## "))
+        todo = [line for line in out[start + 1:end] if line.startswith("- ")]
+        idents = []
+        for line in todo:
+            framework = next(f for f in (NIST, OWASP) if line.startswith("- {} ".format(f)))
+            idents.append(line[len("- {} ".format(framework)):].split()[0])
+        self.assertEqual(idents, ["AC-5", "AT-2", "AU-9", "prompt-injection"])
+        self.assertIn("- {} AC-5 Separation of duties: Keep auto_merge off".format(NIST), "\n".join(todo))
+        rest = out[end:]
+        self.assertEqual([line for line in rest if line.startswith("## ")], ["## " + NIST, "## " + OWASP])
+        for ident in SHIPPED:
+            with self.subTest(control=ident):
+                self.assertEqual(len([line for line in rest if line.startswith("- {} ".format(ident))]), 1)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, env=clean_env(), capture_output=True,
+                              text=True).stdout.strip()
+        self.assertEqual(out[4], "Commit: " + head)
+        # In a repo, the register's path from the repo's top, never the folders above it.
+        self.assertEqual(out[3], "Register: controls.json")
+
+    def test_the_header_lines_give_the_date_the_register_and_not_in_git(self):
+        path = self.write([control("AC-5")])
+        code, out = self.run_report(path)
+        self.assertEqual(code, 0, out)
+        # The register's name alone outside a repo: a report never carries the machine's own folders.
+        self.assertEqual(out[1:6], ["", "Date: " + datetime.date.today().isoformat(), "Register: " + path.name,
+                                    "Commit: not in git", ""])
+        self.assertNotIn(str(path.parent), "\n".join(out))
+        self.assertIn("  - Evidence: a.md (not in git)", out)
+
+    def test_an_empty_register_says_so_between_the_notices(self):
+        code, out = self.markdown([])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out[0], NOTICE)
+        self.assertTrue(out[2].startswith("Date: "), out)
+        self.assertEqual(out[5:], ["", NO_CONTROLS, "", NOTICE])
+        self.assertEqual(self.csv([]), (0, [[NOTICE], HEADER, [NO_CONTROLS], [NOTICE]]))
+
+    def test_nothing_to_do_says_nothing_listed(self):
+        code, out = self.markdown([control("AC-5")])
+        start = out.index("## What you have to do")
+        self.assertEqual(out[start + 1:start + 4], ["", "Nothing listed.", ""])
+
+    def test_each_status_heading_reads_its_meaning_and_count_in_order(self):
+        entries = [control(status + "-1", status=status, setup="Turn it on.") for status in CONTROLS.STATUSES]
+        entries.append(control("core-2"))
+        code, out = self.markdown(entries)
+        self.assertEqual(code, 0, out)
+        want = ["### {}: {} ({})".format(s, CONTROLS.MEANINGS[s], 2 if s == "core" else 1)
+                for s in CONTROLS.STATUSES]
+        self.assertEqual([line for line in out if line.startswith("### ")], want)
+        self.assertIn("### configured: Met once a customer does what setup says (1)", out)
+
+    def test_an_empty_status_group_is_left_out(self):
+        code, out = self.markdown([control("AC-5"), control("AU-9", status="na")])
+        self.assertEqual([line for line in out if line.startswith("### ")],
+                         ["### core: Met as shipped (1)", "### na: Doesn't apply to the factory (1)"])
+
+    def test_the_meanings_match_the_docs_status_table(self):
+        text = (ROOT / "docs" / "controls.md").read_text()
+        table = text.split("## The statuses", 1)[1].split("\n## ", 1)[0]
+        found = {}
+        for line in table.splitlines():
+            cells = [c.strip().replace("`", "") for c in line.strip().strip("|").split("|")]
+            if len(cells) == 2 and cells[0] in CONTROLS.STATUSES:
+                found[cells[0]] = cells[1]
+        self.assertEqual(found, CONTROLS.MEANINGS)
+
+    def test_an_entry_lists_its_summary_setup_and_each_evidence_path(self):
+        entries = [control("AC-5", status="configured", setup="Turn\n it   on.", evidence=("a.md", "b.md"))]
+        code, out = self.markdown(entries)
+        self.assertEqual(block(out, "- AC-5 Name of AC-5"),
+                         ["- AC-5 Name of AC-5", "  - Summary: What AC-5 does.", "  - Setup: Turn it on.",
+                          "  - Evidence: a.md (not in git)", "  - Evidence: b.md (not in git)"])
+        self.assertIn("- {} AC-5 Name of AC-5: Turn it on.".format(NIST), out)
+
+    def test_hostile_text_in_markdown_stays_on_its_summary_line(self):
+        code, out = self.markdown([control("AC-5", summary=HOSTILE), control("AU-9", evidence=("b.md",))])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([line for line in out if line.startswith("#")],
+                         ["## What you have to do", "## " + NIST, "### core: Met as shipped (2)"])
+        self.assertEqual([i for i, line in enumerate(out) if line == NOTICE], [0, len(out) - 1])
+        self.assertIn("  - Summary: " + " ".join(HOSTILE.split()), out)
+
+    def test_hostile_text_in_csv_stays_in_its_summary_cell(self):
+        code, rows = self.csv([control("AC-5", summary=HOSTILE), control("AU-9", evidence=("b.md",))])
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(len(rows), 5, rows)
+        self.assertEqual([len(row) for row in rows[1:4]], [7, 7, 7])
+        self.assertEqual(rows[2][4], "'" + " ".join(HOSTILE.split()))
+        self.assertEqual(rows[-1], [NOTICE])
+
+    def test_a_clean_neighbour_comes_out_as_it_does_alone(self):
+        clean = control("AU-9", evidence=("b.md",))
+        _, alone = self.markdown([clean])
+        _, beside = self.markdown([control("AC-5", summary=HOSTILE), clean])
+        self.assertEqual(block(beside, "- AU-9 Name of AU-9"), block(alone, "- AU-9 Name of AU-9"))
+        _, rows_alone = self.csv([clean])
+        _, rows_beside = self.csv([control("AC-5", summary=HOSTILE), clean])
+        self.assertEqual(rows_beside[3], rows_alone[2])
+
+    def test_a_csv_cell_that_starts_like_a_formula_gets_a_quote(self):
+        names = ("=SUM(A1)", "+1", "-1", "@cmd", " \n=after space", "a=b")
+        code, rows = self.csv([control("C{}".format(i), name=name) for i, name in enumerate(names)])
+        self.assertEqual(code, 0, rows)
+        self.assertEqual([row[2] for row in rows[2:-1]],
+                         ["'=SUM(A1)", "'+1", "'-1", "'@cmd", "'=after space", "a=b"])
+
+    def test_csv_joins_evidence_and_leaves_setup_empty_without_one(self):
+        code, rows = self.csv([control("AC-5", evidence=("a.md", "b.md"))])
+        self.assertEqual(rows[2], [NIST, "AC-5", "Name of AC-5", "core", "What AC-5 does.", "", "a.md; b.md"])
+
+    def test_evidence_shows_its_last_commit_date_or_not_in_git(self):
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        (repo / "a.md").write_text("x\n")
+        (repo / "docs").mkdir()
+        (repo / "docs" / "x.md").write_text("x\n")
+        (repo / "controls.json").write_text(json.dumps([control("AC-5", evidence=("a.md", "docs/", "b.md"))]))
+        env = dict(clean_env(), GIT_COMMITTER_DATE="2026-01-02T12:00:00+0000",
+                   GIT_AUTHOR_DATE="2026-01-02T12:00:00+0000")
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            subprocess.run(["git"] + identity + args, cwd=repo, env=env, check=True, capture_output=True)
+        (repo / "b.md").write_text("x\n")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True,
+                              text=True).stdout.strip()
+        code, out = run("report", "--file", str(repo / "controls.json"), cwd=repo,
+                        GIT_CEILING_DIRECTORIES=self.ceiling)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out[4], "Commit: " + head)
+        self.assertIn("  - Evidence: a.md (2026-01-02)", out)
+        self.assertIn("  - Evidence: docs/ (2026-01-02)", out)
+        self.assertIn("  - Evidence: b.md (not in git)", out)
+
+    def test_a_failing_register_prints_the_notice_then_what_check_prints(self):
+        cases = {"bad entries": [control("AC-5", evidence=("gone.md",)), control("AU-9", status="partial")],
+                 "not json": "{not json", "not a list": "{}"}
+        for label, entries in cases.items():
+            path = self.write(entries, name="fixture.json")
+            _, checked = run("check", "--file", str(path))
+            self.assertTrue(checked)
+            for fmt in ("markdown", "csv"):
+                with self.subTest(register=label, format=fmt):
+                    out_path = self.dir / "report.out"
+                    self.assertEqual(self.run_report(path, "--format", fmt), (1, [NOTICE] + checked))
+                    self.assertEqual(self.run_report(path, "--format", fmt, "--out", str(out_path)),
+                                     (1, [NOTICE] + checked))
+                    self.assertFalse(out_path.exists())
+
+    def test_a_missing_register_prints_the_notice_and_no_controls_json(self):
+        out_path = self.dir / "report.md"
+        missing = self.dir / "controls.json"
+        self.assertEqual(self.run_report(missing), (1, [NOTICE, "no controls.json"]))
+        self.assertEqual(self.run_report(missing, "--out", str(out_path)), (1, [NOTICE, "no controls.json"]))
+        self.assertFalse(out_path.exists())
+
+    def test_a_projects_register_lists_only_its_own_and_out_changes_nothing_else(self):
+        repo = Path(self.tmp.name) / "project"
+        repo.mkdir()
+        (repo / "policy.md").write_text("x\n")
+        (repo / "controls.json").write_text(json.dumps([control("CC6.1", framework="SOC 2",
+                                                                evidence=("policy.md",))]))
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            subprocess.run(["git"] + identity + args, cwd=repo, env=clean_env(), check=True, capture_output=True)
+
+        def snapshot():
+            return {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        register = str(repo / "controls.json")
+        code, printed = run_raw("report", "--file", register, cwd=ROOT)
+        self.assertEqual(code, 0, printed)
+        out = printed.splitlines()
+        self.assertIn("- CC6.1 Name of CC6.1", out)
+        self.assertEqual([line for line in out if line.startswith("## ")], ["## What you have to do", "## SOC 2"])
+        for ident in SHIPPED:
+            self.assertFalse([line for line in out if ident in line], ident)
+        for fmt, name in (("markdown", "report.md"), ("csv", "report.csv")):
+            with self.subTest(format=fmt):
+                out_path = repo / name
+                self.assertEqual(run("report", "--file", register, "--format", fmt, "--out", str(out_path),
+                                     cwd=ROOT), (0, [str(out_path)]))
+                written = out_path.read_text(encoding="utf-8")
+                self.assertEqual(written, run_raw("report", "--file", register, "--format", fmt, cwd=ROOT)[1])
+                if fmt == "csv":
+                    rows = rows_of(written)
+                    self.assertEqual((rows[0], rows[-1], [row[1] for row in rows[2:-1]]),
+                                     ([NOTICE], [NOTICE], ["CC6.1"]))
+                out_path.unlink()
+        self.assertEqual(snapshot(), before)
 
 
 if __name__ == "__main__":

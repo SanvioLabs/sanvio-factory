@@ -2,6 +2,7 @@
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -108,6 +109,46 @@ class Readme(unittest.TestCase):
         rated = [p for p in paragraphs() if re.search(r"once (?:a second|every)", p)]
         self.assertEqual(len(rated), 1, rated)
         self.assertIn(self.DOT, rated[0])
+
+
+WORKFLOW_FIXTURES = MOD / "hooks" / "fixtures" / "workflows"
+WORKFLOWS_TEST = MOD / "hooks" / "workflows.test.ts"
+
+
+class WorkflowsView(unittest.TestCase):
+    """The Workflows view never runs scripts/workflows.py, and a mod test can't run Python, so the same
+    fixtures pin both: the script lists them as expected.tsv says, and the mod's test holds each fixture
+    word for word and asserts expected.tsv's lines."""
+
+    def listed(self):
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "workflows.py"), "list", "--dir", str(WORKFLOW_FIXTURES)],
+                              capture_output=True, text=True, timeout=60)
+
+    def expected(self):
+        return (WORKFLOW_FIXTURES / "expected.tsv").read_text().splitlines()
+
+    def test_the_fixtures_are_the_four_folders(self):
+        names = sorted(p.parent.name for p in WORKFLOW_FIXTURES.glob("*/workflow.json"))
+        self.assertEqual(names, ["a-live", "b-draft", "broken", "c-retired"])
+
+    def test_the_script_lists_the_fixtures_as_expected_tsv_says(self):
+        ran = self.listed()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(len(self.expected()), 3)
+        self.assertEqual(ran.stdout.splitlines(), self.expected())
+
+    def test_the_script_names_the_broken_manifest_on_stderr(self):
+        self.assertIn("broken/workflow.json", self.listed().stderr)
+
+    def test_each_fixture_is_word_for_word_in_the_mod_test(self):
+        text = WORKFLOWS_TEST.read_text()
+        for path in sorted(WORKFLOW_FIXTURES.glob("*/workflow.json")):
+            self.assertIn(path.read_text().rstrip("\n"), text, path.parent.name)
+
+    def test_the_mod_test_asserts_expected_tsv_lines(self):
+        text = WORKFLOWS_TEST.read_text()
+        for line in self.expected():
+            self.assertIn("'{}'".format(line.replace("\t", "\\t")), text)
 
 
 if __name__ == "__main__":
