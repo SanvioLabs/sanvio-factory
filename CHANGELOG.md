@@ -44,7 +44,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-11-29: The loop's git never looks inside a repository left in a worktree
 
-A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD` instead of letting `git add` look inside it. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
+A repository a command or a build leaves in an issue's worktree, staged as a submodule or not, no longer gets the loop's own git to run what that repository's config names, such as an fsmonitor or a clean filter, outside the sandbox. Every git the loop runs in a worktree has the submodule settings off, `git status` and `git diff` take `--ignore-submodules=dirty`, and the loop stages a submodule's commit from its `HEAD`, read from its files without running git there, instead of letting `git add` look inside it. A submodule entry at a path git might not match exactly blocks the issue with nothing staged. A submodule whose commit moved is still staged; a change inside one that isn't committed there no longer reaches the round's commit.
 
 **Needs:** 2026-11-29: Sandboxed commands can't repoint their worktree's git; 2026-11-29: A held command fails when its session can't be confirmed empty
 
