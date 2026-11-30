@@ -187,7 +187,7 @@ both reviews? It ends `VERDICT: CONTINUE` or `VERDICT: REPLAN`, with a reason.
 
 | ID | Requirement |
 |---|---|
-| NFR-001 | Python 3.9 or newer, standard library only, as `scripts/loop.py` is. |
+| NFR-001 | Python 3.9 or newer, standard library only, as [`scripts/loop.py`](../../../scripts/loop.py) is. |
 | NFR-002 | Off by default, so a copy that doesn't turn it on pays nothing. |
 | NFR-003 | Its runs count against `max_issue_tokens` like every other agent run of the issue. |
 
