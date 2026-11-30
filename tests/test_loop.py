@@ -13390,7 +13390,7 @@ def stand_in_sandbox(test, bin_dir):
     for name, kwargs in (("SANDBOX_EXEC", {"new": str(path)}), ("sandbox_available", {"return_value": True}),
                          ("sandbox_probe", {"return_value": None}),
                          ("disk_format", {"return_value": ("apfs", Path("/"), None)}),
-                         ("end_sandbox", {"return_value": True})):
+                         ("end_sandbox", {"return_value": True}), ("sandbox_seen", {"return_value": True})):
         patcher = mock.patch.object(loop, name, **kwargs)
         patcher.start()
         test.addCleanup(patcher.stop)
@@ -14552,6 +14552,99 @@ class TestEscapedProcesses(unittest.TestCase):
         with mock.patch.object(loop, "sandbox_checker", return_value=None):
             self.assertFalse(loop.end_sandbox(self.marks()))
 
+    def test_one_it_may_not_signal_fails_the_sweep_and_an_interrupted_one_lets_go_what_it_stopped(self):
+        marks, kills = self.marks(), []
+
+        def refuse(pid, sig):
+            kills.append((pid, sig))
+            if sig == signal.SIGSTOP and pid == 102:
+                raise PermissionError
+
+        answers = {(101, "marker"): [1], (101, "sibling"): [0], (102, "marker"): [1], (102, "sibling"): [0]}
+
+        def check(pid, path):
+            return answers[(pid, "marker" if path == marks.marker else "sibling")][0]
+
+        with mock.patch.object(loop, "user_processes", return_value=[(101, "S"), (102, "S")]), \
+                mock.patch.object(loop.os, "kill", side_effect=refuse), mock.patch.object(loop.time, "sleep"):
+            self.assertFalse(loop.end_sandbox(marks, check=check))
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (102, signal.SIGSTOP), (101, signal.SIGKILL)])
+        kills.clear()
+
+        def interrupted(pid, path):
+            if kills:  # the second look, after the stop
+                raise KeyboardInterrupt
+            return check(pid, path)
+
+        with mock.patch.object(loop, "user_processes", return_value=[(101, "S")]), \
+                mock.patch.object(loop.os, "kill", side_effect=lambda pid, sig: kills.append((pid, sig))):
+            with self.assertRaises(KeyboardInterrupt):
+                loop.end_sandbox(marks, check=interrupted)
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (101, signal.SIGCONT)])
+
+    def test_the_listing_takes_a_real_or_effective_user_and_refuses_a_line_it_cant_read(self):
+        me = os.getuid()
+        listed = "    1     0     0 Ss\n  201 {u} {u} S\n  202 {u}   0 S+\n  203     0 {u} Ss\n  204   999   999 S\n\n"
+        with mock.patch.object(loop.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, listed.format(u=me), "")) as ran:
+            self.assertEqual(loop.user_processes(), [(201, "S"), (202, "S+"), (203, "Ss")])
+        self.assertIn("pid=,ruid=,uid=,stat=", ran.call_args[0][0])
+        for bad in ("  201 {u} {u}\n", "  x {u} {u} S\n", " 201 {u} - S\n"):
+            with self.subTest(bad=bad), mock.patch.object(loop.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, bad.format(u=me), "")):
+                self.assertIsNone(loop.user_processes())
+        with mock.patch.object(loop.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
+            self.assertIsNone(loop.user_processes())
+
+    def test_a_command_is_seen_in_its_sandbox_or_ends_first_and_one_never_seen_counts_against_it(self):
+        marks = self.marks()
+        proc = mock.Mock(pid=301)
+        for name, answers, ended, expected in (("seen", [(1, 0)], [False], True),
+                                               ("ended first", [(0, 0)], [True], None),
+                                               ("never", [(0, 0)], [False], False),
+                                               ("errs", [(-1, 0)], [False], False)):
+            with self.subTest(name):
+                said = list(answers)
+
+                def check(pid, path, said=said):
+                    marker, sibling = said[0]
+                    return marker if path == marks.marker else sibling
+
+                with mock.patch.object(loop, "wait_unreaped", side_effect=lambda p, t: ended[0]):
+                    self.assertEqual(loop.sandbox_seen(proc, marks, check=check, wait=0.05), expected)
+        with mock.patch.object(loop, "sandbox_checker", return_value=None):
+            self.assertIs(loop.sandbox_seen(proc, marks), False)
+
+    def test_a_command_never_seen_in_its_sandbox_fails_and_holds_git_there(self):
+        lp = loop.Loop(self.root, dict(loop.DEFAULTS))
+        with mock.patch.object(loop, "end_sandbox", return_value=True), \
+                mock.patch.object(loop, "sandbox_seen", return_value=False) as seen:
+            lp.sh(["/bin/sh", "-c", "echo hi"], cwd=self.root, held=True, marks=self.marks())
+        self.assertTrue(seen.called)
+        self.assertTrue(lp.unconfirmed_under(self.root))
+        lp = loop.Loop(self.root, dict(loop.DEFAULTS))
+        with mock.patch.object(loop, "end_sandbox", return_value=True), \
+                mock.patch.object(loop, "sandbox_seen", return_value=None):
+            self.assertEqual(lp.sh(["/bin/sh", "-c", "echo hi"], cwd=self.root, held=True, marks=self.marks()),
+                             (0, "hi\n"))
+        self.assertFalse(lp.unconfirmed_under(self.root))
+
+    def test_on_a_real_mac_a_callers_command_cant_put_itself_in_a_second_sandbox(self):
+        """#805: a process in two sandboxes could deny itself the sibling and never be found. The kernel refuses
+        sandbox_apply inside one."""
+        self.real_sandbox()
+        code, out, _, _, _ = self.caller_run(
+            "nested", "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/echo NESTED-RAN; echo code=$?")
+        self.assertNotIn("NESTED-RAN", out)
+        self.assertIn("sandbox_apply: Operation not permitted", out)
+
+    @unittest.skipUnless(sys.platform == "darwin", "libSystem is macOS's")
+    def test_without_the_no_report_flag_in_the_library_there_is_no_check(self):
+        import ctypes
+        with mock.patch.object(ctypes.c_int, "in_dll", side_effect=ValueError("symbol not found")):
+            self.assertIsNone(loop.sandbox_checker())
+        self.assertIsNotNone(loop.sandbox_checker())
+
     def test_one_that_never_goes_fails_after_its_sweeps(self):
         done, kills = self.sweep({(101, "marker"): [1], (101, "sibling"): [0]}, [(101, "S")])
         self.assertFalse(done)
@@ -15334,14 +15427,16 @@ class TestCallerCommands(unittest.TestCase):
         groups = []
         real = loop.Loop.ran
 
-        def ran(runner, cmd, cwd, stdin, timeout, shell, stderr, env, partial, held=False):
-            groups.append((cmd[0] if isinstance(cmd, list) else cmd, held))
-            return real(runner, cmd, cwd, stdin, timeout, shell, stderr, env, partial, held)
+        def ran(runner, cmd, cwd, stdin, timeout, shell, stderr, env, partial, held=False, marks=None):
+            groups.append((cmd[0] if isinstance(cmd, list) else cmd, held, isinstance(marks, loop.Marks)))
+            return real(runner, cmd, cwd, stdin, timeout, shell, stderr, env, partial, held, marks)
 
         with mock.patch.object(loop.Loop, "ran", ran):
             self.go()
-        self.assertIn((loop.SANDBOX_EXEC, True), groups)
-        self.assertEqual({name for name, group in groups if group}, {loop.SANDBOX_EXEC})
+        self.assertIn((loop.SANDBOX_EXEC, True, True), groups)
+        self.assertEqual({name for name, group, _ in groups if group}, {loop.SANDBOX_EXEC})
+        # #805: every caller's command has marks, so end_sandbox() can find what it leaves.
+        self.assertTrue(all(marked for name, group, marked in groups if name == loop.SANDBOX_EXEC))
 
     def test_git_state_sees_a_changed_config_a_new_hook_a_relinked_hook_and_a_rewritten_git_file(self):
         self.caller(**self.FACTORY)

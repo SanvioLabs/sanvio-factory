@@ -654,19 +654,23 @@ def end_session(leader, sweeps=5):
 # refused the one and allowed the other is in that command's sandbox, which no child can leave, setsid or not.
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
 SANDBOX_FILTER_PATH = 1
-SANDBOX_CHECK_NO_REPORT = 0x40000000  # the check itself logs nothing, so it never shows among a command's refusals
+SANDBOX_SEEN_WAIT = 5.0  # how long a caller's running command has to show as in its sandbox (#805)
 Marks = collections.namedtuple("Marks", "folder marker sibling inodes")
 
 
 def sandbox_checker():
     """A function (pid, path) giving libSystem's sandbox_check() for file-read-data on path: 0 where pid's sandbox
-    allows it, 1 where it refuses it, and less than 0 for an error; None where libSystem or the symbol isn't
-    there. sandbox_check takes the path as a variadic argument: arm64 passes those on the stack, so five unused
-    arguments fill the registers left before it, while x86_64 passes them as it does the rest."""
+    allows it, 1 where it refuses it, and less than 0 for an error; None where libSystem, the function or its
+    SANDBOX_CHECK_NO_REPORT isn't there. That flag, read from the library rather than written here, keeps the check
+    from reporting a refusal, so none shows among a command's own (#807). sandbox_check takes the path as a
+    variadic argument: arm64 passes those on the stack, so five unused arguments fill the registers left before
+    it, while x86_64 passes them as it does the rest."""
     try:
         import ctypes  # here: a Windows or Linux loop never calls this
-        function = ctypes.CDLL(LIBSYSTEM, use_errno=True).sandbox_check
-    except (OSError, AttributeError, ImportError):
+        library = ctypes.CDLL(LIBSYSTEM, use_errno=True)
+        function = library.sandbox_check
+        no_report = ctypes.c_int.in_dll(library, "SANDBOX_CHECK_NO_REPORT").value
+    except (OSError, AttributeError, ImportError, ValueError):
         return None
     function.restype = ctypes.c_int
     arm = platform.machine() == "arm64"
@@ -674,15 +678,16 @@ def sandbox_checker():
     function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int] + pad + [ctypes.c_char_p]
 
     def check(pid, path):
-        return function(*([pid, b"file-read-data", SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT]
+        return function(*([pid, b"file-read-data", SANDBOX_FILTER_PATH | no_report]
                           + [0] * len(pad) + [os.fsencode(str(path))]))
     return check
 
 
 def user_processes():
-    """(pid, state) for each process of this user's, as /bin/ps lists them, or None where it can't list them."""
+    """(pid, state) for each process whose real or effective user is this one, as /bin/ps lists them, so one a
+    setuid program runs as another user is still among them; None where it can't list them, or can't read a line."""
     try:
-        done = subprocess.run(["/bin/ps", "-A", "-o", "pid=,uid=,stat="], capture_output=True, text=True,
+        done = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ruid=,uid=,stat="], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -691,8 +696,12 @@ def user_processes():
     uid, found = os.getuid(), []
     for line in done.stdout.splitlines():
         words = line.split()
-        if len(words) >= 3 and words[0].isdigit() and words[1].isdigit() and int(words[1]) == uid:
-            found.append((int(words[0]), words[2]))
+        if not words:
+            continue
+        if len(words) < 4 or not all(word.isdigit() for word in words[:3]):
+            return None
+        if uid in (int(words[1]), int(words[2])):
+            found.append((int(words[0]), words[3]))
     return found
 
 
@@ -748,7 +757,8 @@ def end_sandbox(marks, leader=None, sweeps=5, check=None):
     (#805): True once two scans in a row find none, False where a scan can't tell or the last finds one. Each it
     finds is stopped, checked again, and killed only if it still is one, else let go, so a pid taken by another
     process between the scan and the signal is never killed, and a check that errs there lets it go and fails the
-    sweep. Never the loop's own process, nor leader."""
+    sweep, as does one it may not signal. Whatever stops it partway, a Ctrl-C included, each one it stopped and
+    didn't kill is let go. Never the loop's own process, nor leader."""
     check = check or sandbox_checker()
     clean = 0
     for sweep in range(sweeps + 1):
@@ -762,19 +772,54 @@ def end_sandbox(marks, leader=None, sweeps=5, check=None):
             if clean == 2:
                 return True
             continue
-        clean = 0
-        for pid in members:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGSTOP)
-        erred = False
-        for pid in members:
-            still = sandbox_member(check, pid, marks)
-            erred = erred or still is None
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL if still else signal.SIGCONT)
+        clean, erred, stopped = 0, False, []
+        try:
+            for pid in members:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                    stopped.append(pid)
+                except ProcessLookupError:
+                    pass  # gone: the next scan looks again
+                except PermissionError:
+                    erred = True  # in the sandbox, and not ours to stop
+            for pid in list(stopped):
+                still = sandbox_member(check, pid, marks)
+                if still:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        stopped.remove(pid)
+                    except ProcessLookupError:
+                        stopped.remove(pid)
+                    except PermissionError:
+                        erred = True
+                else:
+                    erred = erred or still is None
+        finally:
+            for pid in stopped:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGCONT)
         if erred:
             return False
     return False
+
+
+def sandbox_seen(proc, marks, check=None, wait=SANDBOX_SEEN_WAIT):
+    """Whether proc, a caller's command, shows as in the sandbox marks name while it runs (#805): True once it does,
+    None where it ends first, and False where it's still running after wait seconds and never has, or the check
+    can't tell, as where the kernel's answer has changed so that end_sandbox() would find no one. It never reaps
+    proc. A command that ends before it's seen leaves nothing to tell from."""
+    check = check or sandbox_checker()
+    if check is None:
+        return False
+    ends = time.monotonic() + wait
+    while True:
+        member = sandbox_member(check, proc.pid, marks)
+        if member:
+            return True
+        if wait_unreaped(proc, 0.02):
+            return None
+        if member is None or time.monotonic() > ends:
+            return False
 
 
 def wait_unreaped(proc, timeout=None):
@@ -5222,8 +5267,10 @@ class Loop:
     def sandbox_marks(self, tree, scratch):
         """Marks for one caller's command's sandbox (#805): a folder of the system's temp folder's, made for it, holding
         an empty marker and sibling with names no one can guess. A string says why it refused: a folder that resolves
-        under tree, scratch or a caller_write_allow path, where the command could replace either file. The folder's
-        own path is never readable in the sandbox, so the command can't list it or find the marker's name."""
+        under tree, scratch or a caller_write_allow path, where the command could replace either file. Under the
+        system's temp folder, which the profile denies reading, the command can't list it either; where TMPDIR or
+        caller_read_allow lets it, it can learn the names, which changes nothing: writing them stays denied, and
+        no process can change which sandbox it's in."""
         folder = tempfile.mkdtemp(prefix="sanvio-mark-")
         try:
             real = os.path.realpath(folder)
@@ -5248,7 +5295,7 @@ class Loop:
 
     def sandbox_find_problem(self, wait=5.0):
         """None where end_sandbox() finds a caller's command's processes on this machine, or why not (#805). It runs a
-        /bin/sleep under caller_profile() with marks of its own, as caller_command() would, and the scan of this
+        /bin/sleep under caller_profile() with marks and a tag of its own, as caller_command() would, and the scan of this
         user's processes has to find that process and nothing else, so the loop's own process isn't one. The sleep
         is ended through its own Popen and its files removed. run() takes no issue for a caller where this fails."""
         check = sandbox_checker()
@@ -5265,7 +5312,8 @@ class Loop:
             profile = caller_profile(Path.home(), self.root, tree, self.repo, scratch, self.checkout_folders(),
                                      state_dir(self.root, self.project.name if self.project else None),
                                      self.cfg.get("caller_read_allow") or (), self.cfg.get("caller_write_allow") or (),
-                                     extra=caller_denied(self.root, self.repo), marks=marks)
+                                     extra=caller_denied(self.root, self.repo), tag="sanvio-" + secrets.token_hex(8),
+                                     marks=marks)
             proc = subprocess.Popen([SANDBOX_EXEC, "-p", profile, "/bin/sleep", "60"], cwd=str(tree),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
@@ -5513,7 +5561,8 @@ class Loop:
         one ERROR line says so: own_command() then fails the command and ran() runs no git there (#765). With marks,
         a caller's command's sandbox, end_sandbox() then ends whatever is still running in that sandbox, which takes
         a process that started a session of its own with setsid, and a sandbox it can't confirm empty counts the
-        same as a session (#805)."""
+        same as a session. So that sweep can't find no one only because the kernel's answer changed, the command
+        itself has to show as in its sandbox while it runs, sandbox_seen(), or it counts the same (#805)."""
         proc = subprocess.Popen(cmd, cwd=str(cwd or self.root), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         parts = {"out": [], "err": []}
@@ -5537,7 +5586,11 @@ class Loop:
             return (end_sandbox(marks, proc.pid) if marks else True) and session
 
         try:
-            timed_out = not wait_unreaped(proc, timeout)
+            started, seen = time.monotonic(), None
+            if marks:
+                seen = sandbox_seen(proc, marks)
+            left = None if timeout is None else max(0.0, timeout - (time.monotonic() - started))
+            timed_out = not wait_unreaped(proc, left)
             if timed_out:
                 sweep()  # its group, the command included, then the rest of its session and its sandbox
                 try:
@@ -5545,7 +5598,7 @@ class Loop:
                 except (ProcessLookupError, PermissionError):
                     pass
                 wait_unreaped(proc)
-            confirmed = sweep()
+            confirmed = sweep() and seen is not False
         finally:
             if confirmed is None:
                 sweep()  # stopped on the way, by an error or a Ctrl-C: still nothing left running
