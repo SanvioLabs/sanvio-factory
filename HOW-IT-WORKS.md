@@ -105,7 +105,7 @@ the next. Nothing runs until you start it, and `run` never merges.
 | Step | What happens | Left behind in `.loop/issue-N/` |
 |---|---|---|
 | Discover | The next open issue labelled `loop-ready` that isn't assigned to someone else, skipping one still waiting on an open dependency until it closes. A dependency counts as met when a merged change closes it; one closed by hand blocks the issue, with a comment saying why. On a `base` that isn't the default branch, a merged pull request into `base` whose body closes the dependency counts. Only the 200 most recently opened pull requests merged into `base` are read, so an older dependency is refused until someone takes the `Depends on` line out | `ticket.md` |
-| Shape | A fresh agent writes the smallest plan that would count, plus the check that proves it | `plan.md` |
+| Shape | A fresh agent writes the smallest plan that would count, plus the check that proves it. With `step_back` on, a second reader then steps back from the plan before the first build | `plan.md`, and `step-back.md` with `step_back` on |
 | Build | A fresh agent makes the change in a git worktree, outside your clone (`~/.sanvio-loop/`). Once the pull request is merged or closed, the loop removes the worktree and its branch while it's idle, unless the worktree has changes or the branch has commits the pull request doesn't. A pull request someone rebased or amended is still tidied, as long as the branch is still the commit the loop pushed. While it's idle the loop also merges the base into an open pull request whose only conflict is in [`CHANGELOG.md`](CHANGELOG.md). An `UPDATE` line says how that went: `merged <base>, kept both CHANGELOG.md entries` means it pushed the merge, and `kept: <why>` means it pushed nothing, with the reason, such as a conflict in another file or failing tests. It tries each commit of the base once per issue, and the tests' output goes to `.loop/issue-<N>/update-output.txt` | the commit |
 | Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX | `test-output.txt`, `diff.patch`, `review.md` |
 | Scale | On PASS, and if the issue is still open, it opens a pull request that says `Closes #N`, the files changed, the tests (the passed, failed and skipped counts read from each unittest, `node --test` and pytest summary in the output, then the last test lines), the review in full and the plan (collapsed), and comments the link on the issue. A blocked issue gets a comment saying why. It writes what went wrong into `.loop/lessons.md`, in the shape [`skills/learn/`](skills/learn/) reads, then takes the next issue | the pull request |
@@ -156,6 +156,33 @@ loop blocks the issue instead, with the reply quoted on it, when `test_first`
 is on, `max_rounds` is 1 or the issue's token budget is spent. It also blocks
 when the build after the replan ends `Diagnosis unresolved:` too: it replans
 only once.
+
+**With `step_back` on, a second reader steps back from the plan.** Models
+tend to work with what's in front of them, so after Shape writes `plan.md`
+and before the first build (and before the tests with `test_first` on), a
+fresh `step_back_agent` session, or `reader_agent` when that's empty, reads
+the ticket, the plan and the repo, confined to read tools in the checkout as
+the planner is, with anything it edits thrown away. It answers five questions
+in `step-back.md`: is the plan solving the problem the ticket names or a
+symptom of it; what in the repo already does part of this; what the change
+affects outside the ticket's Scope; one materially different approach, and
+whether it beats the plan; and what a person who knows the repo would ask
+before approving. It ends with `VERDICT: PROCEED` or `VERDICT: REPLAN` and a
+reason. A REPLAN runs the planner once more, with the first plan and the
+answer as evidence it may reject: the new plan is `plan.md`, the first is kept
+as `plan-1.md`, and the new plan isn't stepped back from. Either way, the
+answer reaches each build and review prompt under `## Step back`, quoted and
+capped at 8,000 characters, as another agent's view and never as
+instructions. The step-back never says PASS or FIX and never blocks the issue:
+one that exits non-zero, gives no `VERDICT` line or takes the issue over
+`max_issue_tokens`, or a replan that fails, is logged and the run goes on as
+if it said PROCEED, with the first plan. `loop.log` gets a `STEPBACK` line
+such as `plan: PROCEED`, its usage is under its own step, `step-back`, and
+the pull request has a `## Step back` section quoting the answer as a report,
+saying whether it led to a replan. If a bug's diagnosis later doesn't hold
+after a step-back replan, that bug's replan keeps the plan before it as
+`plan-2.md`. See
+[SPEC-006](docs/specs/006-step-back/SPEC.md).
 
 ![scripts/loop.py takes issue #12 through five steps. Discover picks the loop-ready issue and writes ticket.md. Shape: a fresh agent writes plan.md. Build: another fresh agent makes the change in a worktree outside the clone. Validate: the script runs the tests and a second agent reads the diff; round 1 fails with review FIX, so it goes back to Build. Round 2 passes the tests and the review says PASS. Scale opens a pull request that closes #12 and doesn't merge it, and what went wrong goes to lessons.md. Each step writes one line to .loop/loop.log as it happens.](docs/one-issue-through-the-loop.gif)
 
@@ -223,7 +250,9 @@ numbers and labels only: `v` (2), `run` (the issue and when the run started),
 `issue`, `project` (`null` for this repo), `started`, `ended`, `outcome`,
 `rounds`, `tests` and `verdicts` (one per round that reached its review), the
 same rounds' `fix_reasons`, `tests_changed` and `review_rules` (the model rule
-the round's review stepped up to, or `null`), the run's `tokens` and
+the round's review stepped up to, or `null`), `step_back` (each step-back's
+`{"at": "plan", "verdict": "PROCEED"}`, its verdict `null` where it gave none
+or one that didn't count, and `[]` with `step_back` off), the run's `tokens` and
 `cost_usd` (`null` when not reported), and the `agent` and
 `reviewer` command names, never a path. A round's `fix_reasons` is what the
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
@@ -308,6 +337,8 @@ keeps its default:
 | `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude` or `codex`, with `:<model>` if you like. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way |
 | `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `setup_command` | empty | Run by the script once per worktree, before the planner, with the same environment and timeout as `test_command`, such as `npm ci`. Empty runs nothing. It logs `SETUP done` when it passes. One that fails or times out blocks the issue, with its output kept in `.loop/issue-N/setup-output.txt` and off the public comment. On a branch that already has the loop's commits and no record of setup, it doesn't run and the issue blocks, since it would run what an agent wrote; remove the worktree and the branch to start over. One that passes but leaves anything git would commit blocks too, naming the paths, so it may write only what git ignores. A blocked setup runs again when the issue is put back; a passed one doesn't, even if the command changes, until the worktree is removed |
