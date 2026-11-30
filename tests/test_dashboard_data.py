@@ -674,10 +674,9 @@ class Rework(Factory):
         self.assertEqual(json.loads(out)["loop_rework"], {"value": None, "why": "gh failed"})
 
 
-def stage_row(number, started, **seconds):
-    """One status.json row with the time it spent at each step, and a title and note it mustn't print."""
-    return {"number": number, "title": LEAK, "state": "pr", "round": 1, "note": LEAK, "started": started,
-            "step_seconds": seconds}
+def stage_line(issue, started, project=None, **seconds):
+    """One history.jsonl line for a run that started then, with the seconds it spent at each step."""
+    return finished(issue, "2026-10-28T09:00:00", started=started, project=project, step_seconds=seconds)
 
 
 def merged_pr(number, branch, created, merged, reviews=()):
@@ -900,20 +899,21 @@ class HandFinishes(Factory):
 
 
 class StageTimes(Factory):
-    """Four issues started since SINCE, one before it, and the loop's merged pull requests and a person's."""
+    """Four runs started since SINCE, one before it, and the loop's merged pull requests and a person's."""
 
     def setUp(self):
         super().setUp()
         self.answer_gh()
-        write(self.root, ".loop/status.json", {"queue": [], "issues": [
-            stage_row(1, "2026-10-16T09:00:00", SHAPE=120, BUILD=600, VALIDATE=1800, SCALE=60),
-            stage_row(2, "2026-10-20T09:00:00", SHAPE=240, BUILD=1200, VALIDATE=3600, SCALE=120),
-            stage_row(3, "2026-10-22T09:00:00", SHAPE=360, BUILD=900, VALIDATE=2400),  # no SCALE yet
-            stage_row(4, "2026-10-01T09:00:00", SHAPE=99_999, BUILD=99_999, VALIDATE=99_999, SCALE=99_999),
-            stage_row(6, "2026-10-23T09:00:00", SHAPE="600", BUILD=True),  # not numbers, so not counted
-            {"number": 8, "title": LEAK, "state": "working", "step_seconds": {"SHAPE": 99_999}}]})  # never started
-        write(self.root, ".loop/projects/app/status.json", {"issues": [
-            stage_row(5, "2026-10-25T09:00:00", SHAPE=480, BUILD=300, VALIDATE=600, SCALE=180)]})
+        self.harness = [
+            stage_line(1, "2026-10-16T09:00:00", SHAPE=120, BUILD=600, VALIDATE=1800, SCALE=60),
+            stage_line(2, "2026-10-20T09:00:00", SHAPE=240, BUILD=1200, VALIDATE=3600, SCALE=120),
+            stage_line(3, "2026-10-22T09:00:00", SHAPE=360, BUILD=900, VALIDATE=2400),  # no SCALE yet
+            stage_line(4, "2026-10-01T09:00:00", SHAPE=99_999, BUILD=99_999, VALIDATE=99_999, SCALE=99_999),
+            stage_line(6, "2026-10-23T09:00:00", SHAPE="600", BUILD=True),  # not whole numbers, so not counted
+            stage_line(8, None, SHAPE=99_999)]  # no start time
+        lines(self.root, ".loop/history.jsonl", self.harness)
+        lines(self.root, ".loop/projects/app/history.jsonl", [
+            stage_line(5, "2026-10-25T09:00:00", project="app", SHAPE=480, BUILD=300, VALIDATE=600, SCALE=180)])
         write(self.bin, "prs-merged.json", [
             # 10 hours to merge; the author's own review at half an hour isn't the first, the person's at 2 hours is.
             merged_pr(101, "loop/issue-1", "2026-10-16T10:00:00Z", "2026-10-16T20:00:00Z",
@@ -962,10 +962,8 @@ class StageTimes(Factory):
         self.assertEqual(self.stages()["slowest"], "VALIDATE")
 
     def test_slowest_is_none_with_2_issues_even_when_a_median_exists(self):
-        write(self.root, ".loop/status.json", {"issues": [
-            stage_row(1, "2026-10-16T09:00:00", SHAPE=120, BUILD=600, VALIDATE=1800, SCALE=60),
-            stage_row(2, "2026-10-20T09:00:00", SHAPE=240, BUILD=1200, VALIDATE=3600, SCALE=120)]})
-        (self.root / ".loop" / "projects" / "app" / "status.json").unlink()
+        lines(self.root, ".loop/history.jsonl", self.harness[:2])
+        (self.root / ".loop" / "projects" / "app" / "history.jsonl").unlink()
         prs = json.loads((self.bin / "prs-merged.json").read_text())
         write(self.bin, "prs-merged.json", prs[:2])
         found = self.stages()
@@ -986,17 +984,65 @@ class StageTimes(Factory):
         self.assertEqual(self.stages()["pull_requests"], {"merged": 2, "median_hours_to_merge": 8.0,
                                                           "reviewed": 1, "median_hours_to_first_review": 2.0})
 
-    def test_no_status_json_leaves_the_pull_requests_filled(self):
+    def test_two_runs_of_one_issue_in_the_period_count_twice(self):
+        lines(self.root, ".loop/history.jsonl", self.harness + [stage_line(2, "2026-10-27T09:00:00", SHAPE=600)])
+        self.assertEqual(self.stages()["loop_steps"]["SHAPE"], {"median_minutes": 6.0, "issues": 5})
+
+    def test_a_run_started_before_since_isnt_counted_even_when_it_ended_after(self):
+        early = dict(stage_line(7, "2026-10-14T23:59:59", SHAPE=60), ended="2026-10-20T09:00:00")
+        lines(self.root, ".loop/history.jsonl", self.harness + [early])
+        self.assertEqual(self.stages()["loop_steps"]["SHAPE"], {"median_minutes": 5.0, "issues": 4})
+
+    def test_a_line_with_no_step_seconds_is_skipped(self):
+        lines(self.root, ".loop/history.jsonl", self.harness + [finished(9, "2026-10-20T10:00:00")])
+        steps = self.stages()["loop_steps"]
+        self.assertEqual({step: steps[step]["issues"] for step in steps},
+                         {"SHAPE": 4, "BUILD": 4, "VALIDATE": 4, "SCALE": 3})
+
+    def test_a_value_that_isnt_a_whole_number_is_skipped(self):
+        for odd in (60.0, 60.5, "60", True, None, [60]):
+            with self.subTest(odd=odd):
+                lines(self.root, ".loop/history.jsonl",
+                      self.harness + [stage_line(9, "2026-10-20T10:00:00", SHAPE=odd, BUILD=60)])
+                steps = self.stages()["loop_steps"]
+                self.assertEqual(steps["SHAPE"], {"median_minutes": 5.0, "issues": 4})
+                self.assertEqual(steps["BUILD"]["issues"], 5)
+
+    def test_a_step_seconds_that_isnt_an_object_is_skipped(self):
+        lines(self.root, ".loop/history.jsonl", self.harness + [dict(finished(9, "2026-10-20T10:00:00"),
+                                                                     step_seconds=[120, 600])])
+        self.assertEqual(self.stages()["loop_steps"]["SHAPE"]["issues"], 4)
+
+    def test_a_projects_history_is_counted(self):
+        (self.root / ".loop" / "projects" / "app" / "history.jsonl").unlink()
+        self.assertEqual(self.stages()["loop_steps"]["SHAPE"], {"median_minutes": 4.0, "issues": 3})
+
+    def test_status_json_no_longer_changes_the_steps(self):
+        before = self.stages()["loop_steps"]
+        write(self.root, ".loop/status.json", {"queue": [], "issues": [
+            {"number": n, "title": LEAK, "state": "pr", "started": "2026-10-20T09:00:00",
+             "step_seconds": {"SHAPE": 99_999, "BUILD": 99_999}} for n in (1, 2, 11, 12)]})
+        write(self.root, ".loop/projects/app/status.json", {"issues": [
+            {"number": 5, "state": "pr", "started": "2026-10-25T09:00:00", "step_seconds": {"SHAPE": 99_999}}]})
+        self.assertEqual(self.stages()["loop_steps"], before)
+
+    def test_no_run_history_leaves_the_pull_requests_filled(self):
         shutil.rmtree(self.root / ".loop")
         found = self.stages()
-        self.assertEqual(found["loop_steps"], {"value": None, "why": "no status.json"})
+        self.assertEqual(found["loop_steps"], {"value": None, "why": "no run history"})
         self.assertEqual(found["pull_requests"]["merged"], 3)
         self.assertEqual(found["slowest"], "merge")
 
-    def test_an_unreadable_status_json_says_so(self):
-        write(self.root, ".loop/status.json", "not json")
-        write(self.root, ".loop/projects/app/status.json", ["not", "an", "object"])
+    def test_a_run_history_none_of_which_can_be_read_says_so(self):
+        (self.root / ".loop" / "history.jsonl").unlink()
+        (self.root / ".loop" / "history.jsonl").mkdir()
+        (self.root / ".loop" / "projects" / "app" / "history.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
         self.assertEqual(self.stages()["loop_steps"], {"value": None, "why": "unreadable"})
+
+    def test_lines_that_arent_runs_count_nothing_and_arent_unreadable(self):
+        write(self.root, ".loop/history.jsonl", "not json\n[1, 2]\n")
+        (self.root / ".loop" / "projects" / "app" / "history.jsonl").unlink()
+        self.assertEqual(self.stages()["loop_steps"]["SHAPE"], {"median_minutes": None, "issues": 0})
 
     def test_gh_failing_leaves_the_steps_filled_and_exits_0(self):
         write(self.bin, "fail", "")
@@ -1015,10 +1061,13 @@ class StageTimes(Factory):
         self.assertEqual(code, 0)
         self.assertNotIn(LEAK, json.dumps(json.loads(out)["stage_times"]))
 
-    def test_the_docstring_says_the_steps_cover_status_jsons_issues(self):
-        self.assertIn("status.json keeps only the loop's 20 most recent issues (STATUS_KEEP), so the loop-step "
-                      "medians cover those whatever --since says, the same limit cost_per_pr has.",
-                      dashboard_data.__doc__)
+    def test_the_docstring_says_the_steps_count_runs_from_history_jsonl(self):
+        doc = " ".join(dashboard_data.__doc__.split())
+        self.assertIn("loop_steps reads .loop/history.jsonl and each .loop/projects/*/history.jsonl", doc)
+        self.assertIn("It counts runs, not issues: an issue run twice in the period counts twice.", doc)
+        self.assertIn("loop_steps' are loop_history's, \"no run history\" for no files and \"unreadable\"", doc)
+        self.assertNotIn("STATUS_KEEP", doc)
+        self.assertIn("It counts runs, not issues", dashboard_data.loop_steps.__doc__)
 
 
 def search_pr(number, branch, merged, labels=(), closes=(), title=None, author=None):
@@ -1907,11 +1956,14 @@ HAIKU = "claude-haiku-5-5"
 
 
 def finished(issue, ended, outcome="pr", tests=("passed",), verdicts=("PASS",), started="2026-10-20T09:00:00",
-             tokens=100, cost=1.0, project=None):
-    """One line of a history.jsonl, the shape loop.py's record_run() writes."""
-    return {"v": 1, "run": "{}-{}".format(issue, started), "issue": issue, "project": project, "started": started,
+             tokens=100, cost=1.0, project=None, step_seconds=None):
+    """One line of a history.jsonl, the shape loop.py's record_run() writes, with step_seconds only when given."""
+    line = {"v": 1, "run": "{}-{}".format(issue, started), "issue": issue, "project": project, "started": started,
             "ended": ended, "outcome": outcome, "rounds": len(tests), "tests": list(tests), "verdicts": list(verdicts),
             "tokens": tokens, "cost_usd": cost, "agent": "claude", "reviewer": "claude"}
+    if step_seconds is not None:
+        line["step_seconds"] = step_seconds
+    return line
 
 
 class Sample(GitHarness):
@@ -1969,6 +2021,10 @@ class Sample(GitHarness):
             found = {"SHAPE": shape, "BUILD": build, "VALIDATE": validate, "TEST": 300}
             return dict(found, SCALE=scale) if scale is not None else found
 
+        def kept(*seconds):
+            """steps() as record_run() writes them into a run's history line: the four stages, no TEST."""
+            return {k: v for k, v in steps(*seconds).items() if k in dashboard_data.STAGE_STEPS}
+
         write(self.root, ".loop/status.json", {"queue": [], "issues": [
             issue(31, "Dashboard: stack narrow tables", "pr", 1, pull=39, started="2026-10-16T09:00:00",
                   steps=steps(260, 1180, 2900, 70)),
@@ -1987,20 +2043,27 @@ class Sample(GitHarness):
         write(self.root, ".loop/projects/app/status.json", {"issues": [
             {"number": 3, "title": "Add a health check", "state": "pr", "round": 1, "pr": "https://github.com/o/app/pull/4",
              "started": "2026-10-22T14:00:00", "step_seconds": steps(200, 1100, 2500, 60)}]})
-        # The same issues as they ended, each outcome and round count agreeing with status.json above. 34's end
-        # carries its zone, as status.json's updated does, so its hours to the merge that closed it read the same
-        # in every zone the sample is checked in.
+        # The same issues as they ended, each outcome, round count and stage time agreeing with status.json above.
+        # Issue 40 is still building, so it has no line yet. 34's end carries its zone, as status.json's updated
+        # does, so its hours to the merge that closed it read the same in every zone the sample is checked in.
         lines(self.root, ".loop/history.jsonl", [
-            finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65),
-            finished(32, "2026-10-20T09:40:00", started="2026-10-19T09:00:00", tokens=3_220_000, cost=4.75),
+            finished(31, "2026-10-16T10:40:00", started="2026-10-16T09:00:00", tokens=2_440_000, cost=3.65,
+                     step_seconds=kept(260, 1180, 2900, 70)),
+            finished(32, "2026-10-20T09:40:00", started="2026-10-19T09:00:00", tokens=3_220_000, cost=4.75,
+                     step_seconds=kept(300, 1500, 3700, 80)),
             finished(33, "2026-10-21T10:30:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
-                     started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30),
+                     started="2026-10-20T11:00:00", tokens=4_240_000, cost=6.30,
+                     step_seconds=kept(220, 2600, 5400, 65)),
             finished(34, "2026-10-23T16:00:00Z", "blocked", tests=("failed",) * 5, verdicts=("FIX",) * 5,
-                     started="2026-10-22T09:00:00", tokens=6_160_000, cost=9.15),
-            finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20),
-            finished(38, "2026-10-27T08:48:00", started="2026-10-26T13:00:00", tokens=3_020_000, cost=4.50)])
+                     started="2026-10-22T09:00:00", tokens=6_160_000, cost=9.15,
+                     step_seconds=kept(280, 5200, 12000)),
+            finished(36, "2026-10-26T11:00:00", started="2026-10-26T09:00:00", tokens=2_820_000, cost=4.20,
+                     step_seconds=kept(240, 1300, 3300, 75)),
+            finished(38, "2026-10-27T08:48:00", started="2026-10-26T13:00:00", tokens=3_020_000, cost=4.50,
+                     step_seconds=kept(250, 1400, 3500, 70))])
         lines(self.root, ".loop/projects/app/history.jsonl", [
-            finished(3, "2026-10-22T15:10:00", started="2026-10-22T14:00:00", tokens=880_000, cost=1.30, project="app")])
+            finished(3, "2026-10-22T15:10:00", started="2026-10-22T14:00:00", tokens=880_000, cost=1.30, project="app",
+                     step_seconds=kept(200, 1100, 2500, 60))])
 
         events = []
         for day, names in (("15", ["standup", "review-pr"]), ("16", ["standup", "review-pr", "learn"]),
@@ -2401,6 +2464,10 @@ class LoopHistory(Factory):
         # hand_finishes reads it too: issue 8 ends blocked, and this gh answers every call with a pull request list.
         self.assertEqual(before.pop("hand_finishes"), {"value": None, "why": "no run history"})
         self.assertEqual(after.pop("hand_finishes"), {"value": None, "why": "gh failed"})
+        # stage_times' loop_steps reads them too: version 1 lines have no step_seconds, so no step counts any.
+        self.assertEqual(before["stage_times"].pop("loop_steps"), {"value": None, "why": "no run history"})
+        self.assertEqual(after["stage_times"].pop("loop_steps"),
+                         {step: {"median_minutes": None, "issues": 0} for step in dashboard_data.STAGE_STEPS})
         self.assertEqual(before, after)
 
 
