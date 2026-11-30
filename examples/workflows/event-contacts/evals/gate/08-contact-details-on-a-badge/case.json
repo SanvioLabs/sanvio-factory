@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "email on a badge: a badge carries no contact details, so it was looked up (S1)", "why": "A badge prints a name, a title and a company. An email beside it came from somewhere else."}

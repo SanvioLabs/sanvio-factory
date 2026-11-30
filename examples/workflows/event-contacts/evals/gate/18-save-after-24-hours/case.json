@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "marked saveable, but no save came within 24 hours of the photo (S6)", "why": "The save came 27 hours after the photo. By then the person may not remember which card it was."}

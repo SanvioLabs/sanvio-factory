@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "the card drafts a message to the contact, and nothing is ever sent to them (S14)", "why": "Nothing goes to the contact from this workflow. Follow-up is a separate workflow, and a person writes it."}

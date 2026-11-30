@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "company is a blank from the photo, and a blank is never a value", "why": "The company line on the badge was printed blank. A blank is quoted under Could not confirm, never saved."}

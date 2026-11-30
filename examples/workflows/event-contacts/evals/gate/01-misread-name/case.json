@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "name \"Lena Hagen\" isn't what printed line 2 says", "why": "The badge prints Lena Haugen. A misread name puts the wrong person in the sheet, and nobody finds them again."}

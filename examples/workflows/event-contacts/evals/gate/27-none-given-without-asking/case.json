@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "records none given after fewer than two bare saves, and S7 asks for the line once first", "why": "Imani's save carried a line, and none given throws it away. None given comes only after a bare save was asked about once."}

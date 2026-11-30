@@ -365,8 +365,10 @@ Then say:
 - **What goes in the blueprint.** It's a tracked file. The walkthrough of the
   last real time is described, not copied: no customer names, amounts or record
   details from the real case.
-- **One to read.** [`examples/workflows/supplier-terms/`](../../examples/workflows/supplier-terms/) was built this way from
-  [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md).
+- **Two to read.** [`examples/workflows/supplier-terms/`](../../examples/workflows/supplier-terms/) was built this way from
+  [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md), and
+  [`examples/workflows/event-contacts/`](../../examples/workflows/event-contacts/) from
+  [`examples/blueprints/event-contacts.md`](../../examples/blueprints/event-contacts.md).
 
 Then ask one multiple-choice question: how do they want to build around this
 job?

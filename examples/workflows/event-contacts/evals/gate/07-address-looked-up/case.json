@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "address \"PO Box 118, Ridgefield\" isn't printed on the card or given in a reply, so it was looked up or guessed (S2)", "why": "The card prints no address. Contact details come only from the card, never the web."}

@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "describes how the person looks (\"beard\"), and S4 never reads a face", "why": "The photo is read for its printed text only. Nothing about how the person looks goes on the card."}
