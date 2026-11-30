@@ -468,6 +468,29 @@ class Queries(Fixture):
         per_day = {(str(r["time"])[:10], r["outcome"]): r["runs"] for r in self.rows("health-failures-per-day.sql")}
         self.assertEqual(per_day, {("2026-11-21", "blocked"): 1, ("2026-11-21", "stopped"): 1})
 
+    def test_pull_requests_by_project_count_an_issue_once_and_the_picker_narrows_every_activity_panel(self):
+        self.rq7([run_line(1, "2026-11-20T10:00:00"), run_line(1, "2026-11-21T10:00:00"),
+                  run_line(2, "2026-11-21T11:00:00", outcome="blocked"), run_line(3, "2026-11-21T12:00:00")])
+        (prs,) = self.rows("activity-prs-by-project.sql")
+        self.assertEqual((prs["project"], prs["pull_requests"]), ("factory", 2))  # issue 1 ran twice, one PR
+        db = self.connect()
+        window = "$__timeFilter(CAST(started AS TIMESTAMP))"
+        for panel in json.loads(render.activity())["panels"]:
+            text = panel["targets"][0]["rawSql"]
+            self.assertIn("${project:sqlstring}", text, panel["title"])
+            self.assertIn(window, text, panel["title"])
+            counts = {}
+            for picked in ("'factory'", "'another'"):
+                run = text.replace("${project:sqlstring}", picked).replace(
+                    window, "CAST(started AS TIMESTAMP) IS NOT NULL")
+                cursor = db.execute(run)
+                head = [d[0] for d in cursor.description]
+                counts[picked] = [dict(zip(head, row)) for row in cursor.fetchall()]
+            if panel["title"].startswith("Work done"):
+                self.assertEqual((len(counts["'factory'"]), len(counts["'another'"])), (4, 0))
+            if panel["title"].startswith("Pull requests"):
+                self.assertEqual(counts["'another'"], [])
+
     def test_a_node_name_with_a_space_is_accepted_under_its_safe_name(self):
         cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text())
         (self.repo / ".sanvio" / "export.json").write_text(json.dumps(dict(cfg, node="Bench Mac's")))

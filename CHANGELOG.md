@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-29: Factory activity has a project picker and pull requests by project
+
+*Factory activity* has two additions:
+- A **Project** picker at the top. Choose one project or several, and every panel narrows to them: the hourly runs, the tokens, the hours of the day, the last week and the *Work done* list. It starts on all of them.
+- A bar chart, *Pull requests opened, by project*. Each bar counts one project's pull requests in the time range. An issue the loop ran more than once counts once, because it updates the same pull request. It counts pull requests opened, not merged: merging happens on GitHub, and the bundle doesn't carry it.
+
+Every activity panel now also counts only the runs in its time range, so *Work done* over the last 24 hours lists only those runs.
+
+The SQL files are unchanged in shape: `render.py` adds the picker and the time range when it writes the dashboard, so each file still runs as it is in DuckDB.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image. The dashboard is in the image. Nothing changes on your machines.
+
 ## 2026-11-29: Sandboxed commands can't repoint their worktree's git
 
 In the default sandbox, a `test_command`, `generate_command`, `setup_command` or `app_command` can no longer write anywhere in the loop's checkouts or under the `.git/worktrees/` of the factory's clone or a project's, except its own worktree and git's folder for it. That holds for a process it leaves running too, so a worktree the loop makes later is out of its reach. In its own folder it can't write `commondir`, `gitdir`, `config`, `config.worktree` or `hooks`, nor its worktree's `.git` file, nor a project clone's `.git/config`, `config.worktree`, `commondir` or `hooks/`, whether or not each is there, and neither its worktree nor that folder can be renamed aside. Before, a command could point the worktree's `.git` file or its `commondir` at a repository of its own, and the loop's git read that repository's config and hooks, outside the sandbox, when it next committed there. Caller projects and `sandbox_strict` already held these files. The rest of that folder (its index, `HEAD`, logs and refs) stays writable, so a command that commits in the worktree still works.
