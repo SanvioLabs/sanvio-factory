@@ -15025,6 +15025,25 @@ class TestAgentEscapes(unittest.TestCase):
                 got = made[0][1] if made else None
                 self.assertEqual(isinstance(got, loop.Marks), expected, made)
 
+    def test_the_session_its_settings_and_the_sweep_all_get_the_same_marks_and_they_go_after(self):
+        lp, seen = self.loop(), {}
+
+        def streamed(this, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
+                     looked=None):
+            seen.update(cmd=cmd, marks=marks, looked=looked)
+            return 0, "done"
+
+        with mock.patch.object(loop.Loop, "stream", streamed), \
+                mock.patch.object(loop.Loop, "held_git", lambda this, what, cwd, run: run()), \
+                mock.patch.object(loop, "end_sandbox", return_value=True) as swept:
+            self.assertEqual(lp.agent("agent", "prompt", self.tree, number=3, step="build"), (0, "done"))
+        marks = seen["marks"]
+        self.assertIsInstance(marks, loop.Marks)
+        self.assertEqual(seen["looked"], {"seen": False, "unseen": 0.0})
+        self.assertEqual(self.settings(seen["cmd"])["sandbox"]["filesystem"]["denyRead"][-1], marks.marker)
+        swept.assert_called_once_with(marks)
+        self.assertFalse(os.path.exists(marks.folder))
+
     def test_a_sweep_that_cant_confirm_holds_git_and_keeps_the_marks_until_run_ends(self):
         lp, marks = self.loop(), self.marks()
         with mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
