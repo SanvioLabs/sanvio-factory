@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-11-30: The step-back runs again after two FIX rounds
+
+With `step_back` on, when the reviews of two rounds in a row say FIX, the step-back reader runs once more before the next build, once a run. It gets the ticket, the plan, the branch's diff and both reviews, answers whether the approach itself is the problem in `.loop/issue-N/step-back-round-<round>.md`, and ends `VERDICT: CONTINUE` or `VERDICT: REPLAN`. A REPLAN plans again with the answer as evidence, keeping the plan so far as `plan-<round>.md`; the branch keeps its work and the next build is told it may undo what the new plan doesn't need. A run replans for a step-back once in total. Its `STEPBACK` line names the round, its history entry is `{"at": <round>, "verdict": ...}`, and the pull request quotes it after the plan-time one. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. It runs wherever `step_back` is already on.
+
 ## 2026-11-30: A caller's setsid child is ended by its sandbox
 
 A process a caller project's `test_command`, `setup_command` or `generate_command` starts with `setsid` left the command's session, so it kept running after the command ended. Each command's sandbox now denies reading one empty file and allows another, both with names the command can't guess, and when the command ends or times out the loop asks the kernel which of your processes have a sandbox that answers that way, stops each, asks again and kills it only if it still does. Where it can't tell, or one is still there after its last look, or the command never showed as in its sandbox while it ran, the command fails and the loop runs no git in that worktree, as for a session it can't confirm empty. A `setsid` child of a build or tester agent's shell isn't covered yet and still keeps running. `run` checks at start that this works on the machine and takes no issue from a caller project where it doesn't, with one `ERROR` line saying why. Measured on macOS 26.6.2 on Apple silicon; an Intel Mac isn't tested live, and the start check refuses it if the check doesn't work there.
