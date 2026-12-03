@@ -2638,9 +2638,16 @@ SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc",
 def sandbox_settings(domains):
     """Claude Code's sandbox block for a build agent's --settings. It fails closed: Claude Code exits where the
     sandbox can't start, never runs a command outside it, refuses a host off the list without asking, and
-    doesn't auto-approve a sandboxed command, so the shell runs nothing it couldn't run without the sandbox."""
+    doesn't auto-approve a sandboxed command, so the shell runs nothing it couldn't run without the sandbox.
+    allowAppleEvents is false whatever your user settings say, which --settings outranks: true lets the shell send
+    Apple events and Launch Services open requests, so open could start a program outside the sandbox (#855).
+
+    The block's presence matters as much as its values. Measured on Claude Code 2.1.336 (#858), it replaces a
+    lower scope's sandbox block whole: excludedCommands, filesystem.allowWrite and allowRead, and network's
+    allowUnixSockets, allowAllUnixSockets, allowMachLookup and allowedDomains set there all applied without this
+    block and none applied with it, even the ones it doesn't set. So a caller's agents always get it."""
     return {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-            "autoAllowBashIfSandboxed": False,
+            "autoAllowBashIfSandboxed": False, "allowAppleEvents": False,
             "filesystem": {"denyRead": list(SANDBOX_DENY_READ)},
             "network": {"allowedDomains": list(domains), "strictAllowlist": True}}
 
