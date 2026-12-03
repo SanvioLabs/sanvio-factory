@@ -1226,6 +1226,52 @@ It's never written into a file, the workflow, `loop.json` or an issue.
 secret it names, and read its opening comment: it lists the repository setting
 that has to be on for a workflow to open a pull request at all.
 
+### One issue, then exit: `run-one`
+
+`python3 scripts/loop.py run-one --issue N` works issue N from pickup to a
+pull request or a block, then exits. It's for a short-lived container or CI job
+that runs one issue each, especially one running on a GitHub App's token, which
+has no login for `gh api user` to return. For a long-running loop on a machine,
+`run` is still the one to use.
+
+Next to `run`, it leaves out:
+
+- **The issue list.** It never runs `gh issue list`, so no other issue is read
+  or taken.
+- **`gh api user` on the way in.** Two paths inside an issue still call it:
+  `fork` set in `loop.json`, and an issue put back while its pull request is
+  open with `review_logins` empty, whose review it then can't read.
+- **The lock and tmux.** It never takes, writes or deletes `.loop/lock`, but it
+  refuses to start while a live loop holds it in the same clone, and names that
+  loop's pid. A `review` watcher holds the same lock.
+- **Hours and housekeeping.** Someone asked for this issue, so hours don't
+  apply, and none of `run`'s clean-up between issues runs.
+
+Before any worktree or agent it refuses a closed issue and one without
+`ready_label`, on stderr and as an `ERROR` line in `.loop/loop.log`. Then it
+makes every check `run` makes before it takes an issue.
+
+| Exit | Means |
+|---|---|
+| 0 | The issue ended with a pull request |
+| 2 | The issue was blocked |
+| 3 | The issue was blocked because this run went over `max_issue_tokens` |
+| 1 | Anything else: a refusal, a failed read or check, an issue waiting on another, a stop |
+
+The code comes from the issue's row in `.loop/status.json`, and only when this
+run changed that row, so an earlier run's row never counts.
+
+Three things work differently from `run`:
+
+- A Ctrl-C or a SIGTERM ends `run-one` but doesn't stop the agents it started,
+  which run in sessions of their own. `run` stops them. In a container they go
+  when it stops; on your own machine, check that none is still running.
+- A `.loop/STOP` left by an earlier `loop.py stop` stops it before its first
+  round, with exit 1. `run` deletes an old one when it starts; `run-one` leaves
+  it.
+- With `fork` set, its two reads of the issue run before the repo is pinned to
+  origin's, so `gh` reads them from whichever repo it picks.
+
 ### Keeping the loop to its own work
 
 An agent the loop starts can do what the login it runs as can do. The factory

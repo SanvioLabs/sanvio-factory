@@ -1320,6 +1320,10 @@ with open(os.path.join(state, "gh-calls"), "a") as f:
 with open(os.path.join(state, "gh-cwds"), "a") as f:  # where each call ran, which says whose repo it reached
     f.write(os.getcwd() + "\\n")
 if args[:2] == ["api", "user"]:
+    # api-user-fails fails it, as it does for a GitHub App's token, which has no login.
+    if os.path.exists(os.path.join(state, "api-user-fails")):
+        print("HTTP 403: Resource not accessible by integration", file=sys.stderr)
+        sys.exit(1)
     print("pat")
 elif args[0] == "api" and any("/labels" in a for a in args):
     # The repo's labels as --jq ".[].name | @json" prints them: labels.json, the loop's two default labels when a
@@ -1424,7 +1428,11 @@ elif args[0] == "api" and args[1].startswith("repos/{owner}/{repo}/issues/"):
     print(json.dumps(found))
 elif args[:2] == ["issue", "list"]:
     # As GitHub lists them: only those carrying --label, if given, and the newest --limit (30 when not given).
+    # issue-list-fails fails it.
     import json
+    if os.path.exists(os.path.join(state, "issue-list-fails")):
+        print("HTTP 502", file=sys.stderr)
+        sys.exit(1)
     listed = json.load(open(os.path.join(state, "issues.json")))
     if "--label" in args:
         label = args[args.index("--label") + 1]
@@ -6475,6 +6483,121 @@ def soc2(ident, evidence):
             "summary": "What " + ident + " does.", "evidence": [evidence]}
 
 
+class TestRunOne(unittest.TestCase):
+    """run-one --issue N (#868): one named issue to a pull request or a block, with no issue list, no gh api user,
+    no lock and no tmux. TestAPass's fixture, borrowed rather than inherited, so its tests don't run twice."""
+
+    setUp = TestAPass.setUp
+    tearDown = TestAPass.tearDown
+    lines = TestAPass.lines
+    raw_lines = TestAPass.raw_lines
+    status = TestAPass.status
+    calls = TestAPass.calls
+    report_usage = TestAPass.report_usage
+
+    def one(self, number=12, runner=None):
+        """(run_one's exit code, what it printed to stderr)."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = (runner or loop.Loop(self.work, self.cfg)).run_one(number)
+        return code, err.getvalue()
+
+    def row(self, number=12):
+        return next(r for r in self.status()["issues"] if r["number"] == number)
+
+    def assert_nothing_started(self):
+        self.assertFalse((self.state / "agents-started").exists())
+        self.assertFalse((Path(self.tmp.name) / "trees" / "issue-12").exists())
+
+    def test_a_pass_exits_0_without_listing_issues_or_asking_who_you_are(self):
+        self.assertIsNone(self.cfg.get("fork"))
+        (self.state / "issue-list-fails").write_text("")
+        (self.state / "api-user-fails").write_text("")
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertFalse([c for c in self.calls() if c.startswith(("issue list", "api user"))], self.calls())
+
+    def test_a_block_after_max_rounds_exits_2(self):
+        (self.state / "verdict").write_text("FIX")
+        code, _ = self.one()
+        self.assertEqual(code, 2)
+        self.assertEqual(self.row()["state"], "blocked")
+
+    def test_a_block_over_max_issue_tokens_exits_3(self):
+        self.report_usage()
+        self.cfg["max_issue_tokens"] = 100
+        (self.state / "input-plan").write_text("50")  # 50 + 50 + 30 + 20 = 150 tokens
+        code, _ = self.one()
+        self.assertEqual(code, 3)
+        self.assertIn("used 150 tokens this run, over max_issue_tokens 100", self.row()["note"])
+
+    def test_an_issue_it_cannot_read_exits_1_whatever_an_earlier_run_left_in_its_row(self):
+        (self.work / ".loop").mkdir(exist_ok=True)
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"issues": [
+            {"number": 12, "title": "Add the thing", "step": "SCALE", "state": "pr", "round": 1, "tests": None,
+             "review": None, "pr": "https://example.test/pull/1", "note": "", "updated": "2026-12-01T10:00:00"}]}))
+        (self.state / "graphql-fails").write_text("")
+        code, _ = self.one()
+        self.assertEqual(code, 1)
+        self.assert_nothing_started()
+
+    def test_a_closed_issue_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issue-state").write_text("CLOSED")
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("issue #12 is closed", err)
+        self.assertIn("ERROR issue #12 is closed", "\n".join(self.lines()))
+        self.assert_nothing_started()
+
+    def test_an_issue_without_the_ready_label_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=())]))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't carry loop-ready", err)
+        self.assert_nothing_started()
+
+    def test_a_live_loop_holding_the_lock_stops_it_and_the_lock_is_left_alone(self):
+        runner = loop.Loop(self.work, self.cfg)
+        lock = self.work / ".loop" / "lock"
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+        code, err = self.one(runner=runner)
+        self.assertEqual(code, 1)
+        self.assertIn("pid {}".format(os.getpid()), err)
+        self.assertEqual(lock.read_text(encoding="utf-8"), str(os.getpid()))
+        self.assertFalse((self.state / "gh-calls").exists())
+        self.assert_nothing_started()
+
+    def test_a_dead_loops_lock_doesnt_stop_it_and_is_left_as_it_was(self):
+        runner = loop.Loop(self.work, self.cfg)
+        lock = self.work / ".loop" / "lock"
+        planted = 424242
+        lock.write_text(str(planted), encoding="utf-8")
+        real = loop.pid_alive
+        with mock.patch.object(loop, "pid_alive", side_effect=lambda pid: False if pid == planted else real(pid)) \
+                as alive:
+            code, _ = self.one(runner=runner)
+        self.assertEqual(code, 0)
+        alive.assert_any_call(planted)
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertEqual(lock.read_text(encoding="utf-8"), str(planted))
+
+    def test_a_run_takes_no_lock(self):
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.work / ".loop" / "lock").exists())
+
+    def test_another_ready_issue_is_never_touched(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        for call in self.calls():
+            words = call.split()
+            self.assertFalse(any(w in ("13", "n=13", "#13") or w.endswith("/13") or "/13/" in w for w in words),
+                             call)
+        self.assertNotIn(13, [r["number"] for r in self.status()["issues"]])
+
+
 def own_register_script(root):
     """The real scripts/controls.py in the loop's own clone, root, as the factory has it, uncommitted there, so no
     checkout taken from origin gets this copy: a checkout has only what its branch committed."""
@@ -10219,6 +10342,28 @@ class TestProject(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                 mock.patch.dict(os.environ, {"GH_TOKEN": "planted"}):
             return loop.Loop(self.harness, project=self.project).run(once=True)
+
+    def test_run_one_works_a_projects_issue_without_listing_issues(self):
+        (self.state / "issue-list-fails").write_text("")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.dict(os.environ, {"GH_TOKEN": "planted"}):
+            code = loop.Loop(self.harness, project=self.project).run_one(12)
+        self.assertEqual(code, 0)
+        calls = (self.state / "gh-calls").read_text().splitlines()
+        self.assertFalse([c for c in calls if c.startswith("issue list")], calls)
+        self.assertTrue(any(c.startswith("pr create") for c in calls), calls)
+
+    def test_run_one_takes_an_issue_and_a_project_and_needs_the_issue(self):
+        args = loop.build_parser().parse_args(["run-one", "--issue", "12", "--project", "projects/x"])
+        self.assertEqual((args.command, args.issue, args.project), ("run-one", 12, "projects/x"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+            loop.build_parser().parse_args(["run-one"])
+        self.assertEqual(exited.exception.code, 2)
+        with mock.patch.object(loop, "Loop") as built:
+            built.return_value.run_one.return_value = 3
+            self.assertEqual(loop.main(["run-one", "--issue", "12"]), 3)
+        built.return_value.run_one.assert_called_once_with(12)
+        built.return_value.run.assert_not_called()
 
     def test_a_project_outside_projects_or_not_its_own_clone_or_off_github_is_refused(self):
         elsewhere = Path(self.tmp.name) / "elsewhere"

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Run one named issue with run-one
+
+`python3 scripts/loop.py run-one --issue N` works issue N from pickup to a pull request or a block, then exits: 0 for a pull request, 2 for a block, 3 for a block over `max_issue_tokens`, and 1 for anything else. It's for a short-lived container or CI job that runs one issue each, such as one running on a GitHub App's token. It never lists issues, asks `gh api user` on the way in, takes the lock or opens tmux. It refuses a closed issue, one without `ready_label`, and any start while a live loop holds the lock in the same clone, and it makes the checks `run` makes before it takes an issue. `run` works as before. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says what it leaves out, and that a Ctrl-C ends it without stopping the agents it started.
+
+**Needs:** 2026-11-30: A caller's agent's setsid child is ended by its sandbox
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
+
 ## 2026-12-03: Your sandbox settings don't reach a caller's agents
 
 Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller project's build and tester agents replaces a lower settings scope's sandbox block whole. Keys that would widen the sandbox, such as `excludedCommands`, `filesystem.allowWrite` or `network.allowUnixSockets`, applied without the loop's block and didn't apply with it, even the ones the block doesn't set. It was measured with the keys in project settings, which rank below the loop's settings as your user settings do. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) said your other user `sandbox` keys weren't overridden; it now says what was measured, and a test holds that a caller's agents always get the loop's whole block.
