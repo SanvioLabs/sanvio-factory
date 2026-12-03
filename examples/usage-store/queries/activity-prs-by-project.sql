@@ -1,14 +1,15 @@
--- Activity (RQ-9): pull requests the loop opened, and those merged or closed without merging, a group of bars
--- for each project ("factory" for the factory's own loop). Opened comes from the runs, an issue the loop ran
--- again counted once, since it updates the same pull request. Merged and closed come from each node's latest
--- heartbeat, by GitHub's time for it, for the projects the machine lists. Each counts what happened in the
--- window: win is everything to now here, and the dashboard's time range in Grafana.
-WITH win AS (SELECT TIMESTAMPTZ '2000-01-01 00:00:00+00' AS lo, now() AS hi),
-opened AS (SELECT coalesce(project, 'factory') AS project, count(DISTINCT node || '/' || issue) AS opened
-           FROM loop_runs WHERE outcome = 'pr' GROUP BY 1),
-ended AS (SELECT project, count(*) FILTER (WHERE state = 'merged') AS merged,
-                 count(*) FILTER (WHERE state = 'closed') AS closed
-          FROM loop_prs AS p, win WHERE p.closed BETWEEN win.lo AND win.hi GROUP BY 1)
-SELECT project, coalesce(opened, 0) AS opened, coalesce(merged, 0) AS merged, coalesce(closed, 0) AS closed
-FROM opened FULL OUTER JOIN ended USING (project)
-ORDER BY opened DESC, merged DESC, project;
+-- Activity (RQ-9): the pull requests the loop opened, a stacked bar for each project ("factory" for the factory's
+-- own loop), split by where each one ended up. An issue the loop ran again counts once, since it updates the same
+-- pull request. Where each ended up comes from its node's latest heartbeat: merged or closed once the loop saw it
+-- on GitHub, open while a running loop still finds it open, and not checked where no running loop reports it.
+WITH opened AS (SELECT DISTINCT node, coalesce(project, 'factory') AS project, issue FROM loop_runs
+                WHERE outcome = 'pr'),
+pulls AS (SELECT node, project, issue, state, alive FROM loop_prs)
+SELECT o.project,
+       count(*) FILTER (WHERE p.state = 'merged') AS merged,
+       count(*) FILTER (WHERE p.state = 'closed') AS closed,
+       count(*) FILTER (WHERE p.state = 'open' AND p.alive) AS "still open",
+       count(*) FILTER (WHERE p.state IS NULL OR (p.state = 'open' AND NOT coalesce(p.alive, false))) AS "not checked"
+FROM opened AS o LEFT JOIN pulls AS p USING (node, project, issue)
+GROUP BY 1
+ORDER BY count(*) DESC, 1;
