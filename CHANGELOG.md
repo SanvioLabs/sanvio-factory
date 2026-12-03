@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: The pull request chart shows where each one ended up
+
+*Factory activity*'s pull request chart is now one stacked bar per project, instead of three bars side by side. The bar is the pull requests the loop opened in the time range, with an issue the loop ran again counted once. Its parts show where each one ended up:
+- **merged**
+- **closed** without merging
+- **still open**, as a running loop last found it on GitHub
+- **not checked**, which is either open in a heartbeat from a loop that isn't running, or with no record in any heartbeat
+
+The three bars before counted different pull requests: those opened in the range, and those merged or closed in it. So merged could exceed opened, and a pull request that wasn't checked read as open work. The `loop_prs` view now carries whether the reporting loop is running.
+
+Files: [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image. Nothing changes on your machines.
+
 ## 2026-12-03: The GitHub line's counts open GitHub
 
 In the `github-status` line above the prompt, the repo name, the actions count, the pull requests count and the issues count are now links. Clicking one opens the repo, its Actions page, its pull requests or its issues on GitHub in your browser, for the repo the line is about, a project in focus included. The wave over a running action keeps going while it's a link.

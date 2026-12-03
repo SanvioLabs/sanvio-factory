@@ -116,6 +116,7 @@
         "xField": "hour",
         "orientation": "vertical",
         "showValue": "never",
+        "stacking": "none",
         "groupWidth": 0.8,
         "barWidth": 0.9,
         "legend": {
@@ -195,7 +196,7 @@
     {
       "id": 4,
       "type": "barchart",
-      "title": "Pull requests opened, merged and closed, by project",
+      "title": "Pull requests the loop opened, and where each ended up, by project",
       "description": "Times are each node's own clock, as the loop wrote them. The Project picker at the top narrows every panel to the projects chosen, and each panel counts only the runs in its time range.",
       "gridPos": {
         "h": 9,
@@ -214,7 +215,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Activity (RQ-9): pull requests the loop opened, and those merged or closed without merging, a group of bars\n-- for each project (\"factory\" for the factory's own loop). Opened comes from the runs, an issue the loop ran\n-- again counted once, since it updates the same pull request. Merged and closed come from each node's latest\n-- heartbeat, by GitHub's time for it, for the projects the machine lists. Each counts what happened in the\n-- window: win is everything to now here, and the dashboard's time range in Grafana.\nWITH win AS (SELECT CAST($__timeFrom() AS TIMESTAMPTZ) AS lo, CAST($__timeTo() AS TIMESTAMPTZ) AS hi),\nopened AS (SELECT coalesce(project, 'factory') AS project, count(DISTINCT node || '/' || issue) AS opened\n           FROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP))) WHERE outcome = 'pr' GROUP BY 1),\nended AS (SELECT project, count(*) FILTER (WHERE state = 'merged') AS merged,\n                 count(*) FILTER (WHERE state = 'closed') AS closed\n          FROM (SELECT * FROM loop_prs WHERE project IN (${project:sqlstring})) AS p, win WHERE p.closed BETWEEN win.lo AND win.hi GROUP BY 1)\nSELECT project, coalesce(opened, 0) AS opened, coalesce(merged, 0) AS merged, coalesce(closed, 0) AS closed\nFROM opened FULL OUTER JOIN ended USING (project)\nORDER BY opened DESC, merged DESC, project;",
+          "rawSql": "-- Activity (RQ-9): the pull requests the loop opened, a stacked bar for each project (\"factory\" for the factory's\n-- own loop), split by where each one ended up. An issue the loop ran again counts once, since it updates the same\n-- pull request. Where each ended up comes from its node's latest heartbeat: merged or closed once the loop saw it\n-- on GitHub, open while a running loop still finds it open, and not checked where no running loop reports it.\nWITH opened AS (SELECT DISTINCT node, coalesce(project, 'factory') AS project, issue FROM (SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) AND $__timeFilter(CAST(started AS TIMESTAMP)))\n                WHERE outcome = 'pr'),\npulls AS (SELECT node, project, issue, state, alive FROM (SELECT * FROM loop_prs WHERE project IN (${project:sqlstring})))\nSELECT o.project,\n       count(*) FILTER (WHERE p.state = 'merged') AS merged,\n       count(*) FILTER (WHERE p.state = 'closed') AS closed,\n       count(*) FILTER (WHERE p.state = 'open' AND p.alive) AS \"still open\",\n       count(*) FILTER (WHERE p.state IS NULL OR (p.state = 'open' AND NOT coalesce(p.alive, false))) AS \"not checked\"\nFROM opened AS o LEFT JOIN pulls AS p USING (node, project, issue)\nGROUP BY 1\nORDER BY count(*) DESC, 1;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -259,7 +260,22 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "opened"
+              "options": "not checked"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "still open"
             },
             "properties": [
               {
@@ -276,7 +292,8 @@
       "options": {
         "xField": "project",
         "orientation": "vertical",
-        "showValue": "always",
+        "showValue": "auto",
+        "stacking": "normal",
         "groupWidth": 0.8,
         "barWidth": 0.9,
         "legend": {
