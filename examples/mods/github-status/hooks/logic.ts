@@ -125,9 +125,26 @@ export function isRunning(state: GitHubState | null): boolean {
 
 const runningText = (c: Counts) => `${plural(c.running, 'action', 'actions')} running`
 
-function countsText(repo: string, c: Counts): string {
-  const actions = `${runningText(c)}${c.queued ? ` (${c.queued} queued)` : ''}`
-  return `${repo} · ${actions} · ${plural(c.pulls, 'open pull request', 'open pull requests')} · ${plural(c.issues, 'open issue', 'open issues')}`
+// A piece of the line, and the page a click on it opens, when it has one.
+export type Segment = { text: string; href?: string }
+
+const SEP: Segment = { text: ' · ' }
+
+// The repo's page on github.com. repo is parseRemote()'s `owner/name`, whose characters need no escaping.
+export const repoUrl = (repo: string) => `https://github.com/${repo}`
+
+// The repo's name opens the repo, the actions its Actions tab, the pull requests and issues their lists.
+function countSegments(repo: string, c: Counts): Segment[] {
+  const url = repoUrl(repo)
+  return [
+    { text: repo, href: url },
+    SEP,
+    { text: `${runningText(c)}${c.queued ? ` (${c.queued} queued)` : ''}`, href: `${url}/actions` },
+    SEP,
+    { text: plural(c.pulls, 'open pull request', 'open pull requests'), href: `${url}/pulls` },
+    SEP,
+    { text: plural(c.issues, 'open issue', 'open issues'), href: `${url}/issues` },
+  ]
 }
 
 function age(ms: number): string {
@@ -137,22 +154,30 @@ function age(ms: number): string {
 
 // The line above the prompt, after its `◆ github` label. A project in focus starts it in every state.
 export function lineFor(state: GitHubState, now: number): Line {
-  const line = plainLine(state, now)
-  return state.project ? { ...line, text: `${state.project}: ${line.text}` } : line
+  return { text: segmentsFor(state, now).map(s => s.text).join(''), tone: plainLine(state, now).tone }
 }
 
-function plainLine(state: GitHubState, now: number): Line {
+// lineFor's text in pieces, each with the page it opens, if any. The project's name opens nothing.
+export function segmentsFor(state: GitHubState, now: number): Segment[] {
+  const plain = plainLine(state, now).segments
+  return state.project ? [{ text: `${state.project}: ` }, ...plain] : plain
+}
+
+function plainLine(state: GitHubState, now: number): { segments: Segment[]; tone: Tone } {
   switch (state.kind) {
     case 'no-remote':
-      return { text: 'no GitHub remote', tone: 'quiet' }
+      return { segments: [{ text: 'no GitHub remote' }], tone: 'quiet' }
     case 'reading':
-      return { text: `${state.repo} · reading…`, tone: 'now' }
+      return { segments: [{ text: state.repo, href: repoUrl(state.repo) }, { text: ' · reading…' }], tone: 'now' }
     case 'counts':
-      return { text: countsText(state.repo, state.counts), tone: 'now' }
+      return { segments: countSegments(state.repo, state.counts), tone: 'now' }
     case 'unavailable':
-      return { text: `${state.repo} · GitHub unavailable (is gh installed and signed in?)`, tone: 'warn' }
+      return {
+        segments: [{ text: state.repo, href: repoUrl(state.repo) }, { text: ' · GitHub unavailable (is gh installed and signed in?)' }],
+        tone: 'warn',
+      }
     case 'stale':
-      return { text: `${countsText(state.repo, state.counts)} · as of ${age(now - state.at)} ago`, tone: 'warn' }
+      return { segments: [...countSegments(state.repo, state.counts), { text: ` · as of ${age(now - state.at)} ago` }], tone: 'warn' }
   }
 }
 
@@ -204,6 +229,24 @@ export function sweepLine(state: GitHubState, now: number, frame: number): { tex
     if (last && last.glow === glow) last.text += text[i]
     else pieces.push({ text: text[i] ?? '', glow })
   })
+  return pieces
+}
+
+// What the band draws: lineFor's text in pieces, each with its glow (sweepLine's, or none without a frame)
+// and the page it opens, if any. A piece changes wherever either does, and the pieces read as lineFor's text.
+export function drawnPieces(state: GitHubState, now: number, frame: number | null): { text: string; glow: number; href?: string }[] {
+  const glows = (frame === null ? [{ text: lineFor(state, now).text, glow: 0 }] : sweepLine(state, now, frame))
+    .flatMap(piece => Array<number>(piece.text.length).fill(piece.glow))
+  const hrefs = segmentsFor(state, now).flatMap(s => Array<string | undefined>(s.text.length).fill(s.href))
+  const text = lineFor(state, now).text
+  const pieces: { text: string; glow: number; href?: string }[] = []
+  for (let i = 0; i < text.length; i++) {
+    const glow = glows[i] ?? 0
+    const href = hrefs[i]
+    const last = pieces[pieces.length - 1]
+    if (last && last.glow === glow && last.href === href) last.text += text[i]
+    else pieces.push(href === undefined ? { text: text[i] ?? '', glow } : { text: text[i] ?? '', glow, href })
+  }
   return pieces
 }
 

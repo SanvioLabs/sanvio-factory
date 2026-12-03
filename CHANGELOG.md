@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: The GitHub line's counts open GitHub
+
+In the `github-status` line above the prompt, the repo name, the actions count, the pull requests count and the issues count are now links. Clicking one opens the repo, its Actions page, its pull requests or its issues on GitHub in your browser, for the repo the line is about, a project in focus included. The wave over a running action keeps going while it's a link.
+
+Files: [`examples/mods/github-status/hooks/logic.ts`](examples/mods/github-status/hooks/logic.ts), [`examples/mods/github-status/hooks/register.tsx`](examples/mods/github-status/hooks/register.tsx), [`examples/mods/github-status/hooks/logic.test.ts`](examples/mods/github-status/hooks/logic.test.ts), [`examples/mods/github-status/hooks/command.test.ts`](examples/mods/github-status/hooks/command.test.ts), [`examples/mods/github-status/README.md`](examples/mods/github-status/README.md), [`examples/mods/github-status/.claude-plugin/plugin.json`](examples/mods/github-status/.claude-plugin/plugin.json), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** `/plugin update github-status@sanvio-factory`, or start a new session, to take version 0.7.0.
+
 ## 2026-11-30: A caller's agent's setsid child is ended by its sandbox
 
 A process that a caller project's build or tester agent's shell starts with `setsid`, such as one the caller's tests start when the agent runs them, left the agent's session and kept running after the agent ended. Each caller build or tester session now gets a marker file of its own in its Claude Code sandbox's `denyRead`. When the session ends, however it ends, the loop finds and ends what is still in that sandbox, the same way it does for a caller's commands. While a Bash call runs, the loop looks for the sandbox once a second. If the sandbox can't be confirmed empty, or a Bash call ran 3 seconds or more without the sandbox ever being found, the step fails with code 125 and the loop runs no git in that worktree until it stops. When a sweep can't confirm a command's or an agent's sandbox empty, the marker files are now kept until the loop stops, which sweeps them once more and logs an `ERROR` if that still can't confirm. This was measured on Claude Code 2.1.332, where an agent's shell can still reach LaunchServices, so a program it starts with `open` runs outside the sandbox and isn't found.

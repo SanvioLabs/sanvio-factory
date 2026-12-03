@@ -52,6 +52,12 @@ While a project is in focus (see *Your projects*), every row is about that
 project's repo and starts with its name: `acme: acme/app · reading…`, or
 `notes: no GitHub remote` for a folder with no GitHub `origin`.
 
+Parts of the line open GitHub in your browser when you click them: the repo
+name opens the repo, the actions count its Actions page, the pull requests
+count its pull requests, and the issues count its issues. A project's name at
+the start, and the `as of` age, open nothing. In a terminal the links work
+where the terminal shows OSC 8 links, often with Cmd or Ctrl held.
+
 `/github` reads GitHub straight away and prints the line.
 
 ## Your projects
@@ -125,7 +131,8 @@ while a project is in focus, that project's `origin` repo with `<name>: ` at
 the start. A focused folder with no GitHub `origin` shows
 `<name>: no GitHub remote`, and `gh` isn't called for it. Other repos are read
 only through `/github <name>` and `/github all`, from folders under [`projects/`](../../../projects/).
-It doesn't choose another remote, list workflows one by one, or link to GitHub.
+It doesn't choose another remote, list workflows one by one, or open a
+particular pull request, issue or run.
 
 ## Changing it
 
