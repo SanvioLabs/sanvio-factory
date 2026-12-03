@@ -475,9 +475,14 @@ substitute; Kiro refuses any other command in a session nobody is watching.
 Before every tool call, Kiro runs
 [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), which puts each
 path and command the call carries to [`guard.py`](.claude/hooks/guard.py)'s
-rules and refuses the call when any is refused. It also refuses a write to a
-`.kiro/agents`, `.kiro/settings` or `.kiro/hooks` folder, or anywhere under
-`~/.kiro`. Kiro takes a same-named agent from the checkout's own
+rules and refuses the call when any is refused. Those rules hold it to the
+issue's worktree and the clone's `.git`, in any project, as they hold a caller
+project's `claude` build: no file tool reads, searches, lists or writes outside
+them, nothing is written in the clone's `.git`, and a shell command naming a
+path outside them is refused. Kiro's own file tools reach anywhere your user
+can, so this is what keeps a build out of your home folder. It also refuses a
+write to a `.kiro/agents`, `.kiro/settings` or `.kiro/hooks` folder, in any
+case, or anywhere under `~/.kiro`. Kiro takes a same-named agent from the checkout's own
 `.kiro/agents/` ahead of yours, without asking, so each session's agent has a
 name nobody can guess. Kiro lets a call through when its hook fails or runs
 past its timeout, so `kiro_guard.py` refuses anything it can't read rather than

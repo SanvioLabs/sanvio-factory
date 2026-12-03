@@ -104,7 +104,12 @@ class Verdicts(unittest.TestCase):
                         event("write", command="create", path=os.path.join(home, ".kiro", "x"), content=""),
                         event("shell", command="cp a.json .kiro/agents/x.json"),
                         event("shell", command="echo {} > ~/.kiro/agents/x.json"),
-                        event("shell", command="rm $HOME/.kiro/settings/cli.json")):
+                        event("shell", command="rm $HOME/.kiro/settings/cli.json"),
+                        # The Mac's disk takes any case for the same folder.
+                        event("write", command="create", path=os.path.join(home, ".KIRO", "agents", "x.json"),
+                              content=""),
+                        event("write", command="create", path="/repo/.Kiro/Agents/x.json", content=""),
+                        event("shell", command="cp a.json .KIRO/AGENTS/x.json")):
             refused_, why = kiro_guard.verdict(refused)
             self.assertTrue(refused_, refused)
             self.assertIn("Kiro finds an agent's tools and hooks", why)
@@ -116,6 +121,55 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(kiro_guard.verdict(read("/repo/a.txt")), (True, "a person says yes"))
         with mock.patch.object(kiro_guard.guard, "decide", return_value=("allow", "on the list")):
             self.assertEqual(kiro_guard.verdict(read("/repo/a.txt")), (False, ""))
+
+
+class Held(unittest.TestCase):
+    """With the loop's --confine folders, a Kiro build stays in its worktree, as a caller's claude build does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = os.path.realpath(self.tmp.name)
+        self.tree, self.git = os.path.join(base, "tree"), os.path.join(base, "clone", ".git")
+        for folder in (self.tree, self.git):
+            os.makedirs(folder)
+        self.held = [self.tree, self.git]
+
+    def refused(self, kiro_event):
+        return kiro_guard.verdict(dict(kiro_event, cwd=self.tree), self.held)[0]
+
+    def test_inside_the_worktree_goes_through(self):
+        for allowed in (read(os.path.join(self.tree, "a.py")), read("a.py"),
+                        event("write", command="create", path=os.path.join(self.tree, "b.py"), content=""),
+                        event("grep", path=self.tree, pattern="x"), event("glob", pattern="*.py", path=self.tree),
+                        event("shell", command="python3 -m unittest discover -s tests", working_dir=self.tree)):
+            self.assertFalse(self.refused(allowed), allowed)
+
+    def test_outside_the_worktree_is_refused(self):
+        home = os.path.expanduser("~")
+        for refused in (event("write", command="create", path=os.path.join(home, ".zshrc"), content=""),
+                        event("write", command="create",
+                              path=os.path.join(home, "Library", "LaunchAgents", "x.plist"), content=""),
+                        event("write", command="strReplace", path="../x.txt", oldStr="a", newStr="b"),
+                        event("write", command="create", path=os.path.join(self.git, "hooks", "pre-commit"),
+                              content=""),
+                        read(os.path.join(home, ".git-credentials")), read(os.path.join(home, "notes.txt")),
+                        event("read", operations=[{"path": home, "mode": "Search", "pattern": "token"}]),
+                        event("grep", path=home, pattern="token"), read(home, mode="Directory"),
+                        event("shell", command="cat {}".format(os.path.join(home, "notes.txt")),
+                              working_dir=self.tree)):
+            self.assertTrue(self.refused(refused), refused)
+
+    def test_the_hook_reads_its_folders_from_its_command_line(self):
+        def run(*args):
+            return subprocess.run([sys.executable, str(HOOKS / "kiro_guard.py"), *args], capture_output=True,
+                                  text=True, cwd=NO_REPO, timeout=30,
+                                  input=json.dumps(dict(read(os.path.expanduser("~/notes.txt")), cwd=self.tree)))
+        self.assertEqual(run("--confine", self.tree, "--confine", self.git).returncode, 2)
+        self.assertEqual(run().returncode, 0)  # by hand, with no folders, nothing is held
+        broken = run("--confine")
+        self.assertEqual(broken.returncode, 2)
+        self.assertIn("couldn't read this", broken.stderr)
 
 
 class Main(unittest.TestCase):

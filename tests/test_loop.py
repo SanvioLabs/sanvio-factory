@@ -2520,9 +2520,14 @@ class TestAPass(unittest.TestCase):
         hook = agent["hooks"]["preToolUse"]
         self.assertEqual(len(hook), 1)
         self.assertEqual(hook[0]["matcher"], "*")
-        self.assertEqual(shlex.split(hook[0]["command"]),
-                         [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute()), "||",
-                          "exit", "2"])
+        words = shlex.split(hook[0]["command"])
+        self.assertEqual(words[:2], [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute())])
+        self.assertEqual(words[-3:], ["||", "exit", "2"])
+        # Held to the issue's worktree and the clone's .git, as a caller's claude build is.
+        self.assertEqual(words[2:-3:2], ["--confine", "--confine"])
+        tree, git_dir = words[3:-3:2]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
         self.assertEqual(list(agents.iterdir()), [])  # removed once its session ended
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
         built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
@@ -2572,8 +2577,18 @@ class TestAPass(unittest.TestCase):
                               "so no issue is taken", errors[-1])
                 self.assertFalse((self.state / "agents-started").exists())
         self.assertFalse(agents.exists() and any(agents.iterdir()))
-        # And should it go between the start and a build, argv() refuses the build.
+        # A rule's kiro build where network_allow is set reaches argv(), which refuses it: only Claude Code's
+        # sandbox holds a build there.
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").write_text("")
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro", network_allow=[])).argv(
+            "agent", folders=[str(self.work)])[1],
+            "agent is kiro, and with network_allow set a build runs only in Claude Code's sandbox")
         self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent")[1],
+                         "agent is kiro, and nothing says which worktree to hold it to")
+        self.assertFalse(agents.exists() and any(agents.iterdir()))
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").unlink()
+        # And should it go between the start and a build, argv() refuses the build.
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent", folders=[str(self.work)])[1],
                          "agent is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it")
 
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):

@@ -1788,7 +1788,7 @@ def drop_kiro_agent(cmd):
     if name:
         try:
             (KIRO_AGENTS / (name + ".json")).unlink()
-        except FileNotFoundError:
+        except OSError:  # gone already, or not ours to remove: what the session returned stands either way
             pass
 
 
@@ -6049,7 +6049,8 @@ class Loop:
         # A caller's claude build or tester whose shell runs in Claude Code's sandbox: marks, so what that shell
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
-        if builder and folders and isinstance(self.cfg.get("network_allow"), list):
+        if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
+                and named(self.role_cfg()[which])[0] != "kiro"):  # argv() refuses that kiro build
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -6131,13 +6132,17 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. None for anything else, whose command
-        is as it always was: outside caller mode, for a reader, or for an agent that isn't claude, whose tools
-        the guard doesn't see."""
-        if reader or not self.caller() or which not in ("agent", "tester_agent"):
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro build or tester is held to
+        the same folders in any project (kiro_agent()), since no permission mode or sandbox holds its file tools
+        to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
+        reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
+        if reader or which not in ("agent", "tester_agent"):
             return None
         cmd = command(self.role_cfg(), which)[0]
-        if cmd is None or Path(cmd[0]).name != "claude":
+        if cmd is None:
+            return None
+        kiro = named(self.role_cfg()[which])[0] == "kiro"
+        if not kiro and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -6176,7 +6181,12 @@ class Loop:
         if name == "kiro":
             if self.caller():
                 return None, "{} is kiro, and a caller's build runs only in Claude Code's sandbox".format(which)
-            agent, why = self.kiro_agent(which)
+            if isinstance(self.cfg.get("network_allow"), list):  # a model rule's or on_fail's kiro reaches here
+                return None, "{} is kiro, and with network_allow set a build runs only in Claude Code's sandbox".format(
+                    which)
+            if not folders:
+                return None, "{} is kiro, and nothing says which worktree to hold it to".format(which)
+            agent, why = self.kiro_agent(which, folders)
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
@@ -6213,12 +6223,13 @@ class Loop:
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
 
-    def kiro_agent(self, which):
+    def kiro_agent(self, which, folders):
         """(the name of a Kiro agent for one named kiro build or tester session, None), or (None, why it can't be
         written). The agent is a file in KIRO_AGENTS that agent() removes once the session ends (drop_kiro_agent()).
 
         Its tools are KIRO_BUILD_TOOLS, each trusted, so a session with nobody to ask runs them, and every call goes
-        first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules. With builder_runs_tests, the build
+        first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree
+        and the clone's .git, each after a --confine, as a caller's claude build is. With builder_runs_tests, the build
         gets Kiro's shell too, trusted only for the test command (kiro_test_pattern()): Kiro refuses any other
         command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
         Kiro would otherwise take in.
@@ -6252,8 +6263,9 @@ class Loop:
             # The Python running the loop, as guard_settings() gives guard.py. Kiro lets a call through when its
             # hook fails or times out, so kiro_guard.py refuses on anything it can't check, a Python that can't
             # start it exits 2 too, and the timeout is guard.py's own.
-            "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {} || exit 2".format(
-                shlex.quote(sys.executable), shlex.quote(str(guard)))}]},
+            "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {}{} || exit 2".format(
+                shlex.quote(sys.executable), shlex.quote(str(guard)),
+                "".join(" --confine " + shlex.quote(folder) for folder in folders))}]},
         }
         try:
             KIRO_AGENTS.mkdir(parents=True, exist_ok=True)

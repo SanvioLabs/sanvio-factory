@@ -18,6 +18,12 @@ Any other tool is refused: the agent the loop writes has these five and no other
 isn't the loop's. A refusal is exit code 2 with the reason on stderr, which Kiro gives the agent. Kiro has no "ask":
 a call guard.py would put to a person is refused, since nobody is watching a loop session.
 
+The loop names the issue's worktree and the clone's .git on the hook command, each after a --confine, and the
+calls are held to them as guard.py holds a caller project's claude build: no file tool reaches outside them, no
+write lands in the clone's .git, and a shell command naming a path outside them is refused. Kiro's file tools
+reach anywhere your user can, so without this a build could write your shell's start-up files or read your home
+folder. Run by hand with no --confine, nothing is held.
+
 It also refuses a write, from a file tool or the shell, to a .kiro/agents, .kiro/settings or .kiro/hooks folder, or
 anywhere under ~/.kiro: Kiro takes an agent from the session's own .kiro/agents/ ahead of the loop's, so a build
 that wrote one there could choose the next session's tools and hooks.
@@ -37,10 +43,10 @@ except Exception:  # a guard.py that won't load checks nothing, so verdict() rai
     guard = None
 
 # A Kiro folder whose files choose what an agent may do, by a path's parts.
-KIRO_CONTROL = re.compile(r"(^|/)\.kiro/(agents|settings|hooks)(/|$)")
+KIRO_CONTROL = re.compile(r"(^|/)\.kiro/(agents|settings|hooks)(/|$)", re.IGNORECASE)
 # The same folders named in a shell command, wherever the name starts. Best effort, as guard.py's shell checks are:
 # a cd or a variable gets past it.
-KIRO_CONTROL_SHELL = re.compile(r"\.kiro/(agents|settings|hooks)\b|(~|\$HOME|\$\{HOME\})/\.kiro\b")
+KIRO_CONTROL_SHELL = re.compile(r"\.kiro/(agents|settings|hooks)\b|(~|\$HOME|\$\{HOME\})/\.kiro\b", re.IGNORECASE)
 KIRO_HOME = os.path.realpath(os.path.join(os.path.expanduser("~"), ".kiro"))
 KIRO_REFUSED = ("{} is where Kiro finds an agent's tools and hooks, and a loop agent doesn't change those. "
                 "Say what you needed in your report.")
@@ -117,15 +123,18 @@ def kiro_control(event):
     if tool in ("Write", "Edit"):
         path = data["file_path"]
         full = os.path.realpath(os.path.join(event["cwd"], os.path.expanduser(path)))
-        if KIRO_CONTROL.search(full.replace(os.sep, "/")) or full == KIRO_HOME or full.startswith(KIRO_HOME + os.sep):
+        # Casefolded: the Mac's disk takes .KIRO/Agents for .kiro/agents.
+        folded, home = full.casefold(), KIRO_HOME.casefold()
+        if KIRO_CONTROL.search(full.replace(os.sep, "/")) or folded == home or folded.startswith(home + os.sep):
             return path
     if tool == "Bash" and KIRO_CONTROL_SHELL.search(data["command"]):
         return "That command"
     return None
 
 
-def verdict(event):
-    """(refused, reason): whether the Kiro call event may run, and why not. Raises when guard.py didn't load."""
+def verdict(event, held=None):
+    """(refused, reason): whether the Kiro call event may run, and why not, held to the folders in held when it
+    names any, as guard.py holds a caller's build. Raises when guard.py didn't load."""
     if guard is None:
         raise RuntimeError("guard.py didn't load")
     try:
@@ -136,7 +145,7 @@ def verdict(event):
         named = kiro_control(call)
         if named:
             return True, KIRO_REFUSED.format(named)
-        decided = guard.decide(call)
+        decided = guard.decide(call, held)
         if decided is None or decided[0] == "allow":
             continue
         if decided[0] == "update":  # Kiro can't take a changed input, so the call doesn't run changed or not
@@ -150,7 +159,8 @@ def main():
     try:
         event = json.load(sys.stdin)
         tool = str(event.get("tool_name") or tool) if isinstance(event, dict) else tool
-        refused, reason = verdict(event)
+        # Before the event is checked: a command line it can't read refuses every call rather than hold to nothing.
+        refused, reason = verdict(event, guard.confined_folders(sys.argv[1:]))
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
     if refused:
