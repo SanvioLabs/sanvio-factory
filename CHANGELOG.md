@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Your sandbox settings don't reach a caller's agents
+
+Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller project's build and tester agents replaces a lower settings scope's sandbox block whole. Keys that would widen the sandbox, such as `excludedCommands`, `filesystem.allowWrite` or `network.allowUnixSockets`, applied without the loop's block and didn't apply with it, even the ones the block doesn't set. It was measured with the keys in project settings, which rank below the loop's settings as your user settings do. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) said your other user `sandbox` keys weren't overridden; it now says what was measured, and a test holds that a caller's agents always get the loop's whole block.
+
+**Needs:** 2026-12-03: The loop's agents can't send Apple events
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-03: The loop's agents can't send Apple events
 
 Claude Code's sandbox lets a shell send Apple events and Launch Services open requests when `sandbox.allowAppleEvents` is true, and `open` can then start a program outside the sandbox, where the loop's sweep never finds it. It's off by default, but your user settings, which the loop's agents load, can turn it on. The loop now sets it to false in the sandbox settings it passes to its build and tester agents, which Claude Code ranks above your user settings. Measured on Claude Code 2.1.334 with the loop's own command: with it false, `open` from the agent's shell is refused; with it true, `open` started an app.

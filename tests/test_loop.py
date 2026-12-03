@@ -16580,6 +16580,23 @@ class TestCallerConfinement(unittest.TestCase):
             # The guard still runs first, as it does for any project.
             self.assertIn("PreToolUse", settings["hooks"])
 
+    def test_a_callers_build_and_tester_always_get_the_loops_whole_sandbox_block(self):
+        # #858: Claude Code replaces a lower scope's sandbox block with this one whole, so your user settings'
+        # excludedCommands or allowWrite don't reach a caller's agents. That holds only while every key of the
+        # block is there, so the block these agents get is sandbox_settings()'s, with only denyRead added to.
+        self.layout()
+        runner = self.runner()
+        expected = loop.sandbox_settings(["pypi.org"])
+        for which in ("agent", "tester_agent"):
+            with self.subTest(which=which):
+                box = self.settings(runner, which)["sandbox"]
+                self.assertEqual(set(box), set(expected))
+                for key in expected:
+                    if key != "filesystem":
+                        self.assertEqual(box[key], expected[key], key)
+                self.assertEqual(set(box["filesystem"]), {"denyRead"})
+                self.assertEqual(box["filesystem"]["denyRead"][:len(loop.SANDBOX_DENY_READ)], loop.SANDBOX_DENY_READ)
+
     def test_a_project_added_later_is_denied_the_next_time_the_settings_are_built(self):
         self.layout()
         runner = self.runner()
