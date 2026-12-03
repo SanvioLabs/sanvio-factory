@@ -78,7 +78,8 @@ SELECT node, ts, l.* FROM (
 );
 
 -- RQ-9: each pull request a loop opened, from its node's latest heartbeat, for a project the machine lists. The
--- project is the loop's label, "factory" for the factory's own loop, as in loop_runs.
+-- project is the loop's label, "factory" for the factory's own loop, as in loop_runs. alive says whether the loop
+-- reporting it is running, so still checking an open one on GitHub.
 CREATE OR REPLACE VIEW loop_prs AS
-SELECT node, label AS project, repo, p.issue, p.pr, p.state, p.opened, p.closed
-FROM (SELECT node, label, repo, unnest(prs) AS p FROM loop_beats WHERE len(coalesce(prs, [])) > 0);
+SELECT node, label AS project, repo, alive, p.issue, p.pr, p.state, p.opened, p.closed
+FROM (SELECT node, label, repo, alive, unnest(prs) AS p FROM loop_beats WHERE len(coalesce(prs, [])) > 0);

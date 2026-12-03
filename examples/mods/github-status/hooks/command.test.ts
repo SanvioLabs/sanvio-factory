@@ -113,7 +113,13 @@ const typed = (args: string, command = 'github') =>
 type Dollar = {
   session: { start: (i: { cwd: string; surface: null; isInteractive: boolean }) => Promise<unknown> }
   command: { run: (i: ReturnType<typeof typed>) => Promise<unknown> }
-  ui: { mount: (i: never) => Promise<{ drawn: () => Promise<unknown>; unmount: () => Promise<unknown> }> }
+  ui: {
+    mount: (i: never) => Promise<{
+      drawn: () => Promise<unknown>
+      findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown>; children: unknown[] }[]>
+      unmount: () => Promise<unknown>
+    }>
+  }
   prompt: {
     compose: (i: { model: string; promptModel: string; surfaces: readonly never[]; tools: readonly never[]; outputStyle: null; traits: readonly never[] }) =>
       Promise<{ sections: readonly { id: string; text: string; scope: string }[] }>
@@ -140,12 +146,28 @@ const textOf = (result: unknown) => (result as { text?: string }).text ?? ''
 const project = async ($: Dollar, args = '') => textOf(await $.command.run(typed(args, 'project')))
 const gitHub = async ($: Dollar, args = '') => textOf(await $.command.run(typed(args)))
 
-// What the line above the prompt draws now.
+// Every string a drawn tree shows, in order.
+function shown(node: unknown): string {
+  if (typeof node === 'string') return node
+  const children = (node as { children?: unknown[] } | null)?.children
+  return Array.isArray(children) ? children.map(shown).join('') : ''
+}
+
+// What the line above the prompt draws now: the text it shows, then the tree, whose colors are how the wave's
+// frames differ.
 async function drawn($: Dollar): Promise<string> {
   const ui = await $.ui.mount({ plugin: 'github-status', surface: 'terminal', component: 'AbovePrompt', props: {} } as never)
-  const text = JSON.stringify(await ui.drawn())
+  const tree = await ui.drawn()
   await ui.unmount()
-  return text
+  return `${shown(tree)}\n${JSON.stringify(tree)}`
+}
+
+// Each link the line draws on surface: its text and the page it opens.
+async function links($: Dollar, surface = 'terminal'): Promise<[string, unknown][]> {
+  const ui = await $.ui.mount({ plugin: 'github-status', surface, component: 'AbovePrompt', props: {} } as never)
+  const found = await ui.findAll({ type: 'Link' })
+  await ui.unmount()
+  return found.map(link => [link.children.map(shown).join(''), link.props.href])
 }
 
 // How many reads of this owner's repo gh has been asked for: one graphql call per read.
@@ -801,6 +823,50 @@ describe('the wave', () => {
     expect(first).toContain(HARNESS)
     await s.clock.advance(FRAME * 3)
     expect(await drawn($)).toBe(first)
+  })
+})
+
+describe('the links', () => {
+  const URL = 'https://github.com/SanvioLabs/sanvio-factory'
+
+  test('the repo, its actions, its pull requests and its issues each open their page, on the terminal and in VS Code', async ($, on) => {
+    const s = stage(on, { session: { id: A } })
+    await start($)
+    await s.clock.settle()
+    for (const surface of ['terminal', 'vscode']) {
+      expect(await links($, surface)).toEqual([
+        ['SanvioLabs/sanvio-factory', URL],
+        ['0 actions running', `${URL}/actions`],
+        ['2 open pull requests', `${URL}/pulls`],
+        ['1 open issue', `${URL}/issues`],
+      ])
+    }
+  })
+  test('a project in focus links to its own repo, and its name links nowhere', async ($, on) => {
+    const s = stage(on, { session: { id: A } })
+    await start($)
+    await project($, 'acme')
+    await s.clock.settle()
+    const found = await links($)
+    expect(found.map(l => l[1])).toEqual(['https://github.com/acme/app', 'https://github.com/acme/app/actions',
+      'https://github.com/acme/app/pulls', 'https://github.com/acme/app/issues'])
+    expect(found.map(l => l[0])).not.toContain('acme')
+    expect(await drawn($)).toContain(ACME)
+  })
+  test('the links stay while the wave runs', async ($, on) => {
+    const s = stage(on, { session: { id: A }, actions: { running: 2 } })
+    await start($)
+    await s.clock.settle()
+    for (let n = 0; n < 5; n++) {
+      expect((await links($)).map(l => l[1])).toEqual([URL, `${URL}/actions`, `${URL}/pulls`, `${URL}/issues`])
+      expect((await links($))[1]![0]).toBe('2 actions running')
+      await s.clock.advance(100)
+    }
+  })
+  test('no remote draws no link', async ($, on) => {
+    stage(on, { session: { id: A }, noRemote: true })
+    await start($)
+    expect(await links($)).toEqual([])
   })
 })
 

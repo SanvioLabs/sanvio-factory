@@ -44,9 +44,10 @@ ACTIVITY_PANELS = [
     ("activity-hour-of-day.sql", "Average loop runs by hour of day, on each node's clock", "barchart", None,
      0, 9, 14, 9, {}),
     ("activity-tokens-per-day.sql", "Tokens each day, by project", "timeseries", "project", 14, 9, 10, 9, {}),
-    ("activity-prs-by-project.sql", "Pull requests opened, merged and closed, by project", "barchart", None,
-     0, 18, 10, 9, {"xfield": "project", "decimals": 0, "values": True,
-                    "colors": {"opened": "blue", "merged": "green", "closed": "red"}}),
+    ("activity-prs-by-project.sql", "Pull requests the loop opened, and where each ended up, by project",
+     "barchart", None, 0, 18, 10, 9, {"xfield": "project", "decimals": 0, "values": True, "stacked": True,
+                                      "colors": {"merged": "green", "closed": "red", "still open": "blue",
+                                                 "not checked": "text"}}),
     ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 10, 18, 14, 9,
      {"timeFrom": "7d"}),
     ("activity-work-done.sql", "Work done: each run, newest first", "table", None, 0, 27, 24, 16, {}),
@@ -59,10 +60,8 @@ ACTIVITY_NOTE = ("Times are each node's own clock, as the loop wrote them. The P
 PROJECT_PICK = ("(SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN (${project:sqlstring}) "
                 "AND $__timeFilter(CAST(started AS TIMESTAMP)))")
 PROJECTS = "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1"
-# A query that reads loop_prs narrows it the same way, and its window becomes the panel's time range.
+# A query that reads loop_prs narrows it the same way.
 PRS_PICK = "(SELECT * FROM loop_prs WHERE project IN (${project:sqlstring}))"
-WINDOW = "TIMESTAMPTZ '2000-01-01 00:00:00+00' AS lo, now() AS hi"
-PICKED_WINDOW = "CAST($__timeFrom() AS TIMESTAMPTZ) AS lo, CAST($__timeTo() AS TIMESTAMPTZ) AS hi"
 
 # The health dashboard: what's failing now, and the runs that failed before. The four SQL panels are as in
 # ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
@@ -125,7 +124,6 @@ def target(name, ds, fmt, picked=False):
     if picked:
         assert text.count("FROM loop_runs") >= 1, name + " doesn't read loop_runs"
         text = text.replace("FROM loop_runs", "FROM " + PROJECT_PICK).replace("FROM loop_prs", "FROM " + PRS_PICK)
-        text = text.replace(WINDOW, PICKED_WINDOW)
     return {"refId": "A", "datasource": {"type": PLUGIN, "uid": ds}, "rawSql": text, "format": fmt,
             "editorMode": "code", "rawQuery": True}
 
@@ -138,6 +136,7 @@ def chart(pid, spec, note, picked=False):
     xfield = extra.pop("xfield", "hour")  # a bar chart's category column
     decimals = extra.pop("decimals", 1)
     values = extra.pop("values", False)  # print each bar's value on it
+    stacked = extra.pop("stacked", False)  # a bar chart's series stacked in one bar, not side by side
     colors = extra.pop("colors", {})  # a fixed color for a series, by its name
     links = extra.pop("links", {})  # a column whose value opens that GitHub issue or pull request, by the row's repo
     hide = extra.pop("hide", [])  # columns a link needs but nobody needs to read
@@ -151,8 +150,9 @@ def chart(pid, spec, note, picked=False):
             {"matcher": {"id": "byName", "options": series}, "properties": [
                 {"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
             for series, color in sorted(colors.items())]}
-        panel["options"] = {"xField": xfield, "orientation": "vertical", "showValue": "always" if values else "never",
-                            "groupWidth": 0.8, "barWidth": 0.9,
+        panel["options"] = {"xField": xfield, "orientation": "vertical",
+                            "showValue": ("auto" if stacked else "always") if values else "never",
+                            "stacking": "normal" if stacked else "none", "groupWidth": 0.8, "barWidth": 0.9,
                             "legend": {"showLegend": True, "placement": "bottom"}}
     elif kind == "table":
         panel["fieldConfig"] = {"defaults": {}, "overrides": [
