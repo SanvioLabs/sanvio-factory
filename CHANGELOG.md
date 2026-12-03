@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: The loop's agents can't send Apple events
+
+Claude Code's sandbox lets a shell send Apple events and Launch Services open requests when `sandbox.allowAppleEvents` is true, and `open` can then start a program outside the sandbox, where the loop's sweep never finds it. It's off by default, but your user settings, which the loop's agents load, can turn it on. The loop now sets it to false in the sandbox settings it passes to its build and tester agents, which Claude Code ranks above your user settings. Measured on Claude Code 2.1.334 with the loop's own command: with it false, `open` from the agent's shell is refused; with it true, `open` started an app.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless an agent of the loop's needs Apple events, which it now can't have. Restart the loop to take it.
+
 ## 2026-12-03: The pull request chart shows where each one ended up
 
 *Factory activity*'s pull request chart is now one stacked bar per project, instead of three bars side by side. The bar is the pull requests the loop opened in the time range, with an issue the loop ran again counted once. Its parts show where each one ended up:

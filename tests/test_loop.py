@@ -1650,6 +1650,9 @@ class TestSandboxSettings(unittest.TestCase):
         self.assertIs(box["failIfUnavailable"], True)
         self.assertIs(box["allowUnsandboxedCommands"], False)
         self.assertIs(box["autoAllowBashIfSandboxed"], False)
+        # #855: set, not left to a default your user settings could change, as open would then start a program
+        # outside the sandbox.
+        self.assertIs(box["allowAppleEvents"], False)
         self.assertEqual(box["network"], {"allowedDomains": ["pypi.org"], "strictAllowlist": True})
         for folder in ("~/.ssh", "~/.aws", "~/.config/gh"):
             self.assertIn(folder, box["filesystem"]["denyRead"])
