@@ -8,8 +8,8 @@ Read this when you write an issue, put one on the loop, or close one.
 A ticket says what has to be true and how anyone can tell. It doesn't say how
 to write the code: the rules in [`AGENTS.md`](../AGENTS.md) and the steering already do.
 
-The sections are Stelliad's Ticket Authoring Standard, so `stelliad:create-ticket`
-writes this shape and `stelliad:review-ticket` grades it. Its checker blocks on
+The sections are Stelliad's Ticket Authoring Standard, so [`create-ticket`](../skills/create-ticket/SKILL.md)
+writes this shape and [`review-ticket`](../skills/review-ticket/SKILL.md) grades it. Its checker blocks on
 a missing required section, whatever else the ticket gets right.
 
 | Section | Holds | Fails when |
@@ -22,7 +22,7 @@ a missing required section, whatever else the ticket gets right.
 | Verification, Context, Dependencies, References | Only when they carry something: a command the tests can't express, a past decision, `Depends on #N`, files to start from, a `Spec: docs/specs/<name>` line naming the spec it builds | They're there as `N/A`, or References turns into instructions for writing the code |
 
 The standard also allows Requirements, Constraints, Assumptions and Human
-Approval, on the same terms, and `stelliad:create-ticket` writes them when they
+Approval, on the same terms, and `create-ticket` writes them when they
 apply. The title starts with a verb and names the outcome: "Make `--issue N`
 exit when the issue is done", not "Loop bug".
 
@@ -70,7 +70,7 @@ first three with a new repo; `gh label create chore --description
 issue, from the *Raise a concern* template, takes no type label until someone
 turns it into work, and that work gets its own issue with its own type label.
 
-`stelliad:create-ticket` also suggests priority and risk labels. Beyond the
+`create-ticket` also suggests priority and risk labels. Beyond the
 type and the loop's labels Sanvio Factory ships none, so it says when one is
 missing, and that's fine to leave.
 
@@ -88,8 +88,8 @@ skill checks them and asks before it labels.
   which the loop runs after each build, committing what it writes. The ticket
   says the file changes, not that the agent runs the command. A project sets
   the key in its own `loop.json`; [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md) has it.
-- Where Stelliad is installed, `stelliad:review-ticket` says READY. Its
-  docs call the Ready label `agent-ready`; here it's `loop-ready`, applied
+- `review-ticket` says READY. Stelliad's own copy calls the Ready label
+  `agent-ready`; the one in [`skills/`](../skills/) uses `loop-ready`, applied
   through `loop-control`.
 - Any new package it needs is already on `base`, or named on a `Depends on #N`
   line, unless this loop's `agent` is allowed to install. The build agent

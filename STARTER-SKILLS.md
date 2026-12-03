@@ -54,9 +54,8 @@ which skills you pick.
 
 **Stelliad is the exception.** [`.claude/settings.json`](.claude/settings.json) switches its plugin on, so
 every skill below marked Stelliad arrives when you trust the folder, with no
-separate prompt. They run as `stelliad:<name>`: `/stelliad:create-ticket`,
-`/stelliad:create-spec`. That skips steps 1 and 3. It's pinned to one Stelliad
-commit, so it can't change under you until someone moves the pin. The [README](README.md#borrowing-other-peoples-skills)
+separate prompt. They run as `stelliad:<name>`, such as `/stelliad:secret-scan`.
+That skips steps 1 and 3. It's pinned to one Stelliad commit, so it can't change under you until someone moves the pin. The [README](README.md#borrowing-other-peoples-skills)
 says what that trusts and how to keep it off. Where this repo has a skill of
 the same name, such as `review-skill`, the one in [`skills/`](skills/) is the one
 [`AGENTS.md`](AGENTS.md) points at. Everything else here goes through the four steps above.
@@ -69,19 +68,19 @@ the same name, such as `review-skill`, the one in [`skills/`](skills/) is the on
 | `standup` | One morning read of what's on you, from GitHub, the loop and whatever calendar, email or tracker your harness reaches, with a suggested order for the day. Reads only | [This repo](skills/standup/) |
 | `skill-creator` | Writes and tests your own skills, and tunes their descriptions so they fire when they should | [Anthropic](https://github.com/anthropics/skills/tree/main/skills/skill-creator) (Apache 2.0) |
 | `find-skill` | Searches the public catalogues for a skill that does what you're about to do by hand | [fockus/claude-skill-find-skill](https://github.com/fockus/claude-skill-find-skill). No licence, so build your own version |
-| `verify-done` | "Done" means the command that proves it ran and passed, not that the agent says so | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/verify-done) |
-| `create-ticket` | Turns a rough idea into a ticket an agent or a developer can pick up without coming back to ask | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/create-ticket) |
-| `review-ticket` | Grades a ticket READY, NEEDS_REFINEMENT or BLOCKED, and names what's missing | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/review-ticket) |
+| `verify-done` | "Done" means the command that proves it ran and passed, not that the agent says so | [This repo](skills/verify-done/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/verify-done) |
+| `create-ticket` | Turns a rough idea into a ticket an agent or a developer can pick up without coming back to ask | [This repo](skills/create-ticket/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/create-ticket) |
+| `review-ticket` | Grades a ticket READY, NEEDS_REFINEMENT or BLOCKED, and names what's missing | [This repo](skills/review-ticket/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/review-ticket) |
 | `secret-scan` | Finds exposed credentials before an agent starts reading your repos | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/secret-scan) |
-| `run-gates` | Turns your checkpoints into checks that block instead of advise | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/run-gates) |
+| `run-gates` | Turns your checkpoints into checks that block instead of advise | [This repo](skills/run-gates/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/run-gates) |
 
 ## Once you're building with it
 
 | Skill | What it does for you | Where |
 |---|---|---|
-| `test-first` | No code without a failing test first. The single biggest guard on agent-written code | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/test-first) |
+| `test-first` | No code without a failing test first. The single biggest guard on agent-written code | [This repo](skills/test-first/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/test-first) |
 | `systematic-debugging` | Root cause before fixes, so the agent stops patching symptoms | [Superpowers](https://github.com/obra/superpowers/tree/main/skills/systematic-debugging) (MIT) |
-| `create-spec`, `plan-spec`, `implement-spec`, `review-spec` | The spec loop: idea to spec, spec to plan, plan to code one verified task at a time, then an independent review | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills) |
+| `create-spec`, `plan-spec`, `implement-spec`, `review-spec` | The spec loop: idea to spec, spec to plan, plan to code one verified task at a time, then an independent review | [This repo](skills/), from [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills) |
 | `review-intake` | Works through PR review feedback properly: verifies each comment, fixes what's right, pushes back with evidence on what isn't | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/review-intake) |
 | `review-principles` | Reviews code for DRY, KISS and single responsibility, with findings tied to a consequence rather than taste | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/review-principles) |
 | `repo-audit` | Checks a repo against a security and quality baseline before you point agents at it | [Stelliad](https://github.com/Stelliad/stelliad-skills/tree/main/skills/repo-audit) |

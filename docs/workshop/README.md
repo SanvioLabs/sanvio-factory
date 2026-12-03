@@ -195,8 +195,8 @@ Slides 23 to 26, about 45 minutes. [Card 3](onboarding-cards.pdf) goes with it.
 
 One real ticket, end to end, on your sandbox repo:
 
-1. Write it: `/stelliad:create-ticket`.
-2. Grade it: `/stelliad:review-ticket` says READY, or exactly what's missing.
+1. Write it: `/create-ticket`.
+2. Grade it: `/review-ticket` says READY, or exactly what's missing.
    NEEDS_REFINEMENT is a good result: fix what it names and grade it again.
 3. Label it `loop-ready`, or say "put #12 on the loop". The label is the gate.
 4. The loop plans, builds, tests and reviews it.

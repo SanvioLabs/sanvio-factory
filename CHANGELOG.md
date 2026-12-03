@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Spec, ticket and done skills live in skills/
+
+Nine of Stelliad's skills are now copied into [`skills/`](skills/) at Stelliad commit
+`65632a3`, each with Stelliad's MIT licence beside it: `create-ticket`,
+`review-ticket`, `create-spec`, `plan-spec`, `implement-spec`, `review-spec`,
+`test-first`, `verify-done` and `run-gates`. They're bound to this factory:
+the spec skills write to [`docs/specs/`](docs/specs/), and the ticket skills use `loop-ready`
+as the Ready label. [`AGENTS.md`](AGENTS.md) points at these copies instead of
+`stelliad:<name>`. The Stelliad plugin stays switched on for its other skills.
+
+Files: [`skills/create-ticket/`](skills/create-ticket/), [`skills/review-ticket/`](skills/review-ticket/), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/), [`skills/review-spec/`](skills/review-spec/), [`skills/test-first/`](skills/test-first/), [`skills/verify-done/`](skills/verify-done/), [`skills/run-gates/`](skills/run-gates/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`STARTER-SKILLS.md`](STARTER-SKILLS.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`docs/workshop/README.md`](docs/workshop/README.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html)
+
+**Do:** nothing. Invoke them as `/create-spec`, `/create-ticket` and so on; the `stelliad:` names still work but aren't the ones [`AGENTS.md`](AGENTS.md) uses.
+
 ## 2026-12-03: Your sandbox settings don't reach a caller's agents
 
 Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller project's build and tester agents replaces a lower settings scope's sandbox block whole. Keys that would widen the sandbox, such as `excludedCommands`, `filesystem.allowWrite` or `network.allowUnixSockets`, applied without the loop's block and didn't apply with it, even the ones the block doesn't set. It was measured with the keys in project settings, which rank below the loop's settings as your user settings do. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) said your other user `sandbox` keys weren't overridden; it now says what was measured, and a test holds that a caller's agents always get the loop's whole block.
