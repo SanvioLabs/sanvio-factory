@@ -63,7 +63,7 @@ the loop can pick up.
 
 ```
 Affected:
-- skills/<new skill>/          the procedure, and its output shape
+- skills/<new skill>/          the procedure, and its output shape (a factory skill, Q1)
 - a folder of bar files         location is Q2
 - agents/                       only if a bar needs a reviewer of its own (Q5)
 - AGENTS.md                     a row for the skill
@@ -93,7 +93,7 @@ Affected:
 | REQ-007 | Optional | Where a bar file names an existing skill or agent as its judge, the system shall use that judge's output for that bar rather than judging it a second way. |
 | REQ-008 | Event-Driven | When a person says yes to a finding, the system shall draft one ticket for it in the shape `steering/tickets.md` asks for, show it, and create it only on a second yes, without the ready label. |
 | REQ-009 | Ubiquitous | The system shall never change a file in the reviewed codebase, push, or label an issue. |
-| REQ-010 | | (open: how a bar's verdict is decided, pass/fail or a score, Q3) |
+| REQ-010 | Ubiquitous | The system shall give each bar exactly one verdict of pass, fail or not applicable, with a reason; a fail shall list at least one finding, and not applicable shall say why the bar doesn't apply to this codebase. |
 | REQ-011 | | (open: comparing two runs of the same review, US-004, Q6) |
 
 ## Acceptance Criteria
@@ -106,7 +106,9 @@ Affected:
 | AC-004 | REQ-002, REQ-004 | The report names the bar files, their commit, and the codebase's commit | a test that parses the report |
 | AC-005 | REQ-008 | No ticket is created without a yes for that ticket, and none carries the ready label | a test with a stubbed `gh` |
 
-Rows for REQ-007, REQ-010 and REQ-011 wait on their open questions.
+| AC-006 | REQ-010 | Every bar in a report on the fixture repo has one verdict from pass, fail or not applicable, every fail has a finding, and every not applicable has a reason | a test that parses the report |
+
+Rows for REQ-007 and REQ-011 wait on their open questions.
 
 ## Security Requirements
 
@@ -174,9 +176,9 @@ codebase's schema; this feature stores nothing in a database.
 
 ## Open Questions
 
-- [ ] Q1. Is this a new skill, or an extension of Stelliad's `repo-audit`, which already reviews a repo against a baseline but checks tooling rather than code? A new skill keeps the factory's own; extending Stelliad ships it to everyone who uses Stelliad. (ask: Pat)
+- [x] Q1. A new skill in the factory's `skills/`, not an extension of Stelliad's `repo-audit`. It can move to Stelliad once it's proven. (Pat, 2026-12-03)
 - [ ] Q2. Where do bar files live: a folder in the factory (`bars/`, say) that every project shares, a project's own repo so a team's bar travels with its code, or both with the project's winning? (ask: Pat)
-- [ ] Q3. What is a bar's verdict: pass, fail, or not applicable with a reason; a score out of 10; or a grade like the review rubric's? A score reads well and drifts; pass or fail is harder to argue with. (ask: Pat)
+- [x] Q3. Each bar's verdict is pass, fail, or not applicable, each with a reason and its findings. No score. (Pat, 2026-12-03)
 - [ ] Q4. How does a review cover a codebase larger than one session can read: one agent per bar, one per folder, or sampling with the sample stated in the report? (ask: Pat)
 - [ ] Q5. Which bars ship with it, and which existing judge (if any) each one uses? Pat named compliance, decoupling, test coverage, readability and database normalization. Coverage could come from the project's own coverage tool, `review-tests`, or both; compliance from `controls.json` and `steering/compliance.md`. Who writes the first text of each bar? (ask: Pat)
 - [ ] Q6. Does US-004, comparing a review to an earlier one, belong in this spec, or the next? If here, where are past reports kept, and are they tracked in git or local? (ask: Pat)
