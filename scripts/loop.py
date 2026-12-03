@@ -6269,9 +6269,10 @@ class Loop:
         }
         try:
             KIRO_AGENTS.mkdir(parents=True, exist_ok=True)
-            # O_EXCL: a new file of its own, never one something else put there first, or a link.
-            fd = os.open(str(KIRO_AGENTS / (name + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
+            # "x": a new file of its own, never one something else put there first, or a link.
+            path = KIRO_AGENTS / (name + ".json")
+            with open(str(path), "x", encoding="utf-8") as out:
+                os.chmod(str(path), 0o600)
                 json.dump(config, out, indent=2)
         except OSError as err:
             return None, "{} is kiro, and its agent couldn't be written to {}: {}".format(
@@ -8602,12 +8603,6 @@ class Loop:
             if why:
                 self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(which, why))
                 return 1
-        # A named kiro anywhere, a rule's or an on_fail's included, runs held by kiro_guard.py, so without it no
-        # issue is taken, rather than each blocking at its build.
-        if uses_kiro(self.cfg) and not (self.root / ".claude" / "hooks" / "kiro_guard.py").is_file():
-            self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
-                     "so no issue is taken")
-            return 1
         # Here alone: the review watcher and review --pr take no issue, so no rule applies to them (#825).
         why = model_rules_problem(self.cfg)
         if why:
@@ -8616,6 +8611,13 @@ class Loop:
         why = on_fail_problem(self.cfg)
         if why:
             self.log("ERROR", "on_fail in loop.json: {}, so no issue is taken".format(why))
+            return 1
+        # A named kiro anywhere, a rule's or an on_fail's included, runs held by kiro_guard.py, so without it no
+        # issue is taken, rather than each blocking at its build. After the rules' own checks, which say first
+        # what's wrong with a rule.
+        if uses_kiro(self.cfg) and not (self.root / ".claude" / "hooks" / "kiro_guard.py").is_file():
+            self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
+                     "so no issue is taken")
             return 1
         # Here alone, as model_rules: review --pr takes no issue, so nothing steps back for it (#833).
         if not isinstance(self.cfg.get("step_back", False), bool):
