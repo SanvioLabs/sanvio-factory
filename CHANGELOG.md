@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Spec, ticket and done skills live in skills/
+
+Nine of Stelliad's skills are now copied into [`skills/`](skills/) at Stelliad commit
+`65632a3`, each with Stelliad's MIT licence beside it: `create-ticket`,
+`review-ticket`, `create-spec`, `plan-spec`, `implement-spec`, `review-spec`,
+`test-first`, `verify-done` and `run-gates`. They're bound to this factory:
+the spec skills write to [`docs/specs/`](docs/specs/), and the ticket skills use `loop-ready`
+as the Ready label. [`AGENTS.md`](AGENTS.md) points at these copies instead of
+`stelliad:<name>`. The Stelliad plugin stays switched on for its other skills.
+
+Files: [`skills/create-ticket/`](skills/create-ticket/), [`skills/review-ticket/`](skills/review-ticket/), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/), [`skills/review-spec/`](skills/review-spec/), [`skills/test-first/`](skills/test-first/), [`skills/verify-done/`](skills/verify-done/), [`skills/run-gates/`](skills/run-gates/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`STARTER-SKILLS.md`](STARTER-SKILLS.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`docs/workshop/README.md`](docs/workshop/README.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html)
+
+**Do:** nothing. Invoke them as `/create-spec`, `/create-ticket` and so on; the `stelliad:` names still work but aren't the ones [`AGENTS.md`](AGENTS.md) uses.
+
 ## 2026-11-30: A caller's agent's setsid child is ended by its sandbox
 
 A process that a caller project's build or tester agent's shell starts with `setsid`, such as one the caller's tests start when the agent runs them, left the agent's session and kept running after the agent ended. Each caller build or tester session now gets a marker file of its own in its Claude Code sandbox's `denyRead`. When the session ends, however it ends, the loop finds and ends what is still in that sandbox, the same way it does for a caller's commands. While a Bash call runs, the loop looks for the sandbox once a second. If the sandbox can't be confirmed empty, or a Bash call ran 3 seconds or more without the sandbox ever being found, the step fails with code 125 and the loop runs no git in that worktree until it stops. When a sweep can't confirm a command's or an agent's sandbox empty, the marker files are now kept until the loop stops, which sweeps them once more and logs an `ERROR` if that still can't confirm. This was measured on Claude Code 2.1.332, where an agent's shell can still reach LaunchServices, so a program it starts with `open` runs outside the sandbox and isn't found.

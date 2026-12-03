@@ -97,19 +97,22 @@ steps in order.
 | [`skills/blueprint-workflow/SKILL.md`](skills/blueprint-workflow/SKILL.md) | Asked to understand, map or blueprint a piece of work before building a workflow for it, or to interview the person who does it. It writes `blueprints/<name>.md` and ends in build, write the standard first, or not a fit |
 | [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) | A blueprint ends in `build` and its standard is written, or asked to build a workflow from one. It writes `workflows/<name>/` and is done only when [`scripts/check_workflow.py`](scripts/check_workflow.py) prints `PASS` |
 | [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) | Asked to run a workflow by name, in chat, through the loop or on a schedule. It runs [`scripts/workflows.py`](scripts/workflows.py) first, stops at the approval lines, and never sends |
+| [`skills/create-ticket/SKILL.md`](skills/create-ticket/SKILL.md) | Asked to write, file or split an issue. One meant for the loop also needs what [`steering/tickets.md`](steering/tickets.md) asks, then `loop-control` puts it on |
+| [`skills/review-ticket/SKILL.md`](skills/review-ticket/SKILL.md) | Asked to grade an issue, whether it's ready, or whether an agent can pick it up. Reports only |
+| [`skills/create-spec/SKILL.md`](skills/create-spec/SKILL.md) | Asked to spec a feature. It writes a draft `docs/specs/<NNN>-<name>/SPEC.md` and stops |
+| [`skills/plan-spec/SKILL.md`](skills/plan-spec/SKILL.md) | A spec is `ready` and needs its `PLAN.md` and `TASKS.md`. It changes no code |
+| [`skills/implement-spec/SKILL.md`](skills/implement-spec/SKILL.md) | Asked to build a planned spec, or continue one, a task at a time |
+| [`skills/review-spec/SKILL.md`](skills/review-spec/SKILL.md) | A spec's tasks are done and it needs an independent review before anyone marks it complete |
+| [`skills/test-first/SKILL.md`](skills/test-first/SKILL.md) | Writing or changing code that a test can cover: the failing test comes first |
+| [`skills/verify-done/SKILL.md`](skills/verify-done/SKILL.md) | About to say work is done, fixed, passing or ready. Run the command that proves it first |
+| [`skills/run-gates/SKILL.md`](skills/run-gates/SKILL.md) | Asked whether a repo passes its gates before a merge, a deploy or a phase change, where it has a `.gates.yaml` |
 
-These come from the Stelliad plugin, which [`.claude/settings.json`](.claude/settings.json) switches on.
-Installing it is the one install that doesn't go through `review-skill`; the
-README says why. In Claude Code, invoke them by name, and if one isn't
-installed, say so and point at `/plugin install stelliad@sanvio-factory`. In a tool
-without plugins, write tickets from [`steering/tickets.md`](steering/tickets.md) and
-[`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), and say there's no spec procedure here
-without Stelliad.
-
-| Skill | Use when |
-|---|---|
-| `stelliad:create-spec`, then `stelliad:plan-spec`, `stelliad:implement-spec`, `stelliad:review-spec` | Asked to spec a feature, plan a spec, build it a task at a time, or review a finished one |
-| `stelliad:create-ticket`, `stelliad:review-ticket` | Asked to write, split or grade an issue. One meant for the loop also needs what [`steering/tickets.md`](steering/tickets.md) asks, then `loop-control` puts it on |
+The last nine rows come from [Stelliad](https://github.com/Stelliad/stelliad-skills) (MIT), copied in at a
+pinned commit and bound to this factory: specs in [`docs/specs/`](docs/specs/), the Ready
+label `loop-ready`. Each `SKILL.md` names its source commit, and each folder
+keeps Stelliad's licence. The Stelliad plugin stays switched on in
+[`.claude/settings.json`](.claude/settings.json) for its other skills, so the same names also exist
+as `stelliad:<name>`. Use the copies here.
 
 ## Done means the gate passes
 
