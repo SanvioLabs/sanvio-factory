@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Kiro builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for the test command alone when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and a caller project's build stays `claude`. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.
+
+**Controls:** AC-5, AU-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_kiro_guard.py`](tests/test_kiro_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Kiro builds. Then sign in with `kiro-cli login`, set `"agent": "kiro:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-11-30: A caller's agent's setsid child is ended by its sandbox
 
 A process that a caller project's build or tester agent's shell starts with `setsid`, such as one the caller's tests start when the agent runs them, left the agent's session and kept running after the agent ended. Each caller build or tester session now gets a marker file of its own in its Claude Code sandbox's `denyRead`. When the session ends, however it ends, the loop finds and ends what is still in that sandbox, the same way it does for a caller's commands. While a Bash call runs, the loop looks for the sandbox once a second. If the sandbox can't be confirmed empty, or a Bash call ran 3 seconds or more without the sandbox ever being found, the step fails with code 125 and the loop runs no git in that worktree until it stops. When a sweep can't confirm a command's or an agent's sandbox empty, the marker files are now kept until the loop stops, which sweeps them once more and logs an `ERROR` if that still can't confirm. This was measured on Claude Code 2.1.332, where an agent's shell can still reach LaunchServices, so a program it starts with `open` runs outside the sandbox and isn't found.

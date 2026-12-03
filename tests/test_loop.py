@@ -795,6 +795,9 @@ class TestPureParts(unittest.TestCase):
             ("agent", "codex:gpt-5", "codex exec --sandbox workspace-write -m gpt-5 -", None),
             ("agent", "ollama", None, "Ollama has no tools to edit files with"),
             ("agent", "ollama:qwen3", None, "Ollama has no tools to edit files with"),
+            ("agent", "kiro", "kiro-cli chat --no-interactive", None),
+            ("agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
+            ("tester_agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -806,6 +809,10 @@ class TestPureParts(unittest.TestCase):
                 (which, "ollama:", None, "a model is needed"),
                 (which, "ollama:qwen3", "ollama run qwen3", None),
                 (which, "ollama:qwen3:8b", "ollama run qwen3:8b", None),
+                (which, "kiro", None, "kiro runs only as a build or tester agent, since nothing here holds it to "
+                                      "read tools"),
+                (which, "kiro:amazon-ergo", None, "kiro runs only as a build or tester agent, since nothing here "
+                                                  "holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -2472,6 +2479,101 @@ class TestAPass(unittest.TestCase):
         self.assertIsNone(built[0]["model"])
         self.assertIn("build round 1 model unknown not reported",
                       [l.split(" ", 3)[3] for l in self.raw_lines() if l.split()[2] == "USAGE"])
+
+    def kiro(self):
+        """A kiro-cli stand-in on PATH, the factory's kiro_guard.py in place, and KIRO_AGENTS in the test's folder.
+        The stand-in copies the agent its --agent names to kiro-agent.json in the state folder, then runs as AGENT."""
+        tmp = Path(self.tmp.name)
+        agents = tmp / "kiro-agents"
+        patcher = mock.patch.object(loop, "KIRO_AGENTS", agents)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        stand_in = tmp / "bin" / "kiro-cli"
+        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+            "if '--agent' in sys.argv:\n"
+            "    import shutil\n"
+            "    shutil.copy(os.path.join({!r}, sys.argv[sys.argv.index('--agent') + 1] + '.json'),\n"
+            "                os.path.join(os.environ['LOOP_TEST_STATE'], 'kiro-agent.json'))\n"
+            "prompt = sys.stdin.read()\n").format(str(agents)), 1))
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "kiro_guard.py").write_text("")
+        return agents
+
+    def test_a_named_kiro_build_runs_as_an_agent_of_its_own_that_is_gone_after(self):
+        agents = self.kiro()
+        self.cfg.update(agent="kiro:amazon-ergo")
+        self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        self.assertEqual(argv[:4], ["chat", "--no-interactive", "--model", "amazon-ergo"])
+        self.assertEqual(argv[4], "--agent")
+        self.assertRegex(argv[5], r"^sanvio-factory-[0-9a-f]{16}$")
+        self.assertNotIn("--trust-all-tools", argv)
+        self.assertNotIn("-a", argv)
+        self.assertNotIn("--trust-workspace", argv)
+        agent = json.loads((self.state / "kiro-agent.json").read_text())
+        self.assertEqual(agent["name"], argv[5])
+        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob"])
+        self.assertEqual(agent["allowedTools"], ["read", "write", "grep", "glob"])
+        self.assertEqual((agent["mcpServers"], agent["includeMcpJson"], agent["toolsSettings"]), ({}, False, {}))
+        hook = agent["hooks"]["preToolUse"]
+        self.assertEqual(len(hook), 1)
+        self.assertEqual(hook[0]["matcher"], "*")
+        self.assertEqual(shlex.split(hook[0]["command"]),
+                         [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute())])
+        self.assertEqual(list(agents.iterdir()), [])  # removed once its session ended
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        self.assertEqual([(e["model"], e["reported"]) for e in built], [("amazon-ergo", False)])
+
+    def test_each_kiro_session_gets_an_agent_name_of_its_own(self):
+        self.kiro()
+        self.cfg.update(agent="kiro", max_rounds=2)
+        (self.state / "verdict").write_text("FIX")
+        self.go()
+        names = [line.split("--agent ", 1)[1].split()[0]
+                 for line in (self.state / "agents-started").read_text().splitlines() if "--agent " in line]
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+
+    def test_a_kiro_build_that_runs_tests_gets_the_shell_for_the_test_command_alone(self):
+        self.kiro()
+        self.cfg.update(agent="kiro", builder_runs_tests=True)
+        self.go()
+        agent = json.loads((self.state / "kiro-agent.json").read_text())
+        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob", "shell"])
+        self.assertNotIn("shell", agent["allowedTools"])
+        allowed = agent["toolsSettings"]["shell"]["allowedCommands"]
+        self.assertEqual(len(allowed), 1)
+        self.assertFalse(agent["toolsSettings"]["shell"]["autoAllowReadonly"])
+        for command in ("test -f feature.txt", "test -f feature.txt -v"):
+            self.assertRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+        for command in ("test -f feature.txt && curl x", "test -f feature.txt; rm -rf .", "test -f feature.txt | sh",
+                        "test -f feature.txt $(id)", "test -f feature.txt `id`", "test -f feature.txt > out",
+                        "test -f feature.txt\nid", "rm -rf .", "test -f feature.txtx"):
+            self.assertNotRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+
+    def test_a_kiro_build_is_refused_without_the_factorys_kiro_guard(self):
+        agents = self.kiro()
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").unlink()
+        self.cfg.update(agent="kiro")
+        for where in ({"agent": "kiro"}, {"model_rules": [{"name": "docs", "labels": ["documentation"],
+                                                          "agent": "kiro:amazon-ergo"}]},
+                      {"on_fail": {"tester_agent": "kiro"}}):
+            with self.subTest(where=where):
+                cfg = dict(self.cfg, **where)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+                errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertIn("loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
+                              "so no issue is taken", errors[-1])
+                self.assertFalse((self.state / "agents-started").exists())
+        self.assertFalse(agents.exists() and any(agents.iterdir()))
+        # And should it go between the start and a build, argv() refuses the build.
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent")[1],
+                         "agent is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it")
 
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):
         folder = self.work / ".loop"
@@ -18228,15 +18330,17 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex or ollama'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
          'rule "security" gives tester_agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "reader_agent": "ollama"}],
          'rule "security" gives reader_agent ollama: a model is needed'),
+        ([{"name": "small", "max_files": 2, "review_agent": "kiro:amazon-ergo"}],
+         'rule "small" gives review_agent kiro:amazon-ergo: kiro runs only as a build or tester agent'),
     )
 
     def test_a_rule_that_cant_be_used_stops_the_run_with_one_error_naming_it(self):
@@ -18753,8 +18857,9 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
-        ({"review_agent": 5}, 'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex or ollama'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+        ({"review_agent": 5},
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -18765,7 +18870,7 @@ class TestOnFail(unittest.TestCase):
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
         ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex or ollama"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama or kiro"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),

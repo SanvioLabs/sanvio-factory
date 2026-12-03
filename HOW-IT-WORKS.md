@@ -254,8 +254,10 @@ that's `json`.
 
 **Which model ran.** Each run also records its model: the one `claude`'s
 `init` event names, or, without one, the model the setting names, so
-`ollama:qwen3:8b` records `qwen3:8b`. A bare `codex` or a command line records
-`null`. For a `claude` run, the issue's window shows `· model <id>` ahead of
+`ollama:qwen3:8b` records `qwen3:8b` and `kiro:amazon-ergo` records
+`amazon-ergo`. A bare `codex` or `kiro`, or a command line, records `null`.
+Kiro bills in credits and prints no usage when nobody's watching, so a `kiro`
+run's tokens and cost are always `not reported`. For a `claude` run, the issue's window shows `· model <id>` ahead of
 its first tool call and the status row's `model` takes it, so the row holds the
 model the last `claude` run started on. Every run's `USAGE` line in `loop.log`
 names it after the round (`model unknown` when it's `null`), each `usage.json`
@@ -354,11 +356,11 @@ keeps its default:
 
 | Key | Default | Is |
 |---|---|---|
-| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude` or `codex`, with `:<model>` if you like. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way |
-| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
-| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* below has what a named `kiro` gets |
+| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, which builds only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `setup_command` | empty | Run by the script once per worktree, before the planner, with the same environment and timeout as `test_command`, such as `npm ci`. Empty runs nothing. It logs `SETUP done` when it passes. One that fails or times out blocks the issue, with its output kept in `.loop/issue-N/setup-output.txt` and off the public comment. On a branch that already has the loop's commits and no record of setup, it doesn't run and the issue blocks, since it would run what an agent wrote; remove the worktree and the branch to start over. One that passes but leaves anything git would commit blocks too, naming the paths, so it may write only what git ignores. A blocked setup runs again when the issue is put back; a passed one doesn't, even if the command changes, until the worktree is removed |
@@ -370,7 +372,7 @@ keeps its default:
 | `caller_write_allow` | `[]` | What those commands may write besides the issue's worktree, the run's temp folder and git's folder for that worktree: a list of absolute or `~/` paths. Empty by default: a cache one caller can write is one another project's build reads, so the loop points each run's caches at its own temp folder instead. Nothing under the factory becomes writable through it, and a path the sandbox denies stays denied. Anything but a list of such paths stops `run` with an `ERROR` line. Only the factory's `loop.json` or its `projects` entry sets it |
 | `test_first` | `false` | Only `true` turns it on. A separate agent writes failing tests, in new files only, after the planner and before round 1, and the build has to make them pass without changing them. The issue blocks if the tester changes nothing, changes or deletes a file that already existed, changes a path outside `test_paths` or a lockfile, or its tests already pass. A build that changes or deletes one of its files blocks too. A branch with a `round 0 (tests)` commit skips the tester and keeps that commit's files fixed |
 | `tester_agent` | empty | The command that writes the tests, named the same way as `agent`. Empty means `agent` |
-| `model_rules` | `[]` | Rules that pick an issue's models from its labels, where its change lands and how big it is, once, when the loop picks it up: a list of objects, each with a `name`, at least one of the conditions `labels`, `paths`, `max_files` and `max_criteria`, and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`), never a command line. The first rule whose conditions all hold applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label or Scope changed mid-run counts from the issue's next run. A round's review can step up to a rule above the one picked when the branch changes a file that rule's `paths` name; *Models by label, path and size* below has how. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule`, `models` and `review_rules`. A rule that can't be used, such as one with no name, no condition, an empty `labels` or `paths`, a `max_files` or `max_criteria` that isn't a whole number of 1 or more, an unknown role, a command line, `ollama` as a build, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label, path and size* below has an example |
+| `model_rules` | `[]` | Rules that pick an issue's models from its labels, where its change lands and how big it is, once, when the loop picks it up: a list of objects, each with a `name`, at least one of the conditions `labels`, `paths`, `max_files` and `max_criteria`, and one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each given as a name (`claude:<model>`, `codex`, `ollama:<model>`, `kiro:<model>`), never a command line. The first rule whose conditions all hold applies for every round of that run, and a role it leaves out keeps the setting above. No match, or no rules, runs as before. A label or Scope changed mid-run counts from the issue's next run. A round's review can step up to a rule above the one picked when the branch changes a file that rule's `paths` name; *Models by label, path and size* below has how. `loop.log` gets a `MODELS` line after `DISCOVER` naming the rule, or `no rule`, and each role's model, and the issue's `.loop/history.jsonl` line gains `model_rule`, `models` and `review_rules`. A rule that can't be used, such as one with no name, no condition, an empty `labels` or `paths`, a `max_files` or `max_criteria` that isn't a whole number of 1 or more, an unknown role, a command line, `ollama` as a build, `kiro` as anything but a build or tester, or in a caller project a planner or reviewer that isn't `claude` or `ollama:<model>`, stops `run` before it takes an issue, with one `ERROR` line naming it. A project's entry in `projects` can set its own list, which replaces the top-level one for that project. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. *Models by label, path and size* below has an example |
 | `on_fail` | `{}` | The roles an issue moves up to after a failed round: an object with one or more of `agent`, `tester_agent`, `reader_agent` and `review_agent`, each named as in `model_rules`. A rule in `model_rules` can carry its own `on_fail`, which must name one role at least, and this top-level one applies only to an issue no rule matched: a matched rule without one never moves up. After a round whose tests failed or whose review said FIX, the next round and every one after it run on those roles, once per run, and a role it leaves out keeps the model it had. An app that didn't answer or an evaluator's FIX doesn't count, and a failed last round moves nothing, as no round is left. `loop.log` gets a `STEPUP` line, such as `round 2 on on_fail after round 1 tests failed: agent=claude-opus-5-5`, and the issue's `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on them, or `null`, beside `models`, the models the run ended on. One that can't be used stops `run` before it takes an issue, with one `ERROR` line naming the rule or `on_fail`. Empty means no issue moves up. Set like `model_rules`, never in a project's own `loop.json` |
 | `test_paths` | `["tests/**"]` | Globs for the files the tester may write. `*` stays within a folder and `**` crosses folders. For a project, set it in the factory's `projects` entry |
 | `base`, `max_rounds` | `main`, `5` | Where branches start, and rounds before giving up |
@@ -459,6 +461,36 @@ round's rule, or `null`, goes in the history line's `review_rules`.
 The docs and small rules leave the reviewer out, so those changes are still
 reviewed on the project's `reader_agent`.
 [`steering/model-selection.md`](steering/model-selection.md) has which work never goes to a cheaper tier.
+
+**A Kiro build.** `"agent": "kiro:<model>"`, or `tester_agent`, or a rule's
+or an `on_fail`'s build, runs `kiro-cli chat --no-interactive --model <model>`
+with the prompt on stdin, so any model `kiro-cli chat --list-models` shows,
+such as `amazon-ergo`, can build. Before each session the loop writes a Kiro
+agent of its own to `~/.kiro/agents/sanvio-factory-<random>.json` and removes
+it once the session ends. That agent has Kiro's `read`, `write`, `grep` and
+`glob` tools, no MCP server, and none of Kiro's `aws`, `delegate` or
+`knowledge` tools. Its shell comes only with `builder_runs_tests`, and then runs
+the test command alone, with arguments that don't chain, pipe, redirect or
+substitute; Kiro refuses any other command in a session nobody is watching.
+Before every tool call, Kiro runs
+[`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), which puts each
+path and command the call carries to [`guard.py`](.claude/hooks/guard.py)'s
+rules and refuses the call when any is refused. It also refuses a write to a
+`.kiro/agents`, `.kiro/settings` or `.kiro/hooks` folder, or anywhere under
+`~/.kiro`. Kiro takes a same-named agent from the checkout's own
+`.kiro/agents/` ahead of yours, without asking, so each session's agent has a
+name nobody can guess. Kiro lets a call through when its hook fails or runs
+past its timeout, so `kiro_guard.py` refuses anything it can't read rather than
+erroring. The loop never passes `--trust-all-tools` or `--trust-workspace`.
+`kiro` builds only: it can't be `reader_agent`, `review_agent` or
+`step_back_agent`, and a caller project's build has to be `claude`, as its
+sandbox needs. `run` refuses to start, with one `ERROR` line, where `loop.json`
+names `kiro` and `kiro_guard.py` is missing. Kiro bills your Kiro plan in
+credits and prints no usage, so a `kiro` run's tokens and cost are `not
+reported` and `max_issue_tokens` can't count them (`run` logs one `WARN` naming
+it, as for `codex`). Run [`scripts/eval_factory.py`](scripts/eval_factory.py)
+on a Kiro model against your usual one before a rule sends real work to it.
+Measured on kiro-cli 3.1.0.
 
 **Moving up after a failed round.** To build small changes on a mid-tier
 model and move one up to the strongest when its tests fail or its review says
