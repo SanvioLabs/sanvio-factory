@@ -2521,7 +2521,8 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(len(hook), 1)
         self.assertEqual(hook[0]["matcher"], "*")
         self.assertEqual(shlex.split(hook[0]["command"]),
-                         [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute())])
+                         [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute()), "||",
+                          "exit", "2"])
         self.assertEqual(list(agents.iterdir()), [])  # removed once its session ended
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
         built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())

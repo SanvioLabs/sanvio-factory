@@ -6250,10 +6250,10 @@ class Loop:
             "toolsSettings": settings,
             "resources": [],
             # The Python running the loop, as guard_settings() gives guard.py. Kiro lets a call through when its
-            # hook fails or times out, so kiro_guard.py refuses on anything it can't check, and the timeout is
-            # guard.py's own.
-            "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000,
-                                      "command": shlex.quote(sys.executable) + " " + shlex.quote(str(guard))}]},
+            # hook fails or times out, so kiro_guard.py refuses on anything it can't check, a Python that can't
+            # start it exits 2 too, and the timeout is guard.py's own.
+            "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {} || exit 2".format(
+                shlex.quote(sys.executable), shlex.quote(str(guard)))}]},
         }
         try:
             KIRO_AGENTS.mkdir(parents=True, exist_ok=True)

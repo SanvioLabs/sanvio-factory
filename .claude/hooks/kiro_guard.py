@@ -31,7 +31,10 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import guard  # noqa: E402 (the import needs this folder on the path first)
+try:
+    import guard  # noqa: E402 (the import needs this folder on the path first)
+except Exception:  # a guard.py that won't load checks nothing, so verdict() raises and main() refuses every call
+    guard = None
 
 # A Kiro folder whose files choose what an agent may do, by a path's parts.
 KIRO_CONTROL = re.compile(r"(^|/)\.kiro/(agents|settings|hooks)(/|$)")
@@ -122,7 +125,9 @@ def kiro_control(event):
 
 
 def verdict(event):
-    """(refused, reason): whether the Kiro call event may run, and why not."""
+    """(refused, reason): whether the Kiro call event may run, and why not. Raises when guard.py didn't load."""
+    if guard is None:
+        raise RuntimeError("guard.py didn't load")
     try:
         calls = as_claude(event)
     except LookupError as err:

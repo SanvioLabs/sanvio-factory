@@ -146,6 +146,12 @@ class Main(unittest.TestCase):
             self.assertEqual(kiro_guard.main(), 2)
         self.assertIn("couldn't read this read call", err.getvalue())
 
+    def test_a_guard_py_that_wont_load_refuses_every_call(self):
+        with mock.patch.object(kiro_guard, "guard", None), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(read("/repo/a.txt")))), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(kiro_guard.main(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

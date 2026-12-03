@@ -483,8 +483,9 @@ name nobody can guess. Kiro lets a call through when its hook fails or runs
 past its timeout, so `kiro_guard.py` refuses anything it can't read rather than
 erroring. The loop never passes `--trust-all-tools` or `--trust-workspace`.
 `kiro` builds only: it can't be `reader_agent`, `review_agent` or
-`step_back_agent`, and a caller project's build has to be `claude`, as its
-sandbox needs. `run` refuses to start, with one `ERROR` line, where `loop.json`
+`step_back_agent`. Where `network_allow` is set, a build has to be `claude`,
+since only Claude Code's sandbox holds its shell, so a `kiro` build runs only
+where it's unset, and never in a caller project. `run` refuses to start, with one `ERROR` line, where `loop.json`
 names `kiro` and `kiro_guard.py` is missing. Kiro bills your Kiro plan in
 credits and prints no usage, so a `kiro` run's tokens and cost are `not
 reported` and `max_issue_tokens` can't count them (`run` logs one `WARN` naming
