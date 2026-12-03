@@ -14665,6 +14665,19 @@ class TestEscapedProcesses(unittest.TestCase):
             self.assertIsNone(loop.sandbox_checker())
         self.assertIsNotNone(loop.sandbox_checker())
 
+    def test_marks_that_stop_holding_before_the_kill_kill_nothing_and_let_go_what_was_stopped(self):
+        marks, kills, holds = self.marks(), [], iter([True, False])
+        answers = {(101, "marker"): [1], (101, "sibling"): [0]}
+
+        def check(pid, path):
+            return answers[(pid, "marker" if path == marks.marker else "sibling")][0]
+
+        with mock.patch.object(loop, "user_processes", return_value=[(101, "S")]), \
+                mock.patch.object(loop, "marks_hold", side_effect=lambda m: next(holds, False)), \
+                mock.patch.object(loop.os, "kill", side_effect=lambda pid, sig: kills.append((pid, sig))):
+            self.assertFalse(loop.end_sandbox(marks, check=check))
+        self.assertEqual(kills, [(101, signal.SIGSTOP), (101, signal.SIGCONT)])
+
     def test_one_that_never_goes_fails_after_its_sweeps(self):
         done, kills = self.sweep({(101, "marker"): [1], (101, "sibling"): [0]}, [(101, "S")])
         self.assertFalse(done)
@@ -14961,6 +14974,239 @@ class TestCallerIntake(unittest.TestCase):
         self.assertIn("WARN acceptors is empty", "\n".join(self.lines()))
         self.assertEqual(self.agents(), [])
         self.said_nothing()
+
+
+class TestAgentEscapes(unittest.TestCase):
+    """A caller's claude build or tester gets marks of its own in its sandbox's denyRead, and once the session ends,
+    however it ends, end_sandbox() ends what its shell left running there, a setsid child included, before the
+    loop's own git reads the worktree. One it can't confirm, or a session whose Bash ran long and whose sandbox was
+    never found while it did, holds git there and keeps the marks until run() ends (#852). Measured live on Claude
+    Code 2.1.332: the comments on #852 say how; a test can't start claude."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.factory = self.root / "factory"
+        self.own = self.factory / "projects" / "app"
+        self.own.mkdir(parents=True)
+        (self.factory / "loop.json").write_text("{}\n")
+        self.tree = self.root / "trees" / "app" / "issue-3"
+        self.tree.mkdir(parents=True)
+
+    def loop(self, **cfg):
+        return loop.Loop(self.factory, dict(dict(loop.DEFAULTS, caller=True, network_allow=[]), **cfg),
+                         project=self.own)
+
+    def marks(self):
+        return TestEscapedProcesses.marks(self)
+
+    def settings(self, cmd):
+        return json.loads(cmd[cmd.index("--settings") + 1])
+
+    def test_the_marker_goes_in_the_sandboxs_deny_read_alone(self):
+        lp, marks = self.loop(), self.marks()
+        folders = [str(self.tree), str(self.own / ".git")]
+        plain, _ = lp.argv("agent", folders=folders, checkout=self.tree)
+        marked, _ = lp.argv("agent", folders=folders, checkout=self.tree, marks=marks)
+        before, after = self.settings(plain), self.settings(marked)
+        self.assertEqual(after["sandbox"]["filesystem"]["denyRead"],
+                         before["sandbox"]["filesystem"]["denyRead"] + [marks.marker])
+        self.assertEqual(after["permissions"], before["permissions"])
+        self.assertNotIn(marks.sibling, json.dumps(after))
+        after["sandbox"]["filesystem"]["denyRead"].pop()
+        self.assertEqual(after, before)
+
+    def test_only_a_callers_claude_build_or_tester_with_a_sandbox_gets_marks(self):
+        made = []
+
+        def ran(this, marks, cwd, which, number, looked, run):
+            made.append((which, marks))
+            return 0, ""
+
+        for name, cfg, which, kwargs, expected in (
+                ("build", {}, "agent", {}, True),
+                ("tester", {"tester_agent": "claude -p"}, "tester_agent", {}, True),
+                ("reader", {}, "agent", {"confine": True}, False),
+                ("no sandbox", {"network_allow": None}, "agent", {}, False),
+                ("not claude", {"agent": "codex exec"}, "agent", {}, False)):
+            with self.subTest(name):
+                made.clear()
+                lp = self.loop(**cfg)
+                with mock.patch.object(loop.Loop, "agent_swept", ran), \
+                        mock.patch.object(loop.Loop, "held_git", lambda this, what, cwd, run: run()):
+                    lp.agent(which, "prompt", self.tree, number=3, step="build", **kwargs)
+                got = made[0][1] if made else None
+                self.assertEqual(isinstance(got, loop.Marks), expected, made)
+
+    def test_the_session_its_settings_and_the_sweep_all_get_the_same_marks_and_they_go_after(self):
+        lp, seen = self.loop(), {}
+
+        def streamed(this, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
+                     looked=None):
+            seen.update(cmd=cmd, marks=marks, looked=looked)
+            return 0, "done"
+
+        with mock.patch.object(loop.Loop, "stream", streamed), \
+                mock.patch.object(loop.Loop, "held_git", lambda this, what, cwd, run: run()), \
+                mock.patch.object(loop, "end_sandbox", return_value=True) as swept:
+            self.assertEqual(lp.agent("agent", "prompt", self.tree, number=3, step="build"), (0, "done"))
+        marks = seen["marks"]
+        self.assertIsInstance(marks, loop.Marks)
+        self.assertEqual(seen["looked"], {"seen": False, "unseen": 0.0})
+        self.assertEqual(self.settings(seen["cmd"])["sandbox"]["filesystem"]["denyRead"][-1], marks.marker)
+        swept.assert_called_once_with(marks)
+        self.assertFalse(os.path.exists(marks.folder))
+
+    def test_a_sweep_that_cant_confirm_holds_git_and_keeps_the_marks_until_run_ends(self):
+        lp, marks = self.loop(), self.marks()
+        with mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
+            self.assertEqual(lp.agent_swept(marks, self.tree, "agent", 3, {"seen": False, "unseen": 0.0},
+                                            lambda: (0, "ok")),
+                             (125, "ok\nthe build agent: its sandbox couldn't be confirmed empty\n"))
+        swept.assert_called_once_with(marks)
+        self.assertTrue(lp.unconfirmed_under(self.tree))
+        self.assertIn(marks, lp.kept_marks)
+        self.assertTrue(os.path.exists(marks.folder))
+        # As the loop stops, one more sweep, then they go whatever it finds.
+        with mock.patch.object(loop.Loop, "locked", return_value=0), \
+                mock.patch.object(loop, "end_sandbox", return_value=False) as swept:
+            self.assertEqual(lp.run(), 0)
+        swept.assert_called_once_with(marks)
+        self.assertFalse(os.path.exists(marks.folder))
+        # A sweep that breaks confirms nothing.
+        lp, marks = self.loop(), self.marks()
+        with mock.patch.object(loop, "end_sandbox", side_effect=OSError("broke")):
+            self.assertEqual(lp.agent_swept(marks, self.tree, "agent", 3, None, lambda: (0, ""))[0], 125)
+        self.assertTrue(lp.unconfirmed_under(self.tree))
+
+    def test_a_session_whose_long_bash_never_showed_its_sandbox_counts_against_it(self):
+        for name, looked, held in (("never seen", {"seen": False, "unseen": loop.AGENT_SEEN_AFTER}, True),
+                                   ("seen", {"seen": True, "unseen": 0.0}, False),
+                                   ("short", {"seen": False, "unseen": loop.AGENT_SEEN_AFTER - 0.5}, False)):
+            with self.subTest(name):
+                lp, marks = self.loop(), self.marks()
+                with mock.patch.object(loop, "end_sandbox", return_value=True):
+                    code, said = lp.agent_swept(marks, self.tree, "tester_agent", 3, looked, lambda: (0, ""))
+                self.assertEqual(code, 125 if held else 0)
+                if held:
+                    self.assertIn("the tester agent: a Bash call ran 3 seconds and its sandbox was never found", said)
+                self.assertEqual(bool(lp.unconfirmed_under(self.tree)), held)
+                self.assertEqual(os.path.exists(marks.folder), held)
+
+    def test_the_sweep_runs_however_the_session_ends_and_without_marks_nothing_does(self):
+        lp, marks = self.loop(), self.marks()
+
+        def broke():
+            raise KeyboardInterrupt
+
+        with mock.patch.object(loop, "end_sandbox", return_value=True) as swept:
+            with self.assertRaises(KeyboardInterrupt):
+                lp.agent_swept(marks, self.tree, "agent", 3, None, broke)
+        swept.assert_called_once_with(marks)
+        self.assertFalse(os.path.exists(marks.folder))
+        with mock.patch.object(loop, "end_sandbox") as swept:
+            self.assertEqual(lp.agent_swept(None, self.tree, "agent", 3, None, lambda: (0, "x")), (0, "x"))
+        swept.assert_not_called()
+
+    def test_bash_calls_names_the_bash_calls_a_line_starts_and_the_calls_it_ends(self):
+        start = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "sleep 5"}},
+            {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "x"}}]}})
+        end = json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "b1", "content": "ok"},
+            {"type": "tool_result", "tool_use_id": "r1", "content": "ok"}]}})
+        self.assertEqual(loop.bash_calls(start), ({"b1"}, set()))
+        self.assertEqual(loop.bash_calls(end), (set(), {"b1", "r1"}))
+        for other in ("not json", "{bad", json.dumps([1]), json.dumps({"type": "result"})):
+            self.assertEqual(loop.bash_calls(other), (set(), set()))
+
+    def fake_claude(self, pause, ends=True):
+        """A claude stand-in printing a Bash call's start, waiting pause seconds, then its end and a result; with
+        ends False, no end, as a session killed mid-call would."""
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        lines = [{"type": "assistant", "message": {"content": [
+                     {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "x"}}]}},
+                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}},
+                 {"type": "result", "subtype": "success", "result": "done", "usage": {}}]
+        path = bin_dir / "claude"
+        path.write_text("#!{}\nimport json, sys, time\nprint({!r}, flush=True)\ntime.sleep({})\n"
+                        "print({!r}, flush=True)\nprint({!r}, flush=True)\n".format(
+                            sys.executable, json.dumps(lines[0]), pause, json.dumps(lines[1]) if ends else "",
+                            json.dumps(lines[2])))
+        path.chmod(0o755)
+        return str(path)
+
+    def test_while_a_bash_call_runs_the_session_looks_for_its_sandbox(self):
+        for name, found, seen in (("found", [4242], True), ("never found", [], False)):
+            with self.subTest(name):
+                lp, marks = self.loop(), self.marks()
+                looked = {"seen": False, "unseen": 0.0}
+                with mock.patch.object(loop, "AGENT_LOOK_EVERY", 0.05), \
+                        mock.patch.object(loop, "sandbox_members", return_value=found) as members, \
+                        mock.patch.object(loop, "sandbox_checker", return_value=lambda pid, path: 1):
+                    code, said = lp.stream([self.fake_claude(0.6)], self.tree, "prompt", self.root / "agent.log",
+                                           "agent", number=3, step="build", marks=marks, looked=looked)
+                self.assertEqual((code, said.strip()), (0, "done"))
+                self.assertTrue(members.called)
+                self.assertEqual(looked["seen"], seen)
+                if seen:
+                    self.assertEqual(looked["unseen"], 0.0)
+                else:
+                    self.assertGreaterEqual(looked["unseen"], 0.5)
+
+    def test_a_bash_call_still_running_when_the_session_ends_counts(self):
+        lp, marks = self.loop(), self.marks()
+        looked = {"seen": False, "unseen": 0.0}
+        with mock.patch.object(loop, "AGENT_LOOK_EVERY", 0.05), \
+                mock.patch.object(loop, "sandbox_members", return_value=[]):
+            lp.stream([self.fake_claude(0.6, ends=False)], self.tree, "prompt", self.root / "agent.log", "agent",
+                      number=3, step="build", marks=marks, looked=looked)
+        self.assertGreaterEqual(looked["unseen"], 0.5)
+
+    def test_agent_marks_are_refused_where_claude_codes_sandbox_lets_the_shell_write(self):
+        lp = self.loop()
+        claude_tmp = "/private/tmp/claude-{}".format(os.getuid())
+        for where in (str(self.tree / "mark"), claude_tmp + "/sanvio-mark-x"):
+            with self.subTest(where=where):
+                with mock.patch.object(loop.tempfile, "mkdtemp", return_value=where), \
+                        mock.patch.object(loop.shutil, "rmtree") as removed, \
+                        mock.patch.object(loop.Loop, "stream") as streamed:
+                    code, said = lp.agent("agent", "prompt", self.tree, number=3, step="build")
+                self.assertEqual(code, loop.REFUSED)
+                self.assertIn("where the command can write", said)
+                streamed.assert_not_called()
+                removed.assert_called_with(where, ignore_errors=True)
+
+    def test_without_marks_the_session_never_looks(self):
+        lp = self.loop()
+        with mock.patch.object(loop, "sandbox_members") as members:
+            lp.stream([self.fake_claude(0.2)], self.tree, "prompt", self.root / "agent.log", "agent", number=3,
+                      step="build")
+        members.assert_not_called()
+
+    def test_a_callers_command_its_sweep_cant_confirm_keeps_its_marks_until_run_ends(self):
+        lp = self.loop()
+        kept = []
+        real = loop.Loop.sandbox_marks
+
+        def recorded(this, tree, scratch):
+            kept.append(real(this, tree, scratch))
+            return kept[-1]
+
+        with mock.patch.object(loop.Loop, "sandbox_marks", recorded), \
+                mock.patch.object(loop, "end_sandbox", return_value=False), \
+                mock.patch.object(loop, "sandbox_seen", return_value=True), \
+                mock.patch.object(loop, "SANDBOX_EXEC", "/usr/bin/env"), \
+                mock.patch.object(loop.Loop, "refusals", lambda this, tag: contextlib.nullcontext(lambda: [])), \
+                mock.patch.object(loop.Loop, "index_copy", return_value=str(self.root / "index")):
+            lp.caller_command("true", self.tree, dict(os.environ), 10, False)
+        self.assertEqual(len(kept), 1)
+        self.assertIn(kept[0], lp.kept_marks)
+        self.assertTrue(os.path.exists(kept[0].folder))
+        with mock.patch.object(loop.Loop, "locked", return_value=0):
+            lp.run()
+        self.assertFalse(os.path.exists(kept[0].folder))
 
 
 class TestEscapeCheckAtStart(unittest.TestCase):
