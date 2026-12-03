@@ -52,7 +52,7 @@ either way.
 ### 1. Check direction
 
 Does code for this already exist and run? If yes, stop and route to
-[recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md). Writing intent forwards over a
+[recover-spec](../recover-spec/SKILL.md). Writing intent forwards over a
 system that already behaves some way produces a spec that disagrees with the
 code on day one, and nobody can tell which side was meant.
 
@@ -168,7 +168,7 @@ existing data, and a plan written without the answer would pick one silently.
 
 | Skill | Relationship |
 |---|---|
-| [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) | The backwards direction: code exists, spec does not. Route there when that is the real situation |
+| [recover-spec](../recover-spec/SKILL.md) | The backwards direction: code exists, spec does not. Route there when that is the real situation |
 | [tech-doc-review](https://github.com/Stelliad/stelliad-skills/blob/main/skills/tech-doc-review/SKILL.md) | Scores the draft as a technical document once the open questions are answered |
 | [stress-test-plan](https://github.com/Stelliad/stelliad-skills/blob/main/skills/stress-test-plan/SKILL.md) | Attacks the idea before the spec is marked ready, when the cost of being wrong is high |
 | [plan-spec](../plan-spec/SKILL.md) | The next step, after a person sets `ready`. Reads the templates shipped here |
