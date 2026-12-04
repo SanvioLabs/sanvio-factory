@@ -2886,6 +2886,101 @@ class TestAPass(unittest.TestCase):
         lines = {l["issue"]: l["step_seconds"] for l in self.history()}
         self.assertEqual(lines, {13: {"SHAPE": 3}, 12: {"SHAPE": 10, "BUILD": 30}})
 
+    # -- each step's start, for the store's step timeline (#862) ------------------------------------
+
+    def test_a_run_lists_each_step_it_worked_at_with_its_start_in_order(self):
+        lp = self.timed_loop()
+        row = self.start_run(lp, 0)
+        self.assertEqual(row["steps"], [["SHAPE", self.at(0)]])
+        self.mark_at(lp, 10, step="TEST")
+        self.mark_at(lp, 30, step="BUILD", round=1)
+        self.mark_at(lp, 31, note="seen")  # no step change: no pair
+        self.mark_at(lp, 60, step="VALIDATE")
+        self.mark_at(lp, 65, step="BUILD", round=2)
+        self.mark_at(lp, 105, step="VALIDATE")
+        self.mark_at(lp, 112, step="SCALE")
+        self.mark_at(lp, 120, state="pr", pr="https://example.test/pull/1")
+        want = [["SHAPE", self.at(0)], ["TEST", self.at(10)], ["BUILD", self.at(30)], ["VALIDATE", self.at(60)],
+                ["BUILD", self.at(65)], ["VALIDATE", self.at(105)], ["SCALE", self.at(112)]]
+        self.assertEqual(self.status()["issues"][0]["steps"], want)
+        self.assertEqual(self.history()[0]["steps"], want)
+
+    def test_a_step_change_that_ends_the_run_adds_no_pair(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="BUILD", round=1)
+        self.mark_at(lp, 30, step="SCALE", state="blocked", note="stuck")
+        self.assertEqual(self.history()[0]["steps"], [["SHAPE", self.at(0)], ["BUILD", self.at(10)]])
+
+    def test_a_run_that_starts_at_no_step_has_no_pair_until_it_reaches_one(self):
+        lp = self.timed_loop()
+        row = self.start_run(lp, 0, step="")
+        self.assertEqual(row["steps"], [])
+        row = self.mark_at(lp, 10, step="TEST")
+        self.assertEqual(row["steps"], [["TEST", self.at(10)]])
+
+    def test_a_second_run_of_the_same_issue_lists_only_its_own_steps(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="BUILD")
+        self.mark_at(lp, 30, state="blocked")
+        self.start_run(lp, 500)
+        self.mark_at(lp, 503, state="pr", pr="https://example.test/pull/1")
+        self.assertEqual([l["steps"] for l in self.history()],
+                         [[["SHAPE", self.at(0)], ["BUILD", self.at(10)]], [["SHAPE", self.at(500)]]])
+
+    def test_another_issues_run_in_between_lists_only_its_own_steps_and_no_title(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0, number=12)
+        self.mark_at(lp, 10, number=12, step="BUILD", round=1)
+        self.start_run(lp, 12, number=13)
+        self.mark_at(lp, 14, number=13, step="BUILD", round=1)
+        self.mark_at(lp, 15, number=13, state="blocked", note="not taken")
+        self.mark_at(lp, 20, number=12, step="VALIDATE")
+        self.mark_at(lp, 40, number=12, state="pr", pr="https://example.test/pull/1")
+        lines = {l["issue"]: l["steps"] for l in self.history()}
+        self.assertEqual(lines, {13: [["SHAPE", self.at(12)], ["BUILD", self.at(14)]],
+                                 12: [["SHAPE", self.at(0)], ["BUILD", self.at(10)], ["VALIDATE", self.at(20)]]})
+        self.assertNotIn("Add the thing", (self.work / ".loop" / "history.jsonl").read_text())
+
+    def test_a_row_from_before_steps_gets_none_in_a_counted_run(self):
+        lp = self.timed_loop(self.older_row())
+        lp.rounds[12] = {"tests": [], "verdicts": []}
+        self.assertNotIn("steps", self.mark_at(lp, 5, step="VALIDATE"))
+
+    def test_a_history_line_leaves_out_a_pair_that_is_not_a_step_and_a_local_time(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        row = lp.status["issues"][0]
+        row["steps"] += [["fix the login", self.at(1)], ["BUILD", "2026-11-02T09:00:01Z"], ["BUILD"], "BUILD",
+                         ["BUILD", self.at(2), "extra"], ["", self.at(3)]]
+        lp.record_run(row)
+        self.assertEqual(self.history()[-1]["steps"], [["SHAPE", self.at(0)]])
+        for bad in (None, "SHAPE"):
+            with self.subTest(bad=bad):
+                lp = self.timed_loop()
+                self.start_run(lp, 0)
+                row = lp.status["issues"][0]
+                row["steps"] = bad
+                lp.record_run(row)
+                self.assertEqual(self.history()[-1]["steps"], [])
+
+    def test_two_rounds_list_each_step_in_order_with_local_starts(self):
+        (self.state / "fix-once").write_text("")  # round 1's review says FIX, round 2's PASS
+        self.go()
+        line = self.history()[0]
+        self.assertEqual((line["rounds"], line["outcome"]), (2, "pr"))
+        self.assertEqual([step for step, _ in line["steps"]],
+                         ["SHAPE", "BUILD", "VALIDATE", "BUILD", "VALIDATE", "SCALE"])
+        starts = [start for _, start in line["steps"]]
+        self.assertEqual(starts, sorted(starts))
+        for start in starts:
+            self.assertRegex(start, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+            self.assertIsNone(datetime.fromisoformat(start).tzinfo)
+        self.assertLessEqual(line["started"], starts[0])
+        self.assertLessEqual(starts[-1], line["ended"])
+        self.assertNotIn("Add the thing", json.dumps(line))
+
     def test_a_row_with_no_step_seconds_writes_an_empty_one(self):
         for bad in (None, ["SHAPE", 10]):
             with self.subTest(bad=bad):
@@ -2988,7 +3083,8 @@ class TestAPass(unittest.TestCase):
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
-                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back"}
+                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back",
+                    "steps"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
