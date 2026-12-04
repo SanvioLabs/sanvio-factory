@@ -2068,6 +2068,10 @@ CONTEXT_RUN_INTO = ("query", "sample", "preview", "profile", "export", "download
 # at the end (columnstat), which status doesn't match.
 CONTEXT_RUN_INTO_AT = re.compile(r"rows$|^rows?(?=[a-z])|(?<!ac)(?<!dis)(?<!vis)count|stats|stat$")
 CONTEXT_TOOL = re.compile(r"[A-Za-z0-9_-]{1,64}")  # an MCP tool name, as the allow list takes it
+# context_connector's env: a variable name the server reads, and the Keychain item the loop takes its value from.
+CONTEXT_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
+CONTEXT_ENV_SOURCE = re.compile(r"keychain:([A-Za-z0-9._@-]{1,128})")
+CONTEXT_ENV_KEPT = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "SANVIO_CONTEXT_HOME")  # never set by env
 CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carries
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
 CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-003)
@@ -2122,6 +2126,18 @@ def refused_word(name, words):
     return None
 
 
+def keychain_value(item):
+    """The password of the login Keychain's generic item named item, or None when it can't be read: read by the
+    loop, outside any sandbox, for context_connector's env (SPEC-008 SEC-003), and never logged or written."""
+    try:
+        done = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", item, "-w"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = done.stdout[:-1] if done.stdout.endswith("\n") else done.stdout
+    return value if done.returncode == 0 and value else None
+
+
 def guard_reads():
     """A function telling whether .claude/hooks/guard.py, the factory's own copy, reads an MCP tool of a given name as
     a plain read, so it runs unasked: guard's READ_VERBS match the name and its WRITE_VERBS don't, after the split
@@ -2158,9 +2174,20 @@ def context_problem(cfg):
     key = "context_connector"
     if not isinstance(connector, dict):
         return key, "{} isn't an object with a command and tools".format(repr(connector)[:100])
-    other = sorted(set(connector) - {"command", "tools"})
+    other = sorted(set(connector) - {"command", "tools", "env"})
     if other:
-        return key, "has {}, and it takes only command and tools".format(", ".join(repr(k) for k in other)[:100])
+        return key, "has {}, and it takes only command, tools and env".format(", ".join(repr(k) for k in other)[:100])
+    env = connector.get("env", {})
+    if not isinstance(env, dict):
+        return key, "its env isn't an object of variable names and keychain:<item> sources"
+    for name, source in env.items():
+        if not (isinstance(name, str) and CONTEXT_ENV_NAME.fullmatch(name)) or name in CONTEXT_ENV_KEPT \
+                or name in AGENT_SIGN_IN:
+            return key, "its env names {!r}, which isn't a variable the server may be handed".format(name)[:200]
+        if not (isinstance(source, str) and CONTEXT_ENV_SOURCE.fullmatch(source)):
+            return key, "its env gives {} as {!r}, and only keychain:<item> is read".format(name, source)[:200]
+    if env and sys.platform != "darwin":
+        return key, "its env reads the Keychain, which is macOS's"
     text = connector.get("command")
     if not (isinstance(text, str) and text.strip()):
         return key, "has no command that starts the server"
@@ -5492,15 +5519,38 @@ class Loop:
     def context_mcp(self, home):
         """The context reader's MCP config as JSON text, for --mcp-config to take as a string (SPEC-008): one server,
         named CONTEXT_SERVER, context_connector's command run by a shell that first moves to home, a temp folder of
-        its own, so nothing is found from the worktree, with every name server_unset() gives unset. The command is
-        shell text as written, not exec'd, so a credential set in front of it (TOKEN=$(...) server), a && or a pipe
-        works. It isn't run under test_command's sandbox: it's the factory's own command, and it may need the
-        network and a credential it finds by a name in the command."""
+        its own, so nothing is found from the worktree, with every name server_unset() gives unset but the ones
+        context_connector's env names, which look_up() hands the reader's process for the server to inherit, so no
+        credential is in this text or any argv. The command is shell text as written, not exec'd, so a && or a pipe
+        works. Where sandboxed() says so it runs in sandbox-exec under context_profile(): it keeps the network and
+        can't read the credential folders SANDBOX_HOME_DENIED names, the Keychain among them (SEC-003)."""
         text = 'cd -- "$SANVIO_CONTEXT_HOME" && {}'.format(self.cfg["context_connector"]["command"].strip())
-        argv = ["/usr/bin/env"] + [word for name in self.server_unset() for word in ("-u", name)]
+        handed = set(self.cfg["context_connector"].get("env") or {})
+        argv = ["/usr/bin/env"] + [word for name in self.server_unset() if name not in handed
+                                   for word in ("-u", name)]
+        if self.sandboxed():
+            argv += [SANDBOX_EXEC, "-p", self.context_profile()]
         argv += ["/bin/sh", "-c", text]
         return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:],
                                                            "env": {"SANVIO_CONTEXT_HOME": str(home)}}}})
+
+    def context_profile(self):
+        """sandbox_profile()'s denials for the context server: the credential folders under home and the factory's
+        own private folders, less what sandbox_allow lets through, network open."""
+        allow = () if sandbox_allow_problem(self.cfg) else tuple(self.cfg.get("sandbox_allow") or ())
+        return sandbox_profile(Path.home(), self.root, allow=allow)
+
+    def context_env(self):
+        """({name: value} for context_connector's env, each read from its Keychain item, None) or (None, why one
+        couldn't be read). Nothing here is logged: why names the variable and the item, never a value."""
+        found = {}
+        for name, source in sorted((self.cfg["context_connector"].get("env") or {}).items()):
+            item = CONTEXT_ENV_SOURCE.fullmatch(source).group(1)
+            value = keychain_value(item)
+            if value is None:
+                return None, "the Keychain item {} for {} couldn't be read".format(item, name)
+            found[name] = value
+        return found, None
 
     def look_up(self, issue, tree, folder):
         """SPEC-008's context step, at Shape before the plan, where context_connector is set: the reader, held as
@@ -5539,10 +5589,13 @@ class Loop:
         if found:
             # Checked again for each issue: a watcher runs for days, and a repo can be made public meanwhile.
             return skip(found[1])
+        handed, why = self.context_env()
+        if why:
+            return skip(why)
         tools = list(connector["tools"])
         self.log("CONTEXT", "looking up the issue's terms with {}".format(", ".join(tools))[:300], number)
         home = tempfile.mkdtemp(prefix="sanvio-context-")
-        self.picked.tool_uses, self.picked.timeout = [], CONTEXT_TIMEOUT
+        self.picked.tool_uses, self.picked.timeout, self.picked.env = [], CONTEXT_TIMEOUT, handed
         try:
             allowed = ",".join("mcp__{}__{}".format(CONTEXT_SERVER, name) for name in tools)
             code, report = self.agent(
@@ -5551,7 +5604,7 @@ class Loop:
                                                  "--permission-mode", "default", "--max-turns", str(CONTEXT_MAX_TURNS)])
             events = list(self.picked.tool_uses)
         finally:
-            self.picked.tool_uses = self.picked.timeout = None
+            self.picked.tool_uses = self.picked.timeout = self.picked.env = None
             shutil.rmtree(home, ignore_errors=True)
         self.discard_edits(tree, "CONTEXT", "context reader", number)
         write_unfollowed(folder / "context.md", report or "")  # a link planted there is replaced, not followed
@@ -6952,7 +7005,9 @@ class Loop:
                                     text=True, encoding="utf-8", errors="replace", **apart,
                                     # The old name too: a project's hook from before the rename reads it,
                                     # and off only ever records less.
-                                    env=self.agents_env(cwd))
+                                    # A step that hands its server a credential, the context reader's, sets
+                                    # picked.env: in the process's environment, never in its argv.
+                                    env=dict(self.agents_env(cwd), **(getattr(self.picked, "env", None) or {})))
         except FileNotFoundError:
             self.record_usage(number, step, round_no, None, model)
             return 127, "command not found: {}".format(cmd[0])

@@ -1219,6 +1219,9 @@ elif step == "context":
     # context-fails has it exit 3, and context-says is its whole report.
     if "--mcp-config" in sys.argv:
         open(os.path.join(state, "context-mcp.json"), "w").write(sys.argv[sys.argv.index("--mcp-config") + 1])
+    # What the server would inherit of a credential the loop hands the reader's process (R06), and the argv.
+    open(os.path.join(state, "context-env"), "w").write(os.environ.get("CATALOG_TOKEN", "<unset>"))
+    open(os.path.join(state, "context-argv"), "w").write(json.dumps(sys.argv))
     calls = os.path.join(state, "context-calls")  # get_definition when a test doesn't set it; empty for none
     if "stream-json" in sys.argv:
         for name in (open(calls).read() if os.path.exists(calls) else "get_definition").split():
@@ -20151,7 +20154,7 @@ class TestContextConnector(unittest.TestCase):
         base = dict(loop.DEFAULTS, reader_agent="claude -p")
         ok = {"command": "python3 s.py", "tools": ["get_definition"]}
         for cfg, why in ((dict(base, context_connector=["x"]), "isn't an object"),
-                         (dict(base, context_connector=dict(ok, url="x")), "takes only command and tools"),
+                         (dict(base, context_connector=dict(ok, url="x")), "takes only command, tools and env"),
                          (dict(base, context_connector=dict(ok, command=" ")), "has no command"),
                          (dict(base, context_connector=dict(ok, tools=[])), "isn't a list of tool names"),
                          (dict(base, context_connector=dict(ok, tools=["get definition"])), "isn't a list of tool"),
@@ -20471,6 +20474,65 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn("#12 CONTEXT not used, the context reader's report named no term; planning without it",
                       self.context_lines())
         self.assertNotIn("CONTEXT-MARKER", self.prompt("plan"))
+
+    def test_a_keychain_credential_reaches_the_reader_process_and_no_argv(self):
+        # review-spec R06, option (a): the loop reads the named Keychain item outside the sandbox and hands it to the
+        # reader's process for the server to inherit; it's in no argv, no MCP config text and no log, and the
+        # server's env -u list leaves that one name set.
+        self.on(env={"CATALOG_TOKEN": "keychain:fernhill-catalog"})
+        with mock.patch.object(loop, "keychain_value", side_effect=lambda item: "fake-token-for-test"
+                               if item == "fernhill-catalog" else None), \
+                mock.patch.dict(os.environ, {"CATALOG_TOKEN": "stale-from-shell"}):
+            self.go()
+        self.assertEqual((self.state / "context-env").read_text(), "fake-token-for-test")
+        config = (self.state / "context-mcp.json").read_text()
+        self.assertNotIn("fake-token-for-test", config)
+        self.assertNotIn("fake-token-for-test", (self.state / "context-argv").read_text())
+        args = json.loads(config)["mcpServers"]["context"]["args"]
+        self.assertNotIn("CATALOG_TOKEN", [args[i + 1] for i, word in enumerate(args) if word == "-u"])
+        for path in (self.work / ".loop").rglob("*"):
+            if path.is_file():
+                self.assertNotIn("fake-token-for-test", path.read_text(errors="replace"), path)
+        self.assertNotIn("CATALOG_TOKEN", self.prompt("plan"))
+        # The plan's own process doesn't get it.
+        self.assertIn("done context.md", "\n".join(self.context_lines()))
+
+    def test_an_unreadable_keychain_item_skips_the_lookup(self):
+        self.on(env={"CATALOG_TOKEN": "keychain:missing-item"})
+        with mock.patch.object(loop, "keychain_value", return_value=None):
+            self.go()
+        self.assertIn("#12 CONTEXT not used, the Keychain item missing-item for CATALOG_TOKEN couldn't be read; "
+                      "planning without it", self.context_lines())
+        self.assertFalse((self.state / "context-mcp.json").exists())
+
+    def test_loop_json_checks_the_connector_env(self):
+        base = dict(loop.DEFAULTS, reader_agent="claude -p")
+        good = {"command": "s", "tools": ["get_definition"]}
+        for env, why in (([], "isn't an object"), ({"lower": "keychain:x"}, "isn't a variable"),
+                         ({"PATH": "keychain:x"}, "isn't a variable"),
+                         ({"ANTHROPIC_API_KEY": "keychain:x"}, "isn't a variable"),
+                         ({"TOKEN": "plain-value"}, "only keychain:<item>"),
+                         ({"TOKEN": "keychain:a b"}, "only keychain:<item>")):
+            with self.subTest(env=env):
+                found = loop.context_problem(dict(base, context_connector=dict(good, env=env)))
+                self.assertIsNotNone(found)
+                self.assertIn(why, found[1])
+        with mock.patch.object(loop.sys, "platform", "darwin"):
+            self.assertIsNone(loop.context_problem(dict(base, context_connector=dict(
+                good, env={"CATALOG_TOKEN": "keychain:fernhill-catalog"}))))
+
+    def test_the_server_runs_in_the_sandbox_where_commands_do(self):
+        self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
+        made = loop.Loop(self.work, self.cfg)
+        with mock.patch.object(loop.Loop, "sandboxed", return_value=True):
+            args = json.loads(made.context_mcp(self.work))["mcpServers"]["context"]["args"]
+        at = args.index(loop.SANDBOX_EXEC)
+        self.assertEqual(args[at + 1], "-p")
+        self.assertIn(".ssh", args[at + 2])
+        self.assertIn("Library/Keychains", args[at + 2])
+        self.assertEqual(args[at + 3:at + 5], ["/bin/sh", "-c"])
+        with mock.patch.object(loop.Loop, "sandboxed", return_value=False):
+            self.assertNotIn(loop.SANDBOX_EXEC, json.loads(made.context_mcp(self.work))["mcpServers"]["context"]["args"])
 
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a

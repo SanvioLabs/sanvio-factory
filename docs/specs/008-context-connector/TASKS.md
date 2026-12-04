@@ -84,8 +84,9 @@ else. Task IDs are sequential across the whole spec.
 - [x] T016 R05: prompts quote only the report's TERM and NOT FOUND blocks, each capped; a report naming no term isn't used
   - Requirements: SEC-001
   - Verification: `python3 -m unittest tests.test_loop -k test_only_the_term_blocks_reach_a_prompt -k test_a_report_naming_no_term_is_not_used`
-- [ ] T017 R06: the server sandboxed. BLOCKED on Pat's decision, see R06 below
-  - Requirements: SEC-003
+- [x] T017 R06, option (a), Pat 2026-12-04: the server runs in the default sandbox where commands do, and `context_connector`'s `env` names each credential as `keychain:<item>`, read by the loop outside the sandbox and handed to the reader's process
+  - Requirements: SEC-003, REQ-005
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_keychain_credential -k test_an_unreadable_keychain -k test_loop_json_checks_the_connector_env -k test_the_server_runs_in_the_sandbox`
 - [x] T018 R13: the example server answers a malformed request with an error and keeps serving
   - Requirements: AC-007
   - Verification: `python3 -m unittest tests.test_context_connector`
@@ -205,6 +206,16 @@ Command: `python3 -m unittest tests.test_loop`
 
 Result: `Ran 1326 tests in 1452.265s, OK`
 
+### R06 live probe, 2026-12-04
+
+`context_mcp()`'s argv for a connector with `"env": {"CATALOG_TOKEN": "keychain:x"}`, run as built, `sandboxed()`
+true, with `CATALOG_TOKEN` in the reader's environment and `GITHUB_TOKEN` in the loop's (both stand-in values):
+
+```
+token=probe-not-a-secret gh=unset
+ssh=1 (ls ~/.ssh refused)   keychain=44 (an existing item unseen, nothing read)   net=200
+```
+
 ### Full suite, after the review fixes
 
 Command:
@@ -275,7 +286,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R03 | HIGH | code-review, requirement walk, Goal 1, SEC-001 | With `test_first`, the tester writes locked tests without the definitions, and the reviewer never sees them, so a guessed rule can be locked in and the build forced to break the definition. Drift introduced by telling the planner not to copy definitions. | `tester_prompt()` call (~l. 8353), `review_prompt()` (~l. 8202) | FIXED 9d51d34 |
 | R04 | HIGH | cto | `exec <command>` breaks the documented credential form `VAR=$(...) cmd` (`exec: VAR=x: not found`), as well as `&&`, pipes and `source`. Credentials can't come from the environment, which is scrubbed. No test runs the command through `/bin/sh`. | `Loop.context_mcp()` (~l. 5450) | FIXED 5c52a30 |
 | R05 | HIGH | viper (risk 5) | Graph text written by catalog editors reaches the planner, and through the plan the write-and-shell build agent. Nothing gates catalog editors the way `vouch()` gates issue authors, and the only control is an instruction to the planner. | `context_prompt()`, `context_note()`, `build_prompt()` | MITIGATED 68f24e6, residual for Pat |
-| R06 | HIGH | viper (risk 4), SEC-003 | The server runs unsandboxed with the operator's real HOME, so a third-party `npx` server can read `~/.aws`, `~/.ssh` and `~/.config/gh`. `SECRET_ENV` doesn't cover names like `DATABASE_URL`. SEC-003's "no credential passes" overstates the control. | `Loop.context_mcp()` | OPEN, Pat's decision |
+| R06 | HIGH | viper (risk 4), SEC-003 | The server runs unsandboxed with the operator's real HOME, so a third-party `npx` server can read `~/.aws`, `~/.ssh` and `~/.config/gh`. `SECRET_ENV` doesn't cover names like `DATABASE_URL`. SEC-003's "no credential passes" overstates the control. | `Loop.context_mcp()` | FIXED, option (a) |
 | R07 | HIGH | review-principles (significant) | The check that the reader is a claude command that streams appears three times, with different wording. | `context_problem()`, `look_up()`, `evaluate()` | OPEN |
 | R08 | HIGH | review-principles (significant) | The report reaches the plan and the build by two channels: `rounds[n]["context"]["text"]` and `look_up()`'s return value. | `Loop.plan()`, the Shape step | FIXED 9d51d34 |
 | R09 | HIGH | review-principles (significant) | `guard_reads()` copies guard.py's name split instead of calling a function guard exports, and it swallows every exception. | `guard_reads()` (~l. 2105) | OPEN |
@@ -307,7 +318,7 @@ connect a catalog only where they are.
 could not read `~/.ssh`, kept the network, and could not see a Keychain item: `security find-generic-password -s
 <an existing item>` (no `-w`, nothing printed) exited 0 outside the sandbox and 44 inside, since
 `Library/Keychains` is denied. So sandboxing the server breaks the credential form R04 restored,
-`TOKEN=$(security find-generic-password ...) server`. Options for Pat: (a) sandbox it, and let `context_connector`
+`TOKEN=$(security find-generic-password ...) server`. Pat ruled (a) the same day, and kept the private-repo rule. The options were: (a) sandbox it, and let `context_connector`
 name each credential (`"env": {"TOKEN": "keychain:<item>"}`) for the loop to look up outside the sandbox and hand to
 the server's environment, never its argv; (b) sandbox it and have credentials come from a file outside the denied
 folders; (c) leave it unsandboxed, as documented, and accept the risk. Recommended: (a).

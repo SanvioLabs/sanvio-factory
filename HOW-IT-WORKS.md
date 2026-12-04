@@ -883,13 +883,18 @@ its status.
 The script starts the server itself, from a temp folder of its own, removed
 when the step ends, never the worktree, and without the sign-in variables,
 `agent_env`'s names or anything named like a secret (every `AWS_` name
-included). A credential the server needs comes from a name in its own command,
-such as a profile flag, or set in front of it, as in
-`TOKEN=$(security find-generic-password -s my-catalog -w) uvx my-catalog-mcp`:
-the command runs through the shell as written, so that, a `&&` or a pipe
-works. It doesn't run under `test_command`'s sandbox: it's your command, and
-it may need the network and that credential. So a server you didn't write can
-read what your own account can; allow only one whose source you trust. Add the server to Approved tools in
+included). The command runs through the shell as written, so a `&&` or a pipe works.
+Where commands run sandboxed (`sandbox_commands`, on by default on a Mac), the
+server does too: it keeps the network, and it can't read `~/.ssh`, `~/.aws`,
+`~/.config/gh`, the Keychain or the rest of the credential folders. A
+credential it needs goes in `env`, by the variable the server reads and the
+login Keychain item that holds it:
+`"env": {"CATALOG_TOKEN": "keychain:my-catalog"}`. The loop reads the item
+itself, outside the sandbox, before the step, and hands the value to the
+reader's process for the server to inherit: it's in no argv, no MCP config
+text and no log. An item it can't read skips the lookup, saying which item.
+`env` reads the Keychain, so it needs macOS; elsewhere the server finds its
+credential by a name in its own command, such as a profile flag. Add the server to Approved tools in
 [`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
 for a customer's graph, have the customer's agreement in writing first.
 

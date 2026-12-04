@@ -143,6 +143,11 @@ way. Here the project is the clone at `projects/fernhill-reports`:
 }
 ```
 
+This example needs no sign-in. A real catalog's server usually does: name the
+variable it reads and the Keychain item that holds the token, as
+`"env": {"CATALOG_TOKEN": "keychain:my-catalog"}`, and the loop hands it over
+without putting it in any command line ([`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) has the rest).
+
 It goes in the entry, not the top level, because a connector is one company's:
 set at the top level, it reaches no project, so a factory that works two
 customers' repos never sends one's issues to the other's graph.
