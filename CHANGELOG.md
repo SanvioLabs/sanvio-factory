@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: The pull request chart's project names stand upright
+
+*Factory activity*'s pull request chart writes each project's name at 90 degrees, so long names no longer run into one another. A name longer than 24 characters is cut short with an ellipsis.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image.
+
 ## 2026-12-03: recover-spec lives in skills/
 
 [`skills/recover-spec/`](skills/recover-spec/) works backwards from code that runs with no written spec: it reads the repo, grades every statement observed, inferred, intended, undecided or contradiction, and returns the undecided ones as questions for whoever owns the system. Copied from Stelliad at `65632a3` like the nine before it, with Stelliad's licence beside it. Its default routes already match [`steering/building-and-testing.md`](steering/building-and-testing.md): `SPEC.md` at the root, subsystems in [`docs/specs/`](docs/specs/). The spec skills that pointed at Stelliad's copy now point here.
