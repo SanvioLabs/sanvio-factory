@@ -188,7 +188,11 @@ class AgentStart(Folder):
     def options(self, windows):
         seen = []
 
+        real = subprocess.Popen
+
         def popen(*args, **kwargs):
+            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+                return real(*args, **kwargs)
             seen.append(kwargs)
             raise FileNotFoundError()  # stream returns 127 at once, with nothing to stop
 
@@ -243,6 +247,8 @@ class StopSites(Folder):
         real = subprocess.Popen
 
         def popen(*args, **kwargs):
+            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+                return real(*args, **kwargs)
             started.append(real(*args, **kwargs))
             return started[-1]
 

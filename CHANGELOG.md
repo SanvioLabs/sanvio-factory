@@ -42,15 +42,27 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+<<<<<<< HEAD
 ## 2026-12-04: A plan that contradicts itself stops before the build
 
 After Shape, a reader now checks every plan against itself: a step against the plan's own `## Decisions`, or against the ticket. A conflict gets one replan, with the check's answer as evidence; a plan that still contradicts itself builds nothing, and the issue is blocked with a comment quoting both statements and asking which holds. The check's answer is in `.loop/issue-N/plan-check.md`, `loop.log` has a `PLANCHECK` line, its usage is under the step `plan-check`, and the history line gains `reason`, `plan-conflict` for such a block. A check that fails or gives no verdict goes on as if the plan were consistent. It costs one read-only agent run per issue.
+=======
+## 2026-12-04: An agent's own git status never looks inside a repository left in a worktree
+
+Outside caller mode, every agent the loop starts, the build, the tester and the readers, now has `diff.ignoreSubmodules=dirty` in its environment, and `submodule.<name>.ignore=dirty` for each submodule named in the `.gitmodules` git reads in its folder. Claude Code runs `git status` in the worktree when a session starts, outside any sandbox, and before this, a repository a command or a build left there, staged as a submodule with a `.gitmodules` saying `ignore = none`, would have it look inside and run a filter that repository's own config names. A submodule's moved commit still shows; a change inside it that isn't committed there doesn't, in the git the agent's own shell runs too. A `.gitmodules` that isn't a plain file, such as a pipe, refuses the session. Caller projects keep what they had.
+
+**Needs:** 2026-11-29: The loop's git never looks inside a repository left in a worktree; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+>>>>>>> origin/main
 
 **Controls:** AC-5
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
+<<<<<<< HEAD
 **Do:** nothing.
+=======
+**Do:** nothing, unless a project's tests, run by a build agent in its own shell, check for uncommitted changes inside a submodule: the agent's git won't show them, so run those tests through `test_command`, which the loop runs without these settings.
+>>>>>>> origin/main
 
 ## 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
 
