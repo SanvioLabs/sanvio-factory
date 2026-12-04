@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Eval cases from a real commit
+
+An eval case can now review a real commit with the code around it. In place of a work file, a case's `case.json` can hold `source`, a repository and a commit. Before each run, [`scripts/eval_agents.py`](scripts/eval_agents.py) writes the commit's diff to `work.patch` and unpacks the code at the commit, with no history, into `tree/`. Both go in a temporary folder, the session starts there, and the folder is removed when the session ends. `git` is a local folder or a URL your own git can clone, and a `${NAME}` in it is read from the environment. A run whose variable isn't set, whose repository can't be read or whose commit isn't in it fails with that one reason, and the other cases still run. A case with both `source` and `work`, or with neither a `source` nor a work file, now stops the load with an error naming its folder. A suite of real commits belongs in a private repository, its path given by a variable such as `${EVAL_REPO}`. The factory ships none.
+
+Files: [`scripts/eval_agents.py`](scripts/eval_agents.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`docs/factory-evals.md`](docs/factory-evals.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-04: A default project's commands leave nothing running
 
 In the default sandbox, a project's `test_command`, `generate_command` and `setup_command` now run held, as they already did under `sandbox_strict` and for a caller: nothing on stdin, a session of their own with no terminal, and whatever a command leaves running in that session ended before the loop's own git runs in the worktree. Before, a process one started in the background kept running, and could stage a repository or change the index while the loop's git read it. Where the session can't be confirmed empty, the command fails with code 125 and the loop runs no git in that worktree until it stops. A process started with `setsid` isn't found. Off a Mac, or with `sandbox_commands` false, the commands run as before. Under `sandbox_strict` too, a held command that opened a terminal by name, such as the loop's tmux pane or another of your terminal windows, made it its session's own, and macOS cut that terminal off for everyone when the command ended: the session's first process is now a shell that only runs the command and passes on its exit code, so that can't happen. A held command killed by a signal now exits with 128 plus the signal's number, as a shell reports it.
