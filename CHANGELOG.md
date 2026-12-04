@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-03: review-pr holds a change to what the privacy notice promises
+## 2026-12-04: review-pr holds a change to what the privacy notice promises
 
 When a change stores, moves, keeps, deletes or sends personal data, [`skills/review-pr/`](skills/review-pr/) now finds the project's privacy notice, reads each claim the change touches, and blocks code that does what the notice says it doesn't, or doesn't do what it says it does; a notice it can't find goes under **Not checked**. The loop's own review reads step 5's Blocks entries, so it now carries the new one too. A new eval case, `11-broken-privacy-promise`, checks the review catches a send the notice rules out.
 
@@ -51,6 +51,16 @@ When a change stores, moves, keeps, deletes or sends personal data, [`skills/rev
 Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/11-broken-privacy-promise/`](examples/ci/evals/11-broken-privacy-promise/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
+
+## 2026-12-04: Factory health draws what each loop worked on, step by step
+
+*Factory health* has a *Step timeline*: a lane for each node and loop, and a bar for each step a run worked at, such as `BUILD #12`, colored by step, empty while the loop is idle. It takes the Project picker and the time range. Finished runs come from the bundle and the step in progress from the latest heartbeat. This answers RQ-10, what each node's loop worked on through the day.
+
+To draw it, the loop's history line now keeps `steps`, each step a run worked at and when it began, in the loop's own clock. The bundle carries them in UTC, converted on the machine, followed by `["", end]` for the run's end. A line from before this change has no `steps` and still exports.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/export.py`](scripts/export.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/queries/health-timeline.sql`](examples/usage-store/queries/health-timeline.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), the tests, `CHANGELOG.md`.
+
+**Do:** update the store before the machines. A store on the old shape rejects a bundle carrying `steps`, so rebuild and deploy the store first (in the cloud, build and push a new image and apply; locally, rebuild the image), then update each machine and restart its loops.
 
 ## 2026-12-04: The eval how-to's start command makes the loop:blocked label
 

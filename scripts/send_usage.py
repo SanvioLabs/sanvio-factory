@@ -277,15 +277,7 @@ def github_repo(clone):
     return "{}/{}".format(*found.groups()) if found else None
 
 
-def utc_of(local):
-    """The loop's time, written in its machine's own clock with no zone, as UTC in the shape's form."""
-    try:
-        when = datetime.datetime.fromisoformat(local)
-    except (TypeError, ValueError):
-        return None
-    if when.tzinfo is None:
-        when = when.astimezone()  # the machine's zone, which is the loop's
-    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+utc_of = export.utc_of  # the loop's own clock as UTC, shared with the bundle's steps
 
 
 def pr_number(link):

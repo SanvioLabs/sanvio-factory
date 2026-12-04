@@ -217,6 +217,135 @@
       }
     },
     {
+      "id": 6,
+      "type": "state-timeline",
+      "title": "Step timeline: what each node's loop worked on, step by step",
+      "description": "A lane for each node and loop, showing the step it was at and the issue, such as BUILD #12, colored by step. A lane is empty while its loop is idle, and where two issues overlap it shows the step that began last. The step a live loop is at now runs to its node's latest heartbeat. Finished steps are each node's own clock and the live step is UTC, so on a node outside UTC the live step sits apart from the ones before it. The Project picker narrows the lanes to the projects chosen, and a step shows if it ended inside the time range.",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "usage"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "usage"
+          },
+          "rawSql": "-- Health: RQ-10, what each node's loop worked on through the day, step by step. A lane for each node and loop,\n-- showing the step it was at and the issue, such as BUILD #12: each finished run's steps from loop_steps, and the\n-- step each live loop is at now, from when that step began up to its node's latest heartbeat. Every time is UTC,\n-- so a lane's finished and live steps line up whatever the node's zone. A row marks each moment a lane changes,\n-- holding the step that covers that moment, the one that began last where two issues overlap, or null where none\n-- does, so a lane is empty while its loop is idle.\nWITH spans AS (\n    SELECT node || ' / ' || project AS lane, step || coalesce(' #' || issue, '') AS state, start, \"end\"\n    FROM (SELECT * FROM loop_steps WHERE project IN (${project:sqlstring}) AND $__timeFilter(\"end\"))\n    UNION ALL\n    SELECT node || ' / ' || label, w.step || ' #' || w.issue, w.since, ts\n    FROM (SELECT node, label, ts, unnest(work) AS w FROM (SELECT * FROM loop_beats WHERE label IN (${project:sqlstring})) WHERE alive AND len(coalesce(work, [])) > 0)\n    WHERE w.since IS NOT NULL AND coalesce(w.step, '') <> ''\n),\nchanges AS (\n    SELECT lane, start AS time FROM spans\n    UNION\n    SELECT lane, \"end\" FROM spans\n)\nSELECT c.time AS time, c.lane AS lane, arg_max(s.state, s.start) AS state\nFROM changes c LEFT JOIN spans s ON s.lane = c.lane AND s.start <= c.time AND c.time < s.\"end\"\nGROUP BY c.time, c.lane\nORDER BY lane, time;",
+          "format": 1,
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "lane"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          },
+          "mappings": [
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^SHAPE( |$)/",
+                "result": {
+                  "color": "purple",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^BUILD( |$)/",
+                "result": {
+                  "color": "blue",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^TEST( |$)/",
+                "result": {
+                  "color": "yellow",
+                  "index": 2
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^VALIDATE( |$)/",
+                "result": {
+                  "color": "orange",
+                  "index": 3
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^SCALE( |$)/",
+                "result": {
+                  "color": "green",
+                  "index": 4
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "string"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "${__field.labels.lane}"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "mergeValues": false,
+        "showValue": "auto",
+        "alignValue": "left",
+        "rowHeight": 0.9,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
       "id": 3,
       "type": "alertlist",
       "title": "Alerts now: firing, pending or in error",
@@ -225,7 +354,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 16
+        "y": 26
       },
       "options": {
         "viewMode": "list",
@@ -254,7 +383,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 33
       },
       "datasource": {
         "type": "motherduck-duckdb-datasource",
@@ -367,7 +496,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 41
       },
       "datasource": {
         "type": "motherduck-duckdb-datasource",
@@ -399,5 +528,34 @@
   "tags": [
     "sanvio-factory",
     "usage"
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "query",
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "usage"
+        },
+        "query": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "definition": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      }
+    ]
+  }
 }
