@@ -1941,6 +1941,61 @@ class TestAPass(unittest.TestCase):
         self.assertTrue((self.work / ".loop" / "status.json").exists())
         self.assertEqual(sink_calls(self.state), [])
 
+    def test_an_issue_stopped_before_its_ticket_gets_no_done(self):
+        use_sink(self, self.tmp.name)
+        # fresh() turning it away, as a failed read or a refusal does: worker() runs, process() stops before ticket.md.
+        with mock.patch.object(loop.Loop, "fresh", autospec=True, return_value=None) as fresh:
+            self.go()
+        fresh.assert_called_once()
+        self.assertFalse((self.work / ".loop" / "issue-12" / "ticket.md").exists())
+        self.assertNotIn("done 12", self.sink_args())
+
+    def test_a_history_line_that_cant_be_written_runs_no_history_sink(self):
+        use_sink(self, self.tmp.name)
+        (self.work / ".loop" / "history.jsonl").mkdir(parents=True)  # a folder where the file goes: open() fails
+        self.go()
+        self.assertTrue(any("could not write history.jsonl" in l for l in self.lines()), self.lines())
+        args = self.sink_args()
+        self.assertNotIn("history 12", args)
+        self.assertIn("status 12", args)
+        self.assertEqual(args[-1], "done 12")
+
+    def test_a_worker_clears_its_issue_and_its_done_so_the_next_on_its_thread_carries_neither(self):
+        use_sink(self, self.tmp.name)
+        runner = loop.Loop(self.work, self.cfg)
+
+        def ticketed(issue):  # a run that got as far as ticket.md and wrote its status
+            runner.ticketed.add(issue["number"])
+            runner.save_status()
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(runner, "process", side_effect=ticketed):
+                runner.worker(issue(12), None)
+            self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+            self.assertIsNone(runner.picked.issue)
+            self.assertNotIn(12, runner.ticketed)
+            runner.save_status()  # the same thread, off any issue now: no sink
+            self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+            # The same issue again on the same thread, stopped before ticket.md this time: no second done.
+            with mock.patch.object(runner, "process", return_value=None):
+                runner.worker(issue(12), None)
+        self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+        self.assertIsNone(runner.picked.issue)
+
+    def test_a_run_stopped_by_ctrl_c_in_its_worker_still_gets_done(self):
+        use_sink(self, self.tmp.name)
+        runner = loop.Loop(self.work, self.cfg)
+
+        def stopped(issue):
+            runner.ticketed.add(issue["number"])
+            raise loop.Interrupted()
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(runner, "process", side_effect=stopped):
+                runner.worker(issue(12), None)
+        self.assertEqual(self.sink_args(), ["done 12"])
+        self.assertIn(12, runner.finished)
+
     def test_each_agent_runs_with_one_unattended_marker_and_it_goes_when_the_agent_stops(self):
         self.go()
         for step in ("plan", "build", "review"):
