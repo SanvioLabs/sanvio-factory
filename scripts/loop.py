@@ -7026,7 +7026,7 @@ class Loop:
                 if done.returncode == 0:
                     return None
                 reason = "claim refused (exit {})".format(done.returncode)
-        self.log("CLAIM", reason + "; the issue is left as it is", number)
+        self.log("CLAIM", reason, number)
         return reason
 
     def setup(self, number, tree):

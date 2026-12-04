@@ -6470,9 +6470,9 @@ class TestAPass(unittest.TestCase):
 
     # -- claim_command (#869) ---------------------------------------------
 
-    def claiming(self, refuse=(), command=None, sleep=None):
+    def claiming(self, refuse=(), command=None, sleep=None, repo="o/r"):
         """claim_command set to CLAIM, which exits 1 for each issue in refuse and 0 for any other, sleeping sleep
-        seconds first; or set to command. origin names o/r, as gh would."""
+        seconds first; or set to command. origin names repo, as gh would, or nothing when repo is empty."""
         script = self.state.parent / "claim.py"
         script.write_text(CLAIM)
         for number in refuse:
@@ -6481,7 +6481,7 @@ class TestAPass(unittest.TestCase):
             (self.state / "claim-sleep").write_text(str(sleep))
         tree = Path(self.cfg["worktree_dir"]) / "issue-12"
         self.cfg["claim_command"] = command or " ".join(shlex.quote(str(p)) for p in (sys.executable, script, tree))
-        named = mock.patch.object(loop, "origin", return_value=("o/r", "", None))
+        named = mock.patch.object(loop, "origin", return_value=(repo, "" if repo else "no origin", None))
         named.start()
         self.addCleanup(named.stop)
 
@@ -6513,6 +6513,7 @@ class TestAPass(unittest.TestCase):
         self.assertFalse(runs[0]["tree"])
         self.assertTrue((self.state / "plan-env").exists())
         self.assertNotIn(" CLAIM ", "\n".join(self.lines()))
+        self.assertNotIn(CLAIM_REPLY, "\n".join(self.raw_lines()))
 
     def test_a_claim_that_exits_non_zero_leaves_the_issue_as_it_was(self):
         self.claiming(refuse=[12])
@@ -6537,6 +6538,36 @@ class TestAPass(unittest.TestCase):
             self.go_refused()
         self.assertNotIn("GH_TOKEN", self.claim_runs()[0]["env"])
 
+    def test_a_repo_the_loop_cannot_name_refuses_without_running_the_claim(self):
+        self.claiming(repo="")
+        log = self.go_refused()
+        self.assertEqual(self.claim_runs(), [])
+        self.assertIn("#12 CLAIM claim refused: could not name the repo", log)
+
+    def test_a_refused_claims_output_never_reaches_the_log_or_the_screen(self):
+        self.claiming(refuse=[12])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+            loop.Loop(self.work, self.cfg).run(once=True)
+        self.assertEqual(len(self.claim_runs()), 1)
+        self.assertIn("#12 CLAIM claim refused (exit 1)", "\n".join(self.lines()))
+        self.assertNotIn(CLAIM_REPLY, shown.getvalue())
+        for path in (self.work / ".loop").rglob("*"):
+            if path.is_file():
+                self.assertNotIn(CLAIM_REPLY, path.read_text(errors="replace"), str(path))
+
+    def test_a_claim_command_that_isnt_a_string_leaves_the_issue_as_it_was(self):
+        for command in (["claim"], 5):
+            with self.subTest(command=command):
+                runner = loop.Loop(self.work, dict(self.cfg, claim_command=command))
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        mock.patch.object(loop, "origin", return_value=("o/r", "", None)), \
+                        mock.patch.object(loop.Loop, "worktree", side_effect=AssertionError("a worktree")):
+                    self.assertEqual(runner.ask_claim(12), "claim command could not be started")
+                    runner.process(issue(12))
+                self.assertIn(12, runner.refused)
+        self.assertNotIn(" DISCOVER ", "\n".join(self.lines()))
+
     def test_a_refused_issue_waits_a_poll_and_the_next_one_is_taken_meanwhile(self):
         (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
         self.cfg["poll_seconds"] = 60
@@ -6555,6 +6586,7 @@ class TestAPass(unittest.TestCase):
 
     def test_without_a_claim_command_nothing_is_asked(self):
         self.assertEqual(loop.DEFAULTS["claim_command"], "")
+        self.assertEqual(loop.CLAIM_TIMEOUT, 60)
         self.assertIn("claim_command", loop.MACHINE_KEYS)
         for command in ("", "   "):
             with self.subTest(command=command):
@@ -6565,12 +6597,17 @@ class TestAPass(unittest.TestCase):
 
 # A claim_command stand-in (#869): its first argument is a worktree's path. It adds a line to claim-runs with the
 # arguments after that, the names in its environment, and whether that worktree was there yet, then sleeps
-# claim-sleep's seconds, if that file is there, and exits with claim-exit-<N>'s code for issue N, else 0.
+# claim-sleep's seconds, if that file is there, and exits with claim-exit-<N>'s code for issue N, else 0. It prints
+# CLAIM_REPLY on stdout and stderr, as a claim store's reply might, which the loop must never log.
+CLAIM_REPLY = "claim-store-reply-host-and-token"
 CLAIM = """import json, os, sys, time
 state = os.environ["LOOP_TEST_STATE"]
 tree, args = sys.argv[1], sys.argv[2:]
 with open(os.path.join(state, "claim-runs"), "a") as f:
     f.write(json.dumps({"args": args, "env": sorted(os.environ), "tree": os.path.exists(tree)}) + "\\n")
+print(%r)
+print(%r, file=sys.stderr)
+""" % (CLAIM_REPLY, CLAIM_REPLY) + """
 def read(name, default):
     path = os.path.join(state, name)
     return open(path).read().strip() if os.path.exists(path) else default
