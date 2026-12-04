@@ -1328,6 +1328,53 @@ A VM or GitHub Actions moves the boundary off your machine altogether. The VM
 and GitHub Actions rows in the table under *Off your laptop* above say what each
 needs and costs.
 
+### One issue, then exit: `run-one`
+
+`python3 scripts/loop.py run-one --issue N` works issue N from pickup to a
+pull request or a block, then exits. It's for a short-lived container or CI job
+that runs one issue each, especially one running on a GitHub App's token, which
+has no login for `gh api user` to return. For a long-running loop on a machine,
+`run` is still the one to use.
+
+Next to `run`, it leaves out:
+
+- **The issue list.** It never runs `gh issue list`, so no other issue is read
+  or taken.
+- **`gh api user` on the way in.** Two paths inside an issue still call it:
+  `fork` set in `loop.json`, and an issue put back while its pull request is
+  open with `review_logins` empty, whose review it then can't read.
+- **The lock and tmux.** It never takes, writes or deletes `.loop/lock`, but it
+  refuses to start while a live loop holds it in the same clone, and names that
+  loop's pid. A `review` watcher holds the same lock.
+- **Hours and housekeeping.** Someone asked for this issue, so hours don't
+  apply, and none of `run`'s clean-up between issues runs.
+
+It makes the checks `run` makes before it takes any issue. Then, before any
+worktree or agent, it refuses a closed issue, one without `ready_label`, one
+carrying `blocked_label`, and one whose block GitHub hasn't taken yet (`run`
+sends that first), on stderr and as an `ERROR` line in `.loop/loop.log`. It
+doesn't skip an issue assigned to someone else, as `run` does, because that
+needs `gh api user`.
+
+| Exit | Means |
+|---|---|
+| 0 | The issue ended with a pull request |
+| 2 | The issue was blocked |
+| 3 | The issue was blocked because this run went over `max_issue_tokens` |
+| 1 | Anything else: a refusal, a failed read or check, an issue waiting on another, a stop |
+
+The code comes from the issue's row in `.loop/status.json`, and only when this
+run changed that row, so an earlier run's row never counts.
+
+Two things work differently from `run`:
+
+- A Ctrl-C or a SIGTERM ends `run-one` but doesn't stop the agents it started,
+  which run in sessions of their own. `run` stops them. In a container they go
+  when it stops; on your own machine, check that none is still running.
+- A `.loop/STOP` left by an earlier `loop.py stop` stops it before its first
+  round, with exit 1. `run` deletes an old one when it starts; `run-one` leaves
+  it.
+
 ## Handing work to another factory
 
 A factory is any system that takes work in and puts checked work out. This
