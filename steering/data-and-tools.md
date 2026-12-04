@@ -56,6 +56,10 @@ values, profiles or counts, and no tool that runs a query. In a session, allow
 its lookup tools by name and nothing else. The loop holds its context step to
 that list and refuses a tool whose name reaches data
 ([`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md), *What the ticket's words mean*).
+Whoever can edit the catalog can put words in front of the agents that plan
+and build: the loop quotes only each looked-up term's block, marked as another
+system's text, but a definition is still read. Connect a catalog only where its
+editors are people you'd let write a ticket.
 
 ## On by default
 

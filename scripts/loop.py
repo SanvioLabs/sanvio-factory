@@ -2072,7 +2072,8 @@ CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carr
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
 CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-003)
 CONTEXT_STATUSES = ("certified", "draft", "deprecated")  # the statuses a pull request shows; any other is unknown
-CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists
+CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists, and the most blocks context_digest() keeps
+CONTEXT_BLOCK_CAP = 2_000  # the most of one term's block context_digest() keeps
 # One looked-up term in the context reader's report, as context_prompt() asks for it.
 CONTEXT_TERM = re.compile(r"^[ \t]*TERM:[ \t]*(.+?)[ \t]*\|[ \t]*STATUS:[ \t]*(.+?)[ \t]*\|[ \t]*SOURCE:[ \t]*(.+?)[ \t]*$",
                           re.M)
@@ -3235,6 +3236,24 @@ def context_prompt(issue, tools, rules=""):
         "write a line NOT FOUND: <the term>. Write nothing else.\n\n"
         "TICKET #{number}: {title}\n{body}\n"
     ).format(tools=", ".join(tools), number=issue["number"], title=issue["title"], body=issue.get("body") or "")
+
+
+def context_digest(report):
+    """What the prompts quote of a context reader's report: its TERM and NOT FOUND blocks alone, each from its line
+    to the next such line, at most CONTEXT_TERMS_CAP of them, each cut at CONTEXT_BLOCK_CAP characters. Anything
+    before the first, prose the reader added or text a graph entry steered it into, is dropped, so what reaches a
+    prompt is bound to a term the reader says it looked up (SPEC-008 SEC-001). "" when it names no term."""
+    blocks = []
+    for line in (report or "").splitlines():
+        if re.match(r"[ \t]*(TERM:|NOT FOUND:)", line):
+            blocks.append([line.strip()])
+        elif blocks:
+            blocks[-1].append(line.rstrip())
+    kept = []
+    for block in blocks[:CONTEXT_TERMS_CAP]:
+        text = "\n".join(block).strip()
+        kept.append(text if len(text) <= CONTEXT_BLOCK_CAP else text[:CONTEXT_BLOCK_CAP].rstrip() + " [cut]")
+    return "\n\n".join(kept) if any(CONTEXT_TERM.match(block.splitlines()[0]) for block in kept) else ""
 
 
 def context_terms(report):
@@ -5547,7 +5566,10 @@ class Loop:
         why = self.over_budget(number)
         if why:
             return skip(why)
-        entry["terms"], entry["text"] = context_terms(report), report
+        digest = context_digest(report)
+        if not digest:
+            return skip("the context reader's report named no term")
+        entry["terms"], entry["text"] = context_terms(digest), digest
         self.log("CONTEXT", "done context.md: {} term{} with {}{}".format(
             len(entry["terms"]), "" if len(entry["terms"]) == 1 else "s", ", ".join(entry["tools"]) or "no tool",
             "; refused " + ", ".join(entry["refused"]) if entry["refused"] else "")[:300], number)

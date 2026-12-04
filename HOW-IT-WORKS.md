@@ -853,7 +853,9 @@ built-in tools, the one server, `--allowedTools` with exactly the named tools,
 turns and 300 seconds. It's told the ticket and the tool names, and replies with a
 `TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
 it found, then the definition as the tool gave it. The report goes to
-`.loop/issue-N/context.md`. The planner gets it under
+`.loop/issue-N/context.md`. The planner gets its `TERM` and `NOT FOUND`
+blocks alone, each at most 2,000 characters, so prose before the first term
+never reaches a prompt (a report naming no term isn't used), under
 `## Definitions from the context connector`, quoted, capped at 8,000
 characters, marked as another system's answers rather than instructions, and
 asked to name the terms the change rests on rather than copy them, so the
