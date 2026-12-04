@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -198,6 +199,25 @@ class Provisioning(unittest.TestCase):
             body = render.sql(name).splitlines()[-1].strip()
             self.assertIn(body, texts, name)
 
+    def test_the_health_board_has_the_step_timeline_under_the_project_picker(self):
+        board = json.loads(render.health())
+        panels = {p["id"]: p for p in board["panels"]}
+        self.assertEqual(sorted(panels), [1, 2, 3, 4, 5, 6])
+        timeline = panels[6]
+        self.assertEqual((timeline["type"], timeline["gridPos"]), ("state-timeline", {"h": 10, "w": 24, "x": 0, "y": 16}))
+        self.assertEqual(timeline["targets"][0]["format"], render.TABLE)
+        self.assertEqual(timeline["transformations"][0]["options"]["fields"], ["lane"])
+        self.assertEqual((timeline["options"]["mergeValues"], timeline["options"]["showValue"]), (False, "auto"))
+        patterns = [m["options"]["pattern"] for m in timeline["fieldConfig"]["defaults"]["mappings"]]
+        # Slashed: Grafana reads a bare pattern as ^...$ around it, so "^BUILD( |$)" never matched "BUILD #12".
+        self.assertEqual(patterns, ["/^SHAPE( |$)/", "/^BUILD( |$)/", "/^TEST( |$)/", "/^VALIDATE( |$)/", "/^SCALE( |$)/"])
+        self.assertTrue(all("text" not in m["options"]["result"]
+                            for m in timeline["fieldConfig"]["defaults"]["mappings"]))
+        self.assertEqual([panels[n]["gridPos"]["y"] for n in (1, 2, 3, 4, 5)], [0, 6, 26, 33, 41])
+        self.assertEqual([v["name"] for v in board["templating"]["list"]], ["project"])
+        for n in (1, 2, 4, 5):
+            self.assertNotIn("${project", panels[n]["targets"][0]["rawSql"], n)
+
     def test_the_team_data_source_has_no_detailed_view_and_the_store_comes_from_the_environment(self):
         general = (STORE / "grafana" / "provisioning" / "datasources" / "usage.yaml").read_text()
         self.assertNotIn("/detailed/", general)
@@ -266,7 +286,7 @@ class ViewsMatchTheShape(unittest.TestCase):
     def test_bundle_columns_are_the_bundle_keys(self):
         self.assertEqual(set(self.bundle), set(usage_shape.BUNDLE_KEYS))
         self.assertEqual(fields(self.bundle["usage"]), set(usage_shape.USAGE.keys))
-        self.assertEqual(fields(self.bundle["loop"]), set(usage_shape.LOOP_RUN_KEYS))
+        self.assertEqual(fields(self.bundle["loop"]), set(usage_shape.LOOP_RUN.keys))
         self.assertEqual(fields(self.bundle["loop_config"]), set(usage_shape.LOOP_CONFIG.keys))
         self.assertEqual(fields(self.bundle["factory"]), set(usage_shape.FACTORY.keys))
         self.assertEqual(fields(self.bundle["period"]), {"first", "last"})
@@ -491,6 +511,123 @@ class Queries(Fixture):
                 self.assertEqual((len(counts["'factory'"]), len(counts["'another'"])), (4, 0))
             if panel["title"].startswith("Pull requests"):
                 self.assertEqual(counts["'another'"], [])
+
+    # -- RQ-10: the step timeline ------------------------------------------------------------------
+
+    def utc_clock(self):
+        """Run this test on a UTC clock, so a local time the loop writes here is its own UTC."""
+        if not hasattr(time, "tzset"):
+            self.skipTest("no tzset on this platform")
+        zone = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(lambda: os.environ.pop("TZ", None) if zone is None else os.environ.__setitem__("TZ", zone))
+
+    def steps_store(self):
+        """Two runs of issue 5 on node bench, one from before steps; on node other, issue 5 too, and a project's run."""
+        self.utc_clock()
+        write_lines(self.repo / ".loop" / "history.jsonl", [
+            run_line(5, "2026-11-20T10:00:00", started="2026-11-20T09:00:00", run="5-2026-11-20T09:00:00",
+                     steps=[["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:10:00"],
+                            ["VALIDATE", "2026-11-20T09:40:00"]]),
+            run_line(5, "2026-11-20T12:00:00", started="2026-11-20T11:00:00", run="5-2026-11-20T11:00:00",
+                     outcome="blocked", steps=[["BUILD", "2026-11-20T11:00:00"]]),
+            run_line(6, "2026-11-20T13:00:00")])
+        found = export.bundle(self.repo, "2026-11-01", "2026-11-21")
+        first = found["loop"][0]
+        other = dict(found, node="other", bundle_id="d" * 64, loop=[
+            dict(first, run="5-2026-11-20T09:30:00", started="2026-11-20T09:30:00", ended="2026-11-20T09:50:00",
+                 steps=[["SHAPE", "2026-11-20T09:30:00Z"], ["BUILD", "2026-11-20T09:35:00Z"],
+                        ["", "2026-11-20T09:50:00Z"]]),
+            dict(first, run="7-2026-11-20T10:00:00", issue=7, project="app", started="2026-11-20T10:00:00",
+                 ended="2026-11-20T10:30:00", steps=[["BUILD", "2026-11-20T10:00:00Z"], ["", "2026-11-20T10:30:00Z"]])])
+        store = validator.FolderStore(self.store)
+        for obj in (found, other):
+            self.assertEqual(usage_shape.problems(obj), [])
+            store.write(send_usage.key_for(obj, {"kind": "folder"}), json.dumps(obj).encode("utf-8"))
+        validator.sort_all(store)
+
+    def beat(self, ts, alive):
+        """Node bench's heartbeat: its factory loop at BUILD on #9 and its app loop at VALIDATE on #3."""
+        def loop(label, issue, step, since):
+            return {"label": label, "alive": alive, "on_purpose": False, "waiting": 0, "issue": issue, "tokens": None,
+                    "budget": None, "repo": None, "prs": [],
+                    "work": [{"issue": issue, "step": step, "round": 1, "max_rounds": None, "pr": None,
+                              "since": since, "tokens": None}]}
+        obj = dict(send_usage.heartbeat(self.repo), ts=ts,
+                   loops=[loop("factory", 9, "BUILD", "2026-11-21T08:30:00Z"),
+                          loop("app", 3, "VALIDATE", "2026-11-21T08:45:00Z")])
+        self.assertEqual(usage_shape.problems(obj), [])
+        path = self.store / "incoming" / "bench" / "heartbeat" / (ts.replace(":", "") + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(obj))
+        validator.sort_all(validator.FolderStore(self.store))
+
+    def test_loop_steps_end_each_step_at_the_next_or_at_the_runs_end(self):
+        self.steps_store()
+        cursor = self.connect().execute("SELECT * FROM loop_steps ORDER BY node, project, start")
+        self.assertEqual([d[0] for d in cursor.description], ["node", "project", "issue", "run", "step", "start", "end"])
+        utc = datetime.timezone.utc
+        got = [(r[0], r[1], r[2], r[4], r[5].astimezone(utc).strftime("%d %H:%M"), r[6].astimezone(utc).strftime("%d %H:%M"))
+               for r in cursor.fetchall()]
+        # Issue 6's run, from before steps, has none; neither the other node's #5 nor #5's second run takes an end.
+        self.assertEqual(got, [
+            ("bench", "factory", 5, "SHAPE", "20 09:00", "20 09:10"),
+            ("bench", "factory", 5, "BUILD", "20 09:10", "20 09:40"),
+            ("bench", "factory", 5, "VALIDATE", "20 09:40", "20 10:00"),
+            ("bench", "factory", 5, "BUILD", "20 11:00", "20 12:00"),
+            ("other", "app", 7, "BUILD", "20 10:00", "20 10:30"),
+            ("other", "factory", 5, "SHAPE", "20 09:30", "20 09:35"),
+            ("other", "factory", 5, "BUILD", "20 09:35", "20 09:50")])
+
+    def timeline(self, picked):
+        """The step timeline panel's rendered SQL, with the picker set to picked and no time range, as lanes."""
+        (panel,) = [p for p in json.loads(render.health())["panels"] if p["type"] == "state-timeline"]
+        text = panel["targets"][0]["rawSql"]
+        window = '$__timeFilter("end")'
+        self.assertIn(window, text)
+        cursor = self.connect().execute(
+            text.replace("${project:sqlstring}", picked).replace(window, '"end" IS NOT NULL'))
+        self.assertEqual([d[0] for d in cursor.description], ["time", "lane", "state"])
+        lanes = {}
+        for at, lane, state in cursor.fetchall():
+            lanes.setdefault(lane, []).append((at.astimezone(datetime.timezone.utc).strftime("%d %H:%M"), state))
+        return lanes
+
+    def test_the_step_timeline_draws_a_lane_for_each_node_and_loop_and_the_picker_narrows_it(self):
+        self.steps_store()
+        self.beat("2026-11-21T09:00:00Z", alive=True)
+        factory = self.timeline("'factory'")
+        self.assertEqual(sorted(factory), ["bench / factory", "other / factory"])
+        # Idle between runs is empty, and the live step runs from its start to the heartbeat.
+        self.assertEqual(factory["bench / factory"], [
+            ("20 09:00", "SHAPE #5"), ("20 09:10", "BUILD #5"), ("20 09:40", "VALIDATE #5"), ("20 10:00", None),
+            ("20 11:00", "BUILD #5"), ("20 12:00", None), ("21 08:30", "BUILD #9"), ("21 09:00", None)])
+        self.assertEqual(factory["other / factory"], [("20 09:30", "SHAPE #5"), ("20 09:35", "BUILD #5"),
+                                                      ("20 09:50", None)])
+        app = self.timeline("'app'")
+        self.assertEqual(app, {"bench / app": [("21 08:45", "VALIDATE #3"), ("21 09:00", None)],
+                               "other / app": [("20 10:00", "BUILD #7"), ("20 10:30", None)]})
+        self.assertEqual(self.timeline("'another'"), {})
+        # A loop that's no longer alive adds no live step.
+        self.beat("2026-11-21T10:00:00Z", alive=False)
+        self.assertEqual(self.timeline("'factory'")["bench / factory"][-2:], [("20 11:00", "BUILD #5"), ("20 12:00", None)])
+        self.assertNotIn("bench / app", self.timeline("'app'"))
+
+    def test_the_step_timeline_shows_the_step_that_began_last_where_two_issues_overlap(self):
+        self.utc_clock()
+        write_lines(self.repo / ".loop" / "history.jsonl", [
+            run_line(1, "2026-11-20T10:00:00", started="2026-11-20T09:00:00", run="1-2026-11-20T09:00:00",
+                     steps=[["BUILD", "2026-11-20T09:00:00"]]),
+            run_line(2, "2026-11-20T09:45:00", started="2026-11-20T09:15:00", run="2-2026-11-20T09:15:00",
+                     steps=[["SHAPE", "2026-11-20T09:15:00"], ["TEST", "2026-11-20T09:30:00"]])])
+        found = export.bundle(self.repo, "2026-11-01", "2026-11-21")
+        send_usage.send_bundle(self.repo, json.dumps(found).encode("utf-8"), send_usage.store_of(export.config(self.repo)))
+        validator.sort_all(validator.FolderStore(self.store))
+        self.assertEqual(self.timeline("'factory'")["bench / factory"], [
+            ("20 09:00", "BUILD #1"), ("20 09:15", "SHAPE #2"), ("20 09:30", "TEST #2"), ("20 09:45", "BUILD #1"),
+            ("20 10:00", None)])
 
     def test_rq9_counts_pull_requests_merged_and_closed_from_the_heartbeat(self):
         """RQ-9: each PR the loop opened, split by where it ended up, from the latest heartbeat."""
