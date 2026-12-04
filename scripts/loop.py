@@ -2004,6 +2004,13 @@ REFUSALS_SHOWN = 20
 REFUSAL_WIDTH = 300
 REFUSALS_HEADER_WAIT = 5.0  # seconds for log stream to say it's filtering before the command runs without it
 REFUSALS_FLUSH = 1.0  # seconds a failed command's last reports are given to reach the stream
+# The most a refusal stream's file may hold, and the most of it that's read (#848): log stream is started under a
+# file size limit of this, so every running loop's stream, which collects every caller's tagged reports while its
+# command runs, can't fill the disk.
+REFUSALS_FILE_CAP = 8 * 1024 * 1024
+REFUSALS_PREDICATE = 'processID == 0 AND sender == "Sandbox" AND eventMessage CONTAINS "sanvio-"'
+# A refusal that's noise rather than a reason: a program that logs asks for diagnosticd, which callers don't get.
+QUIET_REFUSAL = re.compile(r" deny\(\d+\) mach-lookup com\.apple\.diagnosticd$")
 # The line that starts the refusals after a failing caller command's output, which own_output() cuts off.
 REFUSALS_HEADER = "the sandbox refused this command "
 # What test_command, generate_command and setup_command may not read or write inside the sandbox: credential
@@ -2366,17 +2373,37 @@ CALLER_OUTSIDE_DENIED = ("lsopen", "job-creation", "appleevent-send", "user-pref
 # a program's start-up writes, sysctl reads, POSIX semaphores, and the network (#806 narrows it). The mach services
 # are those that logging, temp folders, user lookups and certificate checks over TLS ask for; without them the
 # workload still passes, but logs dozens of refusals. Any other service, and any operation not named, is refused.
+# Not com.apple.diagnosticd, which reads the unified log live and which the workload doesn't need (#848): a program
+# that logs asks for it, so its refusal is left out of what a failing command's output names (QUIET_REFUSAL).
 CALLER_MACH_ALLOWED = ("com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership",
-                       "com.apple.bsd.dirhelper", "com.apple.logd", "com.apple.diagnosticd",
+                       "com.apple.bsd.dirhelper", "com.apple.logd",
                        "com.apple.system.notification_center", "com.apple.trustd.agent")
+# The sysctls a caller's command may read (#848), measured with log stream on macOS 26.6.2 (arm64) over the live
+# TestCallerSandbox runs and a wider workload: git, sh and the usual tools, Python 3.9 and 3.14 with multiprocessing,
+# node with a worker, npm install, uv pip install and `sysctl -n`. OS version, host name and hardware size, nothing
+# about other processes: kern.proc*, kern.procargs* and the rest stay refused. By prefix, the CPU's feature flags
+# (hw.optional., machdep.cpu.), which every toolchain asks a different few of, and the name and format lookups
+# `sysctl -n` makes for whatever it's asked (sysctl.name., sysctl.oidfmt.), which carry no value.
+CALLER_SYSCTL_NAMES = ("hw.activecpu", "hw.machine", "hw.memsize", "hw.ncpu", "hw.pagesize", "hw.pagesize_compat",
+                       "kern.bootargs", "kern.hostname", "kern.iossupportversion", "kern.ngroups",
+                       "kern.osproductversion", "kern.osrelease", "kern.ostype", "kern.osvariant_status",
+                       "kern.sysv.semmns", "kern.version", "kern.willshutdown", "net.routetable.0.0.3.0",
+                       "security.mac.lockdown_mode_state")
+CALLER_SYSCTL_PREFIXES = ("hw.optional.", "machdep.cpu.", "sysctl.name.", "sysctl.oidfmt.")
+# The POSIX semaphore names a caller's command may use (#848): Python's multiprocessing names its /mp-<random>.
+# Nothing else in the workload used one.
+CALLER_SEM_PREFIXES = ("/mp-",)
 CALLER_ALLOWED = ("(allow process-fork process-exec)",
                   "(allow signal (target same-sandbox))",
                   "(allow process-info* (target same-sandbox))",
                   "(allow file-read*)",
                   '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))',
                   '(allow file-ioctl (literal "/dev/dtracehelper"))',
-                  "(allow sysctl-read)",
-                  "(allow ipc-posix-sem)",
+                  "(allow sysctl-read {})".format(" ".join(
+                      ['(sysctl-name "{}")'.format(name) for name in CALLER_SYSCTL_NAMES]
+                      + ['(sysctl-name-prefix "{}")'.format(prefix) for prefix in CALLER_SYSCTL_PREFIXES])),
+                  "(allow ipc-posix-sem {})".format(" ".join('(ipc-posix-name-prefix "{}")'.format(prefix)
+                                                             for prefix in CALLER_SEM_PREFIXES)),
                   "(allow mach-lookup {})".format(" ".join('(global-name "{}")'.format(name)
                                                            for name in CALLER_MACH_ALLOWED)),
                   "(allow network*)")
@@ -2554,6 +2581,34 @@ def stop_process(proc, wait=2.0):
                 proc.wait(wait)
 
 
+def refusal_stream_argv():
+    """log stream's argv for a caller command's refusals: what refusals() starts, and what a left-over stream's
+    command line has to be before end_left_streams() ends it."""
+    return [LOG, "stream", "--style", "ndjson", "--predicate", REFUSALS_PREDICATE]
+
+
+def capped(argv, size):
+    """argv run under a file size limit of at most size bytes, so a file it writes stops growing there (#848).
+    ulimit -f counts 1024-byte blocks in macOS's sh and 512-byte ones in some others, so 1024 keeps it under size
+    in either. exec keeps the pid argv's own."""
+    return ["/bin/sh", "-c", 'ulimit -f {}; exec "$0" "$@"'.format(size // 1024)] + list(argv)
+
+
+def process_seen(pid):
+    """(start time, command line) of pid as ps shows them, or None where it isn't running or ps can't say."""
+    try:
+        done = subprocess.run(["ps", "-ww", "-p", str(int(pid)), "-o", "lstart=", "-o", "command="],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    line = done.stdout.strip()
+    if done.returncode != 0 or not line:
+        return None
+    # lstart is five words, such as "Thu Dec  3 18:01:02 2026".
+    words = line.split()
+    return " ".join(words[:5]), " ".join(words[5:])
+
+
 DUPLICATE_REPORT = re.compile(r"^\d+ duplicate reports? for ")
 TAG = re.compile(r"sanvio-[0-9a-f]{16}")  # what caller_command() tags a profile with
 
@@ -2574,11 +2629,16 @@ def refusal_lines(path, tag):
     REFUSALS_SHOWN. A report counts only where its last line is tag alone: the kernel ends each report with the
     message of the rule that refused it, and every rule in such a profile carries tag, so another sandbox's
     report ends with its own, whatever path or name it put in its first line. Lines that aren't a report are left
-    out, and a file that can't be read gives none (#807)."""
+    out, and a file that can't be read gives none (#807). Past REFUSALS_FILE_CAP bytes nothing more is read, and a
+    diagnosticd refusal isn't named (#848)."""
     found = []
+    read = 0
     try:
         with open(str(path), encoding="utf-8", errors="replace") as handle:
             for line in handle:
+                read += len(line.encode("utf-8", errors="replace"))
+                if read > REFUSALS_FILE_CAP:
+                    break
                 if not line.startswith("{"):
                     continue
                 try:
@@ -2591,7 +2651,7 @@ def refusal_lines(path, tag):
                 if set(TAG.findall(message)) != {tag}:
                     continue
                 first = DUPLICATE_REPORT.sub("", message.split("\n", 1)[0]).strip()[:REFUSAL_WIDTH]
-                if " deny(" in first and first not in found:
+                if " deny(" in first and first not in found and not QUIET_REFUSAL.search(first):
                     found.append(first)
                     if len(found) == REFUSALS_SHOWN:
                         break
@@ -5470,14 +5530,20 @@ class Loop:
         handle, path = tempfile.mkstemp(prefix="refusals-", dir=str(self.dir))
         proc = None
         try:
-            predicate = 'processID == 0 AND sender == "Sandbox" AND eventMessage CONTAINS "sanvio-"'
+            # #848: under a file size limit, so the file stops at REFUSALS_FILE_CAP, and with a pid file beside it,
+            # so the next run here can end a stream a killed loop left (end_left_streams()). exec keeps the pid.
             with os.fdopen(handle, "wb") as out:
                 try:
-                    proc = subprocess.Popen([LOG, "stream", "--style", "ndjson", "--predicate", predicate],
+                    proc = subprocess.Popen(capped(refusal_stream_argv(), REFUSALS_FILE_CAP),
                                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
                                             start_new_session=True)
                 except OSError:
                     proc = None
+            if proc is not None:
+                seen = process_seen(proc.pid)
+                with contextlib.suppress(OSError):
+                    Path(path + ".pid").write_text(json.dumps({"pid": proc.pid, "started": seen[0] if seen else None}),
+                                                   encoding="utf-8")
             began = time.monotonic()
             while proc is not None and os.path.getsize(path) == 0:
                 if proc.poll() is not None or time.monotonic() - began > REFUSALS_HEADER_WAIT:
@@ -5503,8 +5569,38 @@ class Loop:
         finally:
             if proc is not None:
                 stop_process(proc)
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+            for name in (path, path + ".pid"):
+                with contextlib.suppress(OSError):
+                    os.unlink(name)
+
+    def end_left_streams(self):
+        """Ends each log stream a loop in this clone left running when it was killed before its refusals() ended
+        it, and removes the refusals-* files it left (#848). Run under the lock, before any issue, so no stream of
+        this loop's own is running. A stream is found only by the pid file refusals() wrote beside its file, never
+        by a pattern, and ended only while that pid is running with the start time the file names and log
+        stream's own command line, so a pid the system has since given to another process is left alone."""
+        try:
+            names = sorted(os.listdir(str(self.dir)))
+        except OSError:
+            return
+        expected = " ".join(refusal_stream_argv())
+        for name in names:
+            if not (name.startswith("refusals-") and name.endswith(".pid")):
+                continue
+            try:
+                record = json.loads((self.dir / name).read_text(encoding="utf-8"))
+                pid, started = int(record["pid"]), record["started"]
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            seen = process_seen(pid)
+            if pid > 1 and started and seen == (started, expected):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+                self.log("CLEANUP", "ended a log stream a stopped loop left running (pid {})".format(pid))
+        for name in names:
+            if name.startswith("refusals-"):
+                with contextlib.suppress(OSError):
+                    (self.dir / name).unlink()
 
     @contextlib.contextmanager
     def strict_launch(self, command, tree, env, allow):
@@ -8474,6 +8570,7 @@ class Loop:
             return 1
         if not dry_run:
             self.forget_old_issues()
+            self.end_left_streams()
         test_first = self.cfg.get("test_first") is True
         agents = ("agent", "reader_agent", self.reviewer()) + ((self.tester(),) if test_first else ())
         # An agent that can't do its job is found before any issue is taken, not one blocked issue later.
