@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { FRAME_MS, QUERY, allText, due, failed, focusFile, focusName, isRunning, lineFor, parseCounts, parseRemote, projectName, projectWhy, schemeOf, sectionText, shade, sweepLine } from './logic'
+import { FRAME_MS, QUERY, allText, drawnPieces, due, failed, focusFile, focusName, isRunning, lineFor, parseCounts, parseRemote, projectName, projectWhy, schemeOf, sectionText, shade } from './logic'
 import type { Scheme, Tone } from './logic'
 import type { Counts, GitHubState } from '../types'
 
@@ -368,16 +368,26 @@ export const register: Register = on => {
     const isSweeping = isRunning(status) && !e.props.hasSurvey
     animate($, isSweeping)
     if (!status || e.props.hasSurvey) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Link } = $.ui.resolve(e)
     const line = lineFor(status, Date.now())
-    const pieces = isSweeping ? sweepLine(status, Date.now(), Math.floor((await $.clock.now()) / FRAME_MS)) : null
+    const pieces = drawnPieces(status, Date.now(), isSweeping ? Math.floor((await $.clock.now()) / FRAME_MS) : null)
+    // The pieces in runs that open the same page: the repo's name, its actions, its pull requests, its issues.
+    const runs: { href?: string; pieces: typeof pieces }[] = []
+    for (const piece of pieces) {
+      const last = runs[runs.length - 1]
+      if (last && last.href === piece.href) last.pieces.push(piece)
+      else runs.push({ href: piece.href, pieces: [piece] })
+    }
     const below = await next(e)
     return (
       <Box flexDirection="column">
         <Box flexWrap="wrap" columnGap={2}>
           <Text bold>◆ github</Text>
           <Text {...COLORS[line.tone]}>
-            {pieces ? pieces.map((piece, i) => <Text key={String(i)} {...shade(piece.glow, scheme)}>{piece.text}</Text>) : line.text}
+            {runs.map((run, r) => {
+              const texts = run.pieces.map((piece, i) => <Text key={`${r}.${i}`} {...shade(piece.glow, scheme)}>{piece.text}</Text>)
+              return run.href ? <Link key={String(r)} href={run.href}>{texts}</Link> : texts
+            })}
           </Text>
         </Box>
         {below}

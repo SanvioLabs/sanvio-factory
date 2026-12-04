@@ -7,7 +7,7 @@ labels: ""
 
 <!--
 These are the sections of Stelliad's Ticket Authoring Standard, so
-/stelliad:review-ticket grades this shape. steering/tickets.md has what goes in
+/review-ticket grades this shape. steering/tickets.md has what goes in
 each one and what makes a ticket ready for the loop.
 
 Objective: the outcome when it's done, in one or two sentences, at least 8 words.

@@ -36,7 +36,7 @@ it gets read before it's labelled.
      dependencies needn't stop you labelling it: the loop waits for them.
      `WAITING` lines in `.loop/loop.log`, and `waiting_on` on the issue's
      entry in the queue in `.loop/status.json`, show what it waits on.
-   - **Where Stelliad is installed,** `stelliad:review-ticket <N>` says READY.
+   - **[`review-ticket`](../review-ticket/SKILL.md) `<N>` says READY.**
    - **No package to install,** unless the loop's `agent` is allowed to. By
      default it can't, so a new dependency goes on `base` first, or on a
      `Depends on #N` issue; [`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*The build agent doesn't

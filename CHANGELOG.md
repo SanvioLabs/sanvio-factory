@@ -52,6 +52,98 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/kiro_guard.py`](.cl
 
 **Do:** nothing unless you want Kiro builds. Then sign in with `kiro-cli login`, set `"agent": "kiro:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
 
+## 2026-12-03: A caller's commands read fewer sysctls and semaphores
+
+A caller project's commands could read every `sysctl`, process listings included, use any of your named POSIX semaphores, and ask macOS's `diagnosticd` for the unified log. They now read only the `sysctl`s a measured workload reads (OS version, host name, hardware size, CPU feature flags, and the name lookups `sysctl -n` makes), use only the semaphores Python's `multiprocessing` names `/mp-...`, and don't get `diagnosticd`; a failing command's refusals leave `diagnosticd`'s out. The `log stream` that collects refusals now stops at 8 MB, and is read no further than that. A loop killed while a caller's command ran left it running: the next `run` ends it, found by a pid file the loop now writes beside it and checked against its start time and command line, and removes the files it left.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a caller project's tests read a `sysctl` or use a semaphore off these lists: a failing command's output names what was refused.
+
+## 2026-12-03: Docs say the spec and ticket skills are local
+
+[`steering/data-and-tools.md`](steering/data-and-tools.md) gave the Stelliad plugin's reason for being on as its `create-ticket` and `create-spec` skills, which now live in [`skills/`](skills/). It now names what the plugin is still on for. The workshop's spec card runs `/recover-spec` from this repo, and [`skills/factory-trends/`](skills/factory-trends/) reviews changed plugins with this repo's own `review-skill` rather than Stelliad's.
+
+Files: [`steering/data-and-tools.md`](steering/data-and-tools.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md)
+
+**Do:** nothing.
+
+## 2026-12-03: The pull request chart's project names stand upright
+
+*Factory activity*'s pull request chart writes each project's name at 90 degrees, so long names no longer run into one another. A name longer than 24 characters is cut short with an ellipsis.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image.
+
+## 2026-12-03: recover-spec lives in skills/
+
+[`skills/recover-spec/`](skills/recover-spec/) works backwards from code that runs with no written spec: it reads the repo, grades every statement observed, inferred, intended, undecided or contradiction, and returns the undecided ones as questions for whoever owns the system. Copied from Stelliad at `65632a3` like the nine before it, with Stelliad's licence beside it. Its default routes already match [`steering/building-and-testing.md`](steering/building-and-testing.md): `SPEC.md` at the root, subsystems in [`docs/specs/`](docs/specs/). The spec skills that pointed at Stelliad's copy now point here.
+
+Files: [`skills/recover-spec/`](skills/recover-spec/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/)
+
+**Do:** nothing. Run `/recover-spec <repo-path>`.
+
+## 2026-12-03: Spec, ticket and done skills live in skills/
+
+Nine of Stelliad's skills are now copied into [`skills/`](skills/) at Stelliad commit
+`65632a3`, each with Stelliad's MIT licence beside it: `create-ticket`,
+`review-ticket`, `create-spec`, `plan-spec`, `implement-spec`, `review-spec`,
+`test-first`, `verify-done` and `run-gates`. They're bound to this factory:
+the spec skills write to [`docs/specs/`](docs/specs/), and the ticket skills use `loop-ready`
+as the Ready label. [`AGENTS.md`](AGENTS.md) points at these copies instead of
+`stelliad:<name>`. The Stelliad plugin stays switched on for its other skills.
+
+Files: [`skills/create-ticket/`](skills/create-ticket/), [`skills/review-ticket/`](skills/review-ticket/), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/), [`skills/review-spec/`](skills/review-spec/), [`skills/test-first/`](skills/test-first/), [`skills/verify-done/`](skills/verify-done/), [`skills/run-gates/`](skills/run-gates/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`STARTER-SKILLS.md`](STARTER-SKILLS.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`docs/workshop/README.md`](docs/workshop/README.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html)
+
+**Do:** nothing. Invoke them as `/create-spec`, `/create-ticket` and so on; the `stelliad:` names still work but aren't the ones [`AGENTS.md`](AGENTS.md) uses.
+
+## 2026-12-03: Your sandbox settings don't reach a caller's agents
+
+Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller project's build and tester agents replaces a lower settings scope's sandbox block whole. Keys that would widen the sandbox, such as `excludedCommands`, `filesystem.allowWrite` or `network.allowUnixSockets`, applied without the loop's block and didn't apply with it, even the ones the block doesn't set. It was measured with the keys in project settings, which rank below the loop's settings as your user settings do. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) said your other user `sandbox` keys weren't overridden; it now says what was measured, and a test holds that a caller's agents always get the loop's whole block.
+
+**Needs:** 2026-12-03: The loop's agents can't send Apple events
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
+## 2026-12-03: The loop's agents can't send Apple events
+
+Claude Code's sandbox lets a shell send Apple events and Launch Services open requests when `sandbox.allowAppleEvents` is true, and `open` can then start a program outside the sandbox, where the loop's sweep never finds it. It's off by default, but your user settings, which the loop's agents load, can turn it on. The loop now sets it to false in the sandbox settings it passes to its build and tester agents, which Claude Code ranks above your user settings. Measured on Claude Code 2.1.334 with the loop's own command: with it false, `open` from the agent's shell is refused; with it true, `open` started an app.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless an agent of the loop's needs Apple events, which it now can't have. Restart the loop to take it.
+
+## 2026-12-03: The pull request chart shows where each one ended up
+
+*Factory activity*'s pull request chart is now one stacked bar per project, instead of three bars side by side. The bar is the pull requests the loop opened in the time range, with an issue the loop ran again counted once. Its parts show where each one ended up:
+- **merged**
+- **closed** without merging
+- **still open**, as a running loop last found it on GitHub
+- **not checked**, which is either open in a heartbeat from a loop that isn't running, or with no record in any heartbeat
+
+The three bars before counted different pull requests: those opened in the range, and those merged or closed in it. So merged could exceed opened, and a pull request that wasn't checked read as open work. The `loop_prs` view now carries whether the reporting loop is running.
+
+Files: [`examples/usage-store/queries/activity-prs-by-project.sql`](examples/usage-store/queries/activity-prs-by-project.sql), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image. Nothing changes on your machines.
+
+## 2026-12-03: The GitHub line's counts open GitHub
+
+In the `github-status` line above the prompt, the repo name, the actions count, the pull requests count and the issues count are now links. Clicking one opens the repo, its Actions page, its pull requests or its issues on GitHub in your browser, for the repo the line is about, a project in focus included. The wave over a running action keeps going while it's a link.
+
+Files: [`examples/mods/github-status/hooks/logic.ts`](examples/mods/github-status/hooks/logic.ts), [`examples/mods/github-status/hooks/register.tsx`](examples/mods/github-status/hooks/register.tsx), [`examples/mods/github-status/hooks/logic.test.ts`](examples/mods/github-status/hooks/logic.test.ts), [`examples/mods/github-status/hooks/command.test.ts`](examples/mods/github-status/hooks/command.test.ts), [`examples/mods/github-status/README.md`](examples/mods/github-status/README.md), [`examples/mods/github-status/.claude-plugin/plugin.json`](examples/mods/github-status/.claude-plugin/plugin.json), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** `/plugin update github-status@sanvio-factory`, or start a new session, to take version 0.7.0.
+
 ## 2026-11-30: A caller's agent's setsid child is ended by its sandbox
 
 A process that a caller project's build or tester agent's shell starts with `setsid`, such as one the caller's tests start when the agent runs them, left the agent's session and kept running after the agent ended. Each caller build or tester session now gets a marker file of its own in its Claude Code sandbox's `denyRead`. When the session ends, however it ends, the loop finds and ends what is still in that sandbox, the same way it does for a caller's commands. While a Bash call runs, the loop looks for the sandbox once a second. If the sandbox can't be confirmed empty, or a Bash call ran 3 seconds or more without the sandbox ever being found, the step fails with code 125 and the loop runs no git in that worktree until it stops. When a sweep can't confirm a command's or an agent's sandbox empty, the marker files are now kept until the loop stops, which sweeps them once more and logs an `ERROR` if that still can't confirm. This was measured on Claude Code 2.1.332, where an agent's shell can still reach LaunchServices, so a program it starts with `open` runs outside the sandbox and isn't found.

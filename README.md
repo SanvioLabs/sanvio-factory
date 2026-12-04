@@ -85,13 +85,15 @@ the version it was tested on (2.1.295), or the folder isn't trusted.
 [`examples/mods/harness-lens/`](examples/mods/harness-lens/) has the two commands that install it from inside a
 session. Codex and Kiro don't show it: neither has mods.
 
-Trusting the folder also switches on [Stelliad](https://github.com/Stelliad/stelliad-skills), an MIT-licensed set of
-skills Sanvio Factory uses for specs and tickets. There's no separate yes: the
-trust is the yes. It's the one set of someone else's skills this repo
-installs rather than has you review first, and [Borrowing other people's
-skills](#borrowing-other-peoples-skills) says why, what that trusts, and how to keep it off. Each one runs as
-`stelliad:<name>`, so `/stelliad:create-spec` starts a spec and
-`/stelliad:create-ticket` writes an issue the loop can take.
+The skills for specs and tickets are in [`skills/`](skills/): `/create-spec` starts a spec
+and `/create-ticket` writes an issue the loop can take. They and four others came
+from [Stelliad](https://github.com/Stelliad/stelliad-skills), an MIT-licensed set of skills, copied in at a pinned
+commit and bound to this factory. Trusting the folder also switches on the
+Stelliad plugin for the rest of its skills. There's no separate yes: the trust
+is the yes. It's the one set of someone else's skills this repo installs rather
+than has you review first, and [Borrowing other people's
+skills](#borrowing-other-peoples-skills) says why, what that trusts, and how to keep it off. Those run as
+`stelliad:<name>`.
 
 Working through this on your own? Open the repo in your agent and run
 `/orientation` in Claude Code, or say "get me started" in any of them.
@@ -339,7 +341,7 @@ every day.
 | Guards inside the agent | [`.claude/settings.json`](.claude/settings.json), [`.claude/hooks/`](.claude/hooks/) | Claude Code runs `guard.py` before every tool call: it refuses credential files (env files, keys, keystores, cloud and cluster config) to reads and searches, asks you before any connector tool whose name doesn't say it's a plain read, and holds the security reviewer's shell to read-only audits. A Kiro build the loop starts gets the same rules through `kiro_guard.py`. A session-start check says out loud when the git hook is off |
 | Your repos, inside it | [`projects/`](projects/) | Clone your code repos here and start the agent from the harness root, so every repo works under the same rules, skills and guards. [`projects/README.md`](projects/README.md) has the catch we measured: start inside a project and the hooks and skills don't load |
 | Review skills | [`skills/review-pr/`](skills/review-pr/), [`skills/review-tests/`](skills/review-tests/) | A PR review that runs the tests and ranks findings by cost, and a test review that breaks the code on purpose, in a scratch copy, to see which tests notice |
-| Specs and tickets | The Stelliad plugin, switched on in [`.claude/settings.json`](.claude/settings.json) | `stelliad:create-spec`, `stelliad:plan-spec`, `stelliad:implement-spec` and `stelliad:review-spec` take a feature from idea to spec, to plan, to code one tested task at a time, then review it. `stelliad:create-ticket` and `stelliad:review-ticket` write and grade issues, and [`skills/loop-control/`](skills/loop-control/) puts a ready one on the loop. It's pinned to one Stelliad commit in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). `claude plugin disable stelliad@sanvio-factory --scope local` switches it off for you; `"stelliad@sanvio-factory": false` there switches it off for everyone |
+| Specs and tickets | [`skills/create-spec/`](skills/create-spec/), [`plan-spec/`](skills/plan-spec/), [`implement-spec/`](skills/implement-spec/), [`review-spec/`](skills/review-spec/), [`recover-spec/`](skills/recover-spec/), [`create-ticket/`](skills/create-ticket/), [`review-ticket/`](skills/review-ticket/) | `create-spec`, `plan-spec`, `implement-spec` and `review-spec` take a feature from idea to spec in [`docs/specs/`](docs/specs/), to plan, to code one tested task at a time, then review it. [`recover-spec`](skills/recover-spec/) writes the spec for code that already runs without one. `create-ticket` and `review-ticket` write and grade issues, and [`skills/loop-control/`](skills/loop-control/) puts a ready one on the loop. They came from Stelliad at a pinned commit, each with its licence, alongside `test-first`, `verify-done` and `run-gates` |
 | A way to learn | [`skills/learn/`](skills/learn/) | Say "learn from that" after the agent gets something wrong, and it writes the rule into the file that governs it, dated, with the reason |
 | A morning read | [`skills/standup/`](skills/standup/) | Say "standup" or "what's on me today": one pass over the pull requests waiting on your review, your own with their checks, issues assigned to you, what the loop opened or blocked in the last day, and your calendar, email and tracker where a connector exists. It names any source it skipped, asks about each item, and ends with an order for the day. It reads only and changes nothing |
 | A mail read | [`skills/inbox/`](skills/inbox/) | Say "inbox" or "check my email": one pass over your mail, Gmail by default, where `company/DATA.md` clears it. It says what needs a reply from you, what's waiting on someone, and what matters today, one line per thread, and counts the bulk mail. Standup reads your email the same way. It only searches and reads, and never sends, labels or marks a message |
@@ -455,8 +457,9 @@ in your own conventions, with the source and licence noted. Your harness stays
 yours, and it gets better every time you read someone else's.
 
 [Stelliad](https://github.com/Stelliad/stelliad-skills) is the one exception: trusting the folder switches it
-on, with no separate prompt. Sanvio Factory's spec and ticket steps run on it, so it's
-installed rather than copied. Its skills are built the same way as this
+on, with no separate prompt. Sanvio Factory's spec and ticket skills came from it and
+now live in [`skills/`](skills/), so switching it off loses none of them; what stays on is
+the rest of its library. Its skills are built the same way as this
 repo's: each one ends in a verdict backed by evidence, and ships a
 `CUSTOMIZE.md` for adapting it. Trusting the folder trusts its authors too, which is the
 trade step 3 of [`STARTER-SKILLS.md`](STARTER-SKILLS.md) warns about. It's pinned to one commit: the

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { LIMIT_MS, QUERY, SESSION, allText, due, failed, focusFile, focusName, isRunning, lineFor, parseCounts, parseRemote, projectName, projectWhy, sectionText, schemeOf, shade, sweepLine, wave } from './logic'
+import { LIMIT_MS, QUERY, SESSION, allText, drawnPieces, due, failed, focusFile, focusName, isRunning, lineFor, parseCounts, parseRemote, projectName, projectWhy, repoUrl, sectionText, schemeOf, segmentsFor, shade, sweepLine, wave } from './logic'
 import type { Counts } from '../types'
 
 const REPO = 'SanvioLabs/sanvio-factory'
@@ -228,5 +228,53 @@ describe('the wave', () => {
     expect(shade(1, null)).toEqual({ color: 'cyan', bold: true })
     const ramp = [1, 2, 3, 4, 5].map(level => shade(level, 'dark').color)
     expect(new Set(ramp).size).toBe(5)
+  })
+})
+
+describe('the links', () => {
+  const URL = `https://github.com/${REPO}`
+  const linked = (segments: { text: string; href?: string }[]) => segments.filter(s => s.href).map(s => [s.text, s.href])
+
+  test('the repo, its actions, its pull requests and its issues each open their page', () => {
+    const state = { kind: 'counts' as const, repo: REPO, counts: { ...COUNTS, queued: 1 }, at: NOW }
+    expect(linked(segmentsFor(state, NOW))).toEqual([
+      [REPO, URL],
+      ['2 actions running (1 queued)', `${URL}/actions`],
+      ['3 open pull requests', `${URL}/pulls`],
+      ['5 open issues', `${URL}/issues`],
+    ])
+    expect(repoUrl(REPO)).toBe(URL)
+  })
+  test('the pieces read as the line in every state, and only the repo links while there are no counts', () => {
+    const states = [
+      { kind: 'no-remote' as const },
+      { kind: 'reading' as const, repo: REPO, project: 'acme' },
+      { kind: 'counts' as const, repo: REPO, counts: COUNTS, at: NOW },
+      { kind: 'unavailable' as const, repo: REPO },
+      { kind: 'stale' as const, repo: REPO, counts: COUNTS, at: NOW - 5 * 60_000, project: 'acme' },
+    ]
+    for (const state of states) {
+      expect(segmentsFor(state, NOW).map(s => s.text).join('')).toBe(lineFor(state, NOW).text)
+      expect(drawnPieces(state, NOW, null).map(p => p.text).join('')).toBe(lineFor(state, NOW).text)
+    }
+    expect(linked(segmentsFor(states[0]!, NOW))).toEqual([])
+    expect(linked(segmentsFor(states[1]!, NOW))).toEqual([[REPO, URL]])
+    expect(linked(segmentsFor(states[3]!, NOW))).toEqual([[REPO, URL]])
+    // The project's name opens nothing; the stale line's age neither.
+    const stale = segmentsFor(states[4]!, NOW)
+    expect(stale[0]).toEqual({ text: 'acme: ' })
+    expect(stale[stale.length - 1]).toEqual({ text: ' · as of 5m ago' })
+    expect(linked(stale)).toHaveLength(4)
+  })
+  test('while the wave runs the pieces keep its glow and their pages', () => {
+    const state = { kind: 'counts' as const, repo: REPO, counts: COUNTS, at: NOW }
+    for (let frame = 0; frame < 40; frame++) {
+      const pieces = drawnPieces(state, NOW, frame)
+      expect(pieces.map(p => p.text).join('')).toBe(lineFor(state, NOW).text)
+      const glowing = sweepLine(state, NOW, frame).flatMap(p => Array<number>(p.text.length).fill(p.glow))
+      expect(pieces.flatMap(p => Array<number>(p.text.length).fill(p.glow))).toEqual(glowing)
+      const actions = pieces.filter(p => p.href === `${URL}/actions`).map(p => p.text).join('')
+      expect(actions).toBe('2 actions running')
+    }
   })
 })
