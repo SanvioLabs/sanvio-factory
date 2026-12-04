@@ -8279,7 +8279,7 @@ class TestSandboxStrict(unittest.TestCase):
             with mock.patch.object(loop, "SANDBOX_EXEC", str(stub)), \
                     mock.patch.object(lp, "sandboxed", return_value=True):
                 code, out = lp.own_command("sleep 60 >/dev/null 2>&1 & echo $! > bg.pid; read line; "
-                                           "echo \"got:$line\"; { : < /dev/tty; } 2>/dev/null || echo no-tty", tree)
+                                           "echo \"got:$line\"; { true < /dev/tty; } 2>/dev/null || echo no-tty", tree)
         finally:
             os.dup2(saved, 0)
             os.close(saved)
@@ -14240,9 +14240,9 @@ class TestCallerSandbox(unittest.TestCase):
 
         def sh(cmd, **kwargs):
             seen.update(cmd=cmd, env=kwargs["env"], kwargs=kwargs)
-            if kwargs.get("held"):
-                # Only a caller's run has a temp folder of its own; elsewhere TMPDIR is whatever the machine has,
-                # and on Linux CI there's none.
+            if kwargs.get("held") and "scratch" not in seen:
+                # Only a caller's run, the first here, has a temp folder of its own; elsewhere TMPDIR is whatever
+                # the machine has, and on Linux CI there's none. #844 holds the default run too.
                 scratch = Path(kwargs["env"]["TMPDIR"]).parent
                 seen.update(scratch=scratch, existed=scratch.is_dir())
             return 0, ""
