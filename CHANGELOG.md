@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: The loop asks a claim command before it takes an issue
+
+A new `claim_command` in `loop.json`, empty by default, is asked once per issue run, after the dependency check and before any label, comment or worktree, as `<command> OWNER/NAME N`. Exit 0 takes the issue. Anything else, a command that can't start, or one that runs past 60 seconds leaves the issue unchanged on GitHub with no worktree made, writes a `CLAIM` line to `loop.log`, and holds that issue back for `poll_seconds` while the loop takes the next. So two machines sharing a repo don't both take one issue. The command gets the agents' environment, and whatever owns the claim releases it.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless several machines share a repo; then set claim_command in loop.json
+
 ## 2026-12-03: Spec, ticket and done skills live in skills/
 
 Nine of Stelliad's skills are now copied into [`skills/`](skills/) at Stelliad commit

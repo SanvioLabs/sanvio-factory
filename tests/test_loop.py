@@ -6468,6 +6468,116 @@ class TestAPass(unittest.TestCase):
             self.assertNotIn("register check", self.prompt(step), step)
         self.assertIn("\n\nTEST OUTPUT:\nran the tests\n", self.prompt("review"))
 
+    # -- claim_command (#869) ---------------------------------------------
+
+    def claiming(self, refuse=(), command=None, sleep=None):
+        """claim_command set to CLAIM, which exits 1 for each issue in refuse and 0 for any other, sleeping sleep
+        seconds first; or set to command. origin names o/r, as gh would."""
+        script = self.state.parent / "claim.py"
+        script.write_text(CLAIM)
+        for number in refuse:
+            (self.state / "claim-exit-{}".format(number)).write_text("1")
+        if sleep is not None:
+            (self.state / "claim-sleep").write_text(str(sleep))
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.cfg["claim_command"] = command or " ".join(shlex.quote(str(p)) for p in (sys.executable, script, tree))
+        named = mock.patch.object(loop, "origin", return_value=("o/r", "", None))
+        named.start()
+        self.addCleanup(named.stop)
+
+    def claim_runs(self):
+        path = self.state / "claim-runs"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def go_refused(self, **kwargs):
+        """A run whose claim is refused: no worktree and no plan may start, and nothing on GitHub or in status.json
+        may change for #12. The log, joined."""
+        with mock.patch.object(loop.Loop, "worktree", side_effect=AssertionError("a worktree after a refusal")), \
+                mock.patch.object(loop.Loop, "plan", side_effect=AssertionError("a plan after a refusal")):
+            self.go(**kwargs)
+        for call in self.calls():
+            for change in ("issue edit", "issue comment", "--add-label"):
+                self.assertNotIn(change, call)
+        log = "\n".join(self.lines())
+        self.assertNotIn(" BLOCKED ", log)
+        self.assertNotIn(" DISCOVER ", log)
+        self.assertEqual([row for row in self.status()["issues"] if row.get("number") == 12], [])
+        self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12").exists())
+        return log
+
+    def test_a_claim_that_exits_0_runs_once_before_the_worktree_and_the_issue_goes_on(self):
+        self.claiming()
+        self.assertEqual(self.go(), 0)
+        runs = self.claim_runs()
+        self.assertEqual([run["args"] for run in runs], [["o/r", "12"]])
+        self.assertFalse(runs[0]["tree"])
+        self.assertTrue((self.state / "plan-env").exists())
+        self.assertNotIn(" CLAIM ", "\n".join(self.lines()))
+
+    def test_a_claim_that_exits_non_zero_leaves_the_issue_as_it_was(self):
+        self.claiming(refuse=[12])
+        log = self.go_refused()
+        self.assertEqual(len(self.claim_runs()), 1)
+        self.assertIn("#12 CLAIM claim refused (exit 1)", log)
+
+    def test_a_claim_command_that_cannot_start_leaves_the_issue_as_it_was(self):
+        self.claiming(command=shlex.quote(str(self.state.parent / "no-such-claim")))
+        log = self.go_refused()
+        self.assertIn("#12 CLAIM claim command could not be started", log)
+
+    def test_a_claim_command_that_runs_too_long_leaves_the_issue_as_it_was(self):
+        self.claiming(sleep=5)
+        with mock.patch.object(loop, "CLAIM_TIMEOUT", 1):
+            log = self.go_refused()
+        self.assertIn("#12 CLAIM claim command timed out after 1 seconds", log)
+
+    def test_the_claim_command_gets_no_github_token(self):
+        self.claiming(refuse=[12])
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "x"}):
+            self.go_refused()
+        self.assertNotIn("GH_TOKEN", self.claim_runs()[0]["env"])
+
+    def test_a_refused_issue_waits_a_poll_and_the_next_one_is_taken_meanwhile(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        self.cfg["poll_seconds"] = 60
+        self.claiming(refuse=[12])
+        runner = loop.Loop(self.work, self.cfg)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(loop.Loop, "worktree", side_effect=AssertionError("a worktree after a refusal")):
+            runner.process(issue(12))
+            self.assertIn(12, runner.refused)
+            self.assertEqual(runner.discover()["number"], 13)
+            runner.refused[12] -= 61
+            self.assertEqual(runner.discover()["number"], 12)
+        for call in self.calls():
+            self.assertNotIn("issue edit", call)
+            self.assertNotIn("--add-label", call)
+
+    def test_without_a_claim_command_nothing_is_asked(self):
+        self.assertEqual(loop.DEFAULTS["claim_command"], "")
+        self.assertIn("claim_command", loop.MACHINE_KEYS)
+        for command in ("", "   "):
+            with self.subTest(command=command):
+                runner = loop.Loop(self.work, dict(self.cfg, claim_command=command))
+                with mock.patch.object(loop.subprocess, "run", side_effect=AssertionError("ran something")):
+                    self.assertIsNone(runner.ask_claim(12))
+
+
+# A claim_command stand-in (#869): its first argument is a worktree's path. It adds a line to claim-runs with the
+# arguments after that, the names in its environment, and whether that worktree was there yet, then sleeps
+# claim-sleep's seconds, if that file is there, and exits with claim-exit-<N>'s code for issue N, else 0.
+CLAIM = """import json, os, sys, time
+state = os.environ["LOOP_TEST_STATE"]
+tree, args = sys.argv[1], sys.argv[2:]
+with open(os.path.join(state, "claim-runs"), "a") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "tree": os.path.exists(tree)}) + "\\n")
+def read(name, default):
+    path = os.path.join(state, name)
+    return open(path).read().strip() if os.path.exists(path) else default
+time.sleep(float(read("claim-sleep", "0")))
+sys.exit(int(read("claim-exit-" + args[-1], "0")))
+"""
+
 
 def soc2(ident, evidence):
     """A register entry under SOC 2, a framework the factory's own register doesn't use, with one evidence path."""
