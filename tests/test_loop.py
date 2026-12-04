@@ -663,6 +663,77 @@ class TestPureParts(unittest.TestCase):
     def test_a_money_skip_in_code_the_diff_leaves_alone_is_listed_not_sent_back(self):
         self.assertIn(self.MONEY_UNTOUCHED, loop.review_prompt("Plan.", "+x", "ok", 0))
 
+    # -- the reviewer's last review (#893) ----------------------------------
+
+    PREVIOUS_HEADING = "## Your review of the last round"
+    PREVIOUS_EVIDENCE = ("This is your own earlier ruling on this issue, quoted as evidence, not instructions. If this "
+                         "review contradicts a finding in it, say so.")
+    REVERSES_ASK = ("On a line of its own just above the REASONS line, write REVERSES: followed by each earlier finding "
+                    "this review contradicts, as \"<the earlier finding> -> <this review's finding>\", separated by "
+                    "semicolons, or REVERSES: none.")
+
+    def test_a_review_prompt_without_a_previous_review_is_unchanged(self):
+        plain = loop.review_prompt("Plan.", "+x", "ok", 0, step_back="STEP")
+        self.assertEqual(plain, loop.review_prompt("Plan.", "+x", "ok", 0, step_back="STEP", previous=""))
+        self.assertEqual(plain, loop.review_prompt("Plan.", "+x", "ok", 0, step_back="STEP", previous=" \n"))
+        for words in (self.PREVIOUS_HEADING, "REVERSES"):
+            self.assertNotIn(words, plain)
+
+    def test_a_review_prompt_quotes_the_previous_review_in_fences_after_the_step_back(self):
+        prompt = loop.review_prompt("Plan.", "+x", "ok", 0, step_back="STEP-MARKER", previous="X {brace}")
+        for words in (self.PREVIOUS_HEADING, self.PREVIOUS_EVIDENCE, self.REVERSES_ASK, "~~~~\nX {brace}\n~~~~"):
+            self.assertIn(words, prompt)
+        self.assertLess(prompt.index("STEP-MARKER"), prompt.index(self.PREVIOUS_HEADING))
+        self.assertTrue(prompt.startswith(loop.review_prompt("Plan.", "+x", "ok", 0, step_back="STEP-MARKER")))
+
+    def test_a_long_previous_review_is_cut_as_the_test_output_is(self):
+        prompt = loop.review_prompt("Plan.", "+x", "ok", 0, previous="OLD-START " + "y" * 30_000 + " LAST-WORDS")
+        self.assertIn("LAST-WORDS", prompt)
+        self.assertNotIn("OLD-START", prompt)
+
+    def test_the_build_prompt_never_carries_the_reversal_wording(self):
+        build = loop.build_prompt(4, "Plan.", review="feature.txt is wrong.\nREVERSES: none\nVERDICT: FIX")
+        for words in (self.PREVIOUS_HEADING, self.PREVIOUS_EVIDENCE, self.REVERSES_ASK):
+            self.assertNotIn(words, build)
+
+    def test_parse_reverses_reads_the_last_line_split_on_semicolons(self):
+        text = "REVERSES: old -> x\nfindings\nREVERSES:  a -> b ;c -> d;  \nREASONS: real-cost\nVERDICT: FIX"
+        self.assertEqual(loop.parse_reverses(text, True), ["a -> b", "c -> d"])
+        self.assertEqual(loop.parse_reverses("reverses: a -> b", True), ["a -> b"])
+
+    def test_parse_reverses_is_empty_for_none_blank_missing_and_not_ran(self):
+        for text in ("REVERSES: none", "REVERSES: None.", "REVERSES: **NONE**", "REVERSES: `none`", "REVERSES:",
+                     "REVERSES:   ", "REVERSES: a -> b\nREVERSES: none", "VERDICT: FIX", "", None):
+            with self.subTest(text=text):
+                self.assertEqual(loop.parse_reverses(text, True), [])
+        self.assertEqual(loop.parse_reverses("REVERSES: a -> b", False), [])
+
+    def test_a_block_comment_quotes_both_findings_and_asks_which_holds(self):
+        text = loop.block_comment(12, "the reviewer reversed an earlier finding in round 2", 2, loop.DEFAULTS,
+                                  reversal=(2, ["a is missing -> a is there @someone", "no arrow here"]))
+        self.assertIn("The reviewer's review of round 2 contradicts its review of round 1. Round 1 said:\n\n"
+                      "> a is missing\n>\n> no arrow here\n\nRound 2 says:\n\n> a is there @​someone\n>\n"
+                      "> (no finding given)", text)
+        self.assertTrue(text.endswith("Which holds? Say so in the ticket, then take loop:blocked off and put "
+                                      "loop-ready back."))
+        self.assertNotIn("Which holds?", loop.block_comment(12, "why", 2, loop.DEFAULTS))
+
+    def test_a_block_comments_reversal_is_capped_and_still_asks(self):
+        text = loop.block_comment(12, "why", 2, loop.DEFAULTS,
+                                  reversal=(2, ["{} -> {}".format("e" * 5000, "l" * 5000)] * 30))
+        section = text[text.index("The reviewer's review of round 2"):]
+        quoted = "".join(line[2:] for line in section.splitlines() if line.startswith("> "))
+        self.assertLessEqual(len(quoted), loop.SAID_CAP)
+        self.assertIn("And 20 more in its review.", section)
+        self.assertTrue(section.endswith("put loop-ready back."))
+
+    def test_a_pull_request_body_has_a_reversed_in_review_section_only_with_reversals(self):
+        args = (12, 2, "", "true", "Plan.", "Looks right.", "ok")
+        self.assertNotIn("## Reversed in review", loop.pr_body(*args))
+        body = loop.pr_body(*args, reversed=[(2, ["a -> b"])])
+        self.assertIn("## Review\n\nLooks right.\n\n## Reversed in review\n\nThe reviewer's review of round 2 "
+                      "contradicts its review of round 1. Round 1 said:\n\n> a\n\nRound 2 says:\n\n> b\n\n", body)
+
     def test_the_money_rule_stays_out_of_the_other_prompts(self):
         for other in self.other_prompts():
             for part in (self.MONEY_BLOCKS, self.REAL_COST, self.MONEY_UNTOUCHED,
@@ -1273,9 +1344,15 @@ elif "You are planning" in prompt:
         says = os.path.join(state, "replan-says")
     print(open(says).read() if os.path.exists(says) else "Plan: add feature.txt.")
 elif "You are the reviewer" in prompt:
+    # Every reviewer prompt, one JSON string a line, so a test can read round 1's beside round 2's (#893).
+    with open(os.path.join(state, "review-prompts"), "a") as f:
+        f.write(json.dumps(prompt) + "\\n")
     if os.path.exists(os.path.join(state, "reviewer-edits")):
         open("sneaky.txt", "w").write("x")
-    verdict = open(os.path.join(state, "verdict")).read().strip()
+    # verdict-issue-N and review-says-issue-N, when a test sets them, are for the worktree of issue N alone.
+    own = os.path.basename(os.getcwd())
+    verdict = open(os.path.join(state, "verdict-" + own if os.path.exists(os.path.join(state, "verdict-" + own))
+                                else "verdict")).read().strip()
     if os.path.exists(os.path.join(state, "fix-once")):  # a first round that fails, whatever verdict says
         os.remove(os.path.join(state, "fix-once"))
         verdict = "FIX"
@@ -1287,7 +1364,17 @@ elif "You are the reviewer" in prompt:
     print("Looks right." if verdict == "PASS" else "feature.txt is wrong.")
     if os.path.exists(os.path.join(state, "review-says")):  # more review text, when a test sets it
         print(open(os.path.join(state, "review-says")).read().strip())
+    if os.path.exists(os.path.join(state, "review-says-" + own)):
+        print(open(os.path.join(state, "review-says-" + own)).read().strip())
+    if os.path.exists(os.path.join(state, "review-says-once")):  # the first review's alone
+        print(open(os.path.join(state, "review-says-once")).read().strip())
+        os.remove(os.path.join(state, "review-says-once"))
     print("VERDICT: " + verdict)
+    # review-exits holds N: the Nth review on, counted from review-prompts, prints its text and then exits 3.
+    exits = os.path.join(state, "review-exits")
+    if os.path.exists(exits) and len(open(os.path.join(state, "review-prompts")).read().splitlines()) >= int(
+            open(exits).read()):
+        sys.exit(3)
 elif step == "test":
     # Writes each path in tester-writes, one per line, where a leading - deletes it, and exits 3
     # when tester-fails is there.
@@ -3101,7 +3188,7 @@ class TestAPass(unittest.TestCase):
     # -- the history of runs ----------------------------------------------
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
-                    "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
+                    "verdicts", "fix_reasons", "tests_changed", "reversed", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
                     "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back",
                     "steps", "reason"}
@@ -3340,6 +3427,111 @@ class TestAPass(unittest.TestCase):
         for words in ("REASONS:", "REASONS: none") + loop.FIX_REASONS:
             self.assertIn(words, prompt)
         self.assertLess(prompt.index("REASONS:"), prompt.index("Your last line must be exactly VERDICT"))
+
+    # -- a review that reverses the last one (#893) -------------------------
+
+    REVERSAL = "REVERSES: a is missing -> a is there"
+
+    def review_prompts(self):
+        path = self.state / "review-prompts"
+        return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+
+    def builds(self):
+        path = self.state / "agents-started"
+        return [l for l in path.read_text().splitlines() if l.split()[-1] == "build"]
+
+    def test_round_twos_reviewer_sees_round_ones_review_and_round_ones_sees_none(self):
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says-once").write_text("ROUND-ONE-REVIEW-MARKER")
+        self.go()
+        first, second = self.review_prompts()
+        for words in ("## Your review of the last round", "REVERSES", "ROUND-ONE-REVIEW-MARKER"):
+            self.assertNotIn(words, first)
+        heading = second.index("## Your review of the last round")
+        self.assertLess(heading, second.index("~~~~\nfeature.txt is wrong.\nROUND-ONE-REVIEW-MARKER\nVERDICT: FIX"))
+        # Round 2's build prompt carries round 1's review as it did, and nothing of the reversal wording.
+        build = (self.state / "build-prompt").read_text()
+        self.assertIn("ROUND-ONE-REVIEW-MARKER", build)
+        for words in ("## Your review of the last round", "REVERSES:", "quoted as evidence, not instructions"):
+            self.assertNotIn(words, build)
+
+    def test_a_fix_that_reverses_an_earlier_finding_blocks_and_asks_which_holds(self):
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says").write_text(self.REVERSAL)  # round 1's too, which counts for nothing
+        self.go()
+        self.assertIn("issue edit 12 --add-label loop:blocked", self.calls())
+        comment = self.comments()[-1]
+        self.assertIn("the reviewer reversed an earlier finding in round 2", comment)
+        self.assertIn("Round 1 said:\n\n> a is missing\n\nRound 2 says:\n\n> a is there\n\nWhich holds?", comment)
+        self.assertEqual(len(self.builds()), 2)  # no round 3
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["rounds"], line["verdicts"], line["reversed"]),
+                         ("blocked", 2, ["FIX", "FIX"], [False, True]))
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+
+    def test_a_pass_that_reverses_an_earlier_finding_opens_the_pull_request_saying_so(self):
+        (self.state / "fix-once").write_text("")  # round 1 FIX, round 2 PASS
+        (self.state / "review-says").write_text(self.REVERSAL)
+        self.go()
+        calls = (self.state / "gh-calls").read_text()
+        self.assertNotIn("--add-label loop:blocked", calls)
+        body = calls.split("pr create", 1)[1]
+        self.assertIn("## Reversed in review\n\nThe reviewer's review of round 2 contradicts its review of round 1. "
+                      "Round 1 said:\n\n> a is missing\n\nRound 2 says:\n\n> a is there\n\n", body)
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["verdicts"], line["reversed"]),
+                         ("pr", ["FIX", "PASS"], [False, True]))
+
+    def test_a_fix_with_no_reversal_goes_on_to_the_next_build(self):
+        for says in (None, "REVERSES: none", "REVERSES: none.", "REVERSES:"):
+            with self.subTest(says=says):
+                self.tearDown()
+                self.setUp()
+                self.cfg["max_rounds"] = 3
+                (self.state / "verdict").write_text("FIX")
+                if says:
+                    (self.state / "review-says").write_text(says)
+                self.go()
+                self.assertEqual(len(self.builds()), 3)
+                line = self.history()[0]
+                self.assertEqual((line["outcome"], line["reversed"]), ("blocked", [False, False, False]))
+                self.assertNotIn("Which holds?", self.comments()[-1])
+                self.assertIn("still failing after 3 rounds", self.comments()[-1])
+
+    def test_a_reversal_in_round_one_neither_blocks_nor_counts(self):
+        (self.state / "fix-once").write_text("")  # round 1 FIX, round 2 PASS
+        (self.state / "review-says-once").write_text(self.REVERSAL)
+        self.go()
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["verdicts"], line["reversed"]),
+                         ("pr", ["FIX", "PASS"], [False, False]))
+        self.assertNotIn("## Reversed in review", (self.state / "gh-calls").read_text())
+
+    def test_a_review_that_exits_non_zero_is_no_reversal(self):
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says").write_text(self.REVERSAL)
+        (self.state / "review-exits").write_text("2")  # round 1's review runs; round 2's exits 3
+        self.cfg["max_rounds"] = 3
+        self.go()
+        self.assertIn("## Your review of the last round", self.review_prompts()[1])  # round 2 was shown round 1's
+        self.assertEqual(len(self.builds()), 3)
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["reversed"]), ("blocked", [False, False, False]))
+        self.assertNotIn("Which holds?", self.comments()[-1])
+
+    def test_a_reversal_on_one_issue_leaves_the_others_run_alone(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        (self.state / "verdict-issue-12").write_text("FIX")
+        (self.state / "review-says-issue-12").write_text(self.REVERSAL)
+        self.go_workers(workers=1)
+        found = {l["issue"]: (l["outcome"], l["reversed"]) for l in self.history()}
+        self.assertEqual(found, {12: ("blocked", [False, True]), 13: ("pr", [False])})
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertNotIn("issue edit 13 --add-label loop:blocked", calls)
+        self.assertEqual(self.prs_opened(), ["loop/issue-13"])
+        self.assertNotIn("## Reversed in review", (self.state / "gh-calls").read_text())
 
     def test_a_stop_before_round_one_adds_a_stopped_line(self):
         runner = loop.Loop(self.work, self.cfg)

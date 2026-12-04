@@ -107,7 +107,7 @@ the next. Nothing runs until you start it, and `run` never merges.
 | Discover | The next open issue labelled `loop-ready` that isn't assigned to someone else, skipping one still waiting on an open dependency until it closes. A dependency counts as met when a merged change closes it; one closed by hand blocks the issue, with a comment saying why. On a `base` that isn't the default branch, a merged pull request into `base` whose body closes the dependency counts. Only the 200 most recently opened pull requests merged into `base` are read, so an older dependency is refused until someone takes the `Depends on` line out | `ticket.md` |
 | Shape | A fresh agent writes the smallest plan that would count, plus the check that proves it. A reader then checks the plan against itself, and a plan that still contradicts itself after one replan stops for a person. With `step_back` on, a second reader then steps back from the plan before the first build, and once more after two FIX reviews in a row | `plan.md`, `plan-check.md`, and `step-back.md` with `step_back` on |
 | Build | A fresh agent makes the change in a git worktree, outside your clone (`~/.sanvio-loop/`). Once the pull request is merged or closed, the loop removes the worktree and its branch while it's idle, unless the worktree has changes or the branch has commits the pull request doesn't. A pull request someone rebased or amended is still tidied, as long as the branch is still the commit the loop pushed. While it's idle the loop also merges the base into an open pull request whose only conflict is in [`CHANGELOG.md`](CHANGELOG.md). An `UPDATE` line says how that went: `merged <base>, kept both CHANGELOG.md entries` means it pushed the merge, and `kept: <why>` means it pushed nothing, with the reason, such as a conflict in another file or failing tests. It tries each commit of the base once per issue, and the tests' output goes to `.loop/issue-<N>/update-output.txt` | the commit |
-| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX | `test-output.txt`, `diff.patch`, `review.md` |
+| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts | `test-output.txt`, `diff.patch`, `review.md` |
 | Scale | On PASS, and if the issue is still open, it opens a pull request that says `Closes #N`, the files changed, the tests (the passed, failed and skipped counts read from each unittest, `node --test` and pytest summary in the output, then the last test lines), the review in full and the plan (collapsed), and comments the link on the issue. A blocked issue gets a comment saying why. It writes what went wrong into `.loop/lessons.md`, in the shape [`skills/learn/`](skills/learn/) reads, then takes the next issue | the pull request |
 
 Build and Validate repeat up to five rounds. After that the issue is labelled
@@ -127,6 +127,18 @@ it finds something on the Blocks list in step 5 of
 marked `(loop lists)`: behaviour the plan didn't ask for. The loop lists that
 one, and every Nit, for the person who merges, in its table on the pull
 request, and they cost no round.
+
+**A review that reverses the last one goes to a person.** From round 2, the
+reviewer gets its own review of the round before, from this run only, quoted
+as evidence and cut to its last 20,000 characters. Just above its `REASONS:`
+line it writes `REVERSES:` followed by each earlier finding it now contradicts,
+as `<the earlier finding> -> <this review's finding>`, separated by semicolons,
+or `REVERSES: none`. A FIX that reverses an earlier finding blocks the issue
+instead of starting another build: the comment quotes what each round said
+and asks which holds. Say so in the ticket, then put the issue back. A PASS
+that reverses one opens the pull request as usual, with a
+`## Reversed in review` section quoting both findings. A `REVERSES:` line in
+round 1, or on a review that didn't run, counts for nothing.
 
 **A bug's plan starts with a diagnosis.** On an issue labelled `bug`, Shape
 writes a `## Diagnosis` section into the plan. It holds the input that shows
@@ -282,6 +294,8 @@ or one that didn't count, and `[]` with `step_back` off), `reason` (`plan-confli
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
 `untested-requirement`, `worked-around-tests` and `real-cost` in that order,
 `[]` for a PASS and `["unstated"]` for a FIX that named none of them. Its
+`reversed` is `true` when the review's `REVERSES:` line said it contradicts a
+finding of the round before's review, and `false` otherwise. Its
 `tests_changed` says whether the branch changed or deleted a file under
 `test_paths` that its base already had, a file it added doesn't count, and is
 `null` when git or `test_paths` can't say. Version 2 adds the times
