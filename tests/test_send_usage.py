@@ -119,6 +119,22 @@ class Sending(unittest.TestCase):
         self.assertEqual(self.log_events(), ["export_sent"])
         self.assertEqual(json.loads((self.root / ".sanvio" / "usage" / "last-send").read_text())["mode"], "general")
 
+    def test_a_bundle_with_a_runs_steps_lands_byte_for_byte_and_one_without_is_sent_too(self):
+        self.folder()
+        run = {"v": 2, "run": "4-2026-11-20T09:00:00", "issue": 4, "project": None, "started": "2026-11-20T09:00:00",
+               "ended": "2026-11-20T10:00:00", "outcome": "pr", "rounds": 1, "tests": ["passed"],
+               "verdicts": ["PASS"], "tokens": 100, "cost_usd": 0.1, "agent": "claude", "reviewer": "claude"}
+        steps = [["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:05:00"], ["SCALE", "2026-11-20T09:55:00"]]
+        history = self.root / ".loop" / "history.jsonl"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        for lines, has_steps in (([dict(run, steps=steps)], True), ([run], False)):
+            with self.subTest(has_steps=has_steps):
+                history.write_text("".join(json.dumps(l) + "\n" for l in lines))
+                path = self.bundle_file()
+                self.assertEqual("steps" in json.loads(path.read_text())["loop"][0], has_steps)
+                keys = send_usage.send_file(self.root, path)
+                self.assertEqual((self.store / keys[0]).read_bytes(), path.read_bytes())
+
     def test_an_extra_key_is_refused_and_nothing_lands(self):
         self.folder()
         path = self.bundle_file(title="Fix the payments bug for Acme")

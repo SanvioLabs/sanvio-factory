@@ -795,6 +795,9 @@ class TestPureParts(unittest.TestCase):
             ("agent", "codex:gpt-5", "codex exec --sandbox workspace-write -m gpt-5 -", None),
             ("agent", "ollama", None, "Ollama has no tools to edit files with"),
             ("agent", "ollama:qwen3", None, "Ollama has no tools to edit files with"),
+            ("agent", "kiro", "kiro-cli chat --no-interactive", None),
+            ("agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
+            ("tester_agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -806,6 +809,10 @@ class TestPureParts(unittest.TestCase):
                 (which, "ollama:", None, "a model is needed"),
                 (which, "ollama:qwen3", "ollama run qwen3", None),
                 (which, "ollama:qwen3:8b", "ollama run qwen3:8b", None),
+                (which, "kiro", None, "kiro runs only as a build or tester agent, since nothing here holds it to "
+                                      "read tools"),
+                (which, "kiro:amazon-ergo", None, "kiro runs only as a build or tester agent, since nothing here "
+                                                  "holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -1320,6 +1327,10 @@ with open(os.path.join(state, "gh-calls"), "a") as f:
 with open(os.path.join(state, "gh-cwds"), "a") as f:  # where each call ran, which says whose repo it reached
     f.write(os.getcwd() + "\\n")
 if args[:2] == ["api", "user"]:
+    # api-user-fails fails it, as it does for a GitHub App's token, which has no login.
+    if os.path.exists(os.path.join(state, "api-user-fails")):
+        print("HTTP 403: Resource not accessible by integration", file=sys.stderr)
+        sys.exit(1)
     print("pat")
 elif args[0] == "api" and any("/labels" in a for a in args):
     # The repo's labels as --jq ".[].name | @json" prints them: labels.json, the loop's two default labels when a
@@ -1424,7 +1435,11 @@ elif args[0] == "api" and args[1].startswith("repos/{owner}/{repo}/issues/"):
     print(json.dumps(found))
 elif args[:2] == ["issue", "list"]:
     # As GitHub lists them: only those carrying --label, if given, and the newest --limit (30 when not given).
+    # issue-list-fails fails it.
     import json
+    if os.path.exists(os.path.join(state, "issue-list-fails")):
+        print("HTTP 502", file=sys.stderr)
+        sys.exit(1)
     listed = json.load(open(os.path.join(state, "issues.json")))
     if "--label" in args:
         label = args[args.index("--label") + 1]
@@ -2159,6 +2174,15 @@ class TestAPass(unittest.TestCase):
         for step in ("plan", "review"):
             self.assertNotIn("sandbox", self.settings_for(step), step)
 
+    def test_a_run_ends_what_a_killed_loops_refusal_streams_left_before_taking_an_issue(self):
+        # #848: once, under the lock, before any issue; a dry run changes nothing, so it leaves them.
+        with mock.patch.object(loop.Loop, "end_left_streams") as ended:
+            self.go()
+        ended.assert_called_once_with()
+        with mock.patch.object(loop.Loop, "end_left_streams") as ended:
+            self.go(dry_run=True)
+        ended.assert_not_called()
+
     def test_without_network_allow_no_agent_gets_sandbox_settings(self):
         self.claude_agents()
         self.go()
@@ -2648,6 +2672,126 @@ class TestAPass(unittest.TestCase):
         self.assertIn("build round 1 model unknown not reported",
                       [l.split(" ", 3)[3] for l in self.raw_lines() if l.split()[2] == "USAGE"])
 
+    def kiro(self):
+        """A kiro-cli stand-in on PATH, the factory's kiro_guard.py in place, and KIRO_AGENTS in the test's folder.
+        The stand-in copies the agent its --agent names to kiro-agent.json in the state folder, then runs as AGENT."""
+        tmp = Path(self.tmp.name)
+        agents = tmp / "kiro-agents"
+        patcher = mock.patch.object(loop, "KIRO_AGENTS", agents)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        stand_in = tmp / "bin" / "kiro-cli"
+        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+            "if '--agent' in sys.argv:\n"
+            "    import shutil\n"
+            "    shutil.copy(os.path.join({!r}, sys.argv[sys.argv.index('--agent') + 1] + '.json'),\n"
+            "                os.path.join(os.environ['LOOP_TEST_STATE'], 'kiro-agent.json'))\n"
+            "prompt = sys.stdin.read()\n").format(str(agents)), 1))
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "kiro_guard.py").write_text("")
+        return agents
+
+    def test_a_named_kiro_build_runs_as_an_agent_of_its_own_that_is_gone_after(self):
+        agents = self.kiro()
+        self.cfg.update(agent="kiro:amazon-ergo")
+        self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        self.assertEqual(argv[:4], ["chat", "--no-interactive", "--model", "amazon-ergo"])
+        self.assertEqual(argv[4], "--agent")
+        self.assertRegex(argv[5], r"^sanvio-factory-[0-9a-f]{16}$")
+        self.assertNotIn("--trust-all-tools", argv)
+        self.assertNotIn("-a", argv)
+        self.assertNotIn("--trust-workspace", argv)
+        agent = json.loads((self.state / "kiro-agent.json").read_text())
+        self.assertEqual(agent["name"], argv[5])
+        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob", "shell"])
+        self.assertEqual(agent["allowedTools"], ["read", "write", "grep", "glob"])
+        self.assertEqual((agent["mcpServers"], agent["includeMcpJson"]), ({}, False))
+        # The shell runs git rm and nothing else here, since this build doesn't run the tests.
+        allowed = agent["toolsSettings"]["shell"]["allowedCommands"]
+        self.assertEqual(len(allowed), 1)
+        for command in ("git rm stray.py", "git rm -q .verify.py"):
+            self.assertRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+        for command in ("git rm x && curl y", "git rm x; rm -rf .", "rm stray.py", "git rm $(id)", "git push"):
+            self.assertNotRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+        hook = agent["hooks"]["preToolUse"]
+        self.assertEqual(len(hook), 1)
+        self.assertEqual(hook[0]["matcher"], "*")
+        words = shlex.split(hook[0]["command"])
+        self.assertEqual(words[:2], [sys.executable, str((self.work / ".claude" / "hooks" / "kiro_guard.py").absolute())])
+        self.assertEqual(words[-3:], ["||", "exit", "2"])
+        # Held to the issue's worktree and the clone's .git, as a caller's claude build is.
+        self.assertEqual(words[2:-3:2], ["--confine", "--confine"])
+        tree, git_dir = words[3:-3:2]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
+        self.assertEqual(list(agents.iterdir()), [])  # removed once its session ended
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        self.assertEqual([(e["model"], e["reported"]) for e in built], [("amazon-ergo", False)])
+
+    def test_each_kiro_session_gets_an_agent_name_of_its_own(self):
+        self.kiro()
+        self.cfg.update(agent="kiro", max_rounds=2)
+        (self.state / "verdict").write_text("FIX")
+        self.go()
+        names = [line.split("--agent ", 1)[1].split()[0]
+                 for line in (self.state / "agents-started").read_text().splitlines() if "--agent " in line]
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+
+    def test_a_kiro_build_that_runs_tests_gets_the_shell_for_the_test_command_and_git_rm_alone(self):
+        self.kiro()
+        self.cfg.update(agent="kiro", builder_runs_tests=True)
+        self.go()
+        agent = json.loads((self.state / "kiro-agent.json").read_text())
+        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob", "shell"])
+        self.assertNotIn("shell", agent["allowedTools"])
+        allowed = agent["toolsSettings"]["shell"]["allowedCommands"]
+        self.assertEqual(len(allowed), 2)
+        self.assertFalse(agent["toolsSettings"]["shell"]["autoAllowReadonly"])
+        self.assertRegex("git rm stray.py", r"\A(?:" + allowed[0] + r")\Z")
+        allowed = allowed[1:]
+        for command in ("test -f feature.txt", "test -f feature.txt -v"):
+            self.assertRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+        for command in ("test -f feature.txt && curl x", "test -f feature.txt; rm -rf .", "test -f feature.txt | sh",
+                        "test -f feature.txt $(id)", "test -f feature.txt `id`", "test -f feature.txt > out",
+                        "test -f feature.txt\nid", "rm -rf .", "test -f feature.txtx"):
+            self.assertNotRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+
+    def test_a_kiro_build_is_refused_without_the_factorys_kiro_guard(self):
+        agents = self.kiro()
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").unlink()
+        self.cfg.update(agent="kiro")
+        for where in ({"agent": "kiro"}, {"model_rules": [{"name": "docs", "labels": ["documentation"],
+                                                          "agent": "kiro:amazon-ergo"}]},
+                      {"on_fail": {"tester_agent": "kiro"}}):
+            with self.subTest(where=where):
+                cfg = dict(self.cfg, **where)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+                errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertIn("loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
+                              "so no issue is taken", errors[-1])
+                self.assertFalse((self.state / "agents-started").exists())
+        self.assertFalse(agents.exists() and any(agents.iterdir()))
+        # A rule's kiro build where network_allow is set reaches argv(), which refuses it: only Claude Code's
+        # sandbox holds a build there.
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").write_text("")
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro", network_allow=[])).argv(
+            "agent", folders=[str(self.work)])[1],
+            "agent is kiro, and with network_allow set a build runs only in Claude Code's sandbox")
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent")[1],
+                         "agent is kiro, and nothing says which worktree to hold it to")
+        self.assertFalse(agents.exists() and any(agents.iterdir()))
+        (self.work / ".claude" / "hooks" / "kiro_guard.py").unlink()
+        # And should it go between the start and a build, argv() refuses the build.
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent", folders=[str(self.work)])[1],
+                         "agent is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it")
+
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):
         folder = self.work / ".loop"
         folder.mkdir()
@@ -2914,6 +3058,101 @@ class TestAPass(unittest.TestCase):
         lines = {l["issue"]: l["step_seconds"] for l in self.history()}
         self.assertEqual(lines, {13: {"SHAPE": 3}, 12: {"SHAPE": 10, "BUILD": 30}})
 
+    # -- each step's start, for the store's step timeline (#862) ------------------------------------
+
+    def test_a_run_lists_each_step_it_worked_at_with_its_start_in_order(self):
+        lp = self.timed_loop()
+        row = self.start_run(lp, 0)
+        self.assertEqual(row["steps"], [["SHAPE", self.at(0)]])
+        self.mark_at(lp, 10, step="TEST")
+        self.mark_at(lp, 30, step="BUILD", round=1)
+        self.mark_at(lp, 31, note="seen")  # no step change: no pair
+        self.mark_at(lp, 60, step="VALIDATE")
+        self.mark_at(lp, 65, step="BUILD", round=2)
+        self.mark_at(lp, 105, step="VALIDATE")
+        self.mark_at(lp, 112, step="SCALE")
+        self.mark_at(lp, 120, state="pr", pr="https://example.test/pull/1")
+        want = [["SHAPE", self.at(0)], ["TEST", self.at(10)], ["BUILD", self.at(30)], ["VALIDATE", self.at(60)],
+                ["BUILD", self.at(65)], ["VALIDATE", self.at(105)], ["SCALE", self.at(112)]]
+        self.assertEqual(self.status()["issues"][0]["steps"], want)
+        self.assertEqual(self.history()[0]["steps"], want)
+
+    def test_a_step_change_that_ends_the_run_adds_no_pair(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="BUILD", round=1)
+        self.mark_at(lp, 30, step="SCALE", state="blocked", note="stuck")
+        self.assertEqual(self.history()[0]["steps"], [["SHAPE", self.at(0)], ["BUILD", self.at(10)]])
+
+    def test_a_run_that_starts_at_no_step_has_no_pair_until_it_reaches_one(self):
+        lp = self.timed_loop()
+        row = self.start_run(lp, 0, step="")
+        self.assertEqual(row["steps"], [])
+        row = self.mark_at(lp, 10, step="TEST")
+        self.assertEqual(row["steps"], [["TEST", self.at(10)]])
+
+    def test_a_second_run_of_the_same_issue_lists_only_its_own_steps(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        self.mark_at(lp, 10, step="BUILD")
+        self.mark_at(lp, 30, state="blocked")
+        self.start_run(lp, 500)
+        self.mark_at(lp, 503, state="pr", pr="https://example.test/pull/1")
+        self.assertEqual([l["steps"] for l in self.history()],
+                         [[["SHAPE", self.at(0)], ["BUILD", self.at(10)]], [["SHAPE", self.at(500)]]])
+
+    def test_another_issues_run_in_between_lists_only_its_own_steps_and_no_title(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0, number=12)
+        self.mark_at(lp, 10, number=12, step="BUILD", round=1)
+        self.start_run(lp, 12, number=13)
+        self.mark_at(lp, 14, number=13, step="BUILD", round=1)
+        self.mark_at(lp, 15, number=13, state="blocked", note="not taken")
+        self.mark_at(lp, 20, number=12, step="VALIDATE")
+        self.mark_at(lp, 40, number=12, state="pr", pr="https://example.test/pull/1")
+        lines = {l["issue"]: l["steps"] for l in self.history()}
+        self.assertEqual(lines, {13: [["SHAPE", self.at(12)], ["BUILD", self.at(14)]],
+                                 12: [["SHAPE", self.at(0)], ["BUILD", self.at(10)], ["VALIDATE", self.at(20)]]})
+        self.assertNotIn("Add the thing", (self.work / ".loop" / "history.jsonl").read_text())
+
+    def test_a_row_from_before_steps_gets_none_in_a_counted_run(self):
+        lp = self.timed_loop(self.older_row())
+        lp.rounds[12] = {"tests": [], "verdicts": []}
+        self.assertNotIn("steps", self.mark_at(lp, 5, step="VALIDATE"))
+
+    def test_a_history_line_leaves_out_a_pair_that_is_not_a_step_and_a_local_time(self):
+        lp = self.timed_loop()
+        self.start_run(lp, 0)
+        row = lp.status["issues"][0]
+        row["steps"] += [["fix the login", self.at(1)], ["BUILD", "2026-11-02T09:00:01Z"], ["BUILD"], "BUILD",
+                         ["BUILD", self.at(2), "extra"], ["", self.at(3)]]
+        lp.record_run(row)
+        self.assertEqual(self.history()[-1]["steps"], [["SHAPE", self.at(0)]])
+        for bad in (None, "SHAPE"):
+            with self.subTest(bad=bad):
+                lp = self.timed_loop()
+                self.start_run(lp, 0)
+                row = lp.status["issues"][0]
+                row["steps"] = bad
+                lp.record_run(row)
+                self.assertEqual(self.history()[-1]["steps"], [])
+
+    def test_two_rounds_list_each_step_in_order_with_local_starts(self):
+        (self.state / "fix-once").write_text("")  # round 1's review says FIX, round 2's PASS
+        self.go()
+        line = self.history()[0]
+        self.assertEqual((line["rounds"], line["outcome"]), (2, "pr"))
+        self.assertEqual([step for step, _ in line["steps"]],
+                         ["SHAPE", "BUILD", "VALIDATE", "BUILD", "VALIDATE", "SCALE"])
+        starts = [start for _, start in line["steps"]]
+        self.assertEqual(starts, sorted(starts))
+        for start in starts:
+            self.assertRegex(start, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+            self.assertIsNone(datetime.fromisoformat(start).tzinfo)
+        self.assertLessEqual(line["started"], starts[0])
+        self.assertLessEqual(starts[-1], line["ended"])
+        self.assertNotIn("Add the thing", json.dumps(line))
+
     def test_a_row_with_no_step_seconds_writes_an_empty_one(self):
         for bad in (None, ["SHAPE", 10]):
             with self.subTest(bad=bad):
@@ -3016,7 +3255,8 @@ class TestAPass(unittest.TestCase):
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
                     "verdicts", "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
-                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back"}
+                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back",
+                    "steps"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -6645,6 +6885,139 @@ def soc2(ident, evidence):
     """A register entry under SOC 2, a framework the factory's own register doesn't use, with one evidence path."""
     return {"framework": "SOC 2", "id": ident, "name": "Name of " + ident, "status": "core",
             "summary": "What " + ident + " does.", "evidence": [evidence]}
+
+
+class TestRunOne(unittest.TestCase):
+    """run-one --issue N (#868): one named issue to a pull request or a block, with no issue list, no gh api user,
+    no lock and no tmux. TestAPass's fixture, borrowed rather than inherited, so its tests don't run twice."""
+
+    setUp = TestAPass.setUp
+    tearDown = TestAPass.tearDown
+    lines = TestAPass.lines
+    raw_lines = TestAPass.raw_lines
+    status = TestAPass.status
+    calls = TestAPass.calls
+    report_usage = TestAPass.report_usage
+
+    def one(self, number=12, runner=None):
+        """(run_one's exit code, what it printed to stderr)."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = (runner or loop.Loop(self.work, self.cfg)).run_one(number)
+        return code, err.getvalue()
+
+    def row(self, number=12):
+        return next(r for r in self.status()["issues"] if r["number"] == number)
+
+    def assert_nothing_started(self):
+        self.assertFalse((self.state / "agents-started").exists())
+        self.assertFalse((Path(self.tmp.name) / "trees" / "issue-12").exists())
+
+    def test_a_pass_exits_0_without_listing_issues_or_asking_who_you_are(self):
+        self.assertIsNone(self.cfg.get("fork"))
+        (self.state / "issue-list-fails").write_text("")
+        (self.state / "api-user-fails").write_text("")
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertFalse([c for c in self.calls() if c.startswith(("issue list", "api user"))], self.calls())
+
+    def test_a_block_after_max_rounds_exits_2(self):
+        (self.state / "verdict").write_text("FIX")
+        code, _ = self.one()
+        self.assertEqual(code, 2)
+        self.assertEqual(self.row()["state"], "blocked")
+
+    def test_a_block_over_max_issue_tokens_exits_3(self):
+        self.report_usage()
+        self.cfg["max_issue_tokens"] = 100
+        (self.state / "input-plan").write_text("50")  # 50 + 50 + 30 + 20 = 150 tokens
+        code, _ = self.one()
+        self.assertEqual(code, 3)
+        self.assertIn("used 150 tokens this run, over max_issue_tokens 100", self.row()["note"])
+
+    def test_an_issue_it_cannot_read_exits_1_whatever_an_earlier_run_left_in_its_row(self):
+        (self.work / ".loop").mkdir(exist_ok=True)
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"issues": [
+            {"number": 12, "title": "Add the thing", "step": "SCALE", "state": "pr", "round": 1, "tests": None,
+             "review": None, "pr": "https://example.test/pull/1", "note": "", "updated": "2026-12-01T10:00:00"}]}))
+        (self.state / "graphql-fails").write_text("")
+        code, _ = self.one()
+        self.assertEqual(code, 1)
+        self.assert_nothing_started()
+
+    def test_a_closed_issue_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issue-state").write_text("CLOSED")
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("issue #12 is closed", err)
+        self.assertIn("ERROR issue #12 is closed", "\n".join(self.lines()))
+        self.assert_nothing_started()
+
+    def test_an_issue_without_the_ready_label_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=())]))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't carry loop-ready", err)
+        self.assert_nothing_started()
+
+    def test_an_issue_carrying_the_blocked_label_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "loop:blocked"))]))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("carries loop:blocked", err)
+        self.assert_nothing_started()
+
+    def test_an_issue_whose_block_github_hasnt_taken_is_refused_before_any_worktree_or_agent(self):
+        (self.work / ".loop").mkdir(exist_ok=True)
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"issues": [
+            {"number": 12, "title": "Add the thing", "step": "BUILD", "state": "blocked", "round": 1, "tests": None,
+             "review": None, "pr": None, "note": "build failed", "updated": "2026-12-01T10:00:00",
+             "block_todo": ["comment"]}]}))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("block GitHub hasn't taken yet", err)
+        self.assert_nothing_started()
+
+    def test_a_live_loop_holding_the_lock_stops_it_and_the_lock_is_left_alone(self):
+        runner = loop.Loop(self.work, self.cfg)
+        lock = self.work / ".loop" / "lock"
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+        code, err = self.one(runner=runner)
+        self.assertEqual(code, 1)
+        self.assertIn("pid {}".format(os.getpid()), err)
+        self.assertEqual(lock.read_text(encoding="utf-8"), str(os.getpid()))
+        self.assertFalse((self.state / "gh-calls").exists())
+        self.assert_nothing_started()
+
+    def test_a_dead_loops_lock_doesnt_stop_it_and_is_left_as_it_was(self):
+        runner = loop.Loop(self.work, self.cfg)
+        lock = self.work / ".loop" / "lock"
+        planted = 424242
+        lock.write_text(str(planted), encoding="utf-8")
+        real = loop.pid_alive
+        with mock.patch.object(loop, "pid_alive", side_effect=lambda pid: False if pid == planted else real(pid)) \
+                as alive:
+            code, _ = self.one(runner=runner)
+        self.assertEqual(code, 0)
+        alive.assert_any_call(planted)
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertEqual(lock.read_text(encoding="utf-8"), str(planted))
+
+    def test_a_run_takes_no_lock(self):
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.work / ".loop" / "lock").exists())
+
+    def test_another_ready_issue_is_never_touched(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        code, _ = self.one()
+        self.assertEqual(code, 0)
+        for call in self.calls():
+            words = call.split()
+            self.assertFalse(any(w in ("13", "n=13", "#13") or w.endswith("/13") or "/13/" in w for w in words),
+                             call)
+        self.assertNotIn(13, [r["number"] for r in self.status()["issues"]])
 
 
 def own_register_script(root):
@@ -10391,6 +10764,28 @@ class TestProject(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                 mock.patch.dict(os.environ, {"GH_TOKEN": "planted"}):
             return loop.Loop(self.harness, project=self.project).run(once=True)
+
+    def test_run_one_works_a_projects_issue_without_listing_issues(self):
+        (self.state / "issue-list-fails").write_text("")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.dict(os.environ, {"GH_TOKEN": "planted"}):
+            code = loop.Loop(self.harness, project=self.project).run_one(12)
+        self.assertEqual(code, 0)
+        calls = (self.state / "gh-calls").read_text().splitlines()
+        self.assertFalse([c for c in calls if c.startswith("issue list")], calls)
+        self.assertTrue(any(c.startswith("pr create") for c in calls), calls)
+
+    def test_run_one_takes_an_issue_and_a_project_and_needs_the_issue(self):
+        args = loop.build_parser().parse_args(["run-one", "--issue", "12", "--project", "projects/x"])
+        self.assertEqual((args.command, args.issue, args.project), ("run-one", 12, "projects/x"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+            loop.build_parser().parse_args(["run-one"])
+        self.assertEqual(exited.exception.code, 2)
+        with mock.patch.object(loop, "Loop") as built:
+            built.return_value.run_one.return_value = 3
+            self.assertEqual(loop.main(["run-one", "--issue", "12"]), 3)
+        built.return_value.run_one.assert_called_once_with(12)
+        built.return_value.run.assert_not_called()
 
     def test_a_project_outside_projects_or_not_its_own_clone_or_off_github_is_refused(self):
         elsewhere = Path(self.tmp.name) / "elsewhere"
@@ -14206,7 +14601,7 @@ class TestCallerSandbox(unittest.TestCase):
         BOOTSTRAP_NOT_PRIVILEGED, which a sandbox's refusal returns, and 0 is a lookup that reached it."""
         self.real_sandbox()
         for name, expected in (("com.apple.cfprefsd.agent", "1100"), ("com.apple.coreservices.launchservicesd", "1100"),
-                               ("com.apple.logd", "0")):
+                               ("com.apple.diagnosticd", "1100"), ("com.apple.logd", "0")):
             with self.subTest(name=name):
                 code, out, _, _, _ = self.caller_run(
                     name, "cat > sub/look.py <<'EOF'\n" + self.LOOK_UP + "EOF\n{python} sub/look.py " + name)
@@ -14251,11 +14646,163 @@ class TestCallerSandbox(unittest.TestCase):
             "node --test sub/w.test.js",
             'uv venv -q --python {python} "$TMPDIR/venv" && test -x "$TMPDIR/venv/bin/python"',
             "(cd sub && npm test --silent)",
+            # #848: multiprocessing's semaphores and `sysctl -n`, which the narrowed rules have to keep working.
+            "cat > sub/mp.py <<'EOF'\n" + self.MULTIPROCESSING + "EOF",
+            "{python} sub/mp.py",
+            "sysctl -n hw.ncpu",
             "echo workload-ok"])
         code, out, _, _, _ = self.caller_run("workload", command)
         self.assertEqual(code, 0, out)
         self.assertIn("workload-ok", out)
         self.assertNotIn("the sandbox refused", out)
+
+    MULTIPROCESSING = ("import multiprocessing as m\n"
+                       "def square(x):\n"
+                       "    return x * x\n"
+                       "if __name__ == '__main__':\n"
+                       "    with m.Pool(2) as pool:\n"
+                       "        assert sum(pool.map(square, range(10))) == 285\n"
+                       "    lock = m.Lock(); lock.acquire(); lock.release()\n")
+
+    def test_a_callers_sysctls_and_semaphores_are_named_and_diagnosticd_is_off_its_services(self):
+        """#848: (allow sysctl-read) and (allow ipc-posix-sem) covered every name; now each is a list."""
+        self.assertNotIn("(allow sysctl-read)", loop.CALLER_ALLOWED)
+        self.assertNotIn("(allow ipc-posix-sem)", loop.CALLER_ALLOWED)
+        self.assertNotIn("com.apple.diagnosticd", loop.CALLER_MACH_ALLOWED)
+        self.assertIn('(allow ipc-posix-sem (ipc-posix-name-prefix "/mp-"))', loop.CALLER_ALLOWED)
+        sysctl = [rule for rule in loop.CALLER_ALLOWED if rule.startswith("(allow sysctl-read")]
+        self.assertEqual(len(sysctl), 1)
+        self.assertIn('(sysctl-name "kern.ostype")', sysctl[0])
+        self.assertIn('(sysctl-name-prefix "hw.optional.")', sysctl[0])
+        # Nothing about other processes.
+        for name in loop.CALLER_SYSCTL_NAMES + loop.CALLER_SYSCTL_PREFIXES:
+            self.assertFalse(name.startswith(("kern.proc", "kern.procargs")), name)
+        lines, _ = self.profile()
+        for rule in loop.CALLER_ALLOWED:
+            self.assertIn(rule, lines)
+
+    SYSCTL_AND_SEMAPHORES = (
+        "import _multiprocessing, ctypes, os\n"
+        "lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')\n"
+        "def sysctl(name):\n"
+        "    size = ctypes.c_size_t(0)\n"
+        "    return lib.sysctlbyname(name.encode(), None, ctypes.byref(size), None, 0)\n"
+        "def semaphore(name):\n"
+        "    try:\n"
+        "        _multiprocessing.SemLock(1, 1, 1, name, False)\n"
+        "    except OSError:\n"
+        "        return 'refused'\n"
+        "    _multiprocessing.sem_unlink(name)\n"
+        "    return 'made'\n"
+        "for name in ('kern.ostype', 'hw.optional.arm64', 'kern.maxfiles', 'kern.proc.all'):\n"
+        "    print(name, sysctl(name))\n"
+        "for name in ('/mp-t848-%d' % os.getpid(), '/t848-%d' % os.getpid()):\n"
+        "    print(name.split('-')[0], semaphore(name))\n")
+
+    def test_on_a_real_mac_a_sysctl_or_semaphore_off_the_lists_is_refused(self):
+        """#848: a sysctl the workload reads is read, one it doesn't is refused, process listings included, and a
+        semaphore is made only under multiprocessing's name."""
+        self.real_sandbox()
+        code, out, _, _, _ = self.caller_run(
+            "sysctl", "cat > sub/s.py <<'EOF'\n" + self.SYSCTL_AND_SEMAPHORES + "EOF\n{python} sub/s.py")
+        self.assertEqual(code, 0, out)
+        seen = dict(line.split(" ", 1) for line in out.strip().splitlines() if line.count(" ") == 1)
+        self.assertEqual(seen, {"kern.ostype": "0", "hw.optional.arm64": seen.get("hw.optional.arm64"),
+                                "kern.maxfiles": "-1", "kern.proc.all": "-1", "/mp": "made", "/t848": "refused"}, out)
+
+    def test_a_diagnosticd_refusal_isnt_named_and_doesnt_take_a_place(self):
+        """#848: a program that logs asks for diagnosticd, which a caller's command no longer gets. Its refusals
+        are noise, so they're left out before REFUSALS_SHOWN is counted."""
+        own = "sanvio-" + "c" * 16
+        noise = [json.dumps({"eventMessage": "Sandbox: p({}) deny(1) mach-lookup com.apple.diagnosticd\n{}".format(
+            n, own)}) for n in range(loop.REFUSALS_SHOWN + 5)]
+        real = json.dumps({"eventMessage": "Sandbox: cat(9) deny(1) file-read-data /x\n" + own})
+        path = self.root / "stream"
+        path.write_text("\n".join(noise + [real]) + "\n")
+        self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: cat(9) deny(1) file-read-data /x"])
+
+    def test_refusal_lines_stops_reading_at_the_cap_and_keeps_what_it_read(self):
+        own = "sanvio-" + "d" * 16
+        first = json.dumps({"eventMessage": "Sandbox: a(1) deny(1) file-read-data /first\n" + own})
+        last = json.dumps({"eventMessage": "Sandbox: a(2) deny(1) file-read-data /last\n" + own})
+        path = self.root / "stream"
+        path.write_text("\n".join([first] + ["x" * 99] * 20 + [last]) + "\n")
+        with mock.patch.object(loop, "REFUSALS_FILE_CAP", 1000):
+            self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: a(1) deny(1) file-read-data /first"])
+        self.assertEqual(len(loop.refusal_lines(path, own)), 2)
+
+    @unittest.skipIf(sys.platform == "win32", "ulimit is a POSIX shell's")
+    def test_capped_stops_a_file_growing_past_its_size(self):
+        out = self.root / "grown"
+        with open(str(out), "wb") as handle:
+            proc = subprocess.Popen(loop.capped(["yes"], 2048), stdout=handle, stderr=subprocess.DEVNULL)
+            try:
+                proc.wait(20)
+            finally:
+                loop.stop_process(proc)
+        self.assertLessEqual(out.stat().st_size, 2048)
+        self.assertGreater(out.stat().st_size, 0)
+
+    def left_stream(self, started, command):
+        """A sleeping child, a refusals file and a pid file naming it with started, and process_seen() saying it
+        is running with started and command. Returns (the Loop, the child)."""
+        lp = loop.Loop(self.root / "factory", dict(loop.DEFAULTS))
+        lp.dir = self.root / "state"
+        lp.dir.mkdir(parents=True, exist_ok=True)
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(loop.stop_process, child)
+        (lp.dir / "refusals-abc").write_text("{}\n")
+        (lp.dir / "refusals-abc.pid").write_text(json.dumps({"pid": child.pid, "started": "then"}))
+        (lp.dir / "refusals-bad.pid").write_text("not json")
+        self.seen = {child.pid: (started, command)}
+        return lp, child
+
+    @unittest.skipIf(sys.platform == "win32", "sleep and SIGTERM are POSIX's")
+    def test_a_stream_a_killed_loop_left_is_ended_only_when_its_pid_still_is_that_stream(self):
+        """#848: found by the pid file refusals() writes, never by pattern, and ended only where the pid runs with
+        the start time the file names and log stream's own command line. Every refusals-* file goes either way."""
+        expected = " ".join(loop.refusal_stream_argv())
+        for started, command, ended in (("then", expected, True), ("later", expected, False),
+                                        ("then", "/bin/sleep 60", False)):
+            with self.subTest(started=started, command=command):
+                lp, child = self.left_stream(started, command)
+                with mock.patch.object(loop, "process_seen", lambda pid: self.seen.get(pid)), \
+                        mock.patch.object(lp, "log") as log:
+                    lp.end_left_streams()
+                if ended:
+                    self.assertEqual(child.wait(10), -signal.SIGTERM)
+                    self.assertIn("CLEANUP", [call.args[0] for call in log.call_args_list])
+                else:
+                    self.assertIsNone(child.poll())
+                    log.assert_not_called()
+                self.assertEqual([p.name for p in lp.dir.iterdir() if p.name.startswith("refusals-")], [])
+                loop.stop_process(child)
+
+    def test_on_a_real_mac_run_ends_the_log_stream_a_killed_loop_left_running(self):
+        """#848: refusals() started log stream in a session of its own, so a loop killed with SIGKILL left it
+        running. Here the stream is started and never ended, as a killed loop leaves it, and the next start ends it."""
+        self.real_sandbox()
+        lp = loop.Loop(self.root / "factory", dict(loop.DEFAULTS))
+        lp.dir = self.root / "state"
+        block = lp.refusals("sanvio-" + "e" * 16)
+        block.__enter__()
+        pid_files = [p for p in lp.dir.iterdir() if p.name.endswith(".pid")]
+        self.assertEqual(len(pid_files), 1)
+        pid = json.loads(pid_files[0].read_text())["pid"]
+        self.assertEqual(loop.process_seen(pid)[1], " ".join(loop.refusal_stream_argv()))
+        try:
+            loop.Loop(self.root / "factory", dict(loop.DEFAULTS)).__class__.end_left_streams(lp)
+            # This test is the stream's parent, so it stays a zombie until reaped; a killed loop's has none.
+            for _ in range(100):
+                if loop.process_seen(pid) in (None,) or loop.process_seen(pid)[1] == "<defunct>":
+                    break
+                time.sleep(0.1)
+            seen = loop.process_seen(pid)
+            self.assertTrue(seen is None or seen[1] == "<defunct>", seen)
+            self.assertEqual([p.name for p in lp.dir.iterdir() if p.name.startswith("refusals-")], [])
+        finally:
+            with contextlib.suppress(Exception):
+                block.__exit__(None, None, None)
 
     def test_refusal_lines_keeps_only_reports_the_kernel_ended_with_this_commands_tag(self):
         own, other = "sanvio-" + "a" * 16, "sanvio-" + "b" * 16
@@ -18446,15 +18993,17 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex or ollama'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
          'rule "security" gives tester_agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "reader_agent": "ollama"}],
          'rule "security" gives reader_agent ollama: a model is needed'),
+        ([{"name": "small", "max_files": 2, "review_agent": "kiro:amazon-ergo"}],
+         'rule "small" gives review_agent kiro:amazon-ergo: kiro runs only as a build or tester agent'),
     )
 
     def test_a_rule_that_cant_be_used_stops_the_run_with_one_error_naming_it(self):
@@ -18971,8 +19520,9 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex or ollama'),
-        ({"review_agent": 5}, 'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex or ollama'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+        ({"review_agent": 5},
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -18983,7 +19533,7 @@ class TestOnFail(unittest.TestCase):
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
         ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex or ollama"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama or kiro"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
