@@ -146,9 +146,11 @@ HANDLERS = {"search_terms": (search_terms, "query"), "get_definition": (get_defi
 
 
 def call(graph, tool, arguments):
-    """(text, is_error) for one tool call."""
-    if tool not in HANDLERS:
-        return "no tool is named {!r}".format(tool), True
+    """(text, is_error) for one tool call. A name or arguments of the wrong type is an error answer, never a crash."""
+    if not isinstance(tool, str) or tool not in HANDLERS:
+        return "no tool is named {!r}".format(tool)[:200], True
+    if arguments is not None and not isinstance(arguments, dict):
+        return "{}'s arguments must be an object".format(tool), True
     handler, field = HANDLERS[tool]
     value = (arguments or {}).get(field)
     if not isinstance(value, str):
@@ -168,6 +170,8 @@ def reply(message, graph):
     if "id" not in message:
         return None  # notifications/initialized and the like want no answer
     params = message.get("params") or {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "params must be an object"}}
     if method == "initialize":
         asked = params.get("protocolVersion")
         result = {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[-1],
@@ -196,7 +200,11 @@ def serve(stdin, stdout, graph):
         except ValueError:
             answer = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}
         else:
-            answer = reply(message, graph)
+            try:
+                answer = reply(message, graph)
+            except Exception:  # noqa: BLE001 (one bad request answers an error; the server keeps serving)
+                ident = message.get("id") if isinstance(message, dict) else None
+                answer = {"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": "internal error"}}
         if answer is not None:
             stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
             stdout.flush()

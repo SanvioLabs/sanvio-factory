@@ -173,6 +173,20 @@ class Protocol(unittest.TestCase):
         self.assertEqual(replies[2]["error"]["code"], -32600)
         self.assertEqual(replies[3], {"jsonrpc": "2.0", "id": 6, "result": {}})
 
+    def test_a_malformed_request_answers_an_error_and_the_server_keeps_serving(self):
+        # review-spec R13: one bad message used to end the process, and every later lookup with it.
+        replies = session({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_definition",
+                                                                                          "arguments": "x"}},
+                          {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": ["get_table"]}},
+                          {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": "x"},
+                          {"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": [1]},
+                          {"jsonrpc": "2.0", "id": 5, "method": "ping"})
+        self.assertTrue(replies[0]["result"]["isError"])
+        self.assertTrue(replies[1]["result"]["isError"])
+        self.assertEqual(replies[2]["error"]["code"], -32602)
+        self.assertEqual(replies[3]["error"]["code"], -32602)
+        self.assertEqual(replies[4], {"jsonrpc": "2.0", "id": 5, "result": {}})
+
 
 class Example(unittest.TestCase):
     def test_the_session_config_starts_this_server_and_nothing_else(self):
