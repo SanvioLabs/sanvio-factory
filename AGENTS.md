@@ -100,6 +100,7 @@ steps in order.
 | [`skills/create-ticket/SKILL.md`](skills/create-ticket/SKILL.md) | Asked to write, file or split an issue. One meant for the loop also needs what [`steering/tickets.md`](steering/tickets.md) asks, then `loop-control` puts it on |
 | [`skills/review-ticket/SKILL.md`](skills/review-ticket/SKILL.md) | Asked to grade an issue, whether it's ready, or whether an agent can pick it up. Reports only |
 | [`skills/create-spec/SKILL.md`](skills/create-spec/SKILL.md) | Asked to spec a feature. It writes a draft `docs/specs/<NNN>-<name>/SPEC.md` and stops |
+| [`skills/recover-spec/SKILL.md`](skills/recover-spec/SKILL.md) | Code already runs with no written spec, or asked to work backwards from the code to a spec. It reads only, grades every statement, and returns the undecided ones as questions for the owner |
 | [`skills/plan-spec/SKILL.md`](skills/plan-spec/SKILL.md) | A spec is `ready` and needs its `PLAN.md` and `TASKS.md`. It changes no code |
 | [`skills/implement-spec/SKILL.md`](skills/implement-spec/SKILL.md) | Asked to build a planned spec, or continue one, a task at a time |
 | [`skills/review-spec/SKILL.md`](skills/review-spec/SKILL.md) | A spec's tasks are done and it needs an independent review before anyone marks it complete |
@@ -107,7 +108,7 @@ steps in order.
 | [`skills/verify-done/SKILL.md`](skills/verify-done/SKILL.md) | About to say work is done, fixed, passing or ready. Run the command that proves it first |
 | [`skills/run-gates/SKILL.md`](skills/run-gates/SKILL.md) | Asked whether a repo passes its gates before a merge, a deploy or a phase change, where it has a `.gates.yaml` |
 
-The last nine rows come from [Stelliad](https://github.com/Stelliad/stelliad-skills) (MIT), copied in at a
+The last ten rows come from [Stelliad](https://github.com/Stelliad/stelliad-skills) (MIT), copied in at a
 pinned commit and bound to this factory: specs in [`docs/specs/`](docs/specs/), the Ready
 label `loop-ready`. Each `SKILL.md` names its source commit, and each folder
 keeps Stelliad's licence. The Stelliad plugin stays switched on in

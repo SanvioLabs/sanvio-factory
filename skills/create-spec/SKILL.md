@@ -21,7 +21,7 @@ folder, and nothing else. The spec leaves as a `draft`, with every gap it could
 not honestly fill listed as an open question for a named person.
 
 If the idea already has running code behind it, this is the wrong skill:
-[recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) reads the code backwards instead of
+[recover-spec](../recover-spec/SKILL.md) reads the code backwards instead of
 writing intent forwards.
 
 ## In this factory
@@ -56,7 +56,7 @@ records the binding.
 
 | Step | Skill | Writes |
 |---|---|---|
-| Intent | create-spec, or [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) for existing code | [`SPEC.md`](SPEC.md) |
+| Intent | create-spec, or [recover-spec](../recover-spec/SKILL.md) for existing code | [`SPEC.md`](SPEC.md) |
 | Ready | a person | `status: ready` |
 | Plan | [plan-spec](../plan-spec/SKILL.md) | `PLAN.md`, `TASKS.md` |
 | Build | [implement-spec](../implement-spec/SKILL.md) | code, tests, the task record |

@@ -47,7 +47,7 @@ dropped without someone seeing it.
 
 ## Pairs with
 
-[create-spec](../create-spec/SKILL.md) and [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md)
+[create-spec](../create-spec/SKILL.md) and [recover-spec](../recover-spec/SKILL.md)
 produce the spec. [stress-test-plan](https://github.com/Stelliad/stelliad-skills/blob/main/skills/stress-test-plan/SKILL.md) can attack
 the plan before it's built. [implement-spec](../implement-spec/SKILL.md) works
 the tasks forward, and [review-spec](../review-spec/SKILL.md) checks the result.

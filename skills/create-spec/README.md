@@ -43,7 +43,7 @@ questions, each one addressed to a person. The spec leaves as a `draft`.
 
 ## Pairs with
 
-[recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) is the other way in, for code that
+[recover-spec](../recover-spec/SKILL.md) is the other way in, for code that
 already runs. [plan-spec](../plan-spec/SKILL.md) is the next step once a person
 marks the spec ready, then [implement-spec](../implement-spec/SKILL.md) builds
 it and [review-spec](../review-spec/SKILL.md) checks it.

@@ -47,7 +47,7 @@ A compact form carrying the same four things reads the same way:
 ```
 
 A spec recovered from existing code with
-[recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) arrives as a [`SPEC.md`](SPEC.md) only: run
+[recover-spec](../recover-spec/SKILL.md) arrives as a [`SPEC.md`](SPEC.md) only: run
 [plan-spec](../plan-spec/SKILL.md) on it once its undecideds are answered, then
 this.
 
