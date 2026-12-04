@@ -1185,6 +1185,9 @@ def load_config(root):
 PROJECT_KEYS = ("test_command", "test_timeout", "base", "ready_label", "blocked_label", "generate_command",
                 "setup_command")
 MACHINE_KEYS = frozenset(DEFAULTS) - set(PROJECT_KEYS) | {"allow_lockfile_changes"}
+# Machine keys a project takes only from its own projects[<name>] entry, never from the factory's top level: a
+# context connector is one company's, and the top level reaches every project the factory works (SPEC-008 SEC-004).
+ENTRY_ONLY_KEYS = ("context_connector",)
 # The project keys a caller project takes from the factory's loop.json instead of its own: which label submits
 # work and which one stops it are this factory's to decide, and so are the commands the loop runs on this machine,
 # how long they may take, and base, which git is handed as an argument (#596). A caller can push to its own
@@ -1199,8 +1202,8 @@ def is_caller(harness, entry):
 
 
 def load_project_config(root, project):
-    """The defaults, then the factory's loop.json without "projects" or the PROJECT_KEYS, then its
-    projects[<folder name>] entry, then the PROJECT_KEYS of the project's own loop.json. A project key the
+    """The defaults, then the factory's loop.json without "projects", the PROJECT_KEYS or the ENTRY_ONLY_KEYS, then
+    its projects[<folder name>] entry, then the PROJECT_KEYS of the project's own loop.json. A project key the
     project leaves out is the default, not the factory's: the factory's base or labels describe this repo.
 
     A caller project is the exception for CALLER_KEYS: those come from the factory's top level, then its entry,
@@ -1211,7 +1214,8 @@ def load_project_config(root, project):
     harness = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     entry = (harness.get("projects") or {}).get(Path(project).name, {})
     caller = is_caller(harness, entry)
-    cfg.update({k: v for k, v in harness.items() if k != "projects" and k not in PROJECT_KEYS})
+    cfg.update({k: v for k, v in harness.items()
+                if k != "projects" and k not in PROJECT_KEYS and k not in ENTRY_ONLY_KEYS})
     if caller:
         cfg.update({k: harness[k] for k in CALLER_KEYS if k in harness})
     cfg.update(entry)

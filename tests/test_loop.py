@@ -20408,6 +20408,23 @@ class TestContextConnector(unittest.TestCase):
             self.assertNotIn("CONTEXT-MARKER", self.prompt(step))
         self.assertIn("called none of the connector's tools", self.body())
 
+    def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
+        # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a
+        # project the factory works; only that project's own projects[<name>] entry gives it one.
+        root = Path(self.tmp.name) / "factory"
+        (root / "projects" / "acme").mkdir(parents=True)
+        (root / "projects" / "other").mkdir(parents=True)
+        connector = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
+        (root / "loop.json").write_text(json.dumps({
+            "context_connector": connector, "context_refuse": ["glossaryrows"],
+            "projects": {"acme": {"context_connector": connector}}}))
+        other = loop.load_project_config(root, root / "projects" / "other")
+        self.assertEqual(other["context_connector"], {})
+        self.assertEqual(other["context_refuse"], ["glossaryrows"])  # it only adds refusals, so it's inherited
+        self.assertEqual(loop.load_project_config(root, root / "projects" / "acme")["context_connector"], connector)
+        # The factory's own repo, run without --project, still reads its top level.
+        self.assertEqual(loop.load_config(root)["context_connector"], connector)
+
     def test_loop_json_refuses_names_that_hide_a_refused_word(self):
         base = dict(loop.DEFAULTS, reader_agent="claude -p")
         for name in ("getSQLRows", "get_SQLRows", "list_queries", "running_jobs", "get_samplerows", "get_term_count",

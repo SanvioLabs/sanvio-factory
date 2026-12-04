@@ -877,7 +877,11 @@ your command, and it may need the network. Add the server to Approved tools in
 for a customer's graph, have the customer's agreement in writing first.
 
 `context_connector` belongs to the factory's `loop.json`, like
-`app_browser_command`. The loop refuses to start, with one `ERROR` line, when
+`app_browser_command`, and for a project it goes in that project's entry,
+`"projects": {"<folder>": {"context_connector": {...}}}`: one company's
+connector set at the top level reaches no project, so a factory working two
+customers' repos never sends one's issues to the other's graph. At the top
+level it applies to the factory's own repo only. The loop refuses to start, with one `ERROR` line, when
 it isn't `{}` or an object with a command and a list of tool names, when a
 tool is refused as above, when the repo isn't private, when `reader_agent`
 isn't a claude command or names an `--output-format` other than stream-json,

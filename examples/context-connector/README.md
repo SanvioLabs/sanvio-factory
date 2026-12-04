@@ -126,17 +126,26 @@ in. Before it reads anything:
 
 ## In the loop
 
-Set `context_connector` in the factory's `loop.json` and the loop looks the
-issue's terms up before it plans, the same way:
+Set `context_connector` in the project's entry of the factory's `loop.json`
+and the loop looks that project's issue terms up before it plans, the same
+way. Here the project is the clone at `projects/fernhill-reports`:
 
 ```json
 {
-  "context_connector": {
-    "command": "python3 /path/to/sanvio-factory/examples/context-connector/server.py",
-    "tools": ["search_terms", "get_definition", "get_table", "get_lineage"]
+  "projects": {
+    "fernhill-reports": {
+      "context_connector": {
+        "command": "python3 /path/to/sanvio-factory/examples/context-connector/server.py",
+        "tools": ["search_terms", "get_definition", "get_table", "get_lineage"]
+      }
+    }
   }
 }
 ```
+
+It goes in the entry, not the top level, because a connector is one company's:
+set at the top level, it reaches no project, so a factory that works two
+customers' repos never sends one's issues to the other's graph.
 
 A reader that can call only those four tools writes `.loop/issue-N/context.md`,
 the planner and the build get it as quoted reference, and the pull request
