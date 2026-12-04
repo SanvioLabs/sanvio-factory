@@ -66,8 +66,8 @@ and the issue, such as `BUILD #12`, and colored by step: `SHAPE` purple, `BUILD`
 in one lane it shows the step that began last, with the issue's number on it. Finished runs come from the
 `steps` each run's history line carries, which the machine sends in its bundle, so a run shows once it ends
 and the bundle goes. The step a live loop is at now comes from its node's latest heartbeat and runs up to
-that heartbeat. Finished steps are in the node's own clock and the live step is in UTC, so on a node outside
-UTC the live step sits apart from the steps before it. The *Project* picker at the top narrows the lanes to
+that heartbeat. Every time on it is UTC: the machine converts its runs' steps from its own clock before it
+sends them, so a lane's finished and live steps line up whatever the node's zone. The *Project* picker at the top narrows the lanes to
 the projects chosen, and a step shows when it ended inside the time range, even if it began before it.
 
 *Alerts now* lists

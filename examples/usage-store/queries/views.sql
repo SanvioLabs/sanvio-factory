@@ -33,16 +33,20 @@ FROM (
 ORDER BY r.run, exported DESC;
 
 -- RQ-10: each step of each loop run, one row a step, from the run's steps: when it began, and when it ended, at the
--- run's next step or, for its last step, when the run ended. Times are the node's own clock, as the loop wrote
--- them. A run from before steps, or with none, has no rows. The project is "factory" for the factory's own loop.
+-- next pair, which for the last step is the "" pair export.py adds at the run's end. Times are UTC. A run from
+-- before steps, or with none, has no rows. The project is "factory" for the factory's own loop.
 CREATE OR REPLACE VIEW loop_steps AS
-SELECT node, project, issue, run, step, start,
-       coalesce(lead(start) OVER (PARTITION BY node, project, run ORDER BY ordinal), finish) AS "end"
+SELECT node, project, issue, run, step, start, "end"
 FROM (
-    SELECT node, coalesce(project, 'factory') AS project, issue, run, i AS ordinal, steps[i][1] AS step,
-           CAST(steps[i][2] AS TIMESTAMP) AS start, CAST(ended AS TIMESTAMP) AS finish
-    FROM (SELECT *, generate_subscripts(steps, 1) AS i FROM loop_runs WHERE len(coalesce(steps, [])) > 0)
-);
+    SELECT node, project, issue, run, step, start,
+           lead(start) OVER (PARTITION BY node, project, run ORDER BY ordinal) AS "end"
+    FROM (
+        SELECT node, coalesce(project, 'factory') AS project, issue, run, i AS ordinal, steps[i][1] AS step,
+               CAST(steps[i][2] AS TIMESTAMPTZ) AS start
+        FROM (SELECT *, generate_subscripts(steps, 1) AS i FROM loop_runs WHERE len(coalesce(steps, [])) > 0)
+    )
+)
+WHERE step <> '' AND "end" IS NOT NULL;
 
 -- The bundles whose counts are summed. A bundle's usage covers its whole period with no per-day split, so
 -- where two of one person's bundles cover the same day, only one is counted: the longer period, then the

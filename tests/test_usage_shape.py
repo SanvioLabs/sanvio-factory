@@ -71,20 +71,19 @@ class Bundles(unittest.TestCase):
         bundle["loop"][0]["steps"] = steps
         return bundle
 
-    def test_a_runs_steps_are_each_step_and_its_local_start(self):
-        good = [["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:10:00"], ["TEST", "2026-11-20T09:20:00"],
-                ["VALIDATE", "2026-11-20T09:30:00"], ["SCALE", "2026-11-20T09:50:00"]]
+    def test_a_runs_steps_are_each_step_and_its_utc_start_then_its_end(self):
+        good = [["SHAPE", "2026-11-20T09:00:00Z"], ["BUILD", "2026-11-20T09:10:00Z"], ["TEST", "2026-11-20T09:20:00Z"],
+                ["VALIDATE", "2026-11-20T09:30:00Z"], ["SCALE", "2026-11-20T09:50:00Z"], ["", "2026-11-20T10:00:00Z"]]
         self.assertEqual(usage_shape.problems(self.with_steps(good)), [])
         self.assertEqual(usage_shape.problems(self.with_steps([])), [])
         self.assertNotIn("steps", RUN)
         self.assertEqual(usage_shape.problems(BUNDLE), [])  # a run from before steps
 
     def test_a_step_pair_off_the_shape_is_a_problem(self):
-        for bad in ([["DEPLOY", "2026-11-20T09:00:00"]], [["", "2026-11-20T09:00:00"]],
-                    [["fix the login", "2026-11-20T09:00:00"]], [["BUILD", ""]], [["BUILD", "2026-11-20T09:00:00Z"]],
-                    [["BUILD", "2026-11-20T09:00:00+01:00"]], [["BUILD", "2026-13-40T09:00:00"]],
-                    [["BUILD", "2026-11-20T09:00:00", "x"]], [["BUILD"]], ["BUILD"], "BUILD", None,
-                    [{"step": "BUILD", "start": "2026-11-20T09:00:00"}]):
+        for bad in ([["DEPLOY", "2026-11-20T09:00:00Z"]], [["fix the login", "2026-11-20T09:00:00Z"]],
+                    [["BUILD", ""]], [["BUILD", "2026-11-20T09:00:00"]], [["BUILD", "2026-11-20T09:00:00+01:00"]],
+                    [["BUILD", "2026-11-20T09:00:00Z", "x"]], [["BUILD"]], ["BUILD"], "BUILD", None,
+                    [{"step": "BUILD", "start": "2026-11-20T09:00:00Z"}]):
             with self.subTest(bad=bad):
                 self.assertTrue(usage_shape.problems(self.with_steps(bad)))
 

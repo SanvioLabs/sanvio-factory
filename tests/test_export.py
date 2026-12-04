@@ -1,6 +1,7 @@
 """Run with: python3 -m unittest discover -s tests"""
 import datetime
 import json
+import time
 import os
 import subprocess
 import sys
@@ -129,12 +130,25 @@ class Bundle(unittest.TestCase):
         self.assertNotIn("steps", got["loop"][0])
         self.assertEqual(usage_shape.problems(got), [])
 
-    def test_a_lines_steps_are_copied_in_order(self):
+    def test_a_lines_steps_go_in_order_in_utc_and_end_at_the_runs_end(self):
         steps = [["SHAPE", "2026-10-21T09:00:00"], ["BUILD", "2026-10-21T09:10:00"], ["SCALE", "2026-10-21T09:50:00"]]
         self.history([run_line(1, "2026-10-21T10:00:00", steps=steps)])
         got = export.bundle(self.root, "2026-10-14", "2026-10-25")
-        self.assertEqual(got["loop"][0]["steps"], steps)
+        want = [[step, export.utc_of(start)] for step, start in steps] + [["", export.utc_of("2026-10-21T10:00:00")]]
+        self.assertEqual(got["loop"][0]["steps"], want)
+        self.assertTrue(all(start.endswith("Z") for _, start in want))
         self.assertEqual(usage_shape.problems(got), [])
+
+    def test_utc_of_reads_the_machines_own_zone(self):
+        zone = os.environ.get("TZ")
+        if not hasattr(time, "tzset"):
+            self.skipTest("no tzset on this platform")
+        os.environ["TZ"] = "America/Los_Angeles"
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(lambda: os.environ.pop("TZ", None) if zone is None else os.environ.__setitem__("TZ", zone))
+        self.assertEqual(export.utc_of("2026-12-03T14:00:00"), "2026-12-03T22:00:00Z")
+        self.assertIsNone(export.utc_of("not a time"))
 
     def test_steps_that_break_the_shape_are_dropped_and_the_rest_of_the_line_kept(self):
         for bad in ([["fix the login", "2026-10-21T09:00:00"]], [["BUILD", "2026-10-21T09:00:00Z"]],
@@ -153,7 +167,8 @@ class Bundle(unittest.TestCase):
         write_lines(self.root / ".loop" / "projects" / "acme" / "history.jsonl",
                     [run_line(7, "2026-10-21T10:00:00", project="acme", steps=steps)])
         got = export.loop_runs(self.root, "2026-10-14", {"acme": "app"})
-        self.assertEqual([(line["project"], line["steps"]) for line in got], [("app", steps)])
+        want = [["BUILD", export.utc_of("2026-10-21T09:10:00")], ["", export.utc_of("2026-10-21T10:00:00")]]
+        self.assertEqual([(line["project"], line["steps"]) for line in got], [("app", want)])
 
     def test_missing_files_give_an_empty_bundle(self):
         got = export.bundle(self.root, "2026-10-14", "2026-10-25")

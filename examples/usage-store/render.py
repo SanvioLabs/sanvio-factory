@@ -194,7 +194,7 @@ def chart(pid, spec, note, picked=False):
         panel["transformations"] = [{"id": "partitionByValues", "options": {
             "fields": [lanes], "keepFields": False, "naming": {"asLabels": True}}}]
         panel["fieldConfig"] = {"defaults": {"custom": {"fillOpacity": 80, "lineWidth": 0}, "mappings": [
-            {"type": "regex", "options": {"pattern": "^%s( |$)" % state, "result": {"color": color, "index": i}}}
+            {"type": "regex", "options": {"pattern": "/^%s( |$)/" % state, "result": {"color": color, "index": i}}}
             for i, (state, color) in enumerate(colors.items())]}, "overrides": [
             {"matcher": {"id": "byType", "options": "string"}, "properties": [
                 {"id": "displayName", "value": "${__field.labels.%s}" % lanes}]}]}

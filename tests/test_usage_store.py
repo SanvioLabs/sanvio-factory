@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -208,7 +209,8 @@ class Provisioning(unittest.TestCase):
         self.assertEqual(timeline["transformations"][0]["options"]["fields"], ["lane"])
         self.assertEqual((timeline["options"]["mergeValues"], timeline["options"]["showValue"]), (False, "auto"))
         patterns = [m["options"]["pattern"] for m in timeline["fieldConfig"]["defaults"]["mappings"]]
-        self.assertEqual(patterns, ["^SHAPE( |$)", "^BUILD( |$)", "^TEST( |$)", "^VALIDATE( |$)", "^SCALE( |$)"])
+        # Slashed: Grafana reads a bare pattern as ^...$ around it, so "^BUILD( |$)" never matched "BUILD #12".
+        self.assertEqual(patterns, ["/^SHAPE( |$)/", "/^BUILD( |$)/", "/^TEST( |$)/", "/^VALIDATE( |$)/", "/^SCALE( |$)/"])
         self.assertTrue(all("text" not in m["options"]["result"]
                             for m in timeline["fieldConfig"]["defaults"]["mappings"]))
         self.assertEqual([panels[n]["gridPos"]["y"] for n in (1, 2, 3, 4, 5)], [0, 6, 26, 33, 41])
@@ -512,8 +514,19 @@ class Queries(Fixture):
 
     # -- RQ-10: the step timeline ------------------------------------------------------------------
 
+    def utc_clock(self):
+        """Run this test on a UTC clock, so a local time the loop writes here is its own UTC."""
+        if not hasattr(time, "tzset"):
+            self.skipTest("no tzset on this platform")
+        zone = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(lambda: os.environ.pop("TZ", None) if zone is None else os.environ.__setitem__("TZ", zone))
+
     def steps_store(self):
         """Two runs of issue 5 on node bench, one from before steps; on node other, issue 5 too, and a project's run."""
+        self.utc_clock()
         write_lines(self.repo / ".loop" / "history.jsonl", [
             run_line(5, "2026-11-20T10:00:00", started="2026-11-20T09:00:00", run="5-2026-11-20T09:00:00",
                      steps=[["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:10:00"],
@@ -525,9 +538,10 @@ class Queries(Fixture):
         first = found["loop"][0]
         other = dict(found, node="other", bundle_id="d" * 64, loop=[
             dict(first, run="5-2026-11-20T09:30:00", started="2026-11-20T09:30:00", ended="2026-11-20T09:50:00",
-                 steps=[["SHAPE", "2026-11-20T09:30:00"], ["BUILD", "2026-11-20T09:35:00"]]),
+                 steps=[["SHAPE", "2026-11-20T09:30:00Z"], ["BUILD", "2026-11-20T09:35:00Z"],
+                        ["", "2026-11-20T09:50:00Z"]]),
             dict(first, run="7-2026-11-20T10:00:00", issue=7, project="app", started="2026-11-20T10:00:00",
-                 ended="2026-11-20T10:30:00", steps=[["BUILD", "2026-11-20T10:00:00"]])])
+                 ended="2026-11-20T10:30:00", steps=[["BUILD", "2026-11-20T10:00:00Z"], ["", "2026-11-20T10:30:00Z"]])])
         store = validator.FolderStore(self.store)
         for obj in (found, other):
             self.assertEqual(usage_shape.problems(obj), [])
@@ -554,7 +568,9 @@ class Queries(Fixture):
         self.steps_store()
         cursor = self.connect().execute("SELECT * FROM loop_steps ORDER BY node, project, start")
         self.assertEqual([d[0] for d in cursor.description], ["node", "project", "issue", "run", "step", "start", "end"])
-        got = [(r[0], r[1], r[2], r[4], r[5].strftime("%d %H:%M"), r[6].strftime("%d %H:%M")) for r in cursor.fetchall()]
+        utc = datetime.timezone.utc
+        got = [(r[0], r[1], r[2], r[4], r[5].astimezone(utc).strftime("%d %H:%M"), r[6].astimezone(utc).strftime("%d %H:%M"))
+               for r in cursor.fetchall()]
         # Issue 6's run, from before steps, has none; neither the other node's #5 nor #5's second run takes an end.
         self.assertEqual(got, [
             ("bench", "factory", 5, "SHAPE", "20 09:00", "20 09:10"),
@@ -571,11 +587,12 @@ class Queries(Fixture):
         text = panel["targets"][0]["rawSql"]
         window = '$__timeFilter("end")'
         self.assertIn(window, text)
-        cursor = self.connect().execute(text.replace("${project:sqlstring}", picked).replace(window, '"end" IS NOT NULL'))
+        cursor = self.connect().execute(
+            text.replace("${project:sqlstring}", picked).replace(window, '"end" IS NOT NULL'))
         self.assertEqual([d[0] for d in cursor.description], ["time", "lane", "state"])
         lanes = {}
-        for time, lane, state in cursor.fetchall():
-            lanes.setdefault(lane, []).append((time.strftime("%d %H:%M"), state))
+        for at, lane, state in cursor.fetchall():
+            lanes.setdefault(lane, []).append((at.astimezone(datetime.timezone.utc).strftime("%d %H:%M"), state))
         return lanes
 
     def test_the_step_timeline_draws_a_lane_for_each_node_and_loop_and_the_picker_narrows_it(self):
@@ -599,6 +616,7 @@ class Queries(Fixture):
         self.assertNotIn("bench / app", self.timeline("'app'"))
 
     def test_the_step_timeline_shows_the_step_that_began_last_where_two_issues_overlap(self):
+        self.utc_clock()
         write_lines(self.repo / ".loop" / "history.jsonl", [
             run_line(1, "2026-11-20T10:00:00", started="2026-11-20T09:00:00", run="1-2026-11-20T09:00:00",
                      steps=[["BUILD", "2026-11-20T09:00:00"]]),

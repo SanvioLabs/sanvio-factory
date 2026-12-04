@@ -97,17 +97,49 @@ def history_lines(path, since, last=None):
     return out
 
 
-def run_of(line):
-    """One history line as the bundle carries it: LOOP_KEYS, and steps when the line has it and every pair is a
-    step and a local time (RQ-10). A line from before steps, or one whose steps break the shape, goes without the
-    key and keeps the rest, so one bad pair never loses a run's cost and rounds."""
-    run = {key: line.get(key) for key in LOOP_KEYS}
+LOCAL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\Z")  # the loop's now_stamp(): its own clock, no zone
+
+
+def utc_of(local):
+    """The loop's time, written in its machine's own clock with no zone, as UTC in the shape's form."""
+    try:
+        when = datetime.datetime.fromisoformat(local)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.astimezone()  # the machine's zone, which is the loop's
+    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def steps_of(line):
+    """A history line's steps as the bundle carries them (RQ-10): each [step, start] in UTC, then ["", end] for the
+    run's end, so the store can draw the last step and every machine's steps share one clock. None where the line
+    has no steps, or any pair isn't a step and a local time as the loop writes them."""
     steps = line.get("steps")
+    if not isinstance(steps, list):
+        return None
+    out = []
+    for pair in steps:
+        if not (isinstance(pair, list) and len(pair) == 2 and pair[0] and isinstance(pair[1], str)
+                and LOCAL_TIME.match(pair[1]) and utc_of(pair[1])):
+            return None
+        out.append([pair[0], utc_of(pair[1])])
+    end = utc_of(line.get("ended")) if isinstance(line.get("ended"), str) else None
+    if out and end:
+        out.append(["", end])
+    wrong = []
+    usage_shape.STEP_PAIRS.check(out, "steps", wrong)
+    return None if wrong else out
+
+
+def run_of(line):
+    """One history line as the bundle carries it: LOOP_KEYS, and steps where steps_of() keeps them. A line from
+    before steps, or one whose steps break the shape, goes without the key and keeps the rest, so one bad pair never
+    loses a run's cost and rounds."""
+    run = {key: line.get(key) for key in LOOP_KEYS}
+    steps = steps_of(line)
     if steps is not None:
-        wrong = []
-        usage_shape.STEP_PAIRS.check(steps, "steps", wrong)
-        if not wrong:
-            run["steps"] = steps
+        run["steps"] = steps
     return run
 
 

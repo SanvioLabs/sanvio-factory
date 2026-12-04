@@ -145,7 +145,7 @@ Affected:
 - HOW-IT-WORKS.md, README.md, CHANGELOG.md
 - scripts/loop.py's history line, amended 2026-12-03 for #862: `steps`,
   each step a run worked at and its local start, which the bundle carries
-  for RQ-10
+  in UTC for RQ-10
 
 Not Affected:
 - what the usage log records for anyone not in detailed mode
@@ -214,7 +214,7 @@ Not Affected:
 | AC-017 | REQ-022 | Each RQ's SQL file returns the same rows over a local folder and over the bucket holding the same bundles | A live run, recorded in TASKS.md |
 | AC-018 | REQ-012 | A listed project's heartbeat names each issue it is working on with its step, round, pull request number and the step's start in UTC, and its repository as `owner/name` from an origin that carries a token, with no title and no part of the token; an unlisted project's names none | Unit test over a fixture clone and `status.json` |
 | AC-019 | REQ-012 | When the loop sees an issue's pull request merged or closed, its row keeps the state and GitHub's time, once; a pull request tidied before that is looked up once a run; and a listed project's heartbeat carries each pull request as open, merged or closed, which the store counts by project | Unit tests over the loop's stand-in `gh`, and over a fixture `status.json` sent to a folder store |
-| AC-020 | REQ-001, REQ-012, REQ-022 | A loop run's history line and its bundle carry `steps`, each step it worked at with its start in the node's local time, in order; a line or bundle from before `steps` still passes, and one whose pairs break the shape is sent without them; and `loop_steps` ends each step at the run's next step, or at the run's `ended` for its last, never at another node's or another run's (RQ-10). `health-timeline.sql` adds the step a live loop is at now, from the heartbeat (added 2026-12-03, #862) | Unit tests over the loop's stand-in `claude` and `gh`, the export and the shape, and over bundles and a heartbeat sent to a folder store |
+| AC-020 | REQ-001, REQ-012, REQ-022 | A loop run's history line and its bundle carry `steps`, each step it worked at with its start, in order: the history line in the node's own clock as the loop writes it, the bundle in UTC, which export.py converts on the machine, followed by `["", end]` for the run's end. A line or bundle from before `steps` still passes, and one whose pairs break the shape is sent without them; and `loop_steps` ends each step at the run's next pair, never at another node's or another run's (RQ-10). `health-timeline.sql` adds the step a live loop is at now, from the heartbeat (added 2026-12-03, #862) | Unit tests over the loop's stand-in `claude` and `gh`, the export and the shape, and over bundles and a heartbeat sent to a folder store |
 
 ## Security Requirements
 

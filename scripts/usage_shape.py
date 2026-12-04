@@ -14,8 +14,7 @@ tests/test_usage_shape.py fails on a key it doesn't list.
 Values are checked as tightly as the store reads them: a node, user or id is letters, digits, dot, dash
 and underscore (safe_name() makes one), a name chosen at run time (a skill, a rule, a project's label) is
 at most 100 characters of a short set (tidy() folds any other into "other"), a day is a real date, a time is
-UTC to the second, except a run step's start, which is its node's own clock as the loop writes it, and a whole
-number fits in 53 bits. So one odd bundle can't break the store's views.
+UTC to the second, and a whole number fits in 53 bits. So one odd bundle can't break the store's views.
 
 Standard library only, and nothing that opens a network connection or a process: the store's validator
 packages this file as it is.
@@ -193,37 +192,22 @@ class Obj(Check):
 FACTORY = Obj({"commit": Maybe(STR), "changelog": Maybe(DAY)})
 LOOP_RUN_KEYS = ("v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests", "verdicts",
                  "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer")
-LOCAL_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\Z")
-
-
-def _local_time(value):
-    """A time as the loop writes it, in its node's own clock with no zone: YYYY-MM-DDTHH:MM:SS, a real one."""
-    if not isinstance(value, str) or not LOCAL_TS_RE.match(value):
-        return False
-    try:
-        datetime.datetime.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
-
-
-LOCAL_TS = Kind("a local time, YYYY-MM-DDTHH:MM:SS with no zone", _local_time)
-RUN_STEPS = tuple(step for step in STEPS if step)  # a step a run worked at: never ""
 
 
 class Pair(Check):
-    """A two-item list: a step a run worked at, and the local time it began (RQ-10)."""
+    """A two-item list: a step a run worked at, or "" for the moment the run ended, and that moment in UTC (RQ-10)."""
 
     def check(self, value, path, out):
         if not isinstance(value, list) or len(value) != 2:
             out.append("{}: expected [step, start]".format(path))
             return
-        OneOf(*RUN_STEPS).check(value[0], path + "[0]", out)
-        LOCAL_TS.check(value[1], path + "[1]", out)
+        OneOf(*STEPS).check(value[0], path + "[0]", out)
+        TS.check(value[1], path + "[1]", out)
 
 
-# Each step a run worked at and when it began, in order. Optional, so a line from before #862 still passes, and
-# export.py leaves the key out of such a line rather than sending it as null.
+# Each step a run worked at and when it began, in order, then ["", when the run ended], all in UTC: export.py turns
+# the loop's own clock into UTC on the machine that knows its zone. Optional, so a line from before #862 still
+# passes, and export.py leaves the key out of such a line rather than sending it as null.
 STEP_PAIRS = ListOf(Pair())
 LOOP_RUN = Obj(dict({key: FLAT for key in LOOP_RUN_KEYS}, steps=Optional(STEP_PAIRS)))
 LOOP_CONFIG = Obj({"agent": Maybe(STR), "reviewer": Maybe(STR), "max_workers": Maybe(INT),
