@@ -47,7 +47,11 @@ left in, a rate somebody made up, a total that doesn't add up. None of those are
 hard. All of them ship anyway when the process lives in your head. You read
 the example, then build your own job the same way at the root. For code,
 [`examples/typescript/`](examples/typescript/) is a TypeScript project the loop can test with Node
-alone.
+alone. And when a ticket says "active customers" and the code doesn't say what
+that means, [`examples/context-connector/`](examples/context-connector/) connects the agent to where your
+company keeps its definitions, definitions only and never data, and shows the
+same ticket worked with and without it. It works in a Claude Code session
+today; the loop doesn't use it yet.
 
 The rules, skills and gates work in Claude Code, Codex, Kiro and Gemini CLI.
 The guard, the mods and [`bin/factory`](bin/factory) need Claude Code.

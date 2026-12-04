@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: A context connector looks business terms up, definitions only
+
+When a ticket uses a business term the code doesn't define, such as "active customers", an agent in a Claude Code session can now look it up where the company keeps its definitions instead of guessing. [`examples/context-connector/`](examples/context-connector/) is a working one on invented data: an MCP server, standard library only, with four lookup tools (`search_terms`, `get_definition`, `get_table`, `get_lineage`) that return definitions, rules, owners and lineage, and never the sample values, profiles or row counts a real catalog keeps beside them.
+
+`demo.sh` has Claude Code write one ticket's SQL twice, without and with the connector. In one recorded run each, kept in `runs/`, the agent without it counted 7 days of orders of any status, and the agent with it used the certified rule: 90 days of shipped or delivered orders, wholesale and internal accounts left out. The loop doesn't use it yet: [SPEC-008](docs/specs/008-context-connector/SPEC.md) is the draft for that.
+
+Files: [`examples/context-connector/`](examples/context-connector/), [`tests/test_context_connector.py`](tests/test_context_connector.py), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. To try it, `python3 examples/context-connector/server.py --call get_definition '{"name": "active customer"}'` from the root, or `sh examples/context-connector/demo.sh`, which starts two short sessions on your `claude` login.
+
 ## 2026-12-04: A default project's commands leave nothing running
 
 In the default sandbox, a project's `test_command`, `generate_command` and `setup_command` now run held, as they already did under `sandbox_strict` and for a caller: nothing on stdin, a session of their own with no terminal, and whatever a command leaves running in that session ended before the loop's own git runs in the worktree. Before, a process one started in the background kept running, and could stage a repository or change the index while the loop's git read it. Where the session can't be confirmed empty, the command fails with code 125 and the loop runs no git in that worktree until it stops. A process started with `setsid` isn't found. Off a Mac, or with `sandbox_commands` false, the commands run as before. Under `sandbox_strict` too, a held command that opened a terminal by name, such as the loop's tmux pane or another of your terminal windows, made it its session's own, and macOS cut that terminal off for everyone when the command ended: the session's first process is now a shell that only runs the command and passes on its exit code, so that can't happen. A held command killed by a signal now exits with 128 plus the signal's number, as a shell reports it.
