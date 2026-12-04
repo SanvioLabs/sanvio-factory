@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How a context connector fits</title>
+  <desc id="d">The ticket goes to the agent, which has the repo's code and schema. The agent asks the company's context graph through four lookup tools and gets back definitions, rules, owners and lineage, never data. Then it opens a pull request.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="880" height="330" fill="#ffffff"/>
+
+  <!-- Ticket -->
+  <rect x="20" y="95" width="180" height="110" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="110" y="122" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Ticket</text>
+  <text x="110" y="148" text-anchor="middle" font-size="13" fill="#334155">Add active customers</text>
+  <text x="110" y="166" text-anchor="middle" font-size="13" fill="#334155">to the weekly</text>
+  <text x="110" y="184" text-anchor="middle" font-size="13" fill="#334155">KPI report</text>
+
+  <!-- Agent -->
+  <rect x="270" y="80" width="220" height="140" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="380" y="108" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Agent working it</text>
+  <text x="380" y="134" text-anchor="middle" font-size="13" fill="#334155">has the repo's code</text>
+  <text x="380" y="152" text-anchor="middle" font-size="13" fill="#334155">and schema.sql:</text>
+  <text x="380" y="170" text-anchor="middle" font-size="13" fill="#334155">names and types,</text>
+  <text x="380" y="188" text-anchor="middle" font-size="13" fill="#334155">not what they mean</text>
+
+  <!-- Graph -->
+  <rect x="610" y="40" width="250" height="160" rx="10" fill="#ecfdf5" stroke="#059669"/>
+  <text x="735" y="68" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Company's context graph</text>
+  <text x="735" y="94" text-anchor="middle" font-size="13" fill="#334155">active customer =</text>
+  <text x="735" y="112" text-anchor="middle" font-size="13" fill="#334155">completed order in 90 days,</text>
+  <text x="735" y="130" text-anchor="middle" font-size="13" fill="#334155">no wholesale, no staff</text>
+  <text x="735" y="156" text-anchor="middle" font-size="12" fill="#64748b">owner, status, lineage</text>
+  <text x="735" y="182" text-anchor="middle" font-size="12" fill="#b91c1c">rows, samples, profiles stay here</text>
+
+  <!-- Arrows -->
+  <line x1="200" y1="150" x2="266" y2="150" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="490" y1="115" x2="606" y2="100" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <text x="552" y="84" text-anchor="middle" font-size="12" fill="#0f172a">asks: 4 lookup tools</text>
+  <line x1="606" y1="160" x2="494" y2="170" stroke="#059669" stroke-width="2" marker-end="url(#a)"/>
+  <text x="550" y="188" text-anchor="middle" font-size="12" fill="#047857">definitions only</text>
+
+  <!-- PR -->
+  <rect x="270" y="262" width="220" height="50" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="380" y="292" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">Pull request, right number</text>
+  <line x1="380" y1="220" x2="380" y2="258" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+
+  <text x="735" y="240" text-anchor="middle" font-size="12" fill="#64748b">search_terms · get_definition</text>
+  <text x="735" y="258" text-anchor="middle" font-size="12" fill="#64748b">get_table · get_lineage</text>
+</svg>
