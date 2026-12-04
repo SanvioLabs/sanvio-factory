@@ -54,6 +54,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
 
+## 2026-12-03: A caller's commands read fewer sysctls and semaphores
+
+A caller project's commands could read every `sysctl`, process listings included, use any of your named POSIX semaphores, and ask macOS's `diagnosticd` for the unified log. They now read only the `sysctl`s a measured workload reads (OS version, host name, hardware size, CPU feature flags, and the name lookups `sysctl -n` makes), use only the semaphores Python's `multiprocessing` names `/mp-...`, and don't get `diagnosticd`; a failing command's refusals leave `diagnosticd`'s out. The `log stream` that collects refusals now stops at 8 MB, and is read no further than that. A loop killed while a caller's command ran left it running: the next `run` ends it, found by a pid file the loop now writes beside it and checked against its start time and command line, and removes the files it left.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a caller project's tests read a `sysctl` or use a semaphore off these lists: a failing command's output names what was refused.
+
 ## 2026-12-03: Docs say the spec and ticket skills are local
 
 [`steering/data-and-tools.md`](steering/data-and-tools.md) gave the Stelliad plugin's reason for being on as its `create-ticket` and `create-spec` skills, which now live in [`skills/`](skills/). It now names what the plugin is still on for. The workshop's spec card runs `/recover-spec` from this repo, and [`skills/factory-trends/`](skills/factory-trends/) reviews changed plugins with this repo's own `review-skill` rather than Stelliad's.
