@@ -10,7 +10,7 @@ SELECT * FROM read_json('${USAGE_ROOT}/accepted/*/*/general/*.json', filename = 
     'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
     'loop_config': 'MAP(VARCHAR, STRUCT(agent VARCHAR, reviewer VARCHAR, max_workers INTEGER, max_rounds INTEGER, max_issue_tokens BIGINT))',
     'chain_head': 'VARCHAR', 'bundle_id': 'VARCHAR',
-    'loop': 'STRUCT(v INTEGER, run VARCHAR, issue BIGINT, project VARCHAR, started VARCHAR, ended VARCHAR, outcome VARCHAR, rounds INTEGER, tests VARCHAR[], verdicts VARCHAR[], fix_reasons JSON, tests_changed JSON, tokens BIGINT, cost_usd DOUBLE, agent VARCHAR, reviewer VARCHAR)[]',
+    'loop': 'STRUCT(v INTEGER, run VARCHAR, issue BIGINT, project VARCHAR, started VARCHAR, ended VARCHAR, outcome VARCHAR, rounds INTEGER, tests VARCHAR[], verdicts VARCHAR[], fix_reasons JSON, tests_changed JSON, tokens BIGINT, cost_usd DOUBLE, agent VARCHAR, reviewer VARCHAR, steps VARCHAR[][])[]',
     'usage': 'STRUCT(sessions INTEGER, log_off INTEGER, skills MAP(VARCHAR, INTEGER), agents MAP(VARCHAR, INTEGER), commands MAP(VARCHAR, INTEGER), guard_deny MAP(VARCHAR, INTEGER), guard_ask MAP(VARCHAR, INTEGER), ask_approved MAP(VARCHAR, INTEGER))'
 })
 WHERE kind = 'bundle';
@@ -31,6 +31,18 @@ FROM (
     FROM bundles
 )
 ORDER BY r.run, exported DESC;
+
+-- RQ-10: each step of each loop run, one row a step, from the run's steps: when it began, and when it ended, at the
+-- run's next step or, for its last step, when the run ended. Times are the node's own clock, as the loop wrote
+-- them. A run from before steps, or with none, has no rows. The project is "factory" for the factory's own loop.
+CREATE OR REPLACE VIEW loop_steps AS
+SELECT node, project, issue, run, step, start,
+       coalesce(lead(start) OVER (PARTITION BY node, project, run ORDER BY ordinal), finish) AS "end"
+FROM (
+    SELECT node, coalesce(project, 'factory') AS project, issue, run, i AS ordinal, steps[i][1] AS step,
+           CAST(steps[i][2] AS TIMESTAMP) AS start, CAST(ended AS TIMESTAMP) AS finish
+    FROM (SELECT *, generate_subscripts(steps, 1) AS i FROM loop_runs WHERE len(coalesce(steps, [])) > 0)
+);
 
 -- The bundles whose counts are summed. A bundle's usage covers its whole period with no per-day split, so
 -- where two of one person's bundles cover the same day, only one is counted: the longer period, then the

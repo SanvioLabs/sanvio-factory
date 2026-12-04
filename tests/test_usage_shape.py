@@ -66,6 +66,28 @@ class Bundles(unittest.TestCase):
         self.assertTrue(usage_shape.problems(dict(BUNDLE, mode="detailed", commands=[bad])))
         self.assertTrue(usage_shape.problems(dict(BUNDLE, mode="detailed", commands=[dict(COMMAND, verdict="x")])))
 
+    def with_steps(self, steps):
+        bundle = copy.deepcopy(BUNDLE)
+        bundle["loop"][0]["steps"] = steps
+        return bundle
+
+    def test_a_runs_steps_are_each_step_and_its_local_start(self):
+        good = [["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:10:00"], ["TEST", "2026-11-20T09:20:00"],
+                ["VALIDATE", "2026-11-20T09:30:00"], ["SCALE", "2026-11-20T09:50:00"]]
+        self.assertEqual(usage_shape.problems(self.with_steps(good)), [])
+        self.assertEqual(usage_shape.problems(self.with_steps([])), [])
+        self.assertNotIn("steps", RUN)
+        self.assertEqual(usage_shape.problems(BUNDLE), [])  # a run from before steps
+
+    def test_a_step_pair_off_the_shape_is_a_problem(self):
+        for bad in ([["DEPLOY", "2026-11-20T09:00:00"]], [["", "2026-11-20T09:00:00"]],
+                    [["fix the login", "2026-11-20T09:00:00"]], [["BUILD", ""]], [["BUILD", "2026-11-20T09:00:00Z"]],
+                    [["BUILD", "2026-11-20T09:00:00+01:00"]], [["BUILD", "2026-13-40T09:00:00"]],
+                    [["BUILD", "2026-11-20T09:00:00", "x"]], [["BUILD"]], ["BUILD"], "BUILD", None,
+                    [{"step": "BUILD", "start": "2026-11-20T09:00:00"}]):
+            with self.subTest(bad=bad):
+                self.assertTrue(usage_shape.problems(self.with_steps(bad)))
+
     def test_something_that_is_not_an_object_is_a_problem(self):
         self.assertTrue(usage_shape.problems([]))
         self.assertTrue(usage_shape.problems({"kind": "letter"}))
@@ -96,6 +118,11 @@ class EveryFieldServesAQuestion(unittest.TestCase):
                 self.assertTrue(serves)
                 for item in serves:
                     self.assertTrue(item in usage_shape.QUESTIONS or item.startswith("envelope:"), item)
+
+    def test_a_runs_steps_serve_the_step_timeline(self):
+        self.assertIn("loop.steps", usage_shape.all_keys())
+        self.assertEqual(usage_shape.SERVES["loop.steps"], ["RQ-10"])
+        self.assertIn("step by step", usage_shape.QUESTIONS["RQ-10"])
 
     def test_a_key_added_with_no_mapping_fails(self):
         original = usage_shape.BUNDLE_KEYS

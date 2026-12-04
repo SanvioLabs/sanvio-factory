@@ -14,6 +14,7 @@ files, the folder or bucket the store is in, and the SQL a bucket needs first. N
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -63,9 +64,17 @@ PROJECT_PICK = ("(SELECT * FROM loop_runs WHERE coalesce(project, 'factory') IN 
 PROJECTS = "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1"
 # A query that reads loop_prs narrows it the same way.
 PRS_PICK = "(SELECT * FROM loop_prs WHERE project IN (${project:sqlstring}))"
+# The health board's step timeline reads loop_steps and loop_beats: its steps narrowed to the chosen projects and to
+# those that end in the panel's time range, so a step that began before the range still shows, and its live steps
+# to the loops whose label is a chosen project.
+STEPS_PICK = ("(SELECT * FROM loop_steps WHERE project IN (${project:sqlstring}) "
+              "AND $__timeFilter(\"end\"))")
+BEATS_PICK = "(SELECT * FROM loop_beats WHERE label IN (${project:sqlstring}))"
+PICKS = {"loop_runs": PROJECT_PICK, "loop_prs": PRS_PICK, "loop_steps": STEPS_PICK, "loop_beats": BEATS_PICK}
+PICKED = re.compile(r"FROM (loop_runs|loop_prs|loop_steps|loop_beats)\b")
 
-# The health dashboard: what's failing now, and the runs that failed before. The four SQL panels are as in
-# ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
+# The health dashboard: what's failing now, what each loop worked on step by step, and the runs that failed before.
+# The five SQL panels are as in ACTIVITY_PANELS. Past alerts aren't here: Grafana 13 keeps each rule's history without a link to a dashboard,
 # so no panel can list it. Each rule's own History tab, under Alerting, has it.
 HEALTH = "factory-health"
 HEALTH_PANELS = [
@@ -74,13 +83,22 @@ HEALTH_PANELS = [
      {"links": {"issue": "issues", "pr": "pull"}, "hide": ["repo"],
       "widths": {"state": 90, "step": 100, "round": 70, "issue": 80, "pr": 80, "minutes_on_step": 130,
                  "waiting": 80}}),
+    ("health-timeline.sql", "Step timeline: what each node's loop worked on, step by step", "state-timeline", None,
+     0, 16, 24, 10, {"lanes": "lane", "colors": {"SHAPE": "purple", "BUILD": "blue", "TEST": "yellow",
+                                                 "VALIDATE": "orange", "SCALE": "green"}}),
     ("health-failures-per-day.sql", "Runs that didn't open a pull request, each day, by outcome", "timeseries",
-     "outcome", 0, 23, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
-    ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 31, 24, 10,
+     "outcome", 0, 33, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
+    ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 41, 24, 10,
      {}),
 ]
 HEALTH_NOTE = ("Nodes and loops are as of each node's latest heartbeat. An issue's and a pull request's number "
                "open it on GitHub. Run times are each node's own clock.")
+TIMELINE_NOTE = ("A lane for each node and loop, showing the step it was at and the issue, such as BUILD #12, "
+                 "colored by step. A lane is empty while its loop is idle, and where two issues overlap it shows "
+                 "the step that began last. The step a live loop is at now runs to its node's latest heartbeat. "
+                 "Finished steps are each node's own clock and the live step is UTC, so on a node outside UTC the "
+                 "live step sits apart from the ones before it. The Project picker narrows the lanes to the "
+                 "projects chosen, and a step shows if it ended inside the time range.")
 
 ALERTS = [
     ("alert-silent-node.sql", "usage-silent-node", "A node stopped sending heartbeats", "minutes_silent", 30),
@@ -123,8 +141,9 @@ def dashboard(uid, title, panels):
 def target(name, ds, fmt, picked=False):
     text = sql(name)
     if picked:
-        assert text.count("FROM loop_runs") >= 1, name + " doesn't read loop_runs"
-        text = text.replace("FROM loop_runs", "FROM " + PROJECT_PICK).replace("FROM loop_prs", "FROM " + PRS_PICK)
+        assert "FROM loop_runs" in text or "FROM loop_steps" in text, name + " reads neither loop_runs nor loop_steps"
+        # One pass, so a pick's own FROM is never narrowed again.
+        text = PICKED.sub(lambda found: "FROM " + PICKS[found.group(1)], text)
     return {"refId": "A", "datasource": {"type": PLUGIN, "uid": ds}, "rawSql": text, "format": fmt,
             "editorMode": "code", "rawQuery": True}
 
@@ -143,7 +162,8 @@ def chart(pid, spec, note, picked=False):
     links = extra.pop("links", {})  # a column whose value opens that GitHub issue or pull request, by the row's repo
     hide = extra.pop("hide", [])  # columns a link needs but nobody needs to read
     widths = extra.pop("widths", {})  # narrow columns, by name, so the table's width goes to the rest
-    fmt = SERIES if series_by else TABLE
+    lanes = extra.pop("lanes", None)  # a state timeline's column that names each of its rows
+    fmt = SERIES if series_by else TABLE  # a state timeline is a table: a series format turns its text into labels
     panel = {"id": pid, "type": kind, "title": title, "description": note,
              "gridPos": {"h": h, "w": w, "x": x, "y": y}, "datasource": {"type": PLUGIN, "uid": GENERAL},
              "targets": [target(name, GENERAL, fmt, picked)]}
@@ -168,6 +188,18 @@ def chart(pid, spec, note, picked=False):
             {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "custom.width", "value": width}]}
             for column, width in sorted(widths.items())]}
         panel["options"] = {"showHeader": True, "cellHeight": "sm"}
+    elif kind == "state-timeline":
+        # One row for each lane: partitionByValues splits the long table on it, and each row is named by its lane.
+        # Each state's color comes from the step it starts with, and its text stays as it is, such as BUILD #12.
+        panel["transformations"] = [{"id": "partitionByValues", "options": {
+            "fields": [lanes], "keepFields": False, "naming": {"asLabels": True}}}]
+        panel["fieldConfig"] = {"defaults": {"custom": {"fillOpacity": 80, "lineWidth": 0}, "mappings": [
+            {"type": "regex", "options": {"pattern": "^%s( |$)" % state, "result": {"color": color, "index": i}}}
+            for i, (state, color) in enumerate(colors.items())]}, "overrides": [
+            {"matcher": {"id": "byType", "options": "string"}, "properties": [
+                {"id": "displayName", "value": "${__field.labels.%s}" % lanes}]}]}
+        panel["options"] = {"mergeValues": False, "showValue": "auto", "alignValue": "left", "rowHeight": 0.9,
+                            "legend": {"showLegend": False}, "tooltip": {"mode": "single"}}
     else:
         panel["fieldConfig"] = {"defaults": {"unit": "short", "custom": {
             "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1, "barAlignment": 0, "showPoints": "never",
@@ -209,17 +241,18 @@ def activity():
 
 
 def health():
-    nodes, loops, timeline, failed = HEALTH_PANELS
-    panels = [chart(1, nodes, HEALTH_NOTE), chart(2, loops, HEALTH_NOTE),
+    nodes, loops, steps, timeline, failed = HEALTH_PANELS
+    # The step timeline is id 6, so the panels before it keep their ids and their links.
+    panels = [chart(1, nodes, HEALTH_NOTE), chart(2, loops, HEALTH_NOTE), chart(6, steps, TIMELINE_NOTE, picked=True),
               {"id": 3, "type": "alertlist", "title": "Alerts now: firing, pending or in error",
                "description": "Each alert's past firings are in its History tab, under Alerting.",
-               "gridPos": {"h": 7, "w": 24, "x": 0, "y": 16},
+               "gridPos": {"h": 7, "w": 24, "x": 0, "y": 26},
                "options": {"viewMode": "list", "groupMode": "default", "maxItems": 20, "sortOrder": 1,
                            "dashboardAlerts": False, "showInstances": True, "folder": "", "alertName": "",
                            "stateFilter": {"firing": True, "pending": True, "error": True, "noData": True,
                                            "normal": False}}},
               chart(4, timeline, HEALTH_NOTE), chart(5, failed, HEALTH_NOTE)]
-    return board(HEALTH, "Factory health", panels, "now-30d")
+    return board(HEALTH, "Factory health", panels, "now-30d", variables=[project_picker()])
 
 
 def rules():

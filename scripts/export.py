@@ -51,7 +51,8 @@ import usage_log  # noqa: E402 (same reason: usage_report put .claude/hooks/ on 
 import usage_shape  # noqa: E402 (same reason)
 from usage_report import log_path  # noqa: E402 (same reason)
 
-# The keys record_run in scripts/loop.py writes. Any other key on a history line is dropped.
+# The keys record_run in scripts/loop.py writes that every line carries, plus steps where run_of() keeps it. Any
+# other key on a history line is dropped.
 LOOP_KEYS = usage_shape.LOOP_RUN_KEYS
 FACTORY_LABEL = "factory"  # the factory's own loop, in loop_config
 COMMIT = re.compile(r"^[0-9a-f]{40,64}$")
@@ -96,16 +97,29 @@ def history_lines(path, since, last=None):
     return out
 
 
+def run_of(line):
+    """One history line as the bundle carries it: LOOP_KEYS, and steps when the line has it and every pair is a
+    step and a local time (RQ-10). A line from before steps, or one whose steps break the shape, goes without the
+    key and keeps the rest, so one bad pair never loses a run's cost and rounds."""
+    run = {key: line.get(key) for key in LOOP_KEYS}
+    steps = line.get("steps")
+    if steps is not None:
+        wrong = []
+        usage_shape.STEP_PAIRS.check(steps, "steps", wrong)
+        if not wrong:
+            run["steps"] = steps
+    return run
+
+
 def loop_runs(root, since, projects=None, last=None):
     """The factory's own runs since `since`, then each listed project's from .loop/projects/<folder>/, with
     its project set to the label it's listed under. A line tagged with any other project is dropped."""
-    runs = [{key: line.get(key) for key in LOOP_KEYS}
-            for line in history_lines(Path(root) / ".loop" / "history.jsonl", since, last)
+    runs = [run_of(line) for line in history_lines(Path(root) / ".loop" / "history.jsonl", since, last)
             if line.get("project") is None]
     for folder, label in sorted((projects or {}).items()):
         for line in history_lines(Path(root) / ".loop" / "projects" / folder / "history.jsonl", since, last):
             if line.get("project") == folder:
-                runs.append(dict({key: line.get(key) for key in LOOP_KEYS}, project=label))
+                runs.append(dict(run_of(line), project=label))
     return runs
 
 

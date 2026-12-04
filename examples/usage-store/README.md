@@ -18,7 +18,7 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 
 | Path | What it is |
 |---|---|
-| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity* and the `health-*.sql` files *Factory health*, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
+| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity* and the `health-*.sql` files *Factory health*, `health-timeline.sql` answering RQ-10, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
 | [`validator.py`](validator.py) | Moves each object from `incoming/` to `accepted/` or `rejected/`, checked against [`scripts/usage_shape.py`](../../scripts/usage_shape.py), and marks a chain that changed between sends. On a folder it also removes what's older than 90 days, as the bucket's lifecycle does in the cloud |
 | [`render.py`](render.py) | Writes Grafana's provisioning files from [`queries/`](queries/). Run it after changing a query; `--check` says if any is stale, and the tests run it |
 | [`grafana/`](grafana/) | What [`render.py`](render.py) writes: the data sources, the dashboards and the alert rules |
@@ -57,7 +57,20 @@ node's latest heartbeat: a node is `silent` past 30 minutes, and each loop is `w
 loop has a row for each issue it's on, with its step (`SHAPE` to `SCALE`), its round out of its limit, how long
 it's been on that step and its tokens; the issue's number and its pull request's open them on GitHub. That
 detail comes only from a project the machine lists in `export_projects`, with the clone's GitHub repository as
-`owner/name`: never its title, and never the origin's URL. *Alerts now* lists
+`owner/name`: never its title, and never the origin's URL.
+
+The *Step timeline* below them answers what each node's loop worked on through the day. It has a lane for
+each node and loop, such as `pi-1 / web-app`, and a bar for each step a run worked at, labelled with the step
+and the issue, such as `BUILD #12`, and colored by step: `SHAPE` purple, `BUILD` blue, `TEST` yellow,
+`VALIDATE` orange, `SCALE` green. A lane is empty while its loop is idle, and where two issues' steps overlap
+in one lane it shows the step that began last, with the issue's number on it. Finished runs come from the
+`steps` each run's history line carries, which the machine sends in its bundle, so a run shows once it ends
+and the bundle goes. The step a live loop is at now comes from its node's latest heartbeat and runs up to
+that heartbeat. Finished steps are in the node's own clock and the live step is in UTC, so on a node outside
+UTC the live step sits apart from the steps before it. The *Project* picker at the top narrows the lanes to
+the projects chosen, and a step shows when it ended inside the time range, even if it began before it.
+
+*Alerts now* lists
 the alert rules firing, pending or in error. Below them, the runs that didn't open a pull request (`blocked`,
 `stopped`, `skipped`): a bar each day by outcome, and a list, newest first. Why a run blocked is in the
 issue's block comment on GitHub, since a bundle carries no text. An alert's past firings aren't on a

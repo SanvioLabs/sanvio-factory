@@ -14,7 +14,8 @@ tests/test_usage_shape.py fails on a key it doesn't list.
 Values are checked as tightly as the store reads them: a node, user or id is letters, digits, dot, dash
 and underscore (safe_name() makes one), a name chosen at run time (a skill, a rule, a project's label) is
 at most 100 characters of a short set (tidy() folds any other into "other"), a day is a real date, a time is
-UTC to the second, and a whole number fits in 53 bits. So one odd bundle can't break the store's views.
+UTC to the second, except a run step's start, which is its node's own clock as the loop writes it, and a whole
+number fits in 53 bits. So one odd bundle can't break the store's views.
 
 Standard library only, and nothing that opens a network connection or a process: the store's validator
 packages this file as it is.
@@ -33,6 +34,7 @@ QUESTIONS = {
     "RQ-6": "Which shell commands do agents run most, and which get refused or asked about?",
     "RQ-8": "What is each node's loop working on now, at which step, and where can someone review it?",
     "RQ-9": "How many pull requests does the loop open, and how many get merged or closed, by project?",
+    "RQ-10": "What did each node's loop work on through the day, step by step?",
 }
 
 
@@ -191,7 +193,39 @@ class Obj(Check):
 FACTORY = Obj({"commit": Maybe(STR), "changelog": Maybe(DAY)})
 LOOP_RUN_KEYS = ("v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests", "verdicts",
                  "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer")
-LOOP_RUN = Obj({key: FLAT for key in LOOP_RUN_KEYS})
+LOCAL_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\Z")
+
+
+def _local_time(value):
+    """A time as the loop writes it, in its node's own clock with no zone: YYYY-MM-DDTHH:MM:SS, a real one."""
+    if not isinstance(value, str) or not LOCAL_TS_RE.match(value):
+        return False
+    try:
+        datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+LOCAL_TS = Kind("a local time, YYYY-MM-DDTHH:MM:SS with no zone", _local_time)
+RUN_STEPS = tuple(step for step in STEPS if step)  # a step a run worked at: never ""
+
+
+class Pair(Check):
+    """A two-item list: a step a run worked at, and the local time it began (RQ-10)."""
+
+    def check(self, value, path, out):
+        if not isinstance(value, list) or len(value) != 2:
+            out.append("{}: expected [step, start]".format(path))
+            return
+        OneOf(*RUN_STEPS).check(value[0], path + "[0]", out)
+        LOCAL_TS.check(value[1], path + "[1]", out)
+
+
+# Each step a run worked at and when it began, in order. Optional, so a line from before #862 still passes, and
+# export.py leaves the key out of such a line rather than sending it as null.
+STEP_PAIRS = ListOf(Pair())
+LOOP_RUN = Obj(dict({key: FLAT for key in LOOP_RUN_KEYS}, steps=Optional(STEP_PAIRS)))
 LOOP_CONFIG = Obj({"agent": Maybe(STR), "reviewer": Maybe(STR), "max_workers": Maybe(INT),
                    "max_rounds": Maybe(INT), "max_issue_tokens": Maybe(INT)})
 USAGE = Obj({"sessions": INT, "log_off": INT, "skills": MapOf(INT), "agents": MapOf(INT),
@@ -238,7 +272,7 @@ SERVES = {
     "loop.started": ["RQ-2"], "loop.ended": ["RQ-2"], "loop.outcome": ["RQ-2", "RQ-3"],
     "loop.rounds": ["RQ-3"], "loop.tests": ["RQ-3"], "loop.verdicts": ["RQ-3"], "loop.fix_reasons": ["RQ-3"],
     "loop.tests_changed": ["RQ-3"], "loop.tokens": ["RQ-2"], "loop.cost_usd": ["RQ-2"],
-    "loop.agent": ["RQ-2", "RQ-3"], "loop.reviewer": ["RQ-3"],
+    "loop.agent": ["RQ-2", "RQ-3"], "loop.reviewer": ["RQ-3"], "loop.steps": ["RQ-10"],
     "usage": ["RQ-1", "RQ-4"], "usage.sessions": ["RQ-1"], "usage.log_off": ["RQ-1"],
     "usage.skills": ["RQ-1"], "usage.agents": ["RQ-1"], "usage.commands": ["RQ-1"],
     "usage.guard_deny": ["RQ-4"], "usage.guard_ask": ["RQ-4"], "usage.ask_approved": ["RQ-4"],

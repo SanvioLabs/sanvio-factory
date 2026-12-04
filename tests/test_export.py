@@ -123,6 +123,38 @@ class Bundle(unittest.TestCase):
         self.assertEqual([(line["fix_reasons"], line["tests_changed"]) for line in got],
                          [(None, None), ([["tests-failed"], []], [False, True])])
 
+    def test_a_line_with_no_steps_exports_without_the_key_and_passes_the_shape(self):
+        self.history([run_line(1, "2026-10-21T10:00:00")])
+        got = export.bundle(self.root, "2026-10-14", "2026-10-25")
+        self.assertNotIn("steps", got["loop"][0])
+        self.assertEqual(usage_shape.problems(got), [])
+
+    def test_a_lines_steps_are_copied_in_order(self):
+        steps = [["SHAPE", "2026-10-21T09:00:00"], ["BUILD", "2026-10-21T09:10:00"], ["SCALE", "2026-10-21T09:50:00"]]
+        self.history([run_line(1, "2026-10-21T10:00:00", steps=steps)])
+        got = export.bundle(self.root, "2026-10-14", "2026-10-25")
+        self.assertEqual(got["loop"][0]["steps"], steps)
+        self.assertEqual(usage_shape.problems(got), [])
+
+    def test_steps_that_break_the_shape_are_dropped_and_the_rest_of_the_line_kept(self):
+        for bad in ([["fix the login", "2026-10-21T09:00:00"]], [["BUILD", "2026-10-21T09:00:00Z"]],
+                    [["BUILD", ""]], [["BUILD", "2026-10-21T09:00:00", "x"]], "BUILD", None):
+            with self.subTest(bad=bad):
+                self.history([run_line(1, "2026-10-21T10:00:00", steps=bad)])
+                got = export.bundle(self.root, "2026-10-14", "2026-10-25")
+                (line,) = got["loop"]
+                self.assertEqual(sorted(line), LOOP_KEYS)
+                self.assertEqual((line["issue"], line["rounds"], line["cost_usd"]), (1, 2, 0.42))
+                self.assertNotIn("fix the login", json.dumps(got))
+                self.assertEqual(usage_shape.problems(got), [])
+
+    def test_a_listed_projects_steps_are_kept_too(self):
+        steps = [["BUILD", "2026-10-21T09:10:00"]]
+        write_lines(self.root / ".loop" / "projects" / "acme" / "history.jsonl",
+                    [run_line(7, "2026-10-21T10:00:00", project="acme", steps=steps)])
+        got = export.loop_runs(self.root, "2026-10-14", {"acme": "app"})
+        self.assertEqual([(line["project"], line["steps"]) for line in got], [("app", steps)])
+
     def test_missing_files_give_an_empty_bundle(self):
         got = export.bundle(self.root, "2026-10-14", "2026-10-25")
         self.assertEqual(got["loop"], [])
