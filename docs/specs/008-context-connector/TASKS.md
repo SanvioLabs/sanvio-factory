@@ -206,6 +206,22 @@ Command: `python3 -m unittest tests.test_loop`
 
 Result: `Ran 1326 tests in 1452.265s, OK`
 
+### AC-010 repeated after the review-spec fixes, at c558384, 2026-12-04
+
+Connector set in the project's own entry (R01), server sandboxed (R06), issue SanvioLabs/sanvio-starter-loop-sandbox#16:
+
+```
+CONTEXT done context.md: 2 terms with search_terms, get_definition, get_lineage; plan; build round 1, 2 files;
+  tests passed; review PASS; pull request SanvioLabs/sanvio-starter-loop-sandbox#17 in one round.
+SQL: status IN ('shipped', 'delivered'), week_end - 89 days to week_end, segment not 'wholesale', is_internal excluded.
+Context looked up: the three tools called, "active customer" certified, "active customers" unknown (the reader's own
+  status word, shown as unknown).
+The same miss as before: ordered_at assumed to be Los Angeles time, named in the SQL's comments for the owner.
+```
+
+The earlier runs: issue #11 with PR #13 (bb125fd), issue #14 with PR #15 (a4ff1be), and issue #12 without the
+connector, blocked.
+
 ### R06 live probe, 2026-12-04
 
 `context_mcp()`'s argv for a connector with `"env": {"CATALOG_TOKEN": "keychain:x"}`, run as built, `sandboxed()`
@@ -299,7 +315,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R16 | MEDIUM | cto | No CI test runs the real `claude -p --mcp-config --allowedTools` path, so a CLI change breaks it into a quiet no-op. The docs don't name the `claude` version it was verified on. | tests | OPEN |
 | R17 | MEDIUM | review-principles (minor) | The env-scrub argv is built twice. `picked.timeout` and `picked.tool_uses` are hidden side channels into `agent()`. `context_problem()` is 50 lines. The reopened-PR comment repeats `pr_body`'s composition. | `evaluator_mcp()`, `context_mcp()`, `stream()` | OPEN |
 | R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | OPEN, Pat's ruling |
-| R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | OPEN |
+| R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | FIXED, run at c558384 |
 | R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | OPEN |
 | R21 | LOW | viper (risk 2), requirement walk | PR cells still pass `www.` autolinks and `GH-3`, and SOURCE is free text. | `context_section()` `cell()` | OPEN |
 | R22 | LOW | code-review | An errored call is reported as "called none of the connector's tools". A reader naming stream-json without `--verbose` passes the start check. `context.md` is written even when it isn't used. | `called_tools()`, `context_problem()`, `look_up()` | OPEN |
