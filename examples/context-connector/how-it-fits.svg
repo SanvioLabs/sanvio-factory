@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">How a context connector fits</title>
-  <desc id="d">The ticket goes to the agent, which has the repo's code and schema. The agent asks the company's context graph through four lookup tools and gets back definitions, rules, owners and lineage, never data. Then it opens a pull request.</desc>
+  <desc id="d">The ticket goes to the agent, which has the repo's code and schema. The agent asks the company's context graph through four lookup tools and gets back definitions, rules, owners and lineage, never data. Then it writes the SQL to the company's definition.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -40,8 +40,8 @@
   <text x="550" y="188" text-anchor="middle" font-size="12" fill="#047857">definitions only</text>
 
   <!-- PR -->
-  <rect x="270" y="262" width="220" height="50" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
-  <text x="380" y="292" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">Pull request, right number</text>
+  <rect x="250" y="262" width="260" height="50" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="380" y="292" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">SQL to the company's definition</text>
   <line x1="380" y1="220" x2="380" y2="258" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
 
   <text x="735" y="240" text-anchor="middle" font-size="12" fill="#64748b">search_terms · get_definition</text>

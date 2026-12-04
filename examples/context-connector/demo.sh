@@ -1,7 +1,7 @@
 #!/bin/sh
 # Before and after: the same ticket worked twice by Claude Code, once with no context connector and once
-# with server.py's four lookup tools. It starts two real sessions, so it spends model tokens (a few cents
-# on sonnet). Everything it reads is invented.
+# with server.py's four lookup tools. It starts two short real sessions, so it uses some model tokens, on
+# whatever plan claude is signed in with. Everything it reads is invented.
 #
 #   sh examples/context-connector/demo.sh            # sonnet
 #   sh examples/context-connector/demo.sh haiku      # any model alias claude takes

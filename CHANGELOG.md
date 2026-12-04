@@ -44,11 +44,13 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-12-04: A context connector looks business terms up, definitions only
 
-[`examples/context-connector/`](examples/context-connector/) is an MCP server, standard library only, that answers what an invented company's business terms, metrics and tables mean from a small context graph, through four lookup tools: `search_terms`, `get_definition`, `get_table` and `get_lineage`. It returns definitions, rules, owners and lineage, and never the sample values, profiles or row counts a real catalog keeps beside them: each answer is built from a list of the fields it may show. `demo.sh` works one ticket ("add active customers to the weekly KPI report") twice, without and with the connector, and `runs/` keeps one recorded run of each: without it the agent guessed 7 days of orders of any status, and with it the agent used the certified 90-day, completed-order definition with wholesale and staff accounts left out. It's for sessions today; [SPEC-008](docs/specs/008-context-connector/SPEC.md), a draft, is how the loop would look terms up before it plans.
+When a ticket uses a business term the code doesn't define, such as "active customers", an agent in a Claude Code session can now look it up where the company keeps its definitions instead of guessing. [`examples/context-connector/`](examples/context-connector/) is a working one on invented data: an MCP server, standard library only, with four lookup tools (`search_terms`, `get_definition`, `get_table`, `get_lineage`) that return definitions, rules, owners and lineage, and never the sample values, profiles or row counts a real catalog keeps beside them.
+
+`demo.sh` has Claude Code write one ticket's SQL twice, without and with the connector. In one recorded run each, kept in `runs/`, the agent without it counted 7 days of orders of any status, and the agent with it used the certified rule: 90 days of shipped or delivered orders, wholesale and internal accounts left out. The loop doesn't use it yet: [SPEC-008](docs/specs/008-context-connector/SPEC.md) is the draft for that.
 
 Files: [`examples/context-connector/`](examples/context-connector/), [`tests/test_context_connector.py`](tests/test_context_connector.py), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
-**Do:** nothing. To try it, `python3 examples/context-connector/server.py --call get_definition '{"name": "active customer"}'`, or `sh examples/context-connector/demo.sh`, which spends a few cents of model tokens.
+**Do:** nothing. To try it, `python3 examples/context-connector/server.py --call get_definition '{"name": "active customer"}'` from the root, or `sh examples/context-connector/demo.sh`, which starts two short sessions on your `claude` login.
 
 ## 2026-12-04: A default project's commands leave nothing running
 
