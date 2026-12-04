@@ -469,9 +469,11 @@ such as `amazon-ergo`, can build. Before each session the loop writes a Kiro
 agent of its own to `~/.kiro/agents/sanvio-factory-<random>.json` and removes
 it once the session ends. That agent has Kiro's `read`, `write`, `grep` and
 `glob` tools, no MCP server, and none of Kiro's `aws`, `delegate` or
-`knowledge` tools. Its shell comes only with `builder_runs_tests`, and then runs
-the test command alone, with arguments that don't chain, pipe, redirect or
-substitute; Kiro refuses any other command in a session nobody is watching.
+`knowledge` tools. A build gets Kiro's shell for two commands only: `git rm`,
+since Kiro's file tools can't delete and a review can ask for a file to go, and,
+with `builder_runs_tests`, the test command. Either takes arguments that don't
+chain, pipe, redirect or substitute; Kiro refuses any other command in a session
+nobody is watching.
 Before every tool call, Kiro runs
 [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), which puts each
 path and command the call carries to [`guard.py`](.claude/hooks/guard.py)'s

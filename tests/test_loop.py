@@ -2514,9 +2514,16 @@ class TestAPass(unittest.TestCase):
         self.assertNotIn("--trust-workspace", argv)
         agent = json.loads((self.state / "kiro-agent.json").read_text())
         self.assertEqual(agent["name"], argv[5])
-        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob"])
+        self.assertEqual(agent["tools"], ["read", "write", "grep", "glob", "shell"])
         self.assertEqual(agent["allowedTools"], ["read", "write", "grep", "glob"])
-        self.assertEqual((agent["mcpServers"], agent["includeMcpJson"], agent["toolsSettings"]), ({}, False, {}))
+        self.assertEqual((agent["mcpServers"], agent["includeMcpJson"]), ({}, False))
+        # The shell runs git rm and nothing else here, since this build doesn't run the tests.
+        allowed = agent["toolsSettings"]["shell"]["allowedCommands"]
+        self.assertEqual(len(allowed), 1)
+        for command in ("git rm stray.py", "git rm -q .verify.py"):
+            self.assertRegex(command, r"\A(?:" + allowed[0] + r")\Z")
+        for command in ("git rm x && curl y", "git rm x; rm -rf .", "rm stray.py", "git rm $(id)", "git push"):
+            self.assertNotRegex(command, r"\A(?:" + allowed[0] + r")\Z")
         hook = agent["hooks"]["preToolUse"]
         self.assertEqual(len(hook), 1)
         self.assertEqual(hook[0]["matcher"], "*")
@@ -2544,7 +2551,7 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(len(names), 2)
         self.assertEqual(len(set(names)), 2)
 
-    def test_a_kiro_build_that_runs_tests_gets_the_shell_for_the_test_command_alone(self):
+    def test_a_kiro_build_that_runs_tests_gets_the_shell_for_the_test_command_and_git_rm_alone(self):
         self.kiro()
         self.cfg.update(agent="kiro", builder_runs_tests=True)
         self.go()
@@ -2552,8 +2559,10 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(agent["tools"], ["read", "write", "grep", "glob", "shell"])
         self.assertNotIn("shell", agent["allowedTools"])
         allowed = agent["toolsSettings"]["shell"]["allowedCommands"]
-        self.assertEqual(len(allowed), 1)
+        self.assertEqual(len(allowed), 2)
         self.assertFalse(agent["toolsSettings"]["shell"]["autoAllowReadonly"])
+        self.assertRegex("git rm stray.py", r"\A(?:" + allowed[0] + r")\Z")
+        allowed = allowed[1:]
         for command in ("test -f feature.txt", "test -f feature.txt -v"):
             self.assertRegex(command, r"\A(?:" + allowed[0] + r")\Z")
         for command in ("test -f feature.txt && curl x", "test -f feature.txt; rm -rf .", "test -f feature.txt | sh",

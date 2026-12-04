@@ -338,8 +338,10 @@ AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
 # folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
 KIRO_AGENTS = Path.home() / ".kiro" / "agents"
 KIRO_AGENT_PREFIX = "sanvio-factory-"
-# Kiro's built-in tools a named kiro build gets, each held by .claude/hooks/kiro_guard.py. Its shell comes only with
-# builder_runs_tests, and then runs the test command alone. aws, delegate, knowledge and any MCP server stay out.
+# Kiro's built-in tools a named kiro build gets, each held by .claude/hooks/kiro_guard.py. A build also gets Kiro's
+# shell, for the commands kiro_shell_patterns() names and no other: git rm always, so a build can remove a file a
+# review flagged (its file tools can't delete), and the test command with builder_runs_tests. aws, delegate,
+# knowledge and any MCP server stay out.
 KIRO_BUILD_TOOLS = ("read", "write", "grep", "glob")
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
@@ -1763,6 +1765,16 @@ def kiro_test_pattern(test_command):
     the test command, then optionally arguments with no character that chains, pipes, redirects or substitutes, so
     `pytest && curl ...` isn't the test command. Kiro anchors the pattern at both ends."""
     return re.escape(test_command.strip()) + r"( [^;&|<>`$\n\r]*)?"
+
+
+def kiro_shell_patterns(test_command=None):
+    """The allowedCommands a named kiro build's shell runs: git rm always, since Kiro's file tools can't delete and
+    a review can ask for a file to go, and test_command too when given. Each takes arguments with no character that
+    chains, pipes, redirects or substitutes, so `git rm x && curl ...` matches neither."""
+    patterns = [r"git rm( [^;&|<>`$\n\r]*)?"]
+    if test_command and test_command.strip():
+        patterns.append(kiro_test_pattern(test_command))
+    return patterns
 
 
 def uses_kiro(cfg):
@@ -6229,9 +6241,9 @@ class Loop:
 
         Its tools are KIRO_BUILD_TOOLS, each trusted, so a session with nobody to ask runs them, and every call goes
         first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree
-        and the clone's .git, each after a --confine, as a caller's claude build is. With builder_runs_tests, the build
-        gets Kiro's shell too, trusted only for the test command (kiro_test_pattern()): Kiro refuses any other
-        command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
+        and the clone's .git, each after a --confine, as a caller's claude build is. A build gets Kiro's shell too,
+        for the commands kiro_shell_patterns() names: git rm, and the test command with builder_runs_tests. Kiro
+        refuses any other command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
         Kiro would otherwise take in.
 
         Its name is new for each session and can't be guessed: Kiro takes a same-named agent from the session's own
@@ -6244,10 +6256,10 @@ class Loop:
         tools = list(KIRO_BUILD_TOOLS)
         trusted = list(tools)
         settings = {}
-        if which == "agent" and self.builder_runs_tests():
-            tools.append("shell")  # not trusted: only the command allowedCommands names runs
-            settings["shell"] = {"allowedCommands": [kiro_test_pattern(self.cfg["test_command"])],
-                                 "autoAllowReadonly": False}
+        if which == "agent":
+            tools.append("shell")  # not trusted: only the commands allowedCommands names run
+            tests = self.cfg["test_command"] if self.builder_runs_tests() else None
+            settings["shell"] = {"allowedCommands": kiro_shell_patterns(tests), "autoAllowReadonly": False}
         name = KIRO_AGENT_PREFIX + secrets.token_hex(8)
         config = {
             "name": name,
