@@ -3449,8 +3449,10 @@ def shape_prompt(issue, rules="", generate="", test_first=False, review="", repl
         context, planning=True)
 
 
-def tester_prompt(issue, plan, test_paths, rules="", test_command=""):
-    """Unlike the build agent, the tester gets the ticket too: the acceptance criteria are what it tests."""
+def tester_prompt(issue, plan, test_paths, rules="", test_command="", context=""):
+    """Unlike the build agent, the tester gets the ticket too: the acceptance criteria are what it tests. context is
+    the context reader's report (SPEC-008), quoted after the plan, so tests written first hold the company's
+    definition rather than a guess; "" adds nothing."""
     return rules + (
         "You are writing the tests for a change, before it is built.\n"
         "Write tests that prove each acceptance criterion in the ticket below. No implementation "
@@ -3462,7 +3464,7 @@ def tester_prompt(issue, plan, test_paths, rules="", test_command=""):
         "what you're about to do and why: the issue's window shows what you say, not what you think.\n\n"
         "TICKET #{number}: {title}\n{body}\n\nPLAN:\n{plan}\n"
     ).format(paths=", ".join(test_paths), test_command=test_command, number=issue["number"], title=issue["title"],
-             body=issue.get("body") or "", plan=plan)
+             body=issue.get("body") or "", plan=plan) + context_note(context)
 
 
 def tail(text, size=20_000):
@@ -3660,10 +3662,11 @@ def review_list():
     return entries if any(kind.startswith("Blocks") for kind in kinds) else None
 
 
-def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), controls="", step_back=""):
+def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), controls="", step_back="", context=""):
     """fixed is the files a separate agent's tests are in, when one wrote them first. controls is
     controls_line()'s line, or "" for a checkout with no register, which leaves the prompt as it was. step_back
-    is step_back_note()'s section (#833), last, or "" to add nothing.
+    is step_back_note()'s section (#833), last, or "" to add nothing. context is the context reader's report
+    (SPEC-008), quoted before step_back, so the reviewer judges the change against the definitions the build had.
     review_list()'s entries go in after the opening line; work() won't start without them."""
     held = (" A separate agent wrote these tests before the build: {}. Judge whether the build worked around "
             "them, for example with a skip or a mock that makes them meaningless, and say FIX if it "
@@ -3710,7 +3713,7 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
     ).format(code=code, plan=plan.strip(), diff=tail(diff, 60_000), tests=tail(tests), held=held, worked=worked,
              controls=controls, listing=listing,
              generate=generated(generate, "Its files in the diff aren't outside the plan, and don't ask for it to be "
-                                          "run by hand.")) + step_back
+                                          "run by hand.")) + context_note(context) + step_back
 
 
 def retro_prompt(digest, plan, review, diff, rules=""):
@@ -5448,6 +5451,11 @@ class Loop:
         names = set(AGENT_SIGN_IN) | {k for k in os.environ if SECRET_ENV.search(k)}
         names |= {name for name in keep if isinstance(name, str)} if isinstance(keep, (list, tuple)) else set()
         return sorted(names)
+
+    def context_text(self, number):
+        """The context reader's report for issue number, once look_up() has used it, else "": the one place the
+        plan, the tests written first, the build and the review read it from (SPEC-008 REQ-006)."""
+        return self.rounds.get(number, {}).get("context", {}).get("text", "")
 
     def context_repo_problem(self):
         """("context_connector", why) unless GitHub says this repo is private, or None: a company's definitions go
@@ -7841,7 +7849,7 @@ class Loop:
         step-back's evidence for the plan again (#833), shape_prompt()'s. Every plan, a replan too, carries the
         context reader's report where look_up() found one (SPEC-008)."""
         number = issue["number"]
-        context = self.rounds.get(number, {}).get("context", {}).get("text", "")  # look_up()'s report, SPEC-008
+        context = self.context_text(number)
         code, plan = self.agent("reader_agent",
                                 shape_prompt(issue, self.rules, self.cfg.get("generate_command", ""),
                                              self.cfg.get("test_first") is True, review, replan, step_back, context),
@@ -8019,7 +8027,7 @@ class Loop:
             return
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
-        context = self.look_up(issue, tree, folder)  # "" with context_connector off, or when the lookup failed
+        self.look_up(issue, tree, folder)  # its report, when used, is context_text()'s for every step after
         code, plan = self.plan(issue, tree, review)
         if code != 0 or not plan.strip():
             return self.block(number, "shape failed (agent exit {})".format(code))
@@ -8085,7 +8093,8 @@ class Loop:
                                                           if self.builder_runs_tests() else "",
                                                           last_code=last_code, bug=bug, fresh=fresh,
                                                           evaluation=last_evaluation,
-                                                          step_back=noted + round_noted, context=context),
+                                                          step_back=noted + round_noted,
+                                                          context=self.context_text(number)),
                                     tree, number=number, step="build", round_no=round_no)
             if code == OVER_BUDGET:
                 return self.stop_over_budget(number, tree, "build", round_no)
@@ -8221,7 +8230,8 @@ class Loop:
             try:
                 rcode, review = self.agent(self.reviewer(),
                                            review_prompt(plan, diff, tout or "(no output)", tcode, self.rules,
-                                                         generate, fixed, reached, step_back=noted + round_noted),
+                                                         generate, fixed, reached, step_back=noted + round_noted,
+                                                         context=self.context_text(number)),
                                            tree, confine=True, number=number, step="review", round_no=round_no)
             finally:
                 self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
@@ -8371,7 +8381,8 @@ class Loop:
         self.mark(number, step="TEST")
 
         code, _ = self.agent(self.tester(),
-                             tester_prompt(issue, plan, self.cfg["test_paths"], self.rules, self.cfg["test_command"]),
+                             tester_prompt(issue, plan, self.cfg["test_paths"], self.rules, self.cfg["test_command"],
+                                           self.context_text(number)),
                              tree, number=number, step="test")
         if code == OVER_BUDGET:  # not reject(): what it wrote is kept, committed for a person to pick up
             return self.stop_over_budget(number, tree, "test", 0)

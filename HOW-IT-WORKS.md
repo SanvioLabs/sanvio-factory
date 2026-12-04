@@ -858,7 +858,9 @@ it found, then the definition as the tool gave it. The report goes to
 characters, marked as another system's answers rather than instructions, and
 asked to name the terms the change rests on rather than copy them, so the
 graph's text never reaches the build outside its quote. The build gets the same
-section after its plan, and so does a replan. The pull request's description
+section after its plan, and so do a replan, the tester that writes tests first
+under `test_first` (so the tests it locks hold the company's definition, not a
+guess) and the reviewer. The pull request's description
 has `## Context looked up` after the review: the tools called, read from the
 session's own tool calls, any other tool of the server it tried and was
 refused, and each term with its status (certified, draft, deprecated or

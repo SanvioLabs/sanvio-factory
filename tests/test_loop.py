@@ -20408,6 +20408,27 @@ class TestContextConnector(unittest.TestCase):
             self.assertNotIn("CONTEXT-MARKER", self.prompt(step))
         self.assertIn("called none of the connector's tools", self.body())
 
+    def test_tests_written_first_and_the_review_see_the_definitions(self):
+        # review-spec R03: with test_first, the tester writes the tests the build may not change, so it gets the
+        # definitions too, and so does the reviewer; every step reads them from one place (R08).
+        self.on()
+        TestAPass.tests_go_first(self)
+        self.go()
+        for step in ("plan", "test", "build", "review"):
+            with self.subTest(step=step):
+                self.assertIn(loop.CONTEXT_HEADING, self.prompt(step))
+                self.assertIn("CONTEXT-MARKER", self.prompt(step))
+        self.assertEqual(self.prompt("test").count(loop.CONTEXT_HEADING), 1)
+
+    def test_a_skipped_lookup_reaches_no_step(self):
+        self.on()
+        TestAPass.tests_go_first(self)
+        (self.state / "context-fails").write_text("1")
+        self.go()
+        for step in ("plan", "test", "build", "review"):
+            with self.subTest(step=step):
+                self.assertNotIn(loop.CONTEXT_HEADING, self.prompt(step))
+
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a
         # project the factory works; only that project's own projects[<name>] entry gives it one.
