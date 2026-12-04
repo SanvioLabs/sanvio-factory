@@ -73,7 +73,7 @@ else. Task IDs are sequential across the whole spec.
 - [x] Unit tests pass
 - [x] Security requirements verified
 - [x] Documentation updated
-- [ ] Independent review completed (`review-spec`)
+- [x] Independent review completed (`review-spec`, 2026-12-04: Not Complete, see Review Findings)
 
 ## Verification Evidence
 
@@ -237,6 +237,49 @@ A second correctness review, a cold read of the fix commit d52815b, returned REA
   may need the network.
 - LOW, accepted: an allowed tool with free arguments could return more than its name says. The allow list is the
   operator's; [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says to allow lookup tools only.
+
+### review-spec, 2026-12-04, at 415306a
+
+Lenses run, each fresh and read-only on `origin/main...HEAD`: a requirement walk against the code and tests,
+`code-review` (high), `viper`, `cto`, and `review-principles`. Skipped: `atlas`, because PLAN.md's Architecture Impact
+is one optional step before the plan. Dead code was checked by the requirement walk and `review-principles`, and
+neither found any. Findings are open unless marked, most severe first. Fixing them is `implement-spec`'s job.
+
+| # | Severity | Lens | Finding | Where | Status |
+|---|---|---|---|---|---|
+| R01 | CRITICAL | viper (risk 7), SEC-004 | A `context_connector` at the factory `loop.json`'s top level is inherited by every non-caller project, so one company's graph is queried with another project's issues and its definitions reach that project's plan, build and PR. The example README shows exactly that form. | `load_project_config()` (~l. 1202), `context_problem()`, [`examples/context-connector/README.md`](../../../examples/context-connector/README.md) | OPEN |
+| R02 | HIGH | code-review, requirement walk, viper, REQ-003, PRIV-001 | Data-reading names pass the start check: `get_rowcount`, `get_columnstats`, `get_topvalues`, `get_table_data`, `get_records`, `get_data`, `fetch_results`, `get_examples`, `get_dump`, `get_extract`. `CONTEXT_RUN_INTO` lacks row, count, value, stat and ignores inflections; the word list lacks data, record, result, example, extract, dump. HOW-IT-WORKS overstates what's caught. | `CONTEXT_REFUSED`, `CONTEXT_RUN_INTO`, `refused_word()` | OPEN |
+| R03 | HIGH | code-review, requirement walk, Goal 1, SEC-001 | With `test_first`, the tester writes locked tests without the definitions, and the reviewer never sees them, so a guessed rule can be locked in and the build forced to break the definition. Drift introduced by telling the planner not to copy definitions. | `tester_prompt()` call (~l. 8353), `review_prompt()` (~l. 8202) | OPEN |
+| R04 | HIGH | cto | `exec <command>` breaks the documented credential form `VAR=$(...) cmd` (`exec: VAR=x: not found`), as well as `&&`, pipes and `source`. Credentials can't come from the environment, which is scrubbed. No test runs the command through `/bin/sh`. | `Loop.context_mcp()` (~l. 5450) | OPEN |
+| R05 | HIGH | viper (risk 5) | Graph text written by catalog editors reaches the planner, and through the plan the write-and-shell build agent. Nothing gates catalog editors the way `vouch()` gates issue authors, and the only control is an instruction to the planner. | `context_prompt()`, `context_note()`, `build_prompt()` | OPEN |
+| R06 | HIGH | viper (risk 4), SEC-003 | The server runs unsandboxed with the operator's real HOME, so a third-party `npx` server can read `~/.aws`, `~/.ssh` and `~/.config/gh`. `SECRET_ENV` doesn't cover names like `DATABASE_URL`. SEC-003's "no credential passes" overstates the control. | `Loop.context_mcp()` | OPEN |
+| R07 | HIGH | review-principles (significant) | The check that the reader is a claude command that streams appears three times, with different wording. | `context_problem()`, `look_up()`, `evaluate()` | OPEN |
+| R08 | HIGH | review-principles (significant) | The report reaches the plan and the build by two channels: `rounds[n]["context"]["text"]` and `look_up()`'s return value. | `Loop.plan()`, the Shape step | OPEN |
+| R09 | HIGH | review-principles (significant) | `guard_reads()` copies guard.py's name split instead of calling a function guard exports, and it swallows every exception. | `guard_reads()` (~l. 2105) | OPEN |
+| R10 | HIGH | review-principles (significant) | `CONTEXT_REFUSED`'s write verbs duplicate guard's `WRITE_VERBS`, which makes three refusal rules to keep in step. | `CONTEXT_REFUSED` | OPEN |
+| R11 | HIGH | review-principles (significant) | About 270 lines of context helpers in a 10,179-line `loop.py`, and `look_up()` mixes seven concerns. The pure helpers belong in their own module; a follow-up PR would do. | [`scripts/loop.py`](../../../scripts/loop.py) | OPEN |
+| R12 | HIGH | cto | The name check over-refuses real metadata tools (`describe_table`, `lookup_term`, `get_last_updated`). Its message gives no remedy, a dotted name such as `datahub.search` gets a misleading error, and nothing says how to list a server's tool names. | `context_problem()` messages, the example README | OPEN |
+| R13 | MEDIUM | code-review | The example server dies on a malformed request (a non-object `arguments`, a list `name`), and every later lookup in the run fails. | [`examples/context-connector/server.py`](../../../examples/context-connector/server.py) `call()`, `reply()`, `serve()` | OPEN |
+| R14 | MEDIUM | cto | A `gh` failure at start refuses the whole loop ("no issue is taken"), though a lookup is meant to be a help and never a gate. | `run()` (~l. 9300) | OPEN |
+| R15 | MEDIUM | cto | `CONTEXT_TIMEOUT` and `CONTEXT_MAX_TURNS` can't be tuned, and a cold `npx` or slow catalog times out with only a "not used" line. | constants (~l. 2058) | OPEN |
+| R16 | MEDIUM | cto | No CI test runs the real `claude -p --mcp-config --allowedTools` path, so a CLI change breaks it into a quiet no-op. The docs don't name the `claude` version it was verified on. | tests | OPEN |
+| R17 | MEDIUM | review-principles (minor) | The env-scrub argv is built twice. `picked.timeout` and `picked.tool_uses` are hidden side channels into `agent()`. `context_problem()` is 50 lines. The reopened-PR comment repeats `pr_body`'s composition. | `evaluator_mcp()`, `context_mcp()`, `stream()` | OPEN |
+| R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | OPEN, Pat's ruling |
+| R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | OPEN |
+| R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | OPEN |
+| R21 | LOW | viper (risk 2), requirement walk | PR cells still pass `www.` autolinks and `GH-3`, and SOURCE is free text. | `context_section()` `cell()` | OPEN |
+| R22 | LOW | code-review | An errored call is reported as "called none of the connector's tools". A reader naming stream-json without `--verbose` passes the start check. `context.md` is written even when it isn't used. | `called_tools()`, `context_problem()`, `look_up()` | OPEN |
+| R23 | LOW | requirement walk | OBS-002 (usage under step `context`) has no test of the dashboard grouping, and T008 tests only the log. | traceability | OPEN |
+| R24 | INFO | requirement walk | Both live PRs missed the time-zone rule: `ordered_at` is UTC and the 90 days are Los Angeles days. | live evidence | OPEN |
+| R25 | INFO | requirement walk | The status column rests on the reader's word, since one answered call validates the whole report. | `context_terms()` | OPEN |
+| R26 | INFO | requirement walk | Stale names: this file's SEC-005 row and earlier findings cite `tool_uses()`, now `tool_events()`. | this file | OPEN |
+| R27 | INFO | code-review | The start check has two identical "log ERROR, return 1" blocks. | `run()` | OPEN |
+
+**Recommendation: Not Complete.** It is blocked by R01 (CRITICAL) and R02 to R12 (HIGH). R01 to R04 are defects
+in what the spec requires. R05 and R06 are security hardening. R07 to R12 are maintainability and usability, and R11
+could go to a follow-up PR if Pat agrees. The requirement walk found 27 of 36 IDs met and 9 partly met (REQ-003, REQ-007,
+AC-010, SEC-001, SEC-005, PRIV-001, EVAL-REQ-001, and Goals 1, 3 and 4), none unmet, and no regression with the key
+unset: 485 regression tests passed, and `tests.test_loop` passed in full at 415306a.
 
 ## Requirement Traceability
 
