@@ -1020,6 +1020,19 @@ def local_stamp(text):
 HOLD_REASONS = ("workers_busy", "scope_overlap", "not_accepted", "dependency")
 # The steps whose seconds a history line keeps, the ones dashboard_data.py's stage_times takes medians of.
 STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")
+# The steps a run's steps list records the start of, in order (#862): every step a run works at, TEST included.
+RUN_STEPS = ("SHAPE", "BUILD", "TEST", "VALIDATE", "SCALE")
+LOCAL_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\Z")  # now_stamp()'s form: local time, no zone
+
+
+def step_pairs(found):
+    """A run's [step, start] pairs that are well formed, in order: a list of the five steps, each with a local time
+    as now_stamp() writes it. [] when there are none."""
+    if not isinstance(found, list):
+        return []
+    return [[pair[0], pair[1]] for pair in found
+            if isinstance(pair, list) and len(pair) == 2 and pair[0] in RUN_STEPS
+            and isinstance(pair[1], str) and LOCAL_STAMP.match(pair[1])]
 
 
 def close_hold(entry, now):
@@ -4810,17 +4823,23 @@ class Loop:
                 self.record_run(row)
 
     def time_step(self, row, now, counted, old_step, old_state, starting):
-        """Keep the row's step_started and step_seconds, the time spent per step in the current run.
+        """Keep the row's step_started and step_seconds, the time spent per step in the current run, and steps, the
+        [step, start] of each step the run worked at, in order (#862).
 
-        Only a run this process started adds time. A row that never started under this code stays
-        without either field, since a reader goes by the key.
+        Only a run this process started adds time or a step. A row that never started under this code stays
+        without these fields, since a reader goes by the key. A step change that also ends the run adds no step,
+        and a return to working on the same step adds none: a wait inside a step is still that step.
         """
         if starting:
             row["step_started"], row["step_seconds"] = now, {}
+            row["steps"] = [[row["step"], now]] if row.get("step") in RUN_STEPS else []
             return
         step_changed = row.get("step") != old_step
         if not step_changed and row.get("state") == old_state:
             return
+        if (counted and step_changed and row.get("step") in RUN_STEPS and row.get("state") == "working"
+                and isinstance(row.get("steps"), list)):
+            row["steps"].append([row["step"], now])
         left_working = old_state == "working" and row.get("state") != "working"
         if counted and old_step and row.get("step_started") and (step_changed or left_working):
             seconds = seconds_between(row["step_started"], now)
@@ -4878,6 +4897,9 @@ class Loop:
                         "ready_at": row.get("ready_at"), "first_seen": row.get("first_seen"),
                         "held_seconds": {k: v for k, v in held.items() if k in HOLD_REASONS},
                         "step_seconds": stages,
+                        # Each step's name and local start, in order, for the store's step timeline (#862). Still v 2:
+                        # it only adds a key. Pairs that aren't a step and a time are left out.
+                        "steps": step_pairs(row.get("steps")),
                         # VALIDATE's parts over every round, add_part()'s totals: summed as floats, rounded once here.
                         "validate_seconds": {k: round(v) for k, v in rounds.get("validate_seconds", {}).items()},
                         "round_ends": list(rounds.get("round_ends", [])),
