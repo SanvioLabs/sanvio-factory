@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: An issue run's state can leave the machine
+
+A new machine key in the factory's `loop.json`, `state_sink_command`, is a command the loop runs each time an issue run's state changes, so a machine that's thrown away doesn't take `.loop/` with it. It gets `status N` after each `status.json` write from issue N's run, `history N` after its `history.jsonl` line, and `done N` once, after the run's last write to `.loop/issue-N/`, whether it opened a pull request, was blocked or failed. A run stopped with Ctrl-C may not get its `done`. It runs in the state folder with the agents' environment, which keeps the model's sign-in variables and the `agent_env` names, for 30 seconds at most. A failure is one `WARN` line and the run carries on. The loop waits for each call, so a slow command slows the loop. Where the state goes is up to the command. It's empty by default, which runs nothing, it doesn't run for `review`, and a project's own `loop.json` that sets it is refused.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
+
 ## 2026-12-03: Docs say the spec and ticket skills are local
 
 [`steering/data-and-tools.md`](steering/data-and-tools.md) gave the Stelliad plugin's reason for being on as its `create-ticket` and `create-spec` skills, which now live in [`skills/`](skills/). It now names what the plugin is still on for. The workshop's spec card runs `/recover-spec` from this repo, and [`skills/factory-trends/`](skills/factory-trends/) reviews changed plugins with this repo's own `review-skill` rather than Stelliad's.
