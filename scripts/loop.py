@@ -2075,7 +2075,7 @@ def word_forms(word):
     """word and the stems it could be an inflection of: queries is query, previews preview, running run, executed
     execute. Over-matching only refuses a tool, which is the safe way to be wrong."""
     forms = {word}
-    if word.endswith("ies"):
+    if word.endswith("ies") or word.endswith("ied"):
         forms.add(word[:-3] + "y")
     if word.endswith("es"):
         forms.add(word[:-2])
@@ -2158,6 +2158,9 @@ def context_problem(cfg):
     if confined(reader) is None:
         return key, ("set with a reader_agent that isn't a claude command, and only claude can be held to the "
                      "tools the context reader may call")
+    if output_format(reader) not in (None, "stream-json"):
+        return key, ("set with a reader_agent that names --output-format {}, and only stream-json says which of "
+                     "the connector's tools answered".format(output_format(reader)))
     words = set(CONTEXT_REFUSED) | {word.lower() for word in refuse}
     reads = guard_reads()
     if reads is None:
@@ -3220,33 +3223,46 @@ def context_terms(report):
             for term, status, source in CONTEXT_TERM.findall((report or "")[:CONTEXT_REPORT_CAP])[:CONTEXT_TERMS_CAP]]
 
 
-def tool_uses(line):
-    """The names of the tool calls one line of claude's stream-json makes, in order: its assistant event's tool_use
-    blocks. [] for any other line. The reader's own text can't add one: a text block isn't a tool_use."""
+def tool_events(line):
+    """The tool events one line of claude's stream-json carries, in order: ("use", id, name) for each tool_use block
+    of an assistant event, ("result", id, ok) for each tool_result block of a user event, ok False when it's an
+    error. [] for any other line. The reader's own text can't add one: a text block is neither."""
     if not line.lstrip().startswith("{"):
         return []
     try:
         found = json.loads(line)
     except ValueError:
         return []
-    message = found.get("message") if isinstance(found, dict) and found.get("type") == "assistant" else None
+    kind = found.get("type") if isinstance(found, dict) else None
+    message = found.get("message") if kind in ("assistant", "user") else None
     content = message.get("content") if isinstance(message, dict) else None
-    return [block["name"] for block in content if isinstance(block, dict) and block.get("type") == "tool_use"
-            and isinstance(block.get("name"), str)] if isinstance(content, list) else []
+    events = []
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict):
+            continue
+        if kind == "assistant" and block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+            events.append(("use", block.get("id"), block["name"]))
+        elif kind == "user" and block.get("type") == "tool_result":
+            events.append(("result", block.get("tool_use_id"), block.get("is_error") is not True))
+    return events
 
 
-def called_tools(names, tools):
-    """(the allowed tools the context reader called, the server's other tools it tried), each in first-call order,
-    from the tool calls its stream made (tool_uses())."""
+def called_tools(events, tools):
+    """(the allowed tools the context reader called and got an answer from, the server's other tools it tried),
+    each in first-call order, from its stream's tool events (tool_events()). A call that errored, or that no result
+    came back for, isn't counted as called: an expired sign-in answers nothing the report could rest on."""
     prefix = "mcp__{}__".format(CONTEXT_SERVER)
+    answered = {event[1] for event in events or () if event[0] == "result" and event[2] and event[1]}
     called, refused = [], []
-    for full in names or ():
+    for kind, ident, full in (event for event in events or () if event[0] == "use"):
         name = full[len(prefix):] if full.startswith(prefix) else ""
         if not CONTEXT_TOOL.fullmatch(name):
             continue
-        bucket = called if name in tools else refused
-        if name not in bucket:
-            bucket.append(name)
+        if name not in tools:
+            if name not in refused:
+                refused.append(name)
+        elif ident in answered and name not in called:
+            called.append(name)
     return called, refused
 
 
@@ -5416,7 +5432,8 @@ class Loop:
         """("context_connector", why) unless GitHub says this repo is private, or None: a company's definitions go
         into plans and pull requests, which a public repo would publish (SPEC-008 SEC-004). A gh that fails is no
         answer, so it refuses too."""
-        code, out = self.gh("repo", "view", "--json", "isPrivate", "-q", ".isPrivate")
+        name = origin(self.repo)[0]  # named, so gh can't take a fork's or another remote's repo instead
+        code, out = self.gh("repo", "view", *([name] if name else []), "--json", "isPrivate", "-q", ".isPrivate")
         if code != 0:
             return "context_connector", "set, and gh couldn't say whether this repo is private"
         if out.strip() != "true":
@@ -5464,9 +5481,15 @@ class Loop:
         why = self.over_budget(number)
         if why:
             return skip(why)
-        if confined(command(self.role_cfg(), "reader_agent")[0]) is None:
-            # A model rule can name another reader for this issue; only claude can be held to the tools.
-            return skip("this issue's reader_agent isn't a claude command")
+        reader = command(self.role_cfg(), "reader_agent")[0]
+        if confined(reader) is None or output_format(reader) not in (None, "stream-json"):
+            # A model rule can name another reader for this issue; only claude can be held to the tools, and only
+            # its stream says which tools answered.
+            return skip("this issue's reader_agent isn't a claude command that streams its tool calls")
+        found = self.context_repo_problem()
+        if found:
+            # Checked again for each issue: a watcher runs for days, and a repo can be made public meanwhile.
+            return skip(found[1])
         tools = list(connector["tools"])
         self.log("CONTEXT", "looking up the issue's terms with {}".format(", ".join(tools))[:300], number)
         home = tempfile.mkdtemp(prefix="sanvio-context-")
@@ -5477,13 +5500,13 @@ class Loop:
                 "reader_agent", context_prompt(issue, tools, self.rules), tree, confine=True, number=number,
                 step="context", tools="", extra=["--mcp-config", self.context_mcp(home), "--allowedTools", allowed,
                                                  "--permission-mode", "default", "--max-turns", str(CONTEXT_MAX_TURNS)])
-            names = list(self.picked.tool_uses)
+            events = list(self.picked.tool_uses)
         finally:
             self.picked.tool_uses = self.picked.timeout = None
             shutil.rmtree(home, ignore_errors=True)
         self.discard_edits(tree, "CONTEXT", "context reader", number)
         write_unfollowed(folder / "context.md", report or "")  # a link planted there is replaced, not followed
-        entry["tools"], entry["refused"] = called_tools(names, tools)
+        entry["tools"], entry["refused"] = called_tools(events, tools)
         if code != 0:
             return skip("the context reader exited {}".format(code))
         if not (report or "").strip():
@@ -6974,7 +6997,7 @@ class Loop:
                             # A step that reads its tool calls back, the context reader's, sets picked.tool_uses.
                             seen = getattr(self.picked, "tool_uses", None)
                             if seen is not None:
-                                seen.extend(tool_uses(line))
+                                seen.extend(tool_events(line))
                             # Progress goes to the log only. Any other event, one it doesn't show, is dropped.
                             shown = progress_line(line)
                             if shown is not None:
@@ -8472,8 +8495,11 @@ class Loop:
             looked = self.rounds.get(number, {}).get("context")
             if looked:
                 # The description is the first round's; this round's lookup goes on the pull request (REQ-010).
-                self.gh("pr", "comment", reopened["url"], "--body", "## Context looked up for this round\n\n{}".format(
-                    safe_to_post(context_section(number, looked))))
+                code, _ = self.gh("pr", "comment", reopened["url"], "--body",
+                                  "## Context looked up for this round\n\n{}".format(
+                                      safe_to_post(context_section(number, looked))))
+                if code != 0:
+                    self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
             self.label_pr(reopened["url"], number)
             self.mark(number, state="pr", pr=reopened["url"])
             self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade()))

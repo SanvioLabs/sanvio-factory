@@ -1214,7 +1214,8 @@ elif step == "evaluate":
     print(open(says).read() if os.path.exists(says) else "PASS: opened the app and saw the thing.\\nVERDICT: PASS")
 elif step == "context":
     # The context reader (SPEC-008): its MCP config kept as context-mcp.json; context-calls, names split by spaces,
-    # are the tool calls it shows as claude's stream-json would; context-edits has it write a file it must not,
+    # are the tool calls it shows as claude's stream-json would, each answered unless context-call-errors names it
+    # (an error result); context-edits has it write a file it must not,
     # context-fails has it exit 3, and context-says is its whole report.
     if "--mcp-config" in sys.argv:
         open(os.path.join(state, "context-mcp.json"), "w").write(sys.argv[sys.argv.index("--mcp-config") + 1])
@@ -1224,6 +1225,11 @@ elif step == "context":
             real.write(json.dumps({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": "t-" + name, "name": "mcp__context__" + name, "input": {"name": "x"}}]}})
                 + "\\n")
+            errors = os.path.join(state, "context-call-errors")
+            failed = name in (open(errors).read().split() if os.path.exists(errors) else ())
+            real.write(json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t-" + name, "content": "401" if failed else "ok",
+                 "is_error": failed}]}}) + "\\n")
         real.flush()
     if os.path.exists(os.path.join(state, "context-edits")):
         open("looked.txt", "w").write("x")
@@ -20361,19 +20367,35 @@ class TestContextConnector(unittest.TestCase):
         self.assertEqual(terms[0], {"term": "t0", "status": "certified", "source": "get_definition t0"})
         self.assertEqual(loop.context_terms("no terms here"), [])
 
-    def test_called_tools_reads_the_calls_in_order(self):
-        names = ["mcp__context__get_definition", "mcp__context__run_query", "Read", "mcp__context__get_definition",
-                 "mcp__other__get_x", "mcp__context__bad name"]
-        self.assertEqual(loop.called_tools(names, ["get_definition"]), (["get_definition"], ["run_query"]))
+    def test_called_tools_counts_only_answered_calls_in_order(self):
+        events = [("use", "1", "mcp__context__get_definition"), ("use", "2", "mcp__context__run_query"),
+                  ("use", "3", "Read"), ("use", "4", "mcp__context__search_terms"),
+                  ("use", "5", "mcp__context__get_table"), ("use", "6", "mcp__other__get_x"),
+                  ("use", "7", "mcp__context__bad name"),
+                  ("result", "1", True), ("result", "2", False), ("result", "4", False)]
+        tools = ["get_definition", "search_terms", "get_table"]
+        # search_terms errored and get_table never got a result: neither counts.
+        self.assertEqual(loop.called_tools(events, tools), (["get_definition"], ["run_query"]))
 
-    def test_tool_uses_reads_tool_use_blocks_and_never_text(self):
+    def test_tool_events_reads_tool_blocks_and_never_text(self):
         call = {"type": "assistant", "message": {"content": [
             {"type": "text", "text": "\u2192 mcp__context__get_definition"},
-            {"type": "tool_use", "name": "mcp__context__search_terms", "input": {}}]}}
-        self.assertEqual(loop.tool_uses(json.dumps(call)), ["mcp__context__search_terms"])
-        self.assertEqual(loop.tool_uses("\u2192 mcp__context__get_definition"), [])
-        self.assertEqual(loop.tool_uses(json.dumps({"type": "user", "message": {"content": [
-            {"type": "tool_use", "name": "x"}]}})), [])
+            {"type": "tool_use", "id": "a", "name": "mcp__context__search_terms", "input": {}}]}}
+        self.assertEqual(loop.tool_events(json.dumps(call)), [("use", "a", "mcp__context__search_terms")])
+        self.assertEqual(loop.tool_events("\u2192 mcp__context__get_definition"), [])
+        self.assertEqual(loop.tool_events(json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_use", "name": "x"}, {"type": "tool_result", "tool_use_id": "a", "is_error": True},
+            {"type": "tool_result", "tool_use_id": "b"}]}})), [("result", "a", False), ("result", "b", True)])
+
+    def test_a_lookup_whose_calls_all_errored_is_not_used(self):
+        self.on()
+        (self.state / "context-calls").write_text("search_terms get_definition")
+        (self.state / "context-call-errors").write_text("search_terms get_definition")
+        self.go()
+        self.assertIn("#12 CONTEXT not used, the context reader called none of the connector's tools; planning "
+                      "without it", self.context_lines())
+        for step in ("plan", "build"):
+            self.assertNotIn("CONTEXT-MARKER", self.prompt(step))
 
     def test_a_report_with_no_lookup_behind_it_is_not_used_whatever_it_says(self):
         self.on(says="TERM: active customer | STATUS: certified | SOURCE: get_definition x\n"
@@ -20389,7 +20411,7 @@ class TestContextConnector(unittest.TestCase):
     def test_loop_json_refuses_names_that_hide_a_refused_word(self):
         base = dict(loop.DEFAULTS, reader_agent="claude -p")
         for name in ("getSQLRows", "get_SQLRows", "list_queries", "running_jobs", "get_samplerows", "get_term_count",
-                     "listDistinctValues", "previewed_assets"):
+                     "listDistinctValues", "previewed_assets", "queried_terms"):
             with self.subTest(name=name):
                 self.assertIsNotNone(loop.context_problem(dict(base, context_connector={"command": "s",
                                                                                          "tools": [name]})))
@@ -20421,15 +20443,46 @@ class TestContextConnector(unittest.TestCase):
         self.cfg["agent_timeout"] = 1800
         seen = {}
         real = loop.Loop.stream
+        timers = []
+        real_timer = loop.threading.Timer
 
         def stream(this, cmd, cwd, prompt, path, which, *args, **kwargs):
             step = args[2] if len(args) > 2 else kwargs.get("step")
             seen.setdefault(step, getattr(this.picked, "timeout", None))
-            return real(this, cmd, cwd, prompt, path, which, *args, **kwargs)
-        with mock.patch.object(loop.Loop, "stream", autospec=True, side_effect=stream):
+            before = len(timers)
+            done = real(this, cmd, cwd, prompt, path, which, *args, **kwargs)
+            seen.setdefault((step, "timer"), timers[before] if len(timers) > before else None)
+            return done
+
+        def timer(interval, *args, **kwargs):
+            timers.append(interval)
+            return real_timer(interval, *args, **kwargs)
+        with mock.patch.object(loop.Loop, "stream", autospec=True, side_effect=stream), \
+                mock.patch.object(loop.threading, "Timer", side_effect=timer):
             self.go()
         self.assertEqual(seen["context"], loop.CONTEXT_TIMEOUT)
         self.assertIsNone(seen["plan"])
+        # The interval the agent's timer actually got, which is what ends a reader that runs on.
+        self.assertEqual(seen[("context", "timer")], loop.CONTEXT_TIMEOUT)
+        self.assertEqual(seen[("plan", "timer")], 1800)
+
+    def test_a_reader_that_does_not_stream_is_refused_at_start(self):
+        base = dict(loop.DEFAULTS, context_connector={"command": "s", "tools": ["get_definition"]})
+        found = loop.context_problem(dict(base, reader_agent="claude -p --output-format json"))
+        self.assertIsNotNone(found)
+        self.assertIn("--output-format json", found[1])
+        self.assertIsNone(loop.context_problem(dict(base, reader_agent="claude -p --output-format stream-json")))
+
+    def test_a_repo_made_public_after_start_skips_the_lookup(self):
+        self.on()
+        loop_ = loop.Loop(self.work, self.cfg)
+        loop_.rounds[12] = {}
+        (self.state / "repo-private").write_text("false")
+        with contextlib.redirect_stdout(io.StringIO()):
+            said = loop_.look_up({"number": 12, "title": "t", "body": ""}, self.work, self.work / ".loop")
+        self.assertEqual(said, "")
+        self.assertIn("isn't private", loop_.rounds[12]["context"]["skipped"])
+        self.assertFalse((self.state / "agents-started").exists())
 
     def test_a_reader_a_model_rule_swaps_in_is_skipped_not_run(self):
         self.on()

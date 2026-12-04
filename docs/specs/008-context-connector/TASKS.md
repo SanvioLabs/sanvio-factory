@@ -163,6 +163,25 @@ And the start check through `run-one`, no tokens spent:
   that reaches data or changes something, and a context connector reads definitions only, so no issue is taken"
 ```
 
+### After the second review, against real tools, 2026-12-04
+
+`tool_events()` on a real `claude -p --output-format stream-json` run against the example server, allowed
+`get_definition` only:
+
+```
+('use', 'toolu_...', 'mcp__context__get_definition'), ('result', 'toolu_...', True)
+called_tools -> (['get_definition'], [])
+```
+
+`context_repo_problem()` with real `gh`: in the factory's own clone (public) it refuses, "set for a repo that isn't
+private"; `gh repo view SanvioLabs/sanvio-starter-loop-sandbox --json isPrivate` answers `true`.
+
+### Loop module, after the second review's fixes
+
+Command: `python3 -m unittest tests.test_loop`
+
+Result: `Ran 1326 tests in 1452.265s, OK`
+
 ### Full suite, after the review fixes
 
 Command:
@@ -203,6 +222,17 @@ Independent reviews on 2026-12-04, a correctness review and a security review, b
 - MEDIUM, fixed: no time cap. `CONTEXT_TIMEOUT`, 300 seconds.
 - LOW, fixed: the tilde fence and terms counted beyond the quoted part. LOW, spec corrected: `guard.py` doesn't run
   for a confined reader (SEC-002).
+A second correctness review, a cold read of the fix commit d52815b, returned READY with these, all fixed:
+
+- MEDIUM, fixed: a call that errored (an expired sign-in) still counted as a lookup. Tool results are now read too,
+  and only an answered call counts. Test: `test_a_lookup_whose_calls_all_errored_is_not_used`.
+- MEDIUM, fixed: nothing tested that the timeout reached the agent's timer. The test now reads the timer's interval;
+  removing the cap fails it (checked by mutation).
+- LOW, fixed: `gh repo view` now names the origin's repo, so a fork remote can't answer for it.
+- LOW, fixed: privacy is checked again before each lookup, for a watcher that runs for days.
+- LOW, fixed: a reader with a non-stream `--output-format` is refused at start, since only the stream says which tools
+  answered. A failed round comment is logged. `queried_terms` is refused.
+
 - LOW, accepted: the server isn't sandboxed, as documented in [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md); it's the factory's own command and
   may need the network.
 - LOW, accepted: an allowed tool with free arguments could return more than its name says. The allow list is the

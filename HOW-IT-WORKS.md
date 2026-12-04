@@ -860,7 +860,8 @@ as a comment. The log gets a
 `max_issue_tokens` as step `context`.
 
 A lookup is a help, never a gate. One that exits non-zero, says nothing,
-called none of the named tools (so its report didn't come from the connector),
+got no answer from any of the named tools (so its report didn't come from the
+connector: a call that errored, an expired sign-in say, doesn't count),
 or takes the issue over `max_issue_tokens` is logged, the pull request says it
 wasn't used, and the issue is planned without it. A term the report marks
 `draft` or `deprecated` doesn't stop the issue either; the pull request shows
@@ -879,7 +880,9 @@ for a customer's graph, have the customer's agreement in writing first.
 `app_browser_command`. The loop refuses to start, with one `ERROR` line, when
 it isn't `{}` or an object with a command and a list of tool names, when a
 tool is refused as above, when the repo isn't private, when `reader_agent`
-isn't a claude command, and for a caller project. A model rule that gives an
+isn't a claude command or names an `--output-format` other than stream-json,
+and for a caller project. The privacy check runs again before each lookup, so
+a repo made public while a watcher runs stops getting them. A model rule that gives an
 issue a reader that isn't claude skips that issue's lookup.
 
 **Coverage, if you want it.** Put it in `test_command`, for instance
