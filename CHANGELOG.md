@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: A default project's commands leave nothing running
+
+In the default sandbox, a project's `test_command`, `generate_command` and `setup_command` now run held, as they already did under `sandbox_strict` and for a caller: nothing on stdin, a session of their own with no terminal, and whatever a command leaves running in that session ended before the loop's own git runs in the worktree. Before, a process one started in the background kept running, and could stage a repository or change the index while the loop's git read it. Where the session can't be confirmed empty, the command fails with code 125 and the loop runs no git in that worktree until it stops. A process started with `setsid` isn't found. Off a Mac, or with `sandbox_commands` false, the commands run as before. Under `sandbox_strict` too, a held command that opened a terminal by name, such as the loop's tmux pane or another of your terminal windows, made it its session's own, and macOS cut that terminal off for everyone when the command ended: the session's first process is now a shell that only runs the command and passes on its exit code, so that can't happen. A held command killed by a signal now exits with 128 plus the signal's number, as a shell reports it.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** if a project's `setup_command` starts a server or daemon that its `test_command` uses, move the start into `test_command`: the loop now ends it when `setup_command` returns.
+
 ## 2026-12-04: Factory health draws what each loop worked on, step by step
 
 *Factory health* has a *Step timeline*: a lane for each node and loop, and a bar for each step a run worked at, such as `BUILD #12`, colored by step, empty while the loop is idle. It takes the Project picker and the time range. Finished runs come from the bundle and the step in progress from the latest heartbeat. This answers RQ-10, what each node's loop worked on through the day.
