@@ -43,7 +43,7 @@ else. Task IDs are sequential across the whole spec.
 
 ## Phase 3: What it records
 
-- [x] T007 The pull request's Context section: tools called, read from `agent.log`, and each term with its status and source
+- [x] T007 The pull request's Context section: tools called, read from the stream's tool calls, and each term with its status and source
   - Requirements: REQ-010, AC-009
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_the_pull_request`
@@ -145,8 +145,23 @@ Without it: the planner found no definition, refused to invent one, and wrote fo
   build changed nothing; the issue was blocked ("the build made no change in round 1").
 ```
 
-The run was before the review fixes below. They change what's refused and recorded, not the path a working lookup
-takes.
+That run was on bb125fd, before the review fixes below. Repeated after them, on a4ff1be, with a fresh issue and the
+same ticket:
+
+```
+CONTEXT done context.md: 2 terms with search_terms, get_definition, get_table, get_lineage (read from the stream's
+  tool calls); plan; build round 1, 2 files; tests passed; review PASS; pull request opened in one round.
+SQL: status IN ('shipped', 'delivered'), week_end - 89 days to week_end, segment <> 'wholesale', is_internal excluded.
+Context looked up: the four tools, both terms certified.
+The same miss: ordered_at assumed to be Los Angeles time, named in the SQL's comments for the owner to confirm.
+```
+
+And the start check through `run-one`, no tokens spent:
+
+```
+"tools": ["run_query"] -> exit 1, "ERROR context_connector in loop.json: names run_query, whose 'run' marks a tool
+  that reaches data or changes something, and a context connector reads definitions only, so no issue is taken"
+```
 
 ### Full suite, after the review fixes
 
@@ -224,6 +239,7 @@ Independent reviews on 2026-12-04, a correctness review and a security review, b
 | SEC-002 | T001, T010 | | T001, T010 | PASS |
 | SEC-003 | T004 | | T004 | PASS |
 | SEC-004 | T001, T003 | `context.md` in the issue folder; caller refused | T001, T003 | PASS |
+| SEC-005 | T003, T007 | `tool_uses()`, `context_section()` | T003, T007 | PASS |
 | PRIV-001 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
 | PRIV-002 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
 | PRIV-003 | T009 | nothing tracked names a server | T009 | PASS |
@@ -232,4 +248,4 @@ Independent reviews on 2026-12-04, a correctness review and a security review, b
 | EVAL-REQ-001 | T011 | | T011 | PASS |
 | NFR-001 | all | standard library only | full suite | PASS |
 | NFR-002 | all | nothing changes with the key unset | full suite | PASS |
-| NFR-003 | T003 | `--max-turns` | T003 | PASS |
+| NFR-003 | T003 | `--max-turns`, `CONTEXT_TIMEOUT` | T003 | PASS |

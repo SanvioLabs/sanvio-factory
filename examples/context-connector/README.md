@@ -141,19 +141,23 @@ issue's terms up before it plans, the same way:
 A reader that can call only those four tools writes `.loop/issue-N/context.md`,
 the planner and the build get it as quoted reference, and the pull request
 lists the terms it rested on with their status. The loop refuses to start if a
-tool's name reaches data, such as `run_query` or `get_sample_rows`.
+tool's name reaches data, such as `run_query` or `get_sample_rows`, and unless
+GitHub says the repo is private, since the definitions reach its plans and pull
+requests.
 [`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*What the ticket's words mean*) has the
 detail, and [SPEC-008](../../docs/specs/008-context-connector/SPEC.md) the spec.
 
 What it changed, on 2026-12-04, with this ticket in a private sandbox repo
-holding only [`schema.sql`](schema.sql), one loop run each:
+holding only [`schema.sql`](schema.sql). The run with the connector was made
+twice, before and after the reviews' fixes, with the same result; the run
+without it once:
 
-- **With the connector**, the reader called all four tools, and the pull
-  request came back in one round. Its SQL counts shipped or delivered orders
+- **With the connector**, the reader called all four tools both times, and
+  the pull request came back in one round. Its SQL counts shipped or delivered orders
   over the 90 days up to the week's end, leaves out wholesale and internal
   accounts, and its tests cover the 90-day edge. The plan still assumed
-  `ordered_at` was Los Angeles time when the table's description says UTC, and
-  said so as a decision for the owner to confirm, which is what the pull
+  `ordered_at` was Los Angeles time when the table's description says UTC, both
+  times, and said so as a decision for the owner to confirm, which is what the pull
   request's reviewer is there for.
 - **Without it**, the planner found no definition anywhere it could read,
   refused to invent one, and wrote four questions for the ticket's owner. The
