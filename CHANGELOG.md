@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: A secret in a command or URL is a leak in review
+
+The review-pr skill and the security reviewer now treat a secret put into a command, a URL, a query string or a process argument, such as a token in a `curl` line or a CI `run:` step, as a leak, because shells, CI runners and infrastructure tools print a failed command and process lists show arguments. Before, both named only a secret in code, config, CI or logs. The loop's own review reads the skill's Blocks list, and the reusable CI review runs the skill, plus the security reviewer where a caller names it, so each now reports such a change. A new review-pr eval case, `11-token-in-a-curl-url`, puts a credential that isn't a registered secret into a `curl` URL, and fails a review that explains why the step could fail without naming the token.
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`agents/security-reviewer.md`](agents/security-reviewer.md), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/11-token-in-a-curl-url/`](examples/ci/evals/11-token-in-a-curl-url/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-03: Kiro builds in the loop
 
 `agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.
