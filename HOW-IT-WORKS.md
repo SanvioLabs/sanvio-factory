@@ -105,7 +105,7 @@ the next. Nothing runs until you start it, and `run` never merges.
 | Step | What happens | Left behind in `.loop/issue-N/` |
 |---|---|---|
 | Discover | The next open issue labelled `loop-ready` that isn't assigned to someone else, skipping one still waiting on an open dependency until it closes. A dependency counts as met when a merged change closes it; one closed by hand blocks the issue, with a comment saying why. On a `base` that isn't the default branch, a merged pull request into `base` whose body closes the dependency counts. Only the 200 most recently opened pull requests merged into `base` are read, so an older dependency is refused until someone takes the `Depends on` line out | `ticket.md` |
-| Shape | A fresh agent writes the smallest plan that would count, plus the check that proves it. With `step_back` on, a second reader then steps back from the plan before the first build, and once more after two FIX reviews in a row | `plan.md`, and `step-back.md` with `step_back` on |
+| Shape | A fresh agent writes the smallest plan that would count, plus the check that proves it. A reader then checks the plan against itself, and a plan that still contradicts itself after one replan stops for a person. With `step_back` on, a second reader then steps back from the plan before the first build, and once more after two FIX reviews in a row | `plan.md`, `plan-check.md`, and `step-back.md` with `step_back` on |
 | Build | A fresh agent makes the change in a git worktree, outside your clone (`~/.sanvio-loop/`). Once the pull request is merged or closed, the loop removes the worktree and its branch while it's idle, unless the worktree has changes or the branch has commits the pull request doesn't. A pull request someone rebased or amended is still tidied, as long as the branch is still the commit the loop pushed. While it's idle the loop also merges the base into an open pull request whose only conflict is in [`CHANGELOG.md`](CHANGELOG.md). An `UPDATE` line says how that went: `merged <base>, kept both CHANGELOG.md entries` means it pushed the merge, and `kept: <why>` means it pushed nothing, with the reason, such as a conflict in another file or failing tests. It tries each commit of the base once per issue, and the tests' output goes to `.loop/issue-<N>/update-output.txt` | the commit |
 | Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts | `test-output.txt`, `diff.patch`, `review.md` |
 | Scale | On PASS, and if the issue is still open, it opens a pull request that says `Closes #N`, the files changed, the tests (the passed, failed and skipped counts read from each unittest, `node --test` and pytest summary in the output, then the last test lines), the review in full and the plan (collapsed), and comments the link on the issue. A blocked issue gets a comment saying why. It writes what went wrong into `.loop/lessons.md`, in the shape [`skills/learn/`](skills/learn/) reads, then takes the next issue | the pull request |
@@ -168,6 +168,8 @@ loop blocks the issue instead, with the reply quoted on it, when `test_first`
 is on, `max_rounds` is 1 or the issue's token budget is spent. It also blocks
 when the build after the replan ends `Diagnosis unresolved:` too: it replans
 only once.
+
+**Every plan is checked against itself before anything is built.** Right after Shape, a fresh `reader_agent` session, held to read tools as the planner is, reads the ticket and the plan and looks for two statements that can't both hold: a step against the plan's own `## Decisions`, or a step or decision against the ticket. It quotes each pair word for word in `plan-check.md` and ends `PLAN: CONSISTENT` or `PLAN: CONFLICT`. A CONFLICT plans once more, with the check's answer as evidence the planner may reject; the first plan is kept as `plan-1.md` and the new plan is checked again, in `plan-check-2.md`. A second CONFLICT builds nothing: the issue is blocked, its comment quotes the check's answer and asks which statement holds, and the history line's `reason` is `plan-conflict`. A check that exits non-zero, gives no `PLAN:` line or runs over `max_issue_tokens` is logged and treated as CONSISTENT, and a replan that fails blocks the issue as Shape failing does. `loop.log` has a `PLANCHECK` line for each check, such as `plan: CONSISTENT`, and its usage is under its own step, `plan-check`. It runs before the step-back, so a step-back reads a plan that agrees with itself, and any later replan keeps its plan under the next unused `plan-<n>.md`. Unlike the step-back, it can stop an issue, because it stops only on two quoted statements a person can check in seconds. It was added after an eval in which one plan contradicted itself and the reviewer sent the build back for each reading in turn.
 
 **With `step_back` on, a second reader steps back from the plan.** Models
 tend to work with what's in front of them, so after Shape writes `plan.md`
@@ -286,7 +288,7 @@ same rounds' `fix_reasons`, `tests_changed` and `review_rules` (the model rule
 the round's review stepped up to, or `null`), `step_back` (each step-back's
 `{"at": "plan", "verdict": "PROCEED"}`, or the round's number for one after two
 FIX reviews, its verdict `null` where it gave none
-or one that didn't count, and `[]` with `step_back` off), the run's `tokens` and
+or one that didn't count, and `[]` with `step_back` off), `reason` (`plan-conflict` for a run the plan check blocked, `null` otherwise), the run's `tokens` and
 `cost_usd` (`null` when not reported), and the `agent` and
 `reviewer` command names, never a path. A round's `fix_reasons` is what the
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
@@ -409,7 +411,7 @@ keeps its default:
 | `acceptors` | empty | The GitHub logins whose `accept_label` accepts a caller's issue, in any case. Empty accepts nothing, and `run` logs a `WARN` saying so. One added by anyone else holds the issue, and the `HELD` line names who added it. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `account_tier` | `null` | The plan the agents run on, such as `Claude Team`, as a caller's pull request names it. A caller project needs it to start. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `review_rubric` | [`review-rubric.json`](review-rubric.json) | The file, from the factory's root, that turns a posted review's verdict into a grade out of 10. *The grade on a review* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `auto_merge` | `{"enabled": false, "min_grade": 10, "bases": [], "method": "squash", "authors": []}` | Whether `loop.py review` merges a pull request it graded. Off, the factory never merges. On, it merges one graded at least `min_grade` on its current head, into a base in `bases`, by a login in `authors` (empty means the login the loop runs as), once every check on that commit has passed, with `method`: `merge`, `squash` or `rebase`. Empty `bases` merges nothing. Protect every base in `bases`. A key you leave out keeps its default. *Merging, when you turn it on* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
+| `auto_merge` | `{"enabled": false, "min_grade": 10, "bases": [], "method": "squash", "authors": []}` | Whether `loop.py review` merges a pull request it graded. Off, the factory never merges. On, it merges one graded at least `min_grade` on its current head, into a base in `bases`, by a login in `authors` (empty means the login the loop runs as), once every check on that commit has passed, with `method`: `merge`, `squash` or `rebase`. Empty `bases` merges nothing. Protect every base in `bases`. A key you leave out keeps its default. `hold_paths`, a list of globs and none unless you set it, holds any pull request that changes a path one matches, and a base with `security/VERSION` holds more, read from the base branch on `origin`. The hold fails closed: anything it can't read holds the pull request. A held pull request is merged by hand. Set at the top level, `hold_paths` reaches every project. *Merging, when you turn it on* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 
 To have one model build and another review it, set the two apart:
 
@@ -1191,6 +1193,14 @@ pull request's review the watcher merges it with
   of them finished passing: success, neutral or skipped for a check run,
   success for a status. Unlike the grade, no checks isn't a pass, and the log
   says `no checks ran`.
+- It changes no held path, counting both names of a renamed file. A path is
+  held when it matches a glob in `auto_merge.hold_paths`. If the base has
+  `security/VERSION`, which [`tools/api-security/`](tools/api-security/) writes, these are held too:
+  `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS`
+  and each workflow in `security/config.json`'s `deploy_workflows`. If that
+  `config.json` says `"hardened": true`, so is each glob in
+  `security/hold-paths.txt`, one per line, with blank lines and `#` comments
+  left out.
 
 It reads the pull request again just before the merge, for its head, base,
 draft, fork and author, and the merge names the graded commit, so GitHub refuses
@@ -1201,6 +1211,22 @@ line each:
 
     2026-11-12T09:02:13 - MERGE #31 4f2a9c1 merged with squash, graded 10/10
     2026-11-12T09:02:14 - MERGE #32 7be03d8 not merged: its author mallory isn't in auto_merge.authors
+    2026-11-12T09:02:15 - MERGE #33 9c1e0b2 not merged: it changes held paths: infra/main.tf
+
+The hold files are read from the pull request's base branch as just fetched
+from `origin`: never from your clone's working tree, which may have another
+branch checked out, and never from the pull request itself, so it can't loosen
+its own hold. The hold fails closed. A base that can't be fetched holds the
+pull request. With `security/VERSION` there, a `config.json` that can't be read,
+or whose `deploy_workflows` isn't a list of strings, holds every path. So does a
+hardened project's `hold-paths.txt` that's missing or holds no globs, and the
+line says which file did it. A list of changed paths GitHub can't give whole
+holds it too: a failed read, a line that isn't a path, or 3000 files or more,
+where GitHub's list stops. The log names up to five held paths and how many more
+there are. The loop never merges a held pull request, whatever its grade. A
+person releases it by reviewing it and merging it by hand. `hold_paths` belongs
+to `auto_merge`, so only the factory's `loop.json` or its `projects` entry sets
+it, and one set at the top level holds those paths in every project.
 
 A reason that holds a merge is logged once a run, and each poll looks again.
 When GitHub refuses the merge, such as for branch protection or a conflict, the
@@ -1220,7 +1246,8 @@ since GitHub won't make a pull request's author its reviewer, so for `review`
 to take them set `review_label` and turn on `label_own_prs`. An `auto_merge`
 that isn't an object, names a key it doesn't have, or whose `enabled` isn't true
 or false, `method` isn't `merge`, `squash` or `rebase`, `min_grade` isn't a whole
-number from 0 to 10, or `bases` or `authors` isn't a list of names stops
+number from 0 to 10, `bases` or `authors` isn't a list of names, or
+`hold_paths` isn't a list of globs stops
 `review`, `--pr` too, with an `ERROR` line naming the key, before it takes
 anything.
 
