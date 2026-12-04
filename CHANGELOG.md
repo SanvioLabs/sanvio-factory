@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: The eval how-to's start command makes the loop:blocked label
+
+The start command in [`examples/eval-suite/README.md`](examples/eval-suite/README.md) created only the `loop-ready` label, and the loop now won't start in a repo without `loop:blocked`, so a run that followed it stopped before its first issue. The command creates both now.
+
+Files: [`examples/eval-suite/README.md`](examples/eval-suite/README.md), [`CHANGELOG.md`](CHANGELOG.md)
+
+**Do:** if you copied the old start command, add `gh label create loop:blocked -R {repo} --force &&` after the `loop-ready` one.
+
 ## 2026-12-03: Kiro builds in the loop
 
 `agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.
