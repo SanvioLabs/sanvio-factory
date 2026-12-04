@@ -2598,7 +2598,7 @@ def process_seen(pid):
     """(start time, command line) of pid as ps shows them, or None where it isn't running or ps can't say."""
     try:
         done = subprocess.run(["ps", "-ww", "-p", str(int(pid)), "-o", "lstart=", "-o", "command="],
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     line = done.stdout.strip()
