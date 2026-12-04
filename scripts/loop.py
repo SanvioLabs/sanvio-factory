@@ -433,6 +433,9 @@ GIT_VALUE_OPTIONS = ("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--c
 # them for any path, and git would run it outside the sandbox. lfs is always among them (#640).
 CALLER_DRIVER_OFF = {"filter": (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")),
                      "diff": (("textconv", ""), ("command", "")), "merge": (("driver", ""),)}
+# For an agent outside caller mode (#843): Claude Code's own git status, when a session starts, never looks inside
+# a submodule's worktree, where a repository a command left could name a filter. Its commit still shows.
+SUBMODULES_DIRTY = ("diff.ignoreSubmodules", "dirty")
 # In a caller project's state folder: once it's there, the loop runs no git in that project, and run takes no
 # issue from it, until a person looks at the clone and the worktrees and deletes it (#640). A sandbox_strict
 # project's bad index writes it too, and the loop's git there stops the same way (#755).
@@ -5524,10 +5527,65 @@ class Loop:
     def agents_env(self, cwd):
         """env_for_agents() for an agent started in cwd. In a caller project, with drivers_off() too: Claude Code
         runs git in the worktree, outside any sandbox, when a session starts, and the caller's .gitattributes could
-        pick a driver your config names for it (#640). Not GIT_DIR or CALLER_GIT_SAFE: the agent's own shell runs
-        git too, in repositories its tests make, and those would land in the issue's instead."""
+        pick a driver your config names for it (#640). Anywhere else, with submodule_ignores(): that same git
+        status would look inside a repository a command left there, staged as a submodule, and run what its own
+        config names (#843). Not GIT_DIR or CALLER_GIT_SAFE: the agent's own shell runs git too, in repositories
+        its tests make, and those would land in the issue's instead. The submodule settings reach that shell's git
+        too, so there a submodule's own changes don't show, only its commit."""
         env = env_for_agents(os.environ, self.cfg.get("agent_env") or ())
-        return config_pairs(env, self.drivers_off(cwd)) if self.caller() else env
+        if self.caller():
+            return config_pairs(env, self.drivers_off(cwd))
+        return config_pairs(env, self.submodule_ignores(cwd))
+
+    def gitmodules_problem(self, cwd):
+        """Why no agent can start in cwd outside caller mode, or None (#843): a .gitmodules there that isn't a plain
+        file once a link is followed, such as a FIFO, whose names submodule_ignores() can't read and git status
+        would wait on. Runs no git, so under strict_git() it comes before held_git()'s look too."""
+        path = Path(cwd) / ".gitmodules"
+        try:
+            found = os.stat(str(path))
+        except OSError:  # git takes one it can't stat, a dangling link included, as not there
+            return None
+        if stat.S_ISREG(found.st_mode):
+            return None
+        return ("refused: {} isn't a plain file, so which submodules Claude Code's own git status would look inside "
+                "can't be read, and the session didn't start (#843)").format(path)
+
+    def submodule_ignores(self, cwd):
+        """The git settings that keep a git status in cwd from looking inside any submodule, for an agent started
+        there outside caller mode (#843): diff.ignoreSubmodules=dirty for every submodule, and
+        submodule.<name>.ignore=dirty for each name the .gitmodules git itself would read names, as one there can
+        override the first with ignore = none for its own. Read fresh for each session, as a build can add one:
+        the worktree's file where it's there, a link followed as git follows it, else the index's, else HEAD's.
+        One git can't parse adds nothing: git status stops on it before it looks inside anything. Its git runs
+        with CALLER_GIT_SAFE, and decodes with surrogateescape, so a name that isn't UTF-8 reaches the setting as
+        the same bytes. agent() refuses a .gitmodules gitmodules_problem() names before this runs."""
+        pairs = [SUBMODULES_DIRTY]
+        if self.gitmodules_problem(cwd):
+            return pairs
+
+        def git(*args):
+            try:
+                return subprocess.run(["git", *CALLER_GIT_SAFE, *args], cwd=str(cwd), capture_output=True,
+                                      env=self.linked_env(dict(os.environ), cwd), text=True, encoding="utf-8",
+                                      errors="surrogateescape", timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                return None
+
+        path = Path(cwd) / ".gitmodules"
+        source = ("--file", str(path)) if os.path.exists(str(path)) else None
+        for blob in ((":.gitmodules", "HEAD:.gitmodules") if source is None else ()):
+            # git config exits 1 for a blob that isn't there, as for one naming no submodule, so ask first.
+            done = git("cat-file", "-e", blob)
+            if done is not None and done.returncode == 0:
+                source = ("--blob", blob)
+                break
+        done = git("config", "-z", "--name-only", *source, "--get-regexp", r"^submodule\.") if source else None
+        for key in (done.stdout.split("\0") if done is not None and done.returncode == 0 else []):
+            name = key.strip("\n")[len("submodule."):].rpartition(".")[0]
+            if name and ("submodule.{}.ignore".format(name), "dirty") not in pairs:
+                pairs.append(("submodule.{}.ignore".format(name), "dirty"))
+        return pairs
 
     def caller_git_env(self, env, safe=False, cwd=None):
         """env, or this process's own, for a git the loop runs in a caller project, in cwd: drivers_off() added as
@@ -6261,6 +6319,11 @@ class Loop:
         confine asks for the same where it can be had, and runs any other command as it is: for an
         issue the loop has already checked the author of.
         """
+        if not self.caller():
+            why = self.gitmodules_problem(cwd)
+            if why:
+                self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
+                return REFUSED, why
         builder = which in ("agent", "tester_agent") and not (untrusted or confine)
         folders = self.held_to(which, cwd, untrusted or confine)
         # A caller's claude build or tester whose shell runs in Claude Code's sandbox: marks, so what that shell

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: An agent's own git status never looks inside a repository left in a worktree
+
+Outside caller mode, every agent the loop starts, the build, the tester and the readers, now has `diff.ignoreSubmodules=dirty` in its environment, and `submodule.<name>.ignore=dirty` for each submodule named in the `.gitmodules` git reads in its folder. Claude Code runs `git status` in the worktree when a session starts, outside any sandbox, and before this, a repository a command or a build left there, staged as a submodule with a `.gitmodules` saying `ignore = none`, would have it look inside and run a filter that repository's own config names. A submodule's moved commit still shows; a change inside it that isn't committed there doesn't, in the git the agent's own shell runs too. A `.gitmodules` that isn't a plain file, such as a pipe, refuses the session. Caller projects keep what they had.
+
+**Needs:** 2026-11-29: The loop's git never looks inside a repository left in a worktree; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a project's tests, run by a build agent in its own shell, check for uncommitted changes inside a submodule: the agent's git won't show them, so run those tests through `test_command`, which the loop runs without these settings.
+
 ## 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
 
 From round 2, the loop's reviewer gets its own review of the round before, quoted as evidence, and writes a `REVERSES:` line naming each earlier finding it now contradicts, as `<the earlier finding> -> <this review's finding>`, or `REVERSES: none`. A FIX that reverses an earlier finding no longer starts another build: the issue is labelled `loop:blocked`, and the comment quotes what each round said and asks which holds. A PASS that reverses one opens the pull request as usual, with a `## Reversed in review` section. The history line gains `reversed`, true or false for each round. Round 1's review prompt is unchanged, and a `REVERSES:` line in round 1 or on a review that didn't run counts for nothing.
