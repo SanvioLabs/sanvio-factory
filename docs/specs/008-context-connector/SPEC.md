@@ -113,14 +113,14 @@ Not Affected:
 |---|---|---|
 | REQ-001 | Optional | Where a project's entry in the factory's `loop.json` sets `context_connector` to `{"command": ..., "tools": [...]}`, the loop shall run a context step after the issue is picked and before the plan step. |
 | REQ-002 | Ubiquitous | `context_connector` shall be a machine key: a project's own `loop.json` can't set or widen it, as with `app_browser_command`. |
-| REQ-003 | Unwanted Behavior | If a name in `tools` matches the refused pattern (any of query, sql, execute, run, sample, preview, profile, export, download, rows, write, create, update, delete), or isn't one the guard reads as a plain read, then the loop shall refuse to start that project and say which name. |
+| REQ-003 | Unwanted Behavior | If a name in `tools` matches the refused pattern (any of query, sql, execute, run, sample, preview, profile, export, download, rows, write, create, update, delete, held fixed in `loop.py`, plus any words the factory's `loop.json` adds under `context_refuse`, which can add words and never remove one), or isn't one the guard reads as a plain read, then the loop shall refuse to start that project and say which name. |
 | REQ-004 | Ubiquitous | The context step shall run the reader agent confined as the evaluator is: no built-in tools, `--strict-mcp-config` with the one server, only `mcp__context__<name>` for each name in `tools` allowed, and the default permission mode, so any other tool is denied. |
 | REQ-005 | Ubiquitous | The server's process shall get the environment the evaluator's server gets: sign-in names and anything named like a secret removed. A credential the server needs is resolved by the server from a name it's given (a profile, a keychain item), never passed through the loop's own environment or a file in the worktree. |
 | REQ-006 | Event-Driven | When the context step ends, the loop shall write its report to `.loop/issue-N/context.md`, and the plan and build prompts shall carry it as quoted reference under a fixed heading saying it's another system's text, cut at a cap. |
 | REQ-007 | Unwanted Behavior | If the context step fails, times out or finds nothing, then the loop shall go on to plan without it and say so in the prompt and the log. A lookup is a help, never a gate. |
 | REQ-008 | Ubiquitous | The context step's tokens and cost shall count toward the issue's `max_issue_tokens`, under step `context`. |
 | REQ-009 | Unwanted Behavior | If a caller project sets `context_connector`, then the loop shall refuse to start that project. |
-| REQ-010 | Event-Driven | When the loop opens or updates a pull request after a context step, its body shall name the tools called and the terms resolved, each with the source the report gave. |
+| REQ-010 | Event-Driven | When the loop opens or updates a pull request after a context step, its body shall name the tools called and the terms resolved, each with the source and the status (such as certified, draft or deprecated) the report gave. A term that isn't certified doesn't stop the issue; the pull request names it so the reviewer sees it. |
 
 ## Acceptance Criteria
 
@@ -221,20 +221,15 @@ None identified for this spec.
 
 ## Open Questions
 
-- [ ] Q1. Separate context step whose report is quoted into the plan and build
-  (as written), or give the planner, which has no write, the tools directly?
-  Recommended: the separate step. It keeps every agent that writes or plans
-  away from a live connector, and its report is one file a reviewer can read.
-  (ask: Pat)
-- [ ] Q2. The refused pattern in REQ-003: is a fixed list in `loop.py` right,
-  or should it also take additions from the factory's `loop.json`?
-  Recommended: fixed, with additions allowed but never removals. (ask: Pat)
-- [ ] Q3. Should an issue whose terms the graph marks `draft` or
-  `deprecated`, not `certified`, stop for a person instead of going on?
-  Recommended: go on, and say so in the pull request; a lookup is a help, not a
-  gate (REQ-007). (ask: Pat)
-- [ ] Q4. AC-010 runs on a sandbox repo with the example's invented graph. Is
-  that enough to call it complete, or does it also need one run against a real
-  graph under a customer's written agreement? Recommended: the sandbox for
-  `complete`; a real graph is the first customer's onboarding, not this spec.
-  (ask: Pat)
+None. All resolved by Pat on 2026-12-04:
+
+- [x] Q1. A separate context step, a read-only agent holding only the allowed
+  tools, whose report is quoted into the plan and build prompts. No agent that
+  plans or writes holds the connector (REQ-004, REQ-006, FS-001).
+- [x] Q2. The refused words are fixed in `loop.py`, and the factory's
+  `loop.json` may add to them but never remove one (REQ-003).
+- [x] Q3. A draft or deprecated term doesn't stop the issue. The pull request
+  names each term's status so the reviewer sees it (REQ-007, REQ-010).
+- [x] Q4. AC-010's sandbox run on the example's invented graph is enough for
+  `complete`. A real graph is a customer's onboarding, under their written
+  agreement, not this spec.
