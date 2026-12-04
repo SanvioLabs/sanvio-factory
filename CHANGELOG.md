@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-03: Factory health draws what each loop worked on, step by step
+## 2026-12-04: Factory health draws what each loop worked on, step by step
 
 *Factory health* has a *Step timeline*: a lane for each node and loop, and a bar for each step a run worked at, such as `BUILD #12`, colored by step, empty while the loop is idle. It takes the Project picker and the time range. Finished runs come from the bundle and the step in progress from the latest heartbeat. This answers RQ-10, what each node's loop worked on through the day.
 
