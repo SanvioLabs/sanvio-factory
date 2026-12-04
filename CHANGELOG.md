@@ -48,6 +48,8 @@ An eval case can now review a real commit with the code around it. In place of a
 
 Files: [`scripts/eval_agents.py`](scripts/eval_agents.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`docs/factory-evals.md`](docs/factory-evals.md), [`CHANGELOG.md`](CHANGELOG.md).
 
+**Do:** nothing. A suite of real commits goes in a private repository, never this one.
+
 ## 2026-12-04: auto_merge holds pull requests that change held paths
 
 With `auto_merge` on, `loop.py review` no longer merges a pull request that changes a held path, whatever its grade, and the log says `it changes held paths:` and names them. A person merges it by hand. A held path is one a glob in the new `auto_merge.hold_paths` matches. Where the base has `security/VERSION` from [`tools/api-security/`](tools/api-security/), `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS` and `config.json`'s `deploy_workflows` are held too, and a hardened project's `security/hold-paths.txt` globs as well. The hold files are read from the base just fetched from `origin`, never from a working tree or the pull request. Anything that can't be read holds the merge: a base that can't be fetched, a security file that's missing or unreadable, or a changed-file list GitHub can't give whole. `hold_paths` is set where `auto_merge` is, and one set at the top level reaches every project.
