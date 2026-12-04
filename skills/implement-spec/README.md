@@ -50,7 +50,7 @@ in which case it records the blocker and moves on.
 This skill calls both, once per task.
 
 It is the third step of a loop: [create-spec](../create-spec/SKILL.md) (or
-[recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) for existing code) writes the spec,
+[recover-spec](../recover-spec/SKILL.md) for existing code) writes the spec,
 [plan-spec](../plan-spec/SKILL.md) writes the plan and task list this reads,
 and [review-spec](../review-spec/SKILL.md) is the independent review once the
 last task is checked.

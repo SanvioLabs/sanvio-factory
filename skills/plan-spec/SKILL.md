@@ -43,7 +43,7 @@ records the binding.
 
 - `$1`: a spec ID (`004`, `SPEC-004`, `004-session-expiry`) or a path to a
   [`SPEC.md`](SPEC.md). A path is how a whole-system spec from
-  [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) gets planned in place at the
+  [recover-spec](../recover-spec/SKILL.md) gets planned in place at the
   repository root. A change to a recovered system goes through
   [create-spec](../create-spec/SKILL.md) first.
 

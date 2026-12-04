@@ -27,7 +27,7 @@ specs/004-session-expiry/
 place. For a spec from [create-spec](../create-spec/SKILL.md) that is its
 numbered folder.
 
-A spec from [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) arrives two ways, and they
+A spec from [recover-spec](../recover-spec/SKILL.md) arrives two ways, and they
 plan differently:
 
 | Recovered spec | How it gets planned |
@@ -200,7 +200,7 @@ If the gate failed, the output is the gap list instead, and nothing is written.
 | Skill | Relationship |
 |---|---|
 | [create-spec](../create-spec/SKILL.md) | Writes the spec this reads, and ships the templates this writes from |
-| [recover-spec](https://github.com/Stelliad/stelliad-skills/blob/main/skills/recover-spec/SKILL.md) | The other source of a spec. Its undecided and contradiction grades are what this skill's Ready gate checks |
+| [recover-spec](../recover-spec/SKILL.md) | The other source of a spec. Its undecided and contradiction grades are what this skill's Ready gate checks |
 | [stress-test-plan](https://github.com/Stelliad/stelliad-skills/blob/main/skills/stress-test-plan/SKILL.md) | Attacks the plan before anyone builds it, when being wrong is expensive |
 | [implement-spec](../implement-spec/SKILL.md) | Consumes `PLAN.md` and `TASKS.md` next |
 | [test-first](../test-first/SKILL.md), [verify-done](../verify-done/SKILL.md) | What each task's verification command will be held to. Write commands those two can use |

@@ -101,9 +101,8 @@ version and scope and no path.
    proposal they didn't make.
 4. **Review what changed, if they own this factory.** Ask once: "Do you own
    this factory?" On a no, or if the plugin output has no `Changed since` line,
-   skip this step. On a yes, run `stelliad:review-skill` on the installed folder
-   of each changed or new plugin, or [`skills/review-skill/`](../review-skill/SKILL.md) where Stelliad isn't
-   installed. Read each folder from `claude plugin list --json` yourself, and
+   skip this step. On a yes, run [`skills/review-skill/`](../review-skill/SKILL.md) on the installed folder
+   of each changed or new plugin. Read each folder from `claude plugin list --json` yourself, and
    never put it in the report. There is no old version on disk to diff against,
    so the review reads the whole folder and its changelog if it has one. The
    findings go under `## Changed plugins` in the report. Don't ask again for

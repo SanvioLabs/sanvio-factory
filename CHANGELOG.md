@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-03: The loop asks a claim command before it takes an issue
+## 2026-12-04: The loop asks a claim command before it takes an issue
 
 A new `claim_command` in `loop.json`, empty by default, is asked once per issue run, after the dependency check and before any label, comment or worktree, as `<command> OWNER/NAME N`. Exit 0 takes the issue. Anything else, a command that can't start, or one that runs past 60 seconds leaves the issue unchanged on GitHub with no worktree made, writes a `CLAIM` line to `loop.log`, and holds that issue back for `poll_seconds` while the loop takes the next. So two machines sharing a repo don't both take one issue. The command gets the agents' environment, and whatever owns the claim releases it.
 
@@ -51,6 +51,80 @@ A new `claim_command` in `loop.json`, empty by default, is asked once per issue 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless several machines share a repo; then set claim_command in loop.json
+
+## 2026-12-04: Factory health draws what each loop worked on, step by step
+
+*Factory health* has a *Step timeline*: a lane for each node and loop, and a bar for each step a run worked at, such as `BUILD #12`, colored by step, empty while the loop is idle. It takes the Project picker and the time range. Finished runs come from the bundle and the step in progress from the latest heartbeat. This answers RQ-10, what each node's loop worked on through the day.
+
+To draw it, the loop's history line now keeps `steps`, each step a run worked at and when it began, in the loop's own clock. The bundle carries them in UTC, converted on the machine, followed by `["", end]` for the run's end. A line from before this change has no `steps` and still exports.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/export.py`](scripts/export.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/queries/health-timeline.sql`](examples/usage-store/queries/health-timeline.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), the tests, `CHANGELOG.md`.
+
+**Do:** update the store before the machines. A store on the old shape rejects a bundle carrying `steps`, so rebuild and deploy the store first (in the cloud, build and push a new image and apply; locally, rebuild the image), then update each machine and restart its loops.
+
+## 2026-12-04: The eval how-to's start command makes the loop:blocked label
+
+The start command in [`examples/eval-suite/README.md`](examples/eval-suite/README.md) created only the `loop-ready` label, and the loop now won't start in a repo without `loop:blocked`, so a run that followed it stopped before its first issue. The command creates both now.
+
+Files: [`examples/eval-suite/README.md`](examples/eval-suite/README.md), [`CHANGELOG.md`](CHANGELOG.md)
+
+**Do:** if you copied the old start command, add `gh label create loop:blocked -R {repo} --force &&` after the `loop-ready` one.
+
+## 2026-12-03: Kiro builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.
+
+**Controls:** AC-5, AU-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_kiro_guard.py`](tests/test_kiro_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Kiro builds. Then sign in with `kiro-cli login`, set `"agent": "kiro:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
+## 2026-12-03: Run one named issue with run-one
+
+`python3 scripts/loop.py run-one --issue N` works issue N from pickup to a pull request or a block, then exits: 0 for a pull request, 2 for a block, 3 for a block over `max_issue_tokens`, and 1 for anything else. It's for a short-lived container or CI job that runs one issue each, such as one running on a GitHub App's token. It never lists issues, asks `gh api user` on the way in, takes the lock or opens tmux. It makes the checks `run` makes before it takes any issue, then refuses a closed issue, one without `ready_label`, one carrying `blocked_label`, one whose block GitHub hasn't taken yet, and any start while a live loop holds the lock in the same clone. It doesn't skip an issue assigned to someone else, which needs `gh api user`. `run` works as before. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says what it leaves out, and that a Ctrl-C ends it without stopping the agents it started.
+
+**Needs:** 2026-11-30: A caller's agent's setsid child is ended by its sandbox
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
+
+## 2026-12-03: A caller's commands read fewer sysctls and semaphores
+
+A caller project's commands could read every `sysctl`, process listings included, use any of your named POSIX semaphores, and ask macOS's `diagnosticd` for the unified log. They now read only the `sysctl`s a measured workload reads (OS version, host name, hardware size, CPU feature flags, and the name lookups `sysctl -n` makes), use only the semaphores Python's `multiprocessing` names `/mp-...`, and don't get `diagnosticd`; a failing command's refusals leave `diagnosticd`'s out. The `log stream` that collects refusals now stops at 8 MB, and is read no further than that. A loop killed while a caller's command ran left it running: the next `run` ends it, found by a pid file the loop now writes beside it and checked against its start time and command line, and removes the files it left.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a caller project's tests read a `sysctl` or use a semaphore off these lists: a failing command's output names what was refused.
+
+## 2026-12-03: Docs say the spec and ticket skills are local
+
+[`steering/data-and-tools.md`](steering/data-and-tools.md) gave the Stelliad plugin's reason for being on as its `create-ticket` and `create-spec` skills, which now live in [`skills/`](skills/). It now names what the plugin is still on for. The workshop's spec card runs `/recover-spec` from this repo, and [`skills/factory-trends/`](skills/factory-trends/) reviews changed plugins with this repo's own `review-skill` rather than Stelliad's.
+
+Files: [`steering/data-and-tools.md`](steering/data-and-tools.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md)
+
+**Do:** nothing.
+
+## 2026-12-03: The pull request chart's project names stand upright
+
+*Factory activity*'s pull request chart writes each project's name at 90 degrees, so long names no longer run into one another. A name longer than 24 characters is cut short with an ellipsis.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image.
+
+## 2026-12-03: recover-spec lives in skills/
+
+[`skills/recover-spec/`](skills/recover-spec/) works backwards from code that runs with no written spec: it reads the repo, grades every statement observed, inferred, intended, undecided or contradiction, and returns the undecided ones as questions for whoever owns the system. Copied from Stelliad at `65632a3` like the nine before it, with Stelliad's licence beside it. Its default routes already match [`steering/building-and-testing.md`](steering/building-and-testing.md): `SPEC.md` at the root, subsystems in [`docs/specs/`](docs/specs/). The spec skills that pointed at Stelliad's copy now point here.
+
+Files: [`skills/recover-spec/`](skills/recover-spec/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/)
+
+**Do:** nothing. Run `/recover-spec <repo-path>`.
 
 ## 2026-12-03: Spec, ticket and done skills live in skills/
 

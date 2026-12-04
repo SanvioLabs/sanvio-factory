@@ -55,9 +55,8 @@ asks that only what's needed runs, so each one's reason is here. They read and
 show, and none reaches anything beyond what its row names. None of the four
 mods changes a tracked file: what they keep, such as `github-status`'s
 `.sanvio/project/` and `factory-dashboard`'s caches, goes under `.sanvio/`,
-which git ignores. Stelliad writes only when you run one of its skills: an
-issue from `create-ticket`, a spec from `create-spec`, code from
-`implement-spec`.
+which git ignores. Stelliad writes only when you run one of its skills, and
+the ones that write issues, specs and code now live in [`skills/`](../skills/) instead.
 
 | Plugin | What it reads | Why it's on |
 |---|---|---|
@@ -65,7 +64,7 @@ issue from `create-ticket`, a spec from `create-spec`, code from
 | `github-status` | This repo's actions, pull requests and issues on GitHub, through `gh` and your login | So a running check or a waiting pull request shows without a browser tab |
 | `factory-dashboard` | The local logs and `.loop/` records, through [`scripts/dashboard_data.py`](../scripts/dashboard_data.py), which asks GitHub for merged pull requests through `gh` | The factory's numbers in one pane |
 | `factory-floor` | The loop's `.loop/` records, including each issue's pull request link, which it opens in your browser when you click it, and, over SSH, the `.loop/` files of the machines listed in `.sanvio/factory-floor/machines.json`, and the test suite runs [`scripts/run_tests.py`](../scripts/run_tests.py) records in `.sanvio/tests/`. **Watch** on another machine's issue checks over SSH that its tmux session is there, then copies an SSH command that attaches to it read-only, for you to run | So you can watch the loop work |
-| `stelliad` | Nothing until one of its skills runs. It's pinned to one reviewed commit in [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json) | Its `create-ticket` and `create-spec` skills write the issues the loop takes |
+| `stelliad` | Nothing until one of its skills runs. It's pinned to one reviewed commit in [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json) | The rest of Stelliad's library, such as `secret-scan`, `repo-audit`, `review-intake` and `stress-test-plan`, without a review step for each. The spec, ticket and done skills the loop depends on are copies in [`skills/`](../skills/), so switching it off loses none of them |
 
 The loop's agents load only the plugins the factory's [`.claude/settings.json`](../.claude/settings.json) enables, plus, in a project that isn't a caller's, the ones its own checkout enables, so a plugin someone has enabled for all their own sessions, or synced from claude.ai, stays out of them.
 
