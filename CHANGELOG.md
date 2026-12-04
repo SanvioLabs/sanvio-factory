@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
+
+From round 2, the loop's reviewer gets its own review of the round before, quoted as evidence, and writes a `REVERSES:` line naming each earlier finding it now contradicts, as `<the earlier finding> -> <this review's finding>`, or `REVERSES: none`. A FIX that reverses an earlier finding no longer starts another build: the issue is labelled `loop:blocked`, and the comment quotes what each round said and asks which holds. A PASS that reverses one opens the pull request as usual, with a `## Reversed in review` section. The history line gains `reversed`, true or false for each round. Round 1's review prompt is unchanged, and a `REVERSES:` line in round 1 or on a review that didn't run counts for nothing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which finding holds: take `loop:blocked` off and put `loop-ready` back.
+
 ## 2026-12-04: A default project's commands leave nothing running
 
 In the default sandbox, a project's `test_command`, `generate_command` and `setup_command` now run held, as they already did under `sandbox_strict` and for a caller: nothing on stdin, a session of their own with no terminal, and whatever a command leaves running in that session ended before the loop's own git runs in the worktree. Before, a process one started in the background kept running, and could stage a repository or change the index while the loop's git read it. Where the session can't be confirmed empty, the command fails with code 125 and the loop runs no git in that worktree until it stops. A process started with `setsid` isn't found. Off a Mac, or with `sandbox_commands` false, the commands run as before. Under `sandbox_strict` too, a held command that opened a terminal by name, such as the loop's tmux pane or another of your terminal windows, made it its session's own, and macOS cut that terminal off for everyone when the command ended: the session's first process is now a shell that only runs the command and passes on its exit code, so that can't happen. A held command killed by a signal now exits with 128 plus the signal's number, as a shell reports it.
