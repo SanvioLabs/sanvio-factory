@@ -729,6 +729,53 @@ class TestPureParts(unittest.TestCase):
         self.assertIn("## Review\n\nLooks right.\n\n## Reversed in review\n\nThe reviewer's review of round 2 "
                       "contradicts its review of round 1. Round 1 said:\n\n> a\n\nRound 2 says:\n\n> b\n\n", body)
 
+    # -- a plan that contradicts itself (#899), the parts --------------------
+
+    CONFLICT_ASK = ("On a line of its own just above the REASONS line, write CONFLICT: followed by any two statements "
+                    "in the plan that disagree about what the build should do, quoted as \"<first statement>\" | "
+                    "\"<second statement>\", or CONFLICT: none.")
+
+    def test_every_review_prompt_asks_for_the_conflict_line_before_the_reasons(self):
+        for previous in ("", "An earlier review."):
+            with self.subTest(previous=previous):
+                prompt = loop.review_prompt("Plan.", "+x", "ok", 0, previous=previous)
+                self.assertIn(self.CONFLICT_ASK, prompt)
+                self.assertLess(prompt.index("CONFLICT:"), prompt.index("REASONS:"))
+        self.assertNotIn("REVERSES", loop.review_prompt("Plan.", "+x", "ok", 0))
+
+    def test_the_conflict_ask_stays_out_of_the_other_prompts(self):
+        for other in self.other_prompts():
+            self.assertNotIn("CONFLICT:", other)
+
+    def test_parse_conflict_reads_the_last_line_and_splits_on_the_first_pipe(self):
+        text = ('CONFLICT: "old" | "x"\nfindings\nCONFLICT:  "a is kept" | "a is removed" | "c"  \n'
+                "REASONS: none\nVERDICT: PASS")
+        self.assertEqual(loop.parse_conflict(text, True), ["a is kept", 'a is removed" | "c'])
+        self.assertEqual(loop.parse_conflict("conflict: a is kept | a is removed", True), ["a is kept", "a is removed"])
+        self.assertEqual(loop.parse_conflict("CONFLICT: only one statement", True), ["only one statement"])
+
+    def test_parse_conflict_keeps_a_quoted_table_row_whole(self):
+        text = 'CONFLICT: "| Validate | runs the tests |" | "Validate runs nothing"'
+        self.assertEqual(loop.parse_conflict(text, True), ["| Validate | runs the tests |", "Validate runs nothing"])
+
+    def test_parse_conflict_is_empty_for_none_blank_missing_and_not_ran(self):
+        for text in ("CONFLICT: none", "CONFLICT: None.", "CONFLICT: **NONE**", "CONFLICT: `none`", "CONFLICT:",
+                     "CONFLICT:   ", 'CONFLICT: "a" | "b"\nCONFLICT: none', "VERDICT: FIX", "", None):
+            with self.subTest(text=text):
+                self.assertEqual(loop.parse_conflict(text, True), [])
+        self.assertEqual(loop.parse_conflict('CONFLICT: "a" | "b"', False), [])
+
+    def test_a_block_comment_quotes_both_statements_and_asks_which_holds(self):
+        text = loop.block_comment(12, "why", 1, loop.DEFAULTS, conflict=["keep a @someone", "drop a\nnow"])
+        self.assertIn("The plan says:\n\n> keep a @​someone\n\nIt also says:\n\n> drop a now\n\nWhich holds? "
+                      "Say so in the ticket, then take loop:blocked off and put loop-ready back.", text)
+        whole = loop.block_comment(12, "why", 1, loop.DEFAULTS, conflict=["the whole line"])
+        self.assertIn("The plan says:\n\n> the whole line\n\nIt also says:\n\n> (no statement given)", whole)
+        long = loop.block_comment(12, "why", 1, loop.DEFAULTS, conflict=["f" * 9000, "s" * 9000])
+        self.assertNotIn("f" * (loop.SAID_CAP // 2 + 1), long)
+        self.assertIn("f" * (loop.SAID_CAP // 2), long)
+        self.assertNotIn("The plan says", loop.block_comment(12, "why", 1, loop.DEFAULTS))
+
     def test_the_money_rule_stays_out_of_the_other_prompts(self):
         for other in self.other_prompts():
             for part in (self.MONEY_BLOCKS, self.REAL_COST, self.MONEY_UNTOUCHED,
@@ -1349,6 +1396,12 @@ elif "You are the reviewer" in prompt:
     if os.path.exists(os.path.join(state, "review-says-once")):  # the first review's alone
         print(open(os.path.join(state, "review-says-once")).read().strip())
         os.remove(os.path.join(state, "review-says-once"))
+    # review-says-from holds N on its first line and then text the Nth review on prints, counted from review-prompts.
+    says_from = os.path.join(state, "review-says-from")
+    if os.path.exists(says_from):
+        start, _, says = open(says_from).read().partition("\\n")
+        if len(open(os.path.join(state, "review-prompts")).read().splitlines()) >= int(start):
+            print(says.strip())
     print("VERDICT: " + verdict)
     # review-exits holds N: the Nth review on, counted from review-prompts, prints its text and then exits 3.
     exits = os.path.join(state, "review-exits")
@@ -3168,7 +3221,7 @@ class TestAPass(unittest.TestCase):
     # -- the history of runs ----------------------------------------------
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
-                    "verdicts", "fix_reasons", "tests_changed", "reversed", "tokens", "cost_usd", "agent", "reviewer",
+                    "verdicts", "fix_reasons", "tests_changed", "reversed", "conflict", "tokens", "cost_usd", "agent", "reviewer",
                     "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
                     "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back",
                     "steps"}
@@ -3512,6 +3565,101 @@ class TestAPass(unittest.TestCase):
         self.assertNotIn("issue edit 13 --add-label loop:blocked", calls)
         self.assertEqual(self.prs_opened(), ["loop/issue-13"])
         self.assertNotIn("## Reversed in review", (self.state / "gh-calls").read_text())
+
+    # -- a plan that contradicts itself (#899) -------------------------------
+
+    CONFLICT = 'CONFLICT: "feature.txt holds done" | "feature.txt stays empty"'
+    CONFLICT_QUOTED = ("The plan says:\n\n> feature.txt holds done\n\nIt also says:\n\n> feature.txt stays empty\n\n"
+                       "Which holds?")
+
+    def assert_blocked_on_a_conflict(self, round_no, conflict):
+        self.assertIn("issue edit 12 --add-label loop:blocked", self.calls())
+        comment = self.comments()[-1]
+        self.assertIn("the reviewer found two statements in the plan that disagree, in round {}".format(round_no),
+                      comment)
+        self.assertIn(self.CONFLICT_QUOTED, comment)
+        self.assertEqual(len(self.builds()), round_no)  # no build after the round that found it
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["rounds"], line["conflict"]), ("blocked", round_no, conflict))
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+
+    def test_a_fix_in_round_one_with_a_conflict_blocks_and_asks_which_holds(self):
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says").write_text(self.CONFLICT)
+        self.go()
+        self.assert_blocked_on_a_conflict(1, [True])
+
+    def test_a_pass_with_a_conflict_blocks_and_opens_no_pull_request(self):
+        (self.state / "review-says").write_text(self.CONFLICT)
+        self.go()
+        self.assert_blocked_on_a_conflict(1, [True])
+        self.assertEqual(self.history()[0]["verdicts"], ["PASS"])
+
+    def test_a_conflict_in_round_two_after_a_fix_blocks_there(self):
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says-from").write_text("2\n" + self.CONFLICT)
+        self.go()
+        self.assert_blocked_on_a_conflict(2, [False, True])
+
+    def test_a_review_with_no_conflict_runs_as_it_did(self):
+        for verdict in ("FIX", "PASS"):
+            for says in (None, "CONFLICT: none", "CONFLICT:"):
+                with self.subTest(verdict=verdict, says=says):
+                    self.tearDown()
+                    self.setUp()
+                    self.cfg["max_rounds"] = 3
+                    (self.state / "verdict").write_text(verdict)
+                    if says:
+                        (self.state / "review-says").write_text(says)
+                    self.go()
+                    line = self.history()[0]
+                    if verdict == "FIX":
+                        self.assertEqual(len(self.builds()), 3)
+                        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False, False]))
+                        self.assertIn("still failing after 3 rounds", self.comments()[-1])
+                        self.assertNotIn("Which holds?", self.comments()[-1])
+                    else:
+                        self.assertEqual((line["outcome"], line["conflict"]), ("pr", [False]))
+                        self.assertEqual(self.prs_opened(), ["loop/issue-12"])
+                        self.assertNotIn("--add-label loop:blocked", (self.state / "gh-calls").read_text())
+
+    def test_a_review_that_exits_non_zero_is_no_conflict(self):
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says").write_text(self.CONFLICT)
+        (self.state / "review-exits").write_text("1")  # every review prints its text, then exits 3
+        self.go()
+        self.assertEqual(len(self.builds()), 3)
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False, False]))
+        self.assertNotIn("Which holds?", self.comments()[-1])
+
+    def test_a_conflict_on_one_issue_leaves_the_others_run_alone(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        (self.state / "review-says-issue-12").write_text(self.CONFLICT)
+        self.go_workers(workers=1)
+        found = {l["issue"]: (l["outcome"], l["conflict"]) for l in self.history()}
+        self.assertEqual(found, {12: ("blocked", [True]), 13: ("pr", [False])})
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertNotIn("issue edit 13 --add-label loop:blocked", calls)
+        self.assertEqual(self.prs_opened(), ["loop/issue-13"])
+        posted = (self.state / "gh-calls").read_text().split("issue comment ")[1:]
+        self.assertEqual([c.split()[0] for c in posted if "The plan says:" in c], ["12"])
+        self.assertFalse(any("Which holds?" in c for c in posted if c.split()[0] == "13"))
+
+    def test_a_conflict_and_a_reversal_in_one_fix_post_the_conflicts_comment(self):
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says-from").write_text("2\n" + self.CONFLICT + "\n" + self.REVERSAL)
+        self.go()
+        self.assert_blocked_on_a_conflict(2, [False, True])
+        comment = self.comments()[-1]
+        self.assertNotIn("the reviewer reversed an earlier finding", comment)
+        self.assertNotIn("contradicts its review of round 1", comment)
+        self.assertEqual(self.history()[0]["reversed"], [False, True])
 
     def test_a_stop_before_round_one_adds_a_stopped_line(self):
         runner = loop.Loop(self.work, self.cfg)

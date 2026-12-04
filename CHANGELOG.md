@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Reviewer flags a self-contradicting plan
+
+On every round, from the first, the loop's reviewer writes a `CONFLICT:` line quoting any two statements in the plan that disagree about what the build should do, as `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review that quotes two blocks the issue whatever its verdict, before the reversal check and before any pull request: the issue is labelled `loop:blocked`, and the comment quotes both statements and asks which holds. The history line gains `conflict`, true or false for each round. A `CONFLICT:` line on a review that didn't run counts for nothing.
+
+**Needs:** 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which statement holds: take `loop:blocked` off and put `loop-ready` back.
+
 ## 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
 
 From round 2, the loop's reviewer gets its own review of the round before, quoted as evidence, and writes a `REVERSES:` line naming each earlier finding it now contradicts, as `<the earlier finding> -> <this review's finding>`, or `REVERSES: none`. A FIX that reverses an earlier finding no longer starts another build: the issue is labelled `loop:blocked`, and the comment quotes what each round said and asks which holds. A PASS that reverses one opens the pull request as usual, with a `## Reversed in review` section. The history line gains `reversed`, true or false for each round. Round 1's review prompt is unchanged, and a `REVERSES:` line in round 1 or on a review that didn't run counts for nothing.
