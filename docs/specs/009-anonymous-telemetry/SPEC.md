@@ -208,7 +208,7 @@ None identified for this spec. It calls no model.
 ## Out of Scope
 
 - A public dashboard of the counts.
-- Telemetry from projects under `projects/` or from a caller project's loop.
+- Telemetry from projects under [`projects/`](../../../projects/) or from a caller project's loop.
   The rollup counts the factory's own loop and skills; whether a project's
   loop runs count is Q5.
 - Sending SPEC-004's detailed mode to Sanvio, ever.
@@ -219,7 +219,7 @@ None identified for this spec. It calls no model.
 - [ ] Q2. Is default-on lawful for the factory's users, above all in the EU, where storing an ID on someone's machine can need consent whatever it identifies? If not, the notice becomes a question and the default flips to off. (ask: Pat, with the `gc` agent's review, then a lawyer)
 - [ ] Q3. Where does the receiving end run: which AWS account, which service (for example API Gateway and Lambda writing to S3), which domain, and in which repository does its infrastructure code live? (ask: Pat)
 - [ ] Q4. How long are rollups kept? 13 months is proposed, for a year-on-year view. (ask: Pat)
-- [ ] Q5. Should a project's loop under `projects/`, and a caller project's, count in the rollup, or only the factory's own loop and sessions? (ask: Pat)
+- [ ] Q5. Should a project's loop under [`projects/`](../../../projects/), and a caller project's, count in the rollup, or only the factory's own loop and sessions? (ask: Pat)
 - [ ] Q6. Who reads the counts, and where: the usage store's Grafana pointed at a second bucket, or something else? (ask: Pat)
 - [ ] Q7. Are the bands right: rounds per run 1, 2, 3, 4 or more; tokens per run under 100k, 100k to 1M, 1M to 10M, over 10M? (ask: Pat)
 - [ ] Q8. Should Sanvio's own copies, including customer-bound fleet nodes, send too, or is telemetry off on every machine Sanvio runs, as its own numbers already reach it through SPEC-004? (ask: Pat)
