@@ -107,7 +107,7 @@ CALLER_READ_ALLOW = ("~/.nvm", "~/.pyenv", "~/.rbenv", "~/.rustup", "~/.volta", 
                      "~/.local/share/uv", "~/.bun/bin")
 
 DEFAULTS = {
-    # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex or kiro,
+    # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex, kiro or gemini,
     # with an optional :model, stands for the right command (see command()).
     "agent": "claude -p --permission-mode acceptEdits",
     # The agent that plans and reviews. It is told not to edit, and any edit is thrown away.
@@ -118,7 +118,7 @@ DEFAULTS = {
     "review_agent": "",
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
-    # reader_agent and review_agent, each a name as above (claude, codex, ollama or kiro, with an optional :model),
+    # reader_agent and review_agent, each a name as above (claude, codex, ollama, kiro or gemini, with an optional :model),
     # never a command line. The first rule that matches sets those roles for the whole run, and the roles it
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
@@ -341,7 +341,7 @@ STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # stop_over_budget()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
-AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
+AGENT_NAMES = ("claude", "codex", "ollama", "kiro", "gemini")
 # A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
 # after it: kiro-cli takes an agent by name, never by path, and looks in the session's own .kiro/agents/ before this
 # folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
@@ -352,6 +352,20 @@ KIRO_AGENT_PREFIX = "sanvio-factory-"
 # review flagged (its file tools can't delete), and the test command with builder_runs_tests. aws, delegate,
 # knowledge and any MCP server stay out.
 KIRO_BUILD_TOOLS = ("read", "write", "grep", "glob")
+# A named gemini build or tester runs Gemini CLI with a home of its own the loop makes for that one session, a
+# folder under the system temp folder it removes after (gemini_settings()), named in GEMINI_CLI_HOME. Gemini CLI
+# takes its user settings from there, so the session has the loop's and none of the user's own: no MCP server, no
+# extension, no hook. A system settings file would win over a user's too, but Gemini CLI 0.71.1 skips one whose
+# folder root doesn't own.
+GEMINI_SETTINGS_PREFIX = "sanvio-factory-gemini-"
+# Gemini CLI's built-in tools a named gemini build gets, each held by .claude/hooks/gemini_guard.py. Its shell
+# comes too, for the commands gemini_shell_patterns() names and no other: git rm always, so a build can remove a
+# file a review asked it to, and the test command with builder_runs_tests.
+GEMINI_BUILD_TOOLS = ("read_file", "write_file", "replace", "glob", "grep_search", "list_directory")
+# Tools Gemini CLI would otherwise register that a build doesn't get: the web, memory, questions for a person,
+# skills, plans and Gemini's own task lists. gemini_guard.py refuses any of them anyway.
+GEMINI_EXCLUDED_TOOLS = ("web_fetch", "google_web_search", "save_memory", "read_many_files", "ask_user",
+                         "activate_skill", "write_todos", "enter_plan_mode", "exit_plan_mode", "get_internal_docs")
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -1528,7 +1542,7 @@ def enabled_plugins(folder):
 
 
 def named(value):
-    """(name, model) when value is claude, codex, ollama or kiro with an optional :model, else (None, "").
+    """(name, model) when value is claude, codex, ollama, kiro or gemini with an optional :model, else (None, "").
 
     It splits on the first colon only, so an Ollama tag stays whole: ollama:qwen3:8b runs qwen3:8b.
     """
@@ -1549,9 +1563,10 @@ RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 
 def model_rules_problem(cfg):
     """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
-    when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama or
-    kiro with an optional :model, never a command line, and one that can do that role's job, as command() says: so
-    never ollama for a build, never kiro for anything but a build, and never ollama with no model."""
+    when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama,
+    kiro or gemini with an optional :model, never a command line, and one that can do that role's job, as command()
+    says: so never ollama for a build, never kiro or gemini for anything but a build, and never ollama with no
+    model."""
     rules = cfg.get("model_rules", [])
     if not isinstance(rules, list):
         return "{} isn't a list of rules".format(marked(repr(rules), cap=100))
@@ -1604,14 +1619,14 @@ def model_rules_problem(cfg):
 
 def roles_problem(cfg, roles, which):
     """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
-    must be a name, claude, codex, ollama or kiro with an optional :model, never a command line, and one command()
+    must be a name, claude, codex, ollama, kiro or gemini with an optional :model, never a command line, and one command()
     can run in that role."""
     for role in MODEL_ROLES:
         if role not in roles:
             continue
         value = roles[role]
         if not isinstance(value, str) or named(value)[0] is None:
-            return "{} gives {} {}, which isn't claude, codex, ollama or kiro with an optional :model".format(
+            return "{} gives {} {}, which isn't claude, codex, ollama, kiro or gemini with an optional :model".format(
                 which, role, marked(repr(value), cap=100))
         why = command(dict(cfg, **{role: value}), role)[1]
         if why:
@@ -1762,6 +1777,16 @@ def command(cfg, which):
         if not build:
             return None, "kiro runs only as a build or tester agent, since nothing here holds it to read tools"
         return ["kiro-cli", "chat", "--no-interactive"] + (["--model", model] if model else []), None
+    if name == "gemini":
+        # Its settings, tools and the guard come with the settings file Loop.argv() points it at (gemini_settings()).
+        # yolo: nobody is there to approve a call, and gemini_guard.py checks each one first. --skip-trust trusts the
+        # worktree for this session, which a session with nobody to ask needs; argv() refuses a worktree with a
+        # .gemini/ folder, so no settings, hooks or .env of the checkout's own are loaded by it. JSON output carries
+        # the session's token counts (gemini_result()).
+        if not build:
+            return None, "gemini runs only as a build or tester agent, since nothing here holds it to read tools"
+        return (["gemini", "--approval-mode", "yolo", "--skip-trust", "--output-format", "json"]
+                + (["-m", model] if model else []) + ["-p", ""]), None
     if build:
         return None, "Ollama has no tools to edit files with"
     if not model:
@@ -1786,12 +1811,98 @@ def kiro_shell_patterns(test_command=None):
     return patterns
 
 
-def uses_kiro(cfg):
-    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+def uses_kiro(cfg, name="kiro"):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro, or the name given."""
     sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
     sets += [found.get("on_fail") for found in list(sets)]
-    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == "kiro"
+    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == name
                for roles in sets for role in MODEL_ROLES)
+
+
+def gemini_shell_patterns(test_command=None):
+    """The commands a named gemini build's shell may run, each a regular expression gemini_guard.py matches whole:
+    git rm, and test_command when the build runs tests. Each takes arguments with no character that chains, pipes,
+    redirects or substitutes, as kiro_test_pattern() does, so `git rm x && curl ...` matches neither."""
+    rest = r"( [^;&|<>`$\n\r]*)?"
+    patterns = [r"git rm" + rest]
+    if test_command and test_command.strip():
+        patterns.append(re.escape(test_command.strip()) + rest)
+    return patterns
+
+
+def gemini_settings_folder(cmd):
+    """The home gemini_settings() made for cmd's session, when it did, else None."""
+    for word in cmd or []:
+        if word.startswith("GEMINI_CLI_HOME="):
+            folder = Path(word.split("=", 1)[1])
+            if (folder.name.startswith(GEMINI_SETTINGS_PREFIX)
+                    and folder.parent == Path(os.path.realpath(tempfile.gettempdir()))):
+                return folder
+    return None
+
+
+def drop_gemini_settings(cmd):
+    """Remove the settings folder gemini_settings() wrote for cmd's session, if it did. Nothing for any other
+    command."""
+    folder = gemini_settings_folder(cmd)
+    if folder:
+        shutil.rmtree(str(folder), ignore_errors=True)
+
+
+def gemini_folder(checkout):
+    """The name of a .gemini folder at the top of checkout, in any case, or None. Gemini CLI loads its settings,
+    hooks and .env when it trusts the folder, which a session with nobody to ask has to."""
+    if not checkout:
+        return None
+    try:
+        names = os.listdir(str(checkout))
+    except OSError:
+        return None
+    return next((name for name in sorted(names) if name.casefold() == ".gemini"), None)
+
+
+def program(cmd):
+    """The program cmd runs: its first word, or the first after env and the VAR=value words that follow it."""
+    words = list(cmd or [])
+    if words and Path(words[0]).name == "env":
+        words = words[1:]
+        while words and "=" in words[0] and not words[0].startswith("-"):
+            words = words[1:]
+    return Path(words[0]).name if words else ""
+
+
+def gemini_result(text):
+    """(the reply, its usage) for the JSON Gemini CLI prints with --output-format json, else None.
+
+    The usage is the four token counts, summed over each model the session used: input is the prompt tokens the
+    cache didn't serve, output the reply's and the thinking's, cache_read what the cache did. cost_usd is None:
+    Gemini CLI reports no price."""
+    found = None
+    # Gemini CLI's own warnings can come ahead of it, on the same stream: the object starts on a line of its own.
+    for at in [0] + [m.start() + 1 for m in re.finditer(r"\n(?=\{)", text)]:
+        try:
+            found = json.JSONDecoder().raw_decode(text[at:].lstrip())[0]
+        except ValueError:
+            continue
+        if isinstance(found, dict) and "response" in found:
+            break
+        found = None
+    if found is None:
+        return None
+    models = ((found.get("stats") or {}).get("models") or {}) if isinstance(found.get("stats"), dict) else {}
+    counts = {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": None, "cache_read_tokens": 0}
+    seen = False
+    for metrics in models.values() if isinstance(models, dict) else []:
+        tokens = metrics.get("tokens") if isinstance(metrics, dict) else None
+        if not isinstance(tokens, dict):
+            continue
+        seen = True
+        number = lambda key: tokens.get(key) if isinstance(tokens.get(key), int) else 0  # noqa: E731
+        counts["input_tokens"] += number("input")
+        counts["output_tokens"] += number("candidates") + number("thoughts")
+        counts["cache_read_tokens"] += number("cached")
+    reply = found.get("response") if isinstance(found.get("response"), str) else ""
+    return reply, (dict(counts, cost_usd=None) if seen else None)
 
 
 def kiro_agent_name(cmd):
@@ -3765,7 +3876,10 @@ def output_format(cmd):
 
 
 def reports_usage(cmd):
-    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json."""
+    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
+    or gemini with json, which reports its tokens but no cost."""
+    if cmd and Path(cmd[0]).name == "gemini":
+        return output_format(cmd) == "json"
     if not cmd or Path(cmd[0]).name != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
@@ -6174,7 +6288,7 @@ class Loop:
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
         if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
-                and named(self.role_cfg()[which])[0] != "kiro"):  # argv() refuses that kiro build
+                and named(self.role_cfg()[which])[0] not in ("kiro", "gemini")):  # argv() refuses those builds
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -6191,6 +6305,7 @@ class Loop:
             return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no)
         finally:
             drop_kiro_agent(cmd)  # a named kiro's agent is for this one session
+            drop_gemini_settings(cmd)  # and a named gemini's settings
 
     def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no):
         """The rest of agent(), once argv() has given cmd: the session itself, held and swept."""
@@ -6256,8 +6371,9 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. A named kiro build or tester is held to
-        the same folders in any project (kiro_agent()), since no permission mode or sandbox holds its file tools
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro or gemini build or tester is
+        held to the same folders in any project (kiro_agent(), gemini_settings()), since no permission mode or
+        sandbox holds its file tools
         to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
         reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
         if reader or which not in ("agent", "tester_agent"):
@@ -6265,7 +6381,7 @@ class Loop:
         cmd = command(self.role_cfg(), which)[0]
         if cmd is None:
             return None
-        kiro = named(self.role_cfg()[which])[0] == "kiro"
+        kiro = named(self.role_cfg()[which])[0] in ("kiro", "gemini")
         if not kiro and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
@@ -6314,6 +6430,22 @@ class Loop:
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
+        if name == "gemini":
+            if self.caller():
+                return None, "{} is gemini, and a caller's build runs only in Claude Code's sandbox".format(which)
+            if isinstance(self.cfg.get("network_allow"), list):
+                return None, ("{} is gemini, and with network_allow set a build runs only in Claude Code's "
+                              "sandbox").format(which)
+            if not folders:
+                return None, "{} is gemini, and nothing says which worktree to hold it to".format(which)
+            own = gemini_folder(checkout)
+            if own:
+                return None, ("{} is gemini, and the checkout has a {} folder, whose settings, hooks and .env "
+                              "Gemini CLI would load").format(which, own)
+            home, why = self.gemini_settings(which, folders)
+            if home is None:
+                return None, why
+            return ["env", "GEMINI_CLI_HOME={}".format(home)] + cmd, None
         settings = {}
         sources = []
         if which in ("agent", "tester_agent") and claude:
@@ -6403,6 +6535,66 @@ class Loop:
                 which, KIRO_AGENTS, err.strerror or err)
         return name, None
 
+    def gemini_settings(self, which, folders):
+        """(a Gemini CLI home for one named gemini build or tester session, None), or (None, why it can't be
+        made). The home is a folder of its own under the system temp folder, which agent() removes once the session
+        ends (drop_gemini_settings()). argv() names it in GEMINI_CLI_HOME, so Gemini CLI reads its .gemini/
+        settings.json as the user's settings, and none of the user's own: argv() refuses a checkout with a .gemini/
+        folder, so nothing outranks them.
+
+        Its tools are GEMINI_BUILD_TOOLS and the shell, and every call, an MCP server's included, goes first to
+        .claude/hooks/gemini_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree and
+        the clone's .git, each after a --confine, and lets the shell run only the commands gemini_shell_patterns()
+        names, each after a --shell. Gemini CLI lets a call through when its hook exits 1 or runs past its
+        timeout (its hook runner, 0.71.1), so the command ends in a block that exits 2, and the guard refuses
+        anything it can't read. No MCP server, no .env from the checkout, no skills, no checkpoints, and the API
+        key chosen as the way to sign in. Gemini CLI reads the key itself: from GEMINI_API_KEY when the loop's own
+        environment has it, or from ~/.gemini/.env, which the home holds a link to, never a copy. The loop never
+        opens it.
+        """
+        guard = self.root.absolute() / ".claude" / "hooks" / "gemini_guard.py"
+        if not guard.is_file():
+            return None, "{} is gemini, and the factory has no .claude/hooks/gemini_guard.py to hold it".format(which)
+        test = self.cfg.get("test_command") if which == "agent" and self.builder_runs_tests() else None
+        # Exit 2 is the guard's refusal and 0 its yes. Anything else, a Python that won't start or a crash, becomes a
+        # refusal too, since Gemini CLI would let the call through on it.
+        hook = ("{} {}{}{}; code=$?; [ $code -eq 0 ] || [ $code -eq 2 ] || "
+                "{{ echo 'gemini_guard.py could not check this call' >&2; code=2; }}; exit $code").format(
+            shlex.quote(sys.executable), shlex.quote(str(guard)),
+            "".join(" --confine " + shlex.quote(folder) for folder in folders),
+            "".join(" --shell " + shlex.quote(pattern) for pattern in gemini_shell_patterns(test)))
+        settings = {
+            "tools": {"core": list(GEMINI_BUILD_TOOLS) + ["run_shell_command"],
+                      "exclude": list(GEMINI_EXCLUDED_TOOLS)},
+            "useWriteTodos": False,
+            "mcp": {"allowed": []},
+            "skills": {"enabled": False},
+            "advanced": {"ignoreLocalEnv": True},
+            "general": {"checkpointing": {"enabled": False}},
+            "privacy": {"usageStatisticsEnabled": False},
+            "security": {"auth": {"selectedType": "gemini-api-key"}},
+            "hooksConfig": {"enabled": True},
+            "hooks": {"BeforeTool": [{"matcher": ".*", "sequential": True, "hooks": [
+                {"type": "command", "name": "sanvio-factory-guard", "command": hook, "timeout": 60000}]}]},
+        }
+        home = None
+        try:
+            # 0700, a name nobody chose before, resolved as gemini_settings_folder() looks for it.
+            home = Path(os.path.realpath(tempfile.mkdtemp(prefix=GEMINI_SETTINGS_PREFIX)))
+            (home / ".gemini").mkdir(mode=0o700)
+            path = home / ".gemini" / "settings.json"
+            with open(str(path), "x", encoding="utf-8") as out:
+                os.chmod(str(path), 0o600)
+                json.dump(settings, out, indent=2)
+            key = Path.home() / ".gemini" / ".env"
+            if os.path.lexists(str(key)):  # a link, so the loop never opens it
+                os.symlink(str(key), str(home / ".gemini" / ".env"))
+        except OSError as err:
+            if home is not None:
+                shutil.rmtree(str(home), ignore_errors=True)
+            return None, "{} is gemini, and its settings couldn't be written: {}".format(which, err.strerror or err)
+        return str(home), None
+
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
@@ -6476,6 +6668,8 @@ class Loop:
         if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
         streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
+        # A named gemini, which argv() starts through env: its JSON, printed once at the end, is the reply and usage.
+        gemini = program(cmd) == "gemini" and output_format(cmd) == "json"
         try:
             # A session of its own: a timeout kills whatever it started too, which would otherwise hold
             # its output open, and a Ctrl-C meant for the loop's terminal doesn't reach it. Its session
@@ -6606,6 +6800,10 @@ class Loop:
                         handle.write(line)
                         handle.flush()
                 proc.wait()
+                found = gemini_result("".join(said)) if gemini else None
+                if found:
+                    reply, usage = found
+                    said = [reply + ("\n" if reply and not reply.endswith("\n") else "")]
                 if (self.caller() or step == "evaluate") and not on_windows():
                     # What it started and left running could change the checkout after the loop has looked
                     # (#640), as the evaluator's browser server and browser could in any project (#785). One that
@@ -8831,6 +9029,10 @@ class Loop:
         if uses_kiro(self.cfg) and not (self.root / ".claude" / "hooks" / "kiro_guard.py").is_file():
             self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
                      "so no issue is taken")
+            return 1
+        if uses_kiro(self.cfg, "gemini") and not (self.root / ".claude" / "hooks" / "gemini_guard.py").is_file():
+            self.log("ERROR", "loop.json names gemini, and the factory has no .claude/hooks/gemini_guard.py to hold "
+                     "it, so no issue is taken")
             return 1
         # Here alone, as model_rules: review --pr takes no issue, so nothing steps back for it (#833).
         if not isinstance(self.cfg.get("step_back", False), bool):

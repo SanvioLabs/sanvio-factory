@@ -47,8 +47,9 @@ Five rules for placing a check:
   action runs (a key read, an email sent), a gate on the result is too late.
   That's the guard's job. In Codex, and in a Kiro session you start yourself,
   there's no guard, so the earliest enforced point is the hook, and the rule in
-  [`AGENTS.md`](../AGENTS.md) carries the rest. A Kiro build the loop starts is the exception: it
-  runs the guard's rules through [`kiro_guard.py`](../.claude/hooks/kiro_guard.py).
+  [`AGENTS.md`](../AGENTS.md) carries the rest. A Kiro or Gemini CLI build the loop starts is the
+  exception: it runs the guard's rules through [`kiro_guard.py`](../.claude/hooks/kiro_guard.py) or
+  [`gemini_guard.py`](../.claude/hooks/gemini_guard.py).
 - **A gate that can be run with no files checks everything.** The hook passes
   the staged files. CI passes none, so the gate checks the whole output
   folder. [`examples/proposal/gates/proposal_gate.py`](../examples/proposal/gates/proposal_gate.py) does both.

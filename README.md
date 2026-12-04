@@ -359,8 +359,9 @@ every day.
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) explains what's running underneath: where the loops are, how
 context is kept separate, and how little of it is code.
 
-The in-agent guards are Claude Code only. Codex, Kiro and Gemini CLI have their
-own hook systems; the git hook is the check all four share.
+The in-agent guards are Claude Code only, except for a Kiro or Gemini CLI build the
+loop starts, which runs them through its own hook. Codex, and a Kiro or Gemini CLI
+session you start yourself, have none; the git hook is the check all four share.
 
 **Where something new goes.** A rule, a fact about your company, a check:
 each has one home, and a second copy drifts. [`skills/learn/`](skills/learn/) picks the home

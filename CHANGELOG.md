@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Gemini CLI builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `gemini` or `gemini:<model>`, such as `gemini:gemini-4-neon` for Google's Gemini 4 Neon, which runs through `gemini --approval-mode yolo --skip-trust --output-format json`. Each session gets a Gemini CLI home of its own in the system temp folder, named in `GEMINI_CLI_HOME` and removed afterwards, whose settings give it Gemini's file tools and a shell that runs `git rm` and, with `builder_runs_tests`, the test command, and nothing else: no web, memory or skill tools, no MCP server, no extension and no `.env` from the checkout. Before every tool call, [`.claude/hooks/gemini_guard.py`](.claude/hooks/gemini_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules, holds the call to the issue's worktree and the clone's `.git`, and refuses any other tool and any write to a `.gemini` folder. The hook command turns a crash into a refusal, since Gemini CLI lets a call through on one. The loop refuses a checkout with a `.gemini` folder of its own. Gemini CLI reads its API key itself, from `GEMINI_API_KEY` or `~/.gemini/.env`, and the loop never opens it. A `gemini` run records the tokens Gemini CLI reports; its cost is recorded as not reported. `gemini` can't plan, review or step back, and `run` won't start where `loop.json` names `gemini` and `gemini_guard.py` is missing.
+
+**Needs:** 2026-12-03: Kiro builds in the loop
+
+**Controls:** AC-5, AU-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/gemini_guard.py`](.claude/hooks/gemini_guard.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_gemini_guard.py`](tests/test_gemini_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Gemini CLI builds. Then put a paid Gemini API key in `~/.gemini/.env` as `GEMINI_API_KEY=...` (mode 600), set `"agent": "gemini:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-03: Kiro builds in the loop
 
 `agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.

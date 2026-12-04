@@ -25,7 +25,7 @@ company's systems stay where they live, under their own access control, and
 the harness records where they are. [Where things live](README.md#where-things-live) in the README
 has the three places and how the agent reaches each.
 
-The tool (Claude Code, Codex or Kiro) does the model calls, the tool calls, the
+The tool (Claude Code, Codex, Kiro or Gemini CLI) does the model calls, the tool calls, the
 MCP connections and the context handling. The harness writes none of that. It
 decides what the agent knows, what it's allowed to do, and what counts as done.
 
@@ -255,9 +255,11 @@ that's `json`.
 **Which model ran.** Each run also records its model: the one `claude`'s
 `init` event names, or, without one, the model the setting names, so
 `ollama:qwen3:8b` records `qwen3:8b` and `kiro:amazon-ergo` records
-`amazon-ergo`. A bare `codex` or `kiro`, or a command line, records `null`.
+`amazon-ergo`. A bare `codex`, `kiro` or `gemini`, or a command line, records `null`.
 Kiro bills in credits and prints no usage when nobody's watching, so a `kiro`
-run's tokens and cost are always `not reported`. For a `claude` run, the issue's window shows `· model <id>` ahead of
+run's tokens and cost are always `not reported`. A `gemini` run records the
+tokens Gemini CLI's JSON output reports, summed over the models it used, with
+its cost `not reported`, since Gemini CLI prints no price. For a `claude` run, the issue's window shows `· model <id>` ahead of
 its first tool call and the status row's `model` takes it, so the row holds the
 model the last `claude` run started on. Every run's `USAGE` line in `loop.log`
 names it after the round (`model unknown` when it's `null`), each `usage.json`
@@ -356,11 +358,11 @@ keeps its default:
 
 | Key | Default | Is |
 |---|---|---|
-| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* below has what a named `kiro` gets |
-| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, which builds only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
-| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex`, `kiro` or `gemini`, with `:<model>` if you like, such as `kiro:amazon-ergo` or `gemini:gemini-4-neon`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* and *A Gemini CLI build* below have what a named `kiro` or `gemini` gets |
+| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `gemini`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `gemini`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `gemini`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `setup_command` | empty | Run by the script once per worktree, before the planner, with the same environment and timeout as `test_command`, such as `npm ci`. Empty runs nothing. It logs `SETUP done` when it passes. One that fails or times out blocks the issue, with its output kept in `.loop/issue-N/setup-output.txt` and off the public comment. On a branch that already has the loop's commits and no record of setup, it doesn't run and the issue blocks, since it would run what an agent wrote; remove the worktree and the branch to start over. One that passes but leaves anything git would commit blocks too, naming the paths, so it may write only what git ignores. A blocked setup runs again when the issue is put back; a passed one doesn't, even if the command changes, until the worktree is removed |
@@ -499,6 +501,39 @@ reported` and `max_issue_tokens` can't count them (`run` logs one `WARN` naming
 it, as for `codex`). Run [`scripts/eval_factory.py`](scripts/eval_factory.py)
 on a Kiro model against your usual one before a rule sends real work to it.
 Measured on kiro-cli 3.1.0.
+
+**A Gemini CLI build.** `"agent": "gemini:<model>"`, or `tester_agent`, or a
+rule's or an `on_fail`'s build, runs `gemini --approval-mode yolo --skip-trust
+--output-format json -m <model> -p ""` with the prompt on stdin, so a Gemini
+model such as `gemini-4-neon` can build. Before each session the loop makes a
+Gemini CLI home of its own, a `sanvio-factory-gemini-<random>` folder in the
+system temp folder, names it in `GEMINI_CLI_HOME`, and removes it once the
+session ends. Its `.gemini/settings.json` is the session's only settings: the
+`read_file`, `write_file`, `replace`, `glob`, `grep_search` and
+`list_directory` tools and the shell, none of the web, memory, question or
+skill tools, no MCP server, no extension, no checkpoints, and no generic `.env`
+from the checkout. The loop refuses a checkout with a `.gemini` folder of its
+own, in any case, since `--skip-trust` would load its settings, hooks and
+`.env`. Gemini CLI reads the API key itself, from `GEMINI_API_KEY` in the
+loop's environment or from `~/.gemini/.env`, which the session's home holds a
+link to; the loop never opens it. Before every tool call, an MCP server's
+included, Gemini CLI runs
+[`.claude/hooks/gemini_guard.py`](.claude/hooks/gemini_guard.py), which holds
+the call to the issue's worktree and the clone's `.git` with
+[`guard.py`](.claude/hooks/guard.py)'s rules, as `kiro_guard.py` does, refuses
+any tool but those, and refuses a write to a `.gemini` folder or anywhere under
+`~/.gemini`. Its shell runs `git rm` with plain arguments, so a build can
+remove a file a review asked it to, and, with `builder_runs_tests`, the test
+command; any other command, or one that chains, pipes, redirects or
+substitutes, is refused. Gemini CLI lets a call through when its hook exits 1
+or runs past its timeout, so the hook command turns any exit but 0 or 2 into a
+refusal, and `gemini_guard.py` refuses anything it can't read. The rest is as
+for Kiro: `gemini` builds only, never where `network_allow` is set or in a
+caller project, and `run` refuses to start where `loop.json` names `gemini` and
+`gemini_guard.py` is missing. A `gemini` run's tokens come from its JSON, its
+cost is `not reported`, and Neon was $3 per million input tokens and $15 per
+million output on 2026-12-03. Measured on Gemini CLI 0.71.1, which warns that
+`tools.exclude` will move to its policy engine in 1.0.
 
 **Moving up after a failed round.** To build small changes on a mid-tier
 model and move one up to the strongest when its tests fail or its review says
