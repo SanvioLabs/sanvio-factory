@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Kiro builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.
+
+**Controls:** AC-5, AU-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_kiro_guard.py`](tests/test_kiro_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Kiro builds. Then sign in with `kiro-cli login`, set `"agent": "kiro:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-03: Run one named issue with run-one
 
 `python3 scripts/loop.py run-one --issue N` works issue N from pickup to a pull request or a block, then exits: 0 for a pull request, 2 for a block, 3 for a block over `max_issue_tokens`, and 1 for anything else. It's for a short-lived container or CI job that runs one issue each, such as one running on a GitHub App's token. It never lists issues, asks `gh api user` on the way in, takes the lock or opens tmux. It makes the checks `run` makes before it takes any issue, then refuses a closed issue, one without `ready_label`, one carrying `blocked_label`, one whose block GitHub hasn't taken yet, and any start while a live loop holds the lock in the same clone. It doesn't skip an issue assigned to someone else, which needs `gh api user`. `run` works as before. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says what it leaves out, and that a Ctrl-C ends it without stopping the agents it started.

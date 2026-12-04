@@ -107,7 +107,7 @@ CALLER_READ_ALLOW = ("~/.nvm", "~/.pyenv", "~/.rbenv", "~/.rustup", "~/.volta", 
                      "~/.local/share/uv", "~/.bun/bin")
 
 DEFAULTS = {
-    # The command that starts an agent session. The prompt arrives on stdin. A name, claude or codex,
+    # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex or kiro,
     # with an optional :model, stands for the right command (see command()).
     "agent": "claude -p --permission-mode acceptEdits",
     # The agent that plans and reviews. It is told not to edit, and any edit is thrown away.
@@ -118,7 +118,7 @@ DEFAULTS = {
     "review_agent": "",
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
-    # reader_agent and review_agent, each a name as above (claude, codex or ollama, with an optional :model),
+    # reader_agent and review_agent, each a name as above (claude, codex, ollama or kiro, with an optional :model),
     # never a command line. The first rule that matches sets those roles for the whole run, and the roles it
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
@@ -341,7 +341,17 @@ STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # stop_over_budget()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
-AGENT_NAMES = ("claude", "codex", "ollama")
+AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
+# A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
+# after it: kiro-cli takes an agent by name, never by path, and looks in the session's own .kiro/agents/ before this
+# folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
+KIRO_AGENTS = Path.home() / ".kiro" / "agents"
+KIRO_AGENT_PREFIX = "sanvio-factory-"
+# Kiro's built-in tools a named kiro build gets, each held by .claude/hooks/kiro_guard.py. A build also gets Kiro's
+# shell, for the commands kiro_shell_patterns() names and no other: git rm always, so a build can remove a file a
+# review flagged (its file tools can't delete), and the test command with builder_runs_tests. aws, delegate,
+# knowledge and any MCP server stay out.
+KIRO_BUILD_TOOLS = ("read", "write", "grep", "glob")
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -1518,7 +1528,7 @@ def enabled_plugins(folder):
 
 
 def named(value):
-    """(name, model) when value is claude, codex or ollama with an optional :model, else (None, "").
+    """(name, model) when value is claude, codex, ollama or kiro with an optional :model, else (None, "").
 
     It splits on the first colon only, so an Ollama tag stays whole: ollama:qwen3:8b runs qwen3:8b.
     """
@@ -1539,9 +1549,9 @@ RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 
 def model_rules_problem(cfg):
     """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
-    when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex or ollama
-    with an optional :model, never a command line, and one that can do that role's job, as command() says: so
-    never ollama for a build, and never ollama with no model."""
+    when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama or
+    kiro with an optional :model, never a command line, and one that can do that role's job, as command() says: so
+    never ollama for a build, never kiro for anything but a build, and never ollama with no model."""
     rules = cfg.get("model_rules", [])
     if not isinstance(rules, list):
         return "{} isn't a list of rules".format(marked(repr(rules), cap=100))
@@ -1594,14 +1604,14 @@ def model_rules_problem(cfg):
 
 def roles_problem(cfg, roles, which):
     """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
-    must be a name, claude, codex or ollama with an optional :model, never a command line, and one command() can
-    run in that role."""
+    must be a name, claude, codex, ollama or kiro with an optional :model, never a command line, and one command()
+    can run in that role."""
     for role in MODEL_ROLES:
         if role not in roles:
             continue
         value = roles[role]
         if not isinstance(value, str) or named(value)[0] is None:
-            return "{} gives {} {}, which isn't claude, codex or ollama with an optional :model".format(
+            return "{} gives {} {}, which isn't claude, codex, ollama or kiro with an optional :model".format(
                 which, role, marked(repr(value), cap=100))
         why = command(dict(cfg, **{role: value}), role)[1]
         if why:
@@ -1746,11 +1756,61 @@ def command(cfg, which):
     if name == "codex":
         sandbox = ["workspace-write"] if build else ["read-only", "-c", "shell_environment_policy.inherit=none"]
         return ["codex", "exec", "--sandbox"] + sandbox + (["-m", model] if model else []) + ["-"], None
+    if name == "kiro":
+        # Its tools and the guard come with the agent Loop.argv() adds (kiro_agent()). Never --trust-all-tools or
+        # --trust-workspace: the first lets every tool run, the second loads the checkout's own hooks and agents.
+        if not build:
+            return None, "kiro runs only as a build or tester agent, since nothing here holds it to read tools"
+        return ["kiro-cli", "chat", "--no-interactive"] + (["--model", model] if model else []), None
     if build:
         return None, "Ollama has no tools to edit files with"
     if not model:
         return None, "a model is needed"
     return ["ollama", "run", model], None
+
+
+def kiro_test_pattern(test_command):
+    """The one command a named kiro build's shell may run with builder_runs_tests, as a Kiro allowedCommands regex:
+    the test command, then optionally arguments with no character that chains, pipes, redirects or substitutes, so
+    `pytest && curl ...` isn't the test command. Kiro anchors the pattern at both ends."""
+    return re.escape(test_command.strip()) + r"( [^;&|<>`$\n\r]*)?"
+
+
+def kiro_shell_patterns(test_command=None):
+    """The allowedCommands a named kiro build's shell runs: git rm always, since Kiro's file tools can't delete and
+    a review can ask for a file to go, and test_command too when given. Each takes arguments with no character that
+    chains, pipes, redirects or substitutes, so `git rm x && curl ...` matches neither."""
+    patterns = [r"git rm( [^;&|<>`$\n\r]*)?"]
+    if test_command and test_command.strip():
+        patterns.append(kiro_test_pattern(test_command))
+    return patterns
+
+
+def uses_kiro(cfg):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+    sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
+    sets += [found.get("on_fail") for found in list(sets)]
+    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == "kiro"
+               for roles in sets for role in MODEL_ROLES)
+
+
+def kiro_agent_name(cmd):
+    """The agent a named kiro session runs as, when kiro_agent() wrote it, else None."""
+    if not cmd or Path(cmd[0]).name != "kiro-cli" or "--agent" not in cmd:
+        return None
+    at = cmd.index("--agent") + 1
+    name = cmd[at] if at < len(cmd) else ""
+    return name if re.fullmatch(re.escape(KIRO_AGENT_PREFIX) + "[0-9a-f]{16}", name) else None
+
+
+def drop_kiro_agent(cmd):
+    """Remove the agent kiro_agent() wrote for cmd's session, if it did. Nothing for any other command."""
+    name = kiro_agent_name(cmd)
+    if name:
+        try:
+            (KIRO_AGENTS / (name + ".json")).unlink()
+        except OSError:  # gone already, or not ours to remove: what the session returned stands either way
+            pass
 
 
 def safe_to_post(report):
@@ -6113,7 +6173,8 @@ class Loop:
         # A caller's claude build or tester whose shell runs in Claude Code's sandbox: marks, so what that shell
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
-        if builder and folders and isinstance(self.cfg.get("network_allow"), list):
+        if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
+                and named(self.role_cfg()[which])[0] != "kiro"):  # argv() refuses that kiro build
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -6126,6 +6187,13 @@ class Loop:
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
             return REFUSED, why
         cmd = cmd + list(extra)
+        try:
+            return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no)
+        finally:
+            drop_kiro_agent(cmd)  # a named kiro's agent is for this one session
+
+    def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no):
+        """The rest of agent(), once argv() has given cmd: the session itself, held and swept."""
         hold = (lambda run: self.held_git("the {} agent".format("build" if which == "agent" else "tester"), cwd,
                                           run)) if builder else (lambda run: run())
         if number is None:  # never kept for a session retro either: see stream()
@@ -6188,13 +6256,17 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. None for anything else, whose command
-        is as it always was: outside caller mode, for a reader, or for an agent that isn't claude, whose tools
-        the guard doesn't see."""
-        if reader or not self.caller() or which not in ("agent", "tester_agent"):
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro build or tester is held to
+        the same folders in any project (kiro_agent()), since no permission mode or sandbox holds its file tools
+        to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
+        reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
+        if reader or which not in ("agent", "tester_agent"):
             return None
         cmd = command(self.role_cfg(), which)[0]
-        if cmd is None or Path(cmd[0]).name != "claude":
+        if cmd is None:
+            return None
+        kiro = named(self.role_cfg()[which])[0] == "kiro"
+        if not kiro and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -6230,6 +6302,18 @@ class Loop:
                           "which could end up in a posted comment").format(which)
         if untrusted and name != "ollama":
             return None, "{} isn't a claude command, so it can't be confined to the checkout".format(which)
+        if name == "kiro":
+            if self.caller():
+                return None, "{} is kiro, and a caller's build runs only in Claude Code's sandbox".format(which)
+            if isinstance(self.cfg.get("network_allow"), list):  # a model rule's or on_fail's kiro reaches here
+                return None, "{} is kiro, and with network_allow set a build runs only in Claude Code's sandbox".format(
+                    which)
+            if not folders:
+                return None, "{} is kiro, and nothing says which worktree to hold it to".format(which)
+            agent, why = self.kiro_agent(which, folders)
+            if agent is None:
+                return None, why
+            return cmd + ["--agent", agent], None
         settings = {}
         sources = []
         if which in ("agent", "tester_agent") and claude:
@@ -6262,6 +6346,62 @@ class Loop:
             # The project's own test command and nothing else: the rest of Bash stays as it was.
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
+
+    def kiro_agent(self, which, folders):
+        """(the name of a Kiro agent for one named kiro build or tester session, None), or (None, why it can't be
+        written). The agent is a file in KIRO_AGENTS that agent() removes once the session ends (drop_kiro_agent()).
+
+        Its tools are KIRO_BUILD_TOOLS, each trusted, so a session with nobody to ask runs them, and every call goes
+        first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree
+        and the clone's .git, each after a --confine, as a caller's claude build is. A build gets Kiro's shell too,
+        for the commands kiro_shell_patterns() names: git rm, and the test command with builder_runs_tests. Kiro
+        refuses any other command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
+        Kiro would otherwise take in.
+
+        Its name is new for each session and can't be guessed: Kiro takes a same-named agent from the session's own
+        .kiro/agents/ ahead of this folder, without --trust-workspace, so a checkout naming a fixed one could put its
+        own tools and hooks in place of these. The guard refuses an agent's write there too.
+        """
+        guard = self.root.absolute() / ".claude" / "hooks" / "kiro_guard.py"
+        if not guard.is_file():
+            return None, "{} is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it".format(which)
+        tools = list(KIRO_BUILD_TOOLS)
+        trusted = list(tools)
+        settings = {}
+        if which == "agent":
+            tools.append("shell")  # not trusted: only the commands allowedCommands names run
+            tests = self.cfg["test_command"] if self.builder_runs_tests() else None
+            settings["shell"] = {"allowedCommands": kiro_shell_patterns(tests), "autoAllowReadonly": False}
+        name = KIRO_AGENT_PREFIX + secrets.token_hex(8)
+        config = {
+            "name": name,
+            "description": "Sanvio Factory's {} agent for one loop session".format(
+                "build" if which == "agent" else "tester"),
+            "prompt": None,
+            "mcpServers": {},
+            "includeMcpJson": False,
+            "tools": tools,
+            "allowedTools": trusted,
+            "toolsSettings": settings,
+            "resources": [],
+            # The Python running the loop, as guard_settings() gives guard.py. Kiro lets a call through when its
+            # hook fails or times out, so kiro_guard.py refuses on anything it can't check, a Python that can't
+            # start it exits 2 too, and the timeout is guard.py's own.
+            "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {}{} || exit 2".format(
+                shlex.quote(sys.executable), shlex.quote(str(guard)),
+                "".join(" --confine " + shlex.quote(folder) for folder in folders))}]},
+        }
+        try:
+            KIRO_AGENTS.mkdir(parents=True, exist_ok=True)
+            # "x": a new file of its own, never one something else put there first, or a link.
+            path = KIRO_AGENTS / (name + ".json")
+            with open(str(path), "x", encoding="utf-8") as out:
+                os.chmod(str(path), 0o600)
+                json.dump(config, out, indent=2)
+        except OSError as err:
+            return None, "{} is kiro, and its agent couldn't be written to {}: {}".format(
+                which, KIRO_AGENTS, err.strerror or err)
+        return name, None
 
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
@@ -8684,6 +8824,13 @@ class Loop:
         why = on_fail_problem(self.cfg)
         if why:
             self.log("ERROR", "on_fail in loop.json: {}, so no issue is taken".format(why))
+            return 1
+        # A named kiro anywhere, a rule's or an on_fail's included, runs held by kiro_guard.py, so without it no
+        # issue is taken, rather than each blocking at its build. After the rules' own checks, which say first
+        # what's wrong with a rule.
+        if uses_kiro(self.cfg) and not (self.root / ".claude" / "hooks" / "kiro_guard.py").is_file():
+            self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
+                     "so no issue is taken")
             return 1
         # Here alone, as model_rules: review --pr takes no issue, so nothing steps back for it (#833).
         if not isinstance(self.cfg.get("step_back", False), bool):
