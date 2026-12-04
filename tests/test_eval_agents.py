@@ -169,12 +169,19 @@ json.dump({"work": work, "tree": tree, "cwd": os.getcwd(), "top": sorted(os.list
 '''
 
 
+def git_env():
+    """This environment without a hook's or the loop's GIT_* variables, which would point git at another
+    repository, and with no global or system config, which a sandbox may not let git read."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
 def git_repo(folder):
     """A repo in folder/repo with three commits: a base, the change to app.py, and a later edit. Returns
     (repo, the change's sha)."""
     repo = Path(folder) / "repo"
-    # Without a hook's GIT_* variables, which would point these commands at another repository.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = git_env()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
@@ -200,7 +207,7 @@ def source_case(folder, name, git, commit, **fields):
 
 
 def head_and_status(repo):
-    return [subprocess.run(["git", "-C", str(repo)] + args, capture_output=True, text=True).stdout
+    return [subprocess.run(["git", "-C", str(repo)] + args, capture_output=True, text=True, env=git_env()).stdout
             for args in (["rev-parse", "HEAD"], ["status", "--porcelain"])]
 
 
@@ -590,7 +597,7 @@ class SourceCases(unittest.TestCase):
         self.tmp = Path(held.name)
         self.repo, self.sha = git_repo(self.tmp)
         self.checkout = self.tmp / "checkout"
-        subprocess.run(["git", "init", "-q", str(self.checkout)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.checkout)], check=True, env=git_env())
         self.out = self.tmp / "out"
         self.out.mkdir()
 
@@ -690,7 +697,7 @@ class SourceCases(unittest.TestCase):
 
     def test_a_root_commit_is_not_in_the_repository(self):
         root = subprocess.run(["git", "-C", str(self.repo), "rev-list", "--max-parents=0", "HEAD"],
-                              capture_output=True, text=True).stdout.strip()
+                              capture_output=True, text=True, env=git_env()).stdout.strip()
         got = eval_agents.run_case(self.load("01-root", str(self.repo), root), agent=self.copying(),
                                    checkout=self.checkout)
         self.assertEqual(got["reasons"], ["source: commit {} is not in {}".format(root, self.repo)])

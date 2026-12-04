@@ -25,7 +25,7 @@ case.json that says what a good review of it looks like:
                     with that one reason, and the other cases still run. Real commits are customer or
                     company code: keep a suite of them in a private repository, with git given by a
                     variable such as ${EVAL_REPO}, never in this one
-    brief          optional: the job's brief, a path from the harness root
+    brief           optional: the job's brief, a path from the harness root
     must_find       texts from the work file that at least one finding must quote. An entry can be a
                     list of alternatives, and any one of them in a finding is enough
     must_cover      optional: lines of the work file, each a number or "first-last", that at least one
