@@ -282,8 +282,8 @@
 <section>
 <h2>From ticket to merge</h2>
 <ol>
-<li><b>Write it</b>: <code>/stelliad:create-ticket</code> turns a rough idea into an issue.</li>
-<li><b>Grade it</b>: <code>/stelliad:review-ticket</code> says READY, or exactly what's missing.</li>
+<li><b>Write it</b>: <code>/create-ticket</code> turns a rough idea into an issue.</li>
+<li><b>Grade it</b>: <code>/review-ticket</code> says READY, or exactly what's missing.</li>
 <li><b>Label it <code>loop-ready</code></b>, or say "put #12 on the loop". The label is the gate.</li>
 <li><b>The loop works it</b>: plan, build, test, review.</li>
 <li><b>It opens a pull request.</b> You read it, then merge it or send it back.</li>
@@ -317,12 +317,12 @@
 <section>
 <h2>Sanvio skills for this card</h2>
 <table>
-<tr><td><code>/stelliad:create-ticket</code></td><td>A rough idea into a ticket nobody has to come back and ask about</td></tr>
-<tr><td><code>/stelliad:review-ticket</code></td><td>Grades it READY, NEEDS_REFINEMENT or BLOCKED</td></tr>
+<tr><td><code>/create-ticket</code></td><td>A rough idea into a ticket nobody has to come back and ask about</td></tr>
+<tr><td><code>/review-ticket</code></td><td>Grades it READY, NEEDS_REFINEMENT or BLOCKED</td></tr>
 <tr><td><code>/loop-control</code></td><td>"Is #12 ready?", "start the loop", "why is #12 blocked?", "stop the loop"</td></tr>
 <tr><td><code>/review-pr</code></td><td>Reviews a pull request against your rules, findings ranked by cost. Never approves or merges</td></tr>
 <tr><td><code>/stelliad:review-intake</code></td><td>Works through review comments: fixes what's right, pushes back with evidence on what isn't</td></tr>
-<tr><td><code>/stelliad:verify-done</code></td><td>"Done" means the command that proves it ran and passed</td></tr>
+<tr><td><code>/verify-done</code></td><td>"Done" means the command that proves it ran and passed</td></tr>
 </table>
 </section>
 
@@ -427,8 +427,8 @@
 <tr><td><code>/learn</code></td><td>Turns the mistake it just made into a written rule, in the right file</td></tr>
 <tr><td><code>/retro</code></td><td>Why it went wrong, from the session log. Turn it on with <code>SANVIO_RETRO=on</code></td></tr>
 <tr><td><code>/review-tests</code></td><td>Breaks the code on purpose and shows which tests actually catch it</td></tr>
-<tr><td><code>/stelliad:test-first</code></td><td>No code without a failing test first</td></tr>
-<tr><td><code>/stelliad:run-gates</code></td><td>Turns your checkpoints into checks that block instead of advise</td></tr>
+<tr><td><code>/test-first</code></td><td>No code without a failing test first</td></tr>
+<tr><td><code>/run-gates</code></td><td>Turns your checkpoints into checks that block instead of advise</td></tr>
 <tr><td><code>/stelliad:coverage-gaps</code></td><td>Which risky code no test touches</td></tr>
 <tr><td><code>/stelliad:review-principles</code></td><td>Reviews code for DRY, KISS and single responsibility, each finding tied to a consequence</td></tr>
 </table>
@@ -512,14 +512,14 @@
 <section>
 <h2>Sanvio skills for this card</h2>
 <table>
-<tr><td><code>/stelliad:create-spec</code></td><td>An idea into a draft spec, open questions left open</td></tr>
+<tr><td><code>/create-spec</code></td><td>An idea into a draft spec, open questions left open</td></tr>
 <tr><td><code>/stelliad:stress-test-plan</code></td><td>Finds the weakest assumption before you build on it</td></tr>
-<tr><td><code>/stelliad:plan-spec</code></td><td>A ready spec into a plan and a task list</td></tr>
-<tr><td><code>/stelliad:implement-spec</code></td><td>The next unblocked task, test first and verified</td></tr>
-<tr><td><code>/stelliad:review-spec</code></td><td>Independent final review before a spec is done</td></tr>
-<tr><td><code>/stelliad:recover-spec</code></td><td>The spec an existing codebase never had</td></tr>
+<tr><td><code>/plan-spec</code></td><td>A ready spec into a plan and a task list</td></tr>
+<tr><td><code>/implement-spec</code></td><td>The next unblocked task, test first and verified</td></tr>
+<tr><td><code>/review-spec</code></td><td>Independent final review before a spec is done</td></tr>
+<tr><td><code>/recover-spec</code></td><td>The spec an existing codebase never had</td></tr>
 </table>
-<p class="note">The whole spec loop is Stelliad, so it comes with the factory.</p>
+<p class="note">The spec loop is in the factory's own <code>skills/</code>, copied from Stelliad. <code>stress-test-plan</code> still comes from the Stelliad plugin.</p>
 </section>
 
 <section>
@@ -704,8 +704,8 @@
 <section>
 <h2>Sanvio skills for this card</h2>
 <table>
-<tr><td><code>/stelliad:run-gates</code></td><td>The release gate: checks that block before anything leaves</td></tr>
-<tr><td><code>/stelliad:verify-done</code></td><td>Deployed means the smoke test ran and passed, not that the agent says so</td></tr>
+<tr><td><code>/run-gates</code></td><td>The release gate: checks that block before anything leaves</td></tr>
+<tr><td><code>/verify-done</code></td><td>Deployed means the smoke test ran and passed, not that the agent says so</td></tr>
 <tr><td><code>/stelliad:triage-alert</code></td><td>An alert after release, traced to the commit that caused it</td></tr>
 <tr><td><code>/review-pr</code></td><td>Reads an infrastructure change and its plan before it merges</td></tr>
 <tr><td><code>/work-report</code></td><td>What shipped over a period, and who approved it</td></tr>

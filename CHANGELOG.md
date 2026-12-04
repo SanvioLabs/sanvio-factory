@@ -54,6 +54,44 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
 
+## 2026-12-03: Docs say the spec and ticket skills are local
+
+[`steering/data-and-tools.md`](steering/data-and-tools.md) gave the Stelliad plugin's reason for being on as its `create-ticket` and `create-spec` skills, which now live in [`skills/`](skills/). It now names what the plugin is still on for. The workshop's spec card runs `/recover-spec` from this repo, and [`skills/factory-trends/`](skills/factory-trends/) reviews changed plugins with this repo's own `review-skill` rather than Stelliad's.
+
+Files: [`steering/data-and-tools.md`](steering/data-and-tools.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md)
+
+**Do:** nothing.
+
+## 2026-12-03: The pull request chart's project names stand upright
+
+*Factory activity*'s pull request chart writes each project's name at 90 degrees, so long names no longer run into one another. A name longer than 24 characters is cut short with an ellipsis.
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/activity.json`](examples/usage-store/grafana/dashboards/activity.json), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image.
+
+## 2026-12-03: recover-spec lives in skills/
+
+[`skills/recover-spec/`](skills/recover-spec/) works backwards from code that runs with no written spec: it reads the repo, grades every statement observed, inferred, intended, undecided or contradiction, and returns the undecided ones as questions for whoever owns the system. Copied from Stelliad at `65632a3` like the nine before it, with Stelliad's licence beside it. Its default routes already match [`steering/building-and-testing.md`](steering/building-and-testing.md): `SPEC.md` at the root, subsystems in [`docs/specs/`](docs/specs/). The spec skills that pointed at Stelliad's copy now point here.
+
+Files: [`skills/recover-spec/`](skills/recover-spec/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/)
+
+**Do:** nothing. Run `/recover-spec <repo-path>`.
+
+## 2026-12-03: Spec, ticket and done skills live in skills/
+
+Nine of Stelliad's skills are now copied into [`skills/`](skills/) at Stelliad commit
+`65632a3`, each with Stelliad's MIT licence beside it: `create-ticket`,
+`review-ticket`, `create-spec`, `plan-spec`, `implement-spec`, `review-spec`,
+`test-first`, `verify-done` and `run-gates`. They're bound to this factory:
+the spec skills write to [`docs/specs/`](docs/specs/), and the ticket skills use `loop-ready`
+as the Ready label. [`AGENTS.md`](AGENTS.md) points at these copies instead of
+`stelliad:<name>`. The Stelliad plugin stays switched on for its other skills.
+
+Files: [`skills/create-ticket/`](skills/create-ticket/), [`skills/review-ticket/`](skills/review-ticket/), [`skills/create-spec/`](skills/create-spec/), [`skills/plan-spec/`](skills/plan-spec/), [`skills/implement-spec/`](skills/implement-spec/), [`skills/review-spec/`](skills/review-spec/), [`skills/test-first/`](skills/test-first/), [`skills/verify-done/`](skills/verify-done/), [`skills/run-gates/`](skills/run-gates/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`STARTER-SKILLS.md`](STARTER-SKILLS.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`docs/workshop/README.md`](docs/workshop/README.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html)
+
+**Do:** nothing. Invoke them as `/create-spec`, `/create-ticket` and so on; the `stelliad:` names still work but aren't the ones [`AGENTS.md`](AGENTS.md) uses.
+
 ## 2026-12-03: Your sandbox settings don't reach a caller's agents
 
 Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller project's build and tester agents replaces a lower settings scope's sandbox block whole. Keys that would widen the sandbox, such as `excludedCommands`, `filesystem.allowWrite` or `network.allowUnixSockets`, applied without the loop's block and didn't apply with it, even the ones the block doesn't set. It was measured with the keys in project settings, which rank below the loop's settings as your user settings do. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) said your other user `sandbox` keys weren't overridden; it now says what was measured, and a test holds that a caller's agents always get the loop's whole block.

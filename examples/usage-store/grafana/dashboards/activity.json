@@ -119,6 +119,8 @@
         "stacking": "none",
         "groupWidth": 0.8,
         "barWidth": 0.9,
+        "xTickLabelRotation": 0,
+        "xTickLabelMaxLength": 24,
         "legend": {
           "showLegend": true,
           "placement": "bottom"
@@ -296,6 +298,8 @@
         "stacking": "normal",
         "groupWidth": 0.8,
         "barWidth": 0.9,
+        "xTickLabelRotation": -90,
+        "xTickLabelMaxLength": 24,
         "legend": {
           "showLegend": true,
           "placement": "bottom"

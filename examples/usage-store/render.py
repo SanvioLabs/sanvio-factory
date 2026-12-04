@@ -46,6 +46,7 @@ ACTIVITY_PANELS = [
     ("activity-tokens-per-day.sql", "Tokens each day, by project", "timeseries", "project", 14, 9, 10, 9, {}),
     ("activity-prs-by-project.sql", "Pull requests the loop opened, and where each ended up, by project",
      "barchart", None, 0, 18, 10, 9, {"xfield": "project", "decimals": 0, "values": True, "stacked": True,
+                                      "rotate": True,
                                       "colors": {"merged": "green", "closed": "red", "still open": "blue",
                                                  "not checked": "text"}}),
     ("activity-last-week.sql", "Last 7 days, loop runs each hour by node", "timeseries", "node", 10, 18, 14, 9,
@@ -137,6 +138,7 @@ def chart(pid, spec, note, picked=False):
     decimals = extra.pop("decimals", 1)
     values = extra.pop("values", False)  # print each bar's value on it
     stacked = extra.pop("stacked", False)  # a bar chart's series stacked in one bar, not side by side
+    rotate = extra.pop("rotate", False)  # a bar chart's category names upright, so long ones don't overlap
     colors = extra.pop("colors", {})  # a fixed color for a series, by its name
     links = extra.pop("links", {})  # a column whose value opens that GitHub issue or pull request, by the row's repo
     hide = extra.pop("hide", [])  # columns a link needs but nobody needs to read
@@ -153,6 +155,7 @@ def chart(pid, spec, note, picked=False):
         panel["options"] = {"xField": xfield, "orientation": "vertical",
                             "showValue": ("auto" if stacked else "always") if values else "never",
                             "stacking": "normal" if stacked else "none", "groupWidth": 0.8, "barWidth": 0.9,
+                            "xTickLabelRotation": -90 if rotate else 0, "xTickLabelMaxLength": 24,
                             "legend": {"showLegend": True, "placement": "bottom"}}
     elif kind == "table":
         panel["fieldConfig"] = {"defaults": {}, "overrides": [
