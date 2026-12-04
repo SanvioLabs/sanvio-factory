@@ -23,7 +23,8 @@ loop:blocked and the loop moves on without it.
 once per head commit, with skills/review-pr, and posts the report as one comment per pull
 request, edited in place on later commits. It never approves or pushes, and it never merges unless
 auto_merge in loop.json is on. Then it merges a pull request it graded at least min_grade on the head it
-graded, into a base auto_merge names, by an author it names, once every check on that commit has passed.
+graded, into a base auto_merge names, by an author it names, once every check on that commit has passed,
+and never one that changes a held path, read from origin's base: a person merges that one by hand.
 review --pr never merges.
 
 `grade` prints the grade a verdict would get on a pull request's head commit, from the rubric, and
@@ -4257,6 +4258,12 @@ def grade_text(grade):
 MERGE_METHODS = ("merge", "squash", "rebase")  # auto_merge's method: gh pr merge's flag, without its --
 # A commit's statuses as merge_checks() reads them, one state per line: the combined status's newest per context.
 STATUSES_JQ = ".statuses[] | .state"
+# A pull request's changed files as changed_paths() reads them, one [name, the name it had before or ""] per line.
+CHANGED_FILES_JQ = '.[] | [.filename, (.previous_filename // "")] | @json'
+# GitHub's files list stops at 3000 rows: a list that long may have been cut short, so it isn't read as whole.
+CHANGED_FILES_CAP = 3000
+# Held whenever the base has security/VERSION (tools/api-security), with its config.json's deploy_workflows.
+SECURITY_HOLD = ("security/**", ".github/workflows/**", ".github/actions/**", "**/CODEOWNERS")
 
 
 def auto_merge_settings(cfg):
@@ -4270,10 +4277,11 @@ def auto_merge_problem(cfg):
     found = cfg.get("auto_merge", {})
     if not isinstance(found, dict):
         return "auto_merge in loop.json: {} isn't an object".format(repr(found)[:100])
-    other = sorted(set(found) - set(DEFAULTS["auto_merge"]))
+    keys = list(DEFAULTS["auto_merge"]) + ["hold_paths"]  # hold_paths has no default of its own: none is []
+    other = sorted(set(found) - set(keys))
     if other:
         return "auto_merge.{} in loop.json isn't one of auto_merge's keys: {}".format(
-            marked(other[0], cap=100), ", ".join(DEFAULTS["auto_merge"]))
+            marked(other[0], cap=100), ", ".join(keys))
     settings = auto_merge_settings(cfg)
     if not isinstance(settings["enabled"], bool):
         return "auto_merge.enabled in loop.json: {} isn't true or false".format(repr(settings["enabled"])[:100])
@@ -4286,6 +4294,9 @@ def auto_merge_problem(cfg):
         names = settings[key]
         if not (isinstance(names, list) and all(isinstance(n, str) and re.fullmatch(r"\S+", n) for n in names)):
             return "auto_merge.{} in loop.json: {} isn't a list of names".format(key, repr(names)[:100])
+    globs = settings.get("hold_paths", [])
+    if not (isinstance(globs, list) and all(isinstance(g, str) and g for g in globs)):
+        return "auto_merge.hold_paths in loop.json: {} isn't a list of globs".format(repr(globs)[:100])
     return None
 
 
@@ -9549,7 +9560,9 @@ class Loop:
         """merge_when_ready, holding the lock. Cheapest first: the grade the review's row records, the head and
         base it was graded on against the list's, bases, a merge already tried on that head and base, then the
         commit's check runs and statuses, then the pull request read again just before the merge, for a fork, a
-        draft, its author, its head and its base. gh's --match-head-commit has GitHub refuse the merge if the
+        draft, its author, its head and its base, then the paths it changes against held_globs(), read from
+        origin's base fetched afresh: a held path, or a list that can't be read whole, holds it until a person
+        merges it by hand. gh's --match-head-commit has GitHub refuse the merge if the
         head moved after that. A merge is recorded on the row with the list's review decision and when it was
         tried. A merged one is never tried again. A refused one is tried again on the same head and base once
         the list's review decision differs from the recorded one, such as after an approval, or once a day has
@@ -9633,6 +9646,22 @@ class Loop:
             return hold("its head moved after it was graded")
         if now.get("baseRefName") != base:
             return hold("its base changed after it was graded")
+        # Held paths, read from origin's base as just fetched: the tree the merge lands in, never a working tree
+        # or the pull request's own head, which could loosen its own hold.
+        ref = self.merge_base_ref(number, base)
+        if ref is None:
+            return hold("its base couldn't be fetched to read its held paths (will retry)")
+        globs, widened = self.held_globs(ref, settings)
+        if globs:  # none: an unconfigured project asks GitHub nothing more
+            paths = self.changed_paths(number)
+            if paths is None:
+                return hold("its changed paths couldn't be read whole (will retry)")
+            held = sorted({path for path in paths if path_matches(path, globs)})
+            if held:
+                named = ", ".join(marked(path) for path in held[:5])
+                more = " and {} more".format(len(held) - 5) if len(held) > 5 else ""
+                why = " ({}, so every path is held)".format(widened) if widened else ""
+                return hold("it changes held paths: {}{}{}".format(named, more, why))
         if again:
             self.log("MERGE", "#{} {} tried again: {}".format(number, sha[:7], again))
         code, out = self.gh("pr", "merge", str(number), "--" + settings["method"], "--match-head-commit", sha)
@@ -9644,6 +9673,75 @@ class Loop:
             return
         self.record_merge(number, row, sha, base, "merged", "", decision)
         self.log("MERGE", "#{} {} merged with {}, graded {}/10".format(number, sha[:7], settings["method"], grade))
+
+    def merge_base_ref(self, number, base):
+        """Origin's base branch, fetched into a ref of pull request number's own, or None when the fetch failed.
+        Not review-base-N, which was fetched when it was graded and may be stale by a retry."""
+        ref = "refs/loop/merge-base-{}".format(number)
+        code, _ = self.git("fetch", "-q", "origin", "+refs/heads/{}:{}".format(base, ref))
+        return ref if code == 0 else None
+
+    def held_globs(self, ref, settings):
+        """(globs, why) for a merge into ref: auto_merge.hold_paths, and with security/VERSION at ref, SECURITY_HOLD,
+        security/config.json's deploy_workflows and, hardened, security/hold-paths.txt's globs. ["**"] where one of
+        those files can't be read, with why naming it; else why is "". Read only at ref, never from a working tree."""
+        globs = list(settings.get("hold_paths") or [])
+
+        def blob(path):
+            """The file at ref, or None when it isn't a file there."""
+            code, kind = self.sh(["git", "cat-file", "-t", "{}:{}".format(ref, path)], cwd=self.repo, stderr=False)
+            if code != 0 or kind.strip() != "blob":
+                return None
+            code, text = self.sh(["git", "show", "{}:{}".format(ref, path)], cwd=self.repo, stderr=False)
+            return text if code == 0 else None
+
+        if blob("security/VERSION") is None:
+            return globs, ""
+        text = blob("security/config.json")
+        try:
+            config = json.loads(text) if text is not None else None
+        except ValueError:
+            config = None
+        workflows = config.get("deploy_workflows", []) if isinstance(config, dict) else None
+        if not (isinstance(workflows, list) and all(isinstance(w, str) for w in workflows)):
+            return ["**"], "security/config.json couldn't be read"
+        globs += list(SECURITY_HOLD) + [w for w in workflows if w]
+        if config.get("hardened") is not True:
+            return globs, ""
+        text = blob("security/hold-paths.txt")
+        if text is None:
+            return ["**"], "security/hold-paths.txt couldn't be read"
+        listed = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                line = line.split(" #", 1)[0].strip()
+                if line:
+                    listed.append(line)
+        if not listed:
+            return ["**"], "security/hold-paths.txt has no globs"
+        return globs + listed, ""
+
+    def changed_paths(self, number):
+        """Every path pull request number changes, both names of a rename, or None when GitHub's list couldn't be
+        read whole: gh failed, a row isn't [name, previous name], or the list reached CHANGED_FILES_CAP rows."""
+        code, out = self.gh("api", "repos/{{owner}}/{{repo}}/pulls/{}/files".format(number), "--paginate",
+                            "--jq", CHANGED_FILES_JQ)
+        if code != 0:
+            return None
+        paths, rows = [], 0
+        for line in out.splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                return None
+            if not (isinstance(row, list) and len(row) == 2 and all(isinstance(name, str) for name in row)):
+                return None
+            rows += 1
+            paths += [name for name in row if name]
+        return None if rows >= CHANGED_FILES_CAP else paths
 
     def commit_checks(self, sha):
         """merge_checks() over commit sha's check runs and commit statuses, or None when GitHub couldn't say."""

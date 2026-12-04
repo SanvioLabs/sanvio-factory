@@ -11339,6 +11339,18 @@ elif args[:1] == ["api"] and args[1].endswith("/status"):
     states = os.path.join(state, "statuses.txt")
     if os.path.exists(states):
         print(open(states).read())
+elif args[:1] == ["api"] and args[1].endswith("/files"):
+    # A pull request's changed files, one [name, previous name] per line: files-<N>.json's pairs, none by default.
+    # files-fail fails it, and files-garbled prints a line that isn't JSON.
+    if os.path.exists(os.path.join(state, "files-fail")):
+        print('{"message": "Server Error", "status": "502"}')
+        sys.exit(1)
+    if os.path.exists(os.path.join(state, "files-garbled")):
+        print("not json")
+    rows = os.path.join(state, "files-%s.json" % args[1].split("/")[-2])
+    if os.path.exists(rows):
+        for row in json.load(open(rows)):
+            print(json.dumps(row))
 elif args[:2] == ["pr", "merge"]:
     # merge-refused holds GitHub's reason, as gh prints it on a refusal.
     refused = os.path.join(state, "merge-refused")
@@ -18364,6 +18376,273 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         self.assertIsNone(loop.Loop(self.work, dict(self.cfg, auto_merge={"bases": ["main"]})).merge_grade())
         self.assertIsNone(loop.Loop(self.work, dict(self.cfg, auto_merge={"enabled": True, "method": "x"})).merge_grade())
         self.assertEqual(loop.Loop(self.work, dict(self.cfg, auto_merge=dict(self.ON, min_grade=7))).merge_grade(), 7)
+
+    # Held paths (#877): a pull request that changes one is held for a person, whatever its grade.
+
+    def on_main(self, files, pushed=True):
+        """files ({path: text}) committed on main and, if pushed, pushed to origin's main."""
+        git(self.work, "checkout", "-q", "main")
+        for name, text in files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(self.work, "add", "--", *files)
+        git(self.work, "commit", "-q", "-m", "Security files")
+        if pushed:
+            git(self.work, "push", "-q", "origin", "main")
+
+    def changes(self, number, *paths):
+        """The paths pull request number changes, as GitHub's files list gives them: a path, or [path, previous]."""
+        rows = [path if isinstance(path, list) else [path, ""] for path in paths]
+        (self.state / "files-{}.json".format(number)).write_text(json.dumps(rows))
+
+    def files_calls(self, number=7):
+        return [c for c in self.calls() if "/pulls/{}/files ".format(number) in c]
+
+    def held_line(self, sha, paths, why=""):
+        return "MERGE #7 {} not merged: it changes held paths: {}{}".format(
+            sha[:7], paths, " ({}, so every path is held)".format(why) if why else "")
+
+    def security(self, hardened=None, hold=None, **config):
+        """security/VERSION and config.json, as tools/api-security writes them, and hold-paths.txt if hold is set."""
+        if hardened is not None:
+            config["hardened"] = hardened
+        files = {"security/VERSION": "abc123\n", "security/config.json": json.dumps(config)}
+        if hold is not None:
+            files["security/hold-paths.txt"] = hold
+        return files
+
+    def test_a_hold_paths_that_isn_t_a_list_of_globs_stops_review_naming_it(self):
+        sha = self.push(7, "seven.txt")
+        self.list_prs(self.pr(7, sha))
+        self.view(7, sha)
+        for value in ("x", [""], [1]):
+            with self.subTest(hold_paths=value):
+                self.cfg["auto_merge"] = dict(self.ON, hold_paths=value)
+                self.assertEqual(self.go(), 1)
+                self.assertEqual(self.errors()[-1], "ERROR auto_merge.hold_paths in loop.json: {!r} isn't a list of "
+                                                    "globs, so no pull request is reviewed".format(value))
+        self.assertEqual(self.agents_started(), 0)
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=[])
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_a_pull_request_changing_held_paths_is_held_naming_five_and_logged_once(self):
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
+        self.changes(7, "app.py", *["infra/{}.tf".format(c) for c in "gfedcba"])
+        sha = self.graded()
+        self.assertEqual(self.status()["reviews"]["7"]["grade"], 10)
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), [self.held_line(
+            sha, "infra/a.tf, infra/b.tf, infra/c.tf, infra/d.tf, infra/e.tf and 2 more")])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            looped = loop.Loop(self.work, self.cfg)
+            looped.merge_when_ready(self.pr(7, sha))
+            looped.merge_when_ready(self.pr(7, sha))
+        self.assertEqual(len(self.merge_lines()), 2)  # one line a run, not one a poll
+        self.assertEqual(self.merges(), [])
+        self.changes(7, *["infra/{}.tf".format(c) for c in "abcde"])  # five: no "and more"
+        self.go()
+        self.assertEqual(self.merge_lines()[-1], self.held_line(
+            sha, "infra/a.tf, infra/b.tf, infra/c.tf, infra/d.tf, infra/e.tf"))
+
+    def test_a_rename_a_deletion_or_an_addition_of_a_held_path_is_held(self):
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
+        self.changes(7, ["docs/x", "infra/x"])  # renamed out of infra/
+        sha = self.graded()
+        self.assertEqual(self.merge_lines(), [self.held_line(sha, "infra/x")])
+        for change in ("infra/gone.tf", "infra/new.tf"):  # GitHub lists a deleted or added file by its name
+            with self.subTest(change=change):
+                self.changes(7, change)
+                self.go()
+                self.assertEqual(self.merge_lines()[-1], self.held_line(sha, change))
+        self.assertEqual(self.merges(), [])
+        self.changes(7, ["docs/x", "docs/y"])
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_security_version_on_the_base_holds_security_workflows_codeowners_and_deploy_workflows(self):
+        held = ["security/a", ".github/workflows/ci.yml", ".github/actions/x/action.yml", "CODEOWNERS",
+                "docs/CODEOWNERS", "deploy/release.yml"]
+        self.on_main(self.security(deploy_workflows=["deploy/release.yml"]))
+        self.changes(7, held[0])
+        sha = self.graded()
+        for path in held:
+            with self.subTest(path=path):
+                self.changes(7, "app.py", path)
+                self.go()
+                self.assertEqual(self.merge_lines()[-1], self.held_line(sha, path))
+        self.assertEqual(self.merges(), [])
+        self.changes(7, "app.py")  # not hardened: only the defaults are held
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+        # Without VERSION, the same pull request merges.
+        self.fresh()
+        files = self.security(deploy_workflows=["deploy/release.yml"])
+        del files["security/VERSION"]
+        self.on_main(files)
+        self.changes(7, *held)
+        sha = self.graded()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_the_hold_files_are_read_from_origin_s_base_not_the_working_tree(self):
+        git(self.work, "branch", "old", "main")  # from before the project was hardened
+        self.on_main(self.security(hardened=True, hold="app.py\n"))
+        sha = self.push(7, "thing.txt")
+        git(self.work, "checkout", "-q", "old")  # the person's clone, on a branch with no security files
+        self.assertFalse((self.work / "security").exists())
+        self.list_prs(self.pr(7, sha))
+        self.view(7, sha)
+        self.changes(7, "app.py")
+        self.go()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), [self.held_line(sha, "app.py")])
+        # The other way round: the clone has them, committed but never pushed, and origin's base doesn't.
+        self.fresh()
+        self.on_main(self.security(hardened=True, hold="app.py\n"), pushed=False)
+        self.changes(7, "app.py")
+        sha = self.graded()  # its head has them too: the head never supplies the hold files
+        self.assertTrue((self.work / "security" / "hold-paths.txt").exists())
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_a_hardened_base_s_hold_paths_txt_is_read_without_its_comments_and_blank_lines(self):
+        self.on_main(self.security(hardened=True, hold="# header\ninfra/**   # trailing comment\n\n**/*.tf\n"))
+        self.changes(7, "main.tf")
+        sha = self.graded()
+        self.assertEqual(self.merge_lines(), [self.held_line(sha, "main.tf")])
+        self.changes(7, "infra/x")
+        self.go()
+        self.assertEqual(self.merge_lines()[-1], self.held_line(sha, "infra/x"))
+        self.assertEqual(self.merges(), [])
+        self.changes(7, "app.py")
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+        # A file with only comments holds every path.
+        self.fresh()
+        self.on_main(self.security(hardened=True, hold="# header\n\n  # indented\n"))
+        self.changes(7, "app.py")
+        sha = self.graded()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), [self.held_line(
+            sha, "app.py", "security/hold-paths.txt has no globs")])
+
+    def test_a_base_whose_hold_files_can_t_be_read_holds_every_path(self):
+        missing = self.security(hardened=True)
+        folder = dict(self.security(hardened=True), **{"security/hold-paths.txt/x": "infra/**\n"})
+        cases = [
+            (missing, "security/hold-paths.txt couldn't be read"),
+            (folder, "security/hold-paths.txt couldn't be read"),
+            (dict(self.security(hold="infra/**\n"), **{"security/config.json": "{not json"}),
+             "security/config.json couldn't be read"),
+            (dict(self.security(hold="infra/**\n"), **{"security/config.json": "[]"}),
+             "security/config.json couldn't be read"),
+            (self.security(hardened=True, hold="infra/**\n", deploy_workflows="deploy.yml"),
+             "security/config.json couldn't be read"),
+        ]
+        for i, (files, why) in enumerate(cases):
+            if i:
+                self.fresh()
+            with self.subTest(why=why, files=sorted(files)):
+                self.on_main(files)
+                self.changes(7, "app.py")
+                sha = self.graded()
+                self.assertEqual(self.merges(), [])
+                self.assertEqual(self.merge_lines(), [self.held_line(sha, "app.py", why)])
+
+    def test_a_head_that_empties_hold_paths_txt_is_still_held(self):
+        self.on_main(self.security(hardened=True, hold="infra/**\n"))
+        self.changes(7, "security/hold-paths.txt")
+        sha = self.graded(name="security/hold-paths.txt", text="")
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), [self.held_line(sha, "security/hold-paths.txt")])
+
+    def test_a_held_pull_request_holds_no_other_and_each_base_s_files_are_its_own(self):
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
+        seven, eight = self.push(7, "seven.txt"), self.push(8, "eight.txt")
+        self.view(7, seven)
+        self.view(8, eight)
+        self.list_prs(self.pr(7, seven), self.pr(8, eight))
+        self.changes(7, "infra/x")
+        self.changes(8, "app.py")
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 8 --squash --match-head-commit " + eight])
+        self.assertIn(self.held_line(seven, "infra/x"), self.merge_lines())
+        # A second base without the first's hold files.
+        self.fresh()
+        git(self.work, "push", "-q", "origin", "main:refs/heads/dev")
+        self.on_main(self.security(hardened=True, hold="app.py\n"))
+        self.cfg["auto_merge"] = dict(self.ON, bases=["main", "dev"])
+        seven, eight = self.push(7, "seven.txt"), self.push(8, "eight.txt")
+        self.view(7, seven)
+        self.view(8, eight, baseRefName="dev")
+        self.list_prs(self.pr(7, seven), dict(self.pr(8, eight), baseRefName="dev"))
+        self.changes(7, "app.py")
+        self.changes(8, "app.py")
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 8 --squash --match-head-commit " + eight])
+        self.assertIn(self.held_line(seven, "app.py"), self.merge_lines())
+
+    def test_a_files_list_that_can_t_be_read_whole_or_a_base_that_can_t_be_fetched_holds_the_merge(self):
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
+        (self.state / "files-fail").write_text("")
+        sha = self.graded()
+        unread = "MERGE #7 {} not merged: its changed paths couldn't be read whole (will retry)".format(sha[:7])
+        self.assertEqual(self.merge_lines(), [unread])
+        (self.state / "files-fail").unlink()
+        (self.state / "files-garbled").write_text("")
+        self.changes(7, "app.py")
+        self.go()
+        self.assertEqual(self.merge_lines()[-1], unread)
+        (self.state / "files-garbled").unlink()
+        self.changes(7, *["app/{}.py".format(i) for i in range(3000)])  # GitHub's cap: maybe cut short
+        self.go()
+        self.assertEqual(self.merge_lines()[-1], unread)
+        self.assertEqual(self.merges(), [])
+        self.changes(7, *["app/{}.py".format(i) for i in range(2999)])
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+        # A base deleted from origin after the grade, with no hold_paths at all.
+        self.fresh()
+        git(self.work, "push", "-q", "origin", "main:refs/heads/dev")
+        self.cfg["auto_merge"] = dict(self.ON, bases=["main", "dev"])
+        sha = self.push(7, "seven.txt")
+        self.view(7, sha, baseRefName="dev")
+        self.list_prs(dict(self.pr(7, sha), baseRefName="dev"))
+        self.checks(("in_progress", ""))  # graded while its checks run, so the merge waits for the next poll
+        self.go()
+        git(self.work, "push", "-q", "origin", "--delete", "dev")
+        self.checks(("completed", "success"))
+        self.go()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines()[-1], "MERGE #7 {} not merged: its base couldn't be fetched to read its "
+                                                 "held paths (will retry)".format(sha[:7]))
+        self.assertEqual(self.agents_started(), 1)
+
+    def test_no_files_call_or_merge_base_ref_while_auto_merge_is_off_under_min_grade_or_nothing_is_held(self):
+        def merge_base():
+            return git(self.work, "for-each-ref", "refs/loop/merge-base-7").stdout.strip()
+        self.cfg["auto_merge"] = {"bases": ["main"], "hold_paths": ["infra/**"]}  # off
+        self.changes(7, "infra/x")
+        self.graded()
+        self.go()
+        self.assertEqual(self.files_calls(), [])
+        self.assertEqual(merge_base(), "")
+        self.assertEqual(self.merges(), [])
+        # On, but under min_grade.
+        self.fresh()
+        self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
+        (self.state / "review-tail").write_text("VERDICT: ready with nits")
+        self.changes(7, "infra/x")
+        self.graded()
+        self.assertEqual(self.files_calls(), [])
+        self.assertEqual(self.merges(), [])
+        # On with nothing held: the base is fetched, and GitHub isn't asked for the files.
+        self.fresh()
+        self.changes(7, "infra/x")
+        sha = self.graded()
+        self.assertEqual(self.files_calls(), [])
+        self.assertNotEqual(merge_base(), "")
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
 
     def test_merge_checks_needs_one_check_and_every_one_passed(self):
         passed = [("completed", "success")]

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: auto_merge holds pull requests that change held paths
+
+With `auto_merge` on, `loop.py review` no longer merges a pull request that changes a held path, whatever its grade, and the log says `it changes held paths:` and names them. A person merges it by hand. A held path is one a glob in the new `auto_merge.hold_paths` matches. Where the base has `security/VERSION` from [`tools/api-security/`](tools/api-security/), `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS` and `config.json`'s `deploy_workflows` are held too, and a hardened project's `security/hold-paths.txt` globs as well. The hold files are read from the base just fetched from `origin`, never from a working tree or the pull request. Anything that can't be read holds the merge: a base that can't be fetched, a security file that's missing or unreadable, or a changed-file list GitHub can't give whole. `hold_paths` is set where `auto_merge` is, and one set at the top level reaches every project.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-11-13: Refused auto-merges are tried again
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless `auto_merge` is on. If it is, add `"hold_paths"` for any paths a person should always merge, and expect any pull request on a base with `security/VERSION` that touches `security/`, workflows or `CODEOWNERS` to wait for you.
+
 ## 2026-12-03: Kiro builds in the loop
 
 `agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `kiro` or `kiro:<model>`, such as `kiro:amazon-ergo` for Amazon's Ergo model, which runs through `kiro-cli chat --no-interactive`. Each session runs as a Kiro agent the loop writes to `~/.kiro/agents/` under a new random name and removes afterwards. The agent gets Kiro's read, write, grep and glob tools only, plus its shell for `git rm`, so it can remove a file a review flagged, and for the test command when `builder_runs_tests` is on. Before every tool call, [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py) applies [`guard.py`](.claude/hooks/guard.py)'s rules to the call, holds it to the issue's worktree and the clone's `.git` as a caller's `claude` build is held, and refuses anything it can't read. It also refuses writes to Kiro's own agent, settings and hook folders. `kiro` can't plan, review or step back, and it can't build where `network_allow` is set, a caller project's included, since only Claude Code's sandbox holds a build's shell there. `run` won't start where `loop.json` names `kiro` and `kiro_guard.py` is missing. Kiro bills credits and prints no usage, so a `kiro` run's tokens and cost are recorded as not reported.

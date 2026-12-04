@@ -151,6 +151,12 @@ the rubric names.
 On the stricter ladder `min_grade` 6 would merge nits too. Pick `min_grade` by
 reading the rung it lands on, not the number alone.
 
+A pull request that changes a held path, from `auto_merge.hold_paths` or a
+project's `security/` files, keeps the grade its review gave it, and the loop
+never merges it, whatever that grade is. A person reads it and merges it by
+hand. [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md)'s *Merging, when you turn it on* says which paths
+are held.
+
 ## Read only from the factory's root
 
 The loop, `loop.py grade` and the CI review read the rubric from the factory's
