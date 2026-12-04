@@ -411,7 +411,7 @@ keeps its default:
 | `acceptors` | empty | The GitHub logins whose `accept_label` accepts a caller's issue, in any case. Empty accepts nothing, and `run` logs a `WARN` saying so. One added by anyone else holds the issue, and the `HELD` line names who added it. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `account_tier` | `null` | The plan the agents run on, such as `Claude Team`, as a caller's pull request names it. A caller project needs it to start. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `review_rubric` | [`review-rubric.json`](review-rubric.json) | The file, from the factory's root, that turns a posted review's verdict into a grade out of 10. *The grade on a review* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `auto_merge` | `{"enabled": false, "min_grade": 10, "bases": [], "method": "squash", "authors": []}` | Whether `loop.py review` merges a pull request it graded. Off, the factory never merges. On, it merges one graded at least `min_grade` on its current head, into a base in `bases`, by a login in `authors` (empty means the login the loop runs as), once every check on that commit has passed, with `method`: `merge`, `squash` or `rebase`. Empty `bases` merges nothing. Protect every base in `bases`. A key you leave out keeps its default. *Merging, when you turn it on* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
+| `auto_merge` | `{"enabled": false, "min_grade": 10, "bases": [], "method": "squash", "authors": []}` | Whether `loop.py review` merges a pull request it graded. Off, the factory never merges. On, it merges one graded at least `min_grade` on its current head, into a base in `bases`, by a login in `authors` (empty means the login the loop runs as), once every check on that commit has passed, with `method`: `merge`, `squash` or `rebase`. Empty `bases` merges nothing. Protect every base in `bases`. A key you leave out keeps its default. `hold_paths`, a list of globs and none unless you set it, holds any pull request that changes a path one matches, and a base with `security/VERSION` holds more, read from the base branch on `origin`. The hold fails closed: anything it can't read holds the pull request. A held pull request is merged by hand. Set at the top level, `hold_paths` reaches every project. *Merging, when you turn it on* below has the detail. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 
 To have one model build and another review it, set the two apart:
 
@@ -1193,6 +1193,14 @@ pull request's review the watcher merges it with
   of them finished passing: success, neutral or skipped for a check run,
   success for a status. Unlike the grade, no checks isn't a pass, and the log
   says `no checks ran`.
+- It changes no held path, counting both names of a renamed file. A path is
+  held when it matches a glob in `auto_merge.hold_paths`. If the base has
+  `security/VERSION`, which [`tools/api-security/`](tools/api-security/) writes, these are held too:
+  `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS`
+  and each workflow in `security/config.json`'s `deploy_workflows`. If that
+  `config.json` says `"hardened": true`, so is each glob in
+  `security/hold-paths.txt`, one per line, with blank lines and `#` comments
+  left out.
 
 It reads the pull request again just before the merge, for its head, base,
 draft, fork and author, and the merge names the graded commit, so GitHub refuses
@@ -1203,6 +1211,22 @@ line each:
 
     2026-11-12T09:02:13 - MERGE #31 4f2a9c1 merged with squash, graded 10/10
     2026-11-12T09:02:14 - MERGE #32 7be03d8 not merged: its author mallory isn't in auto_merge.authors
+    2026-11-12T09:02:15 - MERGE #33 9c1e0b2 not merged: it changes held paths: infra/main.tf
+
+The hold files are read from the pull request's base branch as just fetched
+from `origin`: never from your clone's working tree, which may have another
+branch checked out, and never from the pull request itself, so it can't loosen
+its own hold. The hold fails closed. A base that can't be fetched holds the
+pull request. With `security/VERSION` there, a `config.json` that can't be read,
+or whose `deploy_workflows` isn't a list of strings, holds every path. So does a
+hardened project's `hold-paths.txt` that's missing or holds no globs, and the
+line says which file did it. A list of changed paths GitHub can't give whole
+holds it too: a failed read, a line that isn't a path, or 3000 files or more,
+where GitHub's list stops. The log names up to five held paths and how many more
+there are. The loop never merges a held pull request, whatever its grade. A
+person releases it by reviewing it and merging it by hand. `hold_paths` belongs
+to `auto_merge`, so only the factory's `loop.json` or its `projects` entry sets
+it, and one set at the top level holds those paths in every project.
 
 A reason that holds a merge is logged once a run, and each poll looks again.
 When GitHub refuses the merge, such as for branch protection or a conflict, the
@@ -1222,7 +1246,8 @@ since GitHub won't make a pull request's author its reviewer, so for `review`
 to take them set `review_label` and turn on `label_own_prs`. An `auto_merge`
 that isn't an object, names a key it doesn't have, or whose `enabled` isn't true
 or false, `method` isn't `merge`, `squash` or `rebase`, `min_grade` isn't a whole
-number from 0 to 10, or `bases` or `authors` isn't a list of names stops
+number from 0 to 10, `bases` or `authors` isn't a list of names, or
+`hold_paths` isn't a list of globs stops
 `review`, `--pr` too, with an `ERROR` line naming the key, before it takes
 anything.
 

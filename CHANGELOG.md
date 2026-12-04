@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: auto_merge holds pull requests that change held paths
+
+With `auto_merge` on, `loop.py review` no longer merges a pull request that changes a held path, whatever its grade, and the log says `it changes held paths:` and names them. A person merges it by hand. A held path is one a glob in the new `auto_merge.hold_paths` matches. Where the base has `security/VERSION` from [`tools/api-security/`](tools/api-security/), `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS` and `config.json`'s `deploy_workflows` are held too, and a hardened project's `security/hold-paths.txt` globs as well. The hold files are read from the base just fetched from `origin`, never from a working tree or the pull request. Anything that can't be read holds the merge: a base that can't be fetched, a security file that's missing or unreadable, or a changed-file list GitHub can't give whole. `hold_paths` is set where `auto_merge` is, and one set at the top level reaches every project.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-11-13: Refused auto-merges are tried again
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless `auto_merge` is on. If it is, add `"hold_paths"` for any paths a person should always merge, and expect any pull request on a base with `security/VERSION` that touches `security/`, workflows or `CODEOWNERS` to wait for you.
+
 ## 2026-12-04: A plan that contradicts itself stops before the build
 
 After Shape, a reader now checks every plan against itself: a step against the plan's own `## Decisions`, or against the ticket. A conflict gets one replan, with the check's answer as evidence; a plan that still contradicts itself builds nothing, and the issue is blocked with a comment quoting both statements and asking which holds. The check's answer is in `.loop/issue-N/plan-check.md`, `loop.log` has a `PLANCHECK` line, its usage is under the step `plan-check`, and the history line gains `reason`, `plan-conflict` for such a block. A check that fails or gives no verdict goes on as if the plan were consistent. It costs one read-only agent run per issue.
