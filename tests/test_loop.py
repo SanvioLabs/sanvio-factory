@@ -1987,6 +1987,15 @@ class TestAPass(unittest.TestCase):
         for step in ("plan", "review"):
             self.assertNotIn("sandbox", self.settings_for(step), step)
 
+    def test_a_run_ends_what_a_killed_loops_refusal_streams_left_before_taking_an_issue(self):
+        # #848: once, under the lock, before any issue; a dry run changes nothing, so it leaves them.
+        with mock.patch.object(loop.Loop, "end_left_streams") as ended:
+            self.go()
+        ended.assert_called_once_with()
+        with mock.patch.object(loop.Loop, "end_left_streams") as ended:
+            self.go(dry_run=True)
+        ended.assert_not_called()
+
     def test_without_network_allow_no_agent_gets_sandbox_settings(self):
         self.claude_agents()
         self.go()
@@ -14008,7 +14017,7 @@ class TestCallerSandbox(unittest.TestCase):
         BOOTSTRAP_NOT_PRIVILEGED, which a sandbox's refusal returns, and 0 is a lookup that reached it."""
         self.real_sandbox()
         for name, expected in (("com.apple.cfprefsd.agent", "1100"), ("com.apple.coreservices.launchservicesd", "1100"),
-                               ("com.apple.logd", "0")):
+                               ("com.apple.diagnosticd", "1100"), ("com.apple.logd", "0")):
             with self.subTest(name=name):
                 code, out, _, _, _ = self.caller_run(
                     name, "cat > sub/look.py <<'EOF'\n" + self.LOOK_UP + "EOF\n{python} sub/look.py " + name)
@@ -14053,11 +14062,163 @@ class TestCallerSandbox(unittest.TestCase):
             "node --test sub/w.test.js",
             'uv venv -q --python {python} "$TMPDIR/venv" && test -x "$TMPDIR/venv/bin/python"',
             "(cd sub && npm test --silent)",
+            # #848: multiprocessing's semaphores and `sysctl -n`, which the narrowed rules have to keep working.
+            "cat > sub/mp.py <<'EOF'\n" + self.MULTIPROCESSING + "EOF",
+            "{python} sub/mp.py",
+            "sysctl -n hw.ncpu",
             "echo workload-ok"])
         code, out, _, _, _ = self.caller_run("workload", command)
         self.assertEqual(code, 0, out)
         self.assertIn("workload-ok", out)
         self.assertNotIn("the sandbox refused", out)
+
+    MULTIPROCESSING = ("import multiprocessing as m\n"
+                       "def square(x):\n"
+                       "    return x * x\n"
+                       "if __name__ == '__main__':\n"
+                       "    with m.Pool(2) as pool:\n"
+                       "        assert sum(pool.map(square, range(10))) == 285\n"
+                       "    lock = m.Lock(); lock.acquire(); lock.release()\n")
+
+    def test_a_callers_sysctls_and_semaphores_are_named_and_diagnosticd_is_off_its_services(self):
+        """#848: (allow sysctl-read) and (allow ipc-posix-sem) covered every name; now each is a list."""
+        self.assertNotIn("(allow sysctl-read)", loop.CALLER_ALLOWED)
+        self.assertNotIn("(allow ipc-posix-sem)", loop.CALLER_ALLOWED)
+        self.assertNotIn("com.apple.diagnosticd", loop.CALLER_MACH_ALLOWED)
+        self.assertIn('(allow ipc-posix-sem (ipc-posix-name-prefix "/mp-"))', loop.CALLER_ALLOWED)
+        sysctl = [rule for rule in loop.CALLER_ALLOWED if rule.startswith("(allow sysctl-read")]
+        self.assertEqual(len(sysctl), 1)
+        self.assertIn('(sysctl-name "kern.ostype")', sysctl[0])
+        self.assertIn('(sysctl-name-prefix "hw.optional.")', sysctl[0])
+        # Nothing about other processes.
+        for name in loop.CALLER_SYSCTL_NAMES + loop.CALLER_SYSCTL_PREFIXES:
+            self.assertFalse(name.startswith(("kern.proc", "kern.procargs")), name)
+        lines, _ = self.profile()
+        for rule in loop.CALLER_ALLOWED:
+            self.assertIn(rule, lines)
+
+    SYSCTL_AND_SEMAPHORES = (
+        "import _multiprocessing, ctypes, os\n"
+        "lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')\n"
+        "def sysctl(name):\n"
+        "    size = ctypes.c_size_t(0)\n"
+        "    return lib.sysctlbyname(name.encode(), None, ctypes.byref(size), None, 0)\n"
+        "def semaphore(name):\n"
+        "    try:\n"
+        "        _multiprocessing.SemLock(1, 1, 1, name, False)\n"
+        "    except OSError:\n"
+        "        return 'refused'\n"
+        "    _multiprocessing.sem_unlink(name)\n"
+        "    return 'made'\n"
+        "for name in ('kern.ostype', 'hw.optional.arm64', 'kern.maxfiles', 'kern.proc.all'):\n"
+        "    print(name, sysctl(name))\n"
+        "for name in ('/mp-t848-%d' % os.getpid(), '/t848-%d' % os.getpid()):\n"
+        "    print(name.split('-')[0], semaphore(name))\n")
+
+    def test_on_a_real_mac_a_sysctl_or_semaphore_off_the_lists_is_refused(self):
+        """#848: a sysctl the workload reads is read, one it doesn't is refused, process listings included, and a
+        semaphore is made only under multiprocessing's name."""
+        self.real_sandbox()
+        code, out, _, _, _ = self.caller_run(
+            "sysctl", "cat > sub/s.py <<'EOF'\n" + self.SYSCTL_AND_SEMAPHORES + "EOF\n{python} sub/s.py")
+        self.assertEqual(code, 0, out)
+        seen = dict(line.split(" ", 1) for line in out.strip().splitlines() if line.count(" ") == 1)
+        self.assertEqual(seen, {"kern.ostype": "0", "hw.optional.arm64": seen.get("hw.optional.arm64"),
+                                "kern.maxfiles": "-1", "kern.proc.all": "-1", "/mp": "made", "/t848": "refused"}, out)
+
+    def test_a_diagnosticd_refusal_isnt_named_and_doesnt_take_a_place(self):
+        """#848: a program that logs asks for diagnosticd, which a caller's command no longer gets. Its refusals
+        are noise, so they're left out before REFUSALS_SHOWN is counted."""
+        own = "sanvio-" + "c" * 16
+        noise = [json.dumps({"eventMessage": "Sandbox: p({}) deny(1) mach-lookup com.apple.diagnosticd\n{}".format(
+            n, own)}) for n in range(loop.REFUSALS_SHOWN + 5)]
+        real = json.dumps({"eventMessage": "Sandbox: cat(9) deny(1) file-read-data /x\n" + own})
+        path = self.root / "stream"
+        path.write_text("\n".join(noise + [real]) + "\n")
+        self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: cat(9) deny(1) file-read-data /x"])
+
+    def test_refusal_lines_stops_reading_at_the_cap_and_keeps_what_it_read(self):
+        own = "sanvio-" + "d" * 16
+        first = json.dumps({"eventMessage": "Sandbox: a(1) deny(1) file-read-data /first\n" + own})
+        last = json.dumps({"eventMessage": "Sandbox: a(2) deny(1) file-read-data /last\n" + own})
+        path = self.root / "stream"
+        path.write_text("\n".join([first] + ["x" * 99] * 20 + [last]) + "\n")
+        with mock.patch.object(loop, "REFUSALS_FILE_CAP", 1000):
+            self.assertEqual(loop.refusal_lines(path, own), ["Sandbox: a(1) deny(1) file-read-data /first"])
+        self.assertEqual(len(loop.refusal_lines(path, own)), 2)
+
+    @unittest.skipIf(sys.platform == "win32", "ulimit is a POSIX shell's")
+    def test_capped_stops_a_file_growing_past_its_size(self):
+        out = self.root / "grown"
+        with open(str(out), "wb") as handle:
+            proc = subprocess.Popen(loop.capped(["yes"], 2048), stdout=handle, stderr=subprocess.DEVNULL)
+            try:
+                proc.wait(20)
+            finally:
+                loop.stop_process(proc)
+        self.assertLessEqual(out.stat().st_size, 2048)
+        self.assertGreater(out.stat().st_size, 0)
+
+    def left_stream(self, started, command):
+        """A sleeping child, a refusals file and a pid file naming it with started, and process_seen() saying it
+        is running with started and command. Returns (the Loop, the child)."""
+        lp = loop.Loop(self.root / "factory", dict(loop.DEFAULTS))
+        lp.dir = self.root / "state"
+        lp.dir.mkdir(parents=True, exist_ok=True)
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(loop.stop_process, child)
+        (lp.dir / "refusals-abc").write_text("{}\n")
+        (lp.dir / "refusals-abc.pid").write_text(json.dumps({"pid": child.pid, "started": "then"}))
+        (lp.dir / "refusals-bad.pid").write_text("not json")
+        self.seen = {child.pid: (started, command)}
+        return lp, child
+
+    @unittest.skipIf(sys.platform == "win32", "sleep and SIGTERM are POSIX's")
+    def test_a_stream_a_killed_loop_left_is_ended_only_when_its_pid_still_is_that_stream(self):
+        """#848: found by the pid file refusals() writes, never by pattern, and ended only where the pid runs with
+        the start time the file names and log stream's own command line. Every refusals-* file goes either way."""
+        expected = " ".join(loop.refusal_stream_argv())
+        for started, command, ended in (("then", expected, True), ("later", expected, False),
+                                        ("then", "/bin/sleep 60", False)):
+            with self.subTest(started=started, command=command):
+                lp, child = self.left_stream(started, command)
+                with mock.patch.object(loop, "process_seen", lambda pid: self.seen.get(pid)), \
+                        mock.patch.object(lp, "log") as log:
+                    lp.end_left_streams()
+                if ended:
+                    self.assertEqual(child.wait(10), -signal.SIGTERM)
+                    self.assertIn("CLEANUP", [call.args[0] for call in log.call_args_list])
+                else:
+                    self.assertIsNone(child.poll())
+                    log.assert_not_called()
+                self.assertEqual([p.name for p in lp.dir.iterdir() if p.name.startswith("refusals-")], [])
+                loop.stop_process(child)
+
+    def test_on_a_real_mac_run_ends_the_log_stream_a_killed_loop_left_running(self):
+        """#848: refusals() started log stream in a session of its own, so a loop killed with SIGKILL left it
+        running. Here the stream is started and never ended, as a killed loop leaves it, and the next start ends it."""
+        self.real_sandbox()
+        lp = loop.Loop(self.root / "factory", dict(loop.DEFAULTS))
+        lp.dir = self.root / "state"
+        block = lp.refusals("sanvio-" + "e" * 16)
+        block.__enter__()
+        pid_files = [p for p in lp.dir.iterdir() if p.name.endswith(".pid")]
+        self.assertEqual(len(pid_files), 1)
+        pid = json.loads(pid_files[0].read_text())["pid"]
+        self.assertEqual(loop.process_seen(pid)[1], " ".join(loop.refusal_stream_argv()))
+        try:
+            loop.Loop(self.root / "factory", dict(loop.DEFAULTS)).__class__.end_left_streams(lp)
+            # This test is the stream's parent, so it stays a zombie until reaped; a killed loop's has none.
+            for _ in range(100):
+                if loop.process_seen(pid) in (None,) or loop.process_seen(pid)[1] == "<defunct>":
+                    break
+                time.sleep(0.1)
+            seen = loop.process_seen(pid)
+            self.assertTrue(seen is None or seen[1] == "<defunct>", seen)
+            self.assertEqual([p.name for p in lp.dir.iterdir() if p.name.startswith("refusals-")], [])
+        finally:
+            with contextlib.suppress(Exception):
+                block.__exit__(None, None, None)
 
     def test_refusal_lines_keeps_only_reports_the_kernel_ended_with_this_commands_tag(self):
         own, other = "sanvio-" + "a" * 16, "sanvio-" + "b" * 16
