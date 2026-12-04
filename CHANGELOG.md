@@ -52,6 +52,16 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/e
 
 **Do:** nothing.
 
+## 2026-12-04: repo-audit lives in skills/
+
+[`skills/repo-audit/`](skills/repo-audit/) audits a whole repository against a security and quality baseline (secrets, pre-commit hooks, git workflow, linting, formatting, tests, dependencies, CI, supply chain and docs) and says which gaps block the phase it's in. It's copied from Stelliad at the commit the plugin is pinned to, with its licence, and bound to this factory: commands a repository's own `.audit.yaml` names run only after a person has read them and said yes, and `--fix` writes into the audited repository only when asked, after a `--dry-run`. The plugin's `stelliad:repo-audit` is the same text without those rules; use the copy here.
+
+**Controls:** AC-5, SA-9
+
+Files: [`skills/repo-audit/`](skills/repo-audit/), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. Run `/repo-audit --repo <path>`.
+
 ## 2026-12-04: Eval cases from a real commit
 
 An eval case can now review a real commit with the code around it. In place of a work file, a case's `case.json` can hold `source`, a repository and a commit. Before each run, [`scripts/eval_agents.py`](scripts/eval_agents.py) writes the commit's diff to `work.patch` and unpacks the code at the commit, with no history, into `tree/`. Both go in a temporary folder, the session starts there, and the folder is removed when the session ends. `git` is a local folder or a URL your own git can clone, and a `${NAME}` in it is read from the environment. A run whose variable isn't set, whose repository can't be read or whose commit isn't in it fails with that one reason, and the other cases still run. A case with both `source` and `work`, or with neither a `source` nor a work file, now stops the load with an error naming its folder. A suite of real commits belongs in a private repository, its path given by a variable such as `${EVAL_REPO}`. The factory ships none.
