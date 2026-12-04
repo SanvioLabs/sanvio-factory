@@ -70,7 +70,7 @@ else. Task IDs are sequential across the whole spec.
 ## Final Verification
 
 - [x] Acceptance criteria pass
-- [ ] Unit tests pass
+- [x] Unit tests pass
 - [x] Security requirements verified
 - [x] Documentation updated
 - [ ] Independent review completed (`review-spec`)
@@ -148,6 +148,25 @@ Without it: the planner found no definition, refused to invent one, and wrote fo
 The run was before the review fixes below. They change what's refused and recorded, not the path a working lookup
 takes.
 
+### Full suite, after the review fixes
+
+Command:
+
+```
+python3 scripts/run_tests.py
+```
+
+Result:
+
+```
+Ran 3898 tests: 1 failure, 1 error, 29 skipped.
+FAIL test_token_report.BadInput.test_an_empty_run_exits_0: it reads the worktree's .loop/, which held the live
+  AC-010 run's records. With .loop/ moved aside it passes.
+ERROR test_run_tests.RunTests.test_ctrl_c_records_failed_with_exit_code_130: a 20-second timeout under load from
+  two other suites on the machine. Run alone it passes.
+python3 -m unittest tests.test_token_report tests.test_run_tests (without the live run's .loop/): OK, 76/76
+```
+
 ## Review Findings
 
 Independent reviews on 2026-12-04, a correctness review and a security review, before the fixes:
@@ -211,6 +230,6 @@ Independent reviews on 2026-12-04, a correctness review and a security review, b
 | OBS-001 | T008 | `CONTEXT` log lines | T008 | PASS |
 | OBS-002 | T008 | usage step `context` | T008 | PASS |
 | EVAL-REQ-001 | T011 | | T011 | PASS |
-| NFR-001 | all | standard library only | full suite | IN PROGRESS |
-| NFR-002 | all | nothing changes with the key unset | full suite | IN PROGRESS |
+| NFR-001 | all | standard library only | full suite | PASS |
+| NFR-002 | all | nothing changes with the key unset | full suite | PASS |
 | NFR-003 | T003 | `--max-turns` | T003 | PASS |
