@@ -52,6 +52,68 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/e
 
 **Do:** nothing.
 
+## 2026-12-04: Eval cases from a real commit
+
+An eval case can now review a real commit with the code around it. In place of a work file, a case's `case.json` can hold `source`, a repository and a commit. Before each run, [`scripts/eval_agents.py`](scripts/eval_agents.py) writes the commit's diff to `work.patch` and unpacks the code at the commit, with no history, into `tree/`. Both go in a temporary folder, the session starts there, and the folder is removed when the session ends. `git` is a local folder or a URL your own git can clone, and a `${NAME}` in it is read from the environment. A run whose variable isn't set, whose repository can't be read or whose commit isn't in it fails with that one reason, and the other cases still run. A case with both `source` and `work`, or with neither a `source` nor a work file, now stops the load with an error naming its folder. A suite of real commits belongs in a private repository, its path given by a variable such as `${EVAL_REPO}`. The factory ships none.
+
+Files: [`scripts/eval_agents.py`](scripts/eval_agents.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`docs/factory-evals.md`](docs/factory-evals.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. A suite of real commits goes in a private repository, never this one.
+
+## 2026-12-04: auto_merge holds pull requests that change held paths
+
+With `auto_merge` on, `loop.py review` no longer merges a pull request that changes a held path, whatever its grade, and the log says `it changes held paths:` and names them. A person merges it by hand. A held path is one a glob in the new `auto_merge.hold_paths` matches. Where the base has `security/VERSION` from [`tools/api-security/`](tools/api-security/), `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS` and `config.json`'s `deploy_workflows` are held too, and a hardened project's `security/hold-paths.txt` globs as well. The hold files are read from the base just fetched from `origin`, never from a working tree or the pull request. Anything that can't be read holds the merge: a base that can't be fetched, a security file that's missing or unreadable, or a changed-file list GitHub can't give whole. `hold_paths` is set where `auto_merge` is, and one set at the top level reaches every project.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-11-13: Refused auto-merges are tried again
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless `auto_merge` is on. If it is, add `"hold_paths"` for any paths a person should always merge, and expect any pull request on a base with `security/VERSION` that touches `security/`, workflows or `CODEOWNERS` to wait for you.
+
+## 2026-12-04: A plan that contradicts itself stops before the build
+
+After Shape, a reader now checks every plan against itself: a step against the plan's own `## Decisions`, or against the ticket. A conflict gets one replan, with the check's answer as evidence; a plan that still contradicts itself builds nothing, and the issue is blocked with a comment quoting both statements and asking which holds. The check's answer is in `.loop/issue-N/plan-check.md`, `loop.log` has a `PLANCHECK` line, its usage is under the step `plan-check`, and the history line gains `reason`, `plan-conflict` for such a block. A check that fails or gives no verdict goes on as if the plan were consistent. It costs one read-only agent run per issue.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
+## 2026-12-04: An agent's own git status never looks inside a repository left in a worktree
+
+Outside caller mode, every agent the loop starts, the build, the tester and the readers, now has `diff.ignoreSubmodules=dirty` in its environment, and `submodule.<name>.ignore=dirty` for each submodule named in the `.gitmodules` git reads in its folder. Claude Code runs `git status` in the worktree when a session starts, outside any sandbox, and before this, a repository a command or a build left there, staged as a submodule with a `.gitmodules` saying `ignore = none`, would have it look inside and run a filter that repository's own config names. A submodule's moved commit still shows; a change inside it that isn't committed there doesn't, in the git the agent's own shell runs too. A `.gitmodules` that isn't a plain file, such as a pipe, refuses the session. Caller projects keep what they had.
+
+**Needs:** 2026-11-29: The loop's git never looks inside a repository left in a worktree; 2026-11-18: A caller's checkout can't change what the loop's own git runs
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a project's tests, run by a build agent in its own shell, check for uncommitted changes inside a submodule: the agent's git won't show them, so run those tests through `test_command`, which the loop runs without these settings.
+
+## 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
+
+From round 2, the loop's reviewer gets its own review of the round before, quoted as evidence, and writes a `REVERSES:` line naming each earlier finding it now contradicts, as `<the earlier finding> -> <this review's finding>`, or `REVERSES: none`. A FIX that reverses an earlier finding no longer starts another build: the issue is labelled `loop:blocked`, and the comment quotes what each round said and asks which holds. A PASS that reverses one opens the pull request as usual, with a `## Reversed in review` section. The history line gains `reversed`, true or false for each round. Round 1's review prompt is unchanged, and a `REVERSES:` line in round 1 or on a review that didn't run counts for nothing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which finding holds: take `loop:blocked` off and put `loop-ready` back.
+
+## 2026-12-04: A default project's commands leave nothing running
+
+In the default sandbox, a project's `test_command`, `generate_command` and `setup_command` now run held, as they already did under `sandbox_strict` and for a caller: nothing on stdin, a session of their own with no terminal, and whatever a command leaves running in that session ended before the loop's own git runs in the worktree. Before, a process one started in the background kept running, and could stage a repository or change the index while the loop's git read it. Where the session can't be confirmed empty, the command fails with code 125 and the loop runs no git in that worktree until it stops. A process started with `setsid` isn't found. Off a Mac, or with `sandbox_commands` false, the commands run as before. Under `sandbox_strict` too, a held command that opened a terminal by name, such as the loop's tmux pane or another of your terminal windows, made it its session's own, and macOS cut that terminal off for everyone when the command ended: the session's first process is now a shell that only runs the command and passes on its exit code, so that can't happen. A held command killed by a signal now exits with 128 plus the signal's number, as a shell reports it.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** if a project's `setup_command` starts a server or daemon that its `test_command` uses, move the start into `test_command`: the loop now ends it when `setup_command` returns.
+
 ## 2026-12-04: Factory health draws what each loop worked on, step by step
 
 *Factory health* has a *Step timeline*: a lane for each node and loop, and a bar for each step a run worked at, such as `BUILD #12`, colored by step, empty while the loop is idle. It takes the Project picker and the time range. Finished runs come from the bundle and the step in progress from the latest heartbeat. This answers RQ-10, what each node's loop worked on through the day.
