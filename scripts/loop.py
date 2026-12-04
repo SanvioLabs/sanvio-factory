@@ -3,6 +3,7 @@
 
 Usage:
     python3 scripts/loop.py run [--once] [--issue N] [--dry-run] [--for DURATION] [--hours HOURS] [--project PATH]
+    python3 scripts/loop.py run-one --issue N [--project PATH]
     python3 scripts/loop.py review [--once] [--for DURATION] [--hours HOURS] [--project PATH]
     python3 scripts/loop.py stop [--project PATH]
     python3 scripts/loop.py grade N --verdict VERDICT [--project PATH]
@@ -27,6 +28,11 @@ review --pr never merges.
 
 `grade` prints the grade a verdict would get on a pull request's head commit, from the rubric, and
 changes nothing: try a rubric with it before auto_merge relies on it. docs/review-rubric.md has the rubric.
+
+`run-one --issue N` works that one open, ready-labelled issue from pickup to a pull request or a block,
+then exits: 0 for a pull request, 2 for a block, 3 for a block over max_issue_tokens, 1 for anything else.
+It lists no issues, takes no lock and opens no tmux window, for a container or CI job that runs one issue
+each, and refuses to start while a loop holds the lock here.
 
 --for 8h (or 90m, 2d) on either one starts nothing new once that long has passed, lets what's
 running finish, and then exits, logging an END line. An UNTIL line at the start says when.
@@ -331,6 +337,9 @@ REFUSED = 125
 OVER_BUDGET = 1000
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
 STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
+# How a block note begins when this run went over max_issue_tokens: over_budget()'s reason, or
+# stop_over_budget()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
+OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
 AGENT_NAMES = ("claude", "codex", "ollama")
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
@@ -8547,20 +8556,108 @@ class Loop:
         try:
             return self.locked(lambda: self.work(once, only, dry_run), until)
         finally:
-            for marks in self.kept_marks:  # #852: one more sweep, then they go with the run
-                try:
-                    swept = end_sandbox(marks)
-                except Exception:
-                    swept = False
-                if not swept:
-                    self.log("ERROR", "a sandbox the loop couldn't confirm empty still couldn't be as the loop "
-                                      "stopped: look for what a caller's command or agent left running")
-                self.drop_marks(marks)
+            self.sweep_marks()
 
-    def work(self, once, only, dry_run):
-        """Start a worker per ready issue, up to max_workers at once. A stop starts nothing new and
-        waits for each worker, which stops itself before its next round. The end of --for starts
-        nothing new either, and waits for each worker to finish its issue."""
+    def sweep_marks(self):
+        """#852: one more sweep of each sandbox end_sandbox() couldn't confirm empty, then its marks go with the
+        run. run and run-one end with it."""
+        for marks in self.kept_marks:
+            try:
+                swept = end_sandbox(marks)
+            except Exception:
+                swept = False
+            if not swept:
+                self.log("ERROR", "a sandbox the loop couldn't confirm empty still couldn't be as the loop "
+                                  "stopped: look for what a caller's command or agent left running")
+            self.drop_marks(marks)
+
+    def run_one(self, number):
+        """run-one --issue N: that one issue, from pickup to a pull request or a block, on this thread, then exit.
+
+        For a container or CI job that runs one issue each: no issue list, no tmux window, and no lock, which it
+        never takes, writes or deletes, though it refuses to start while a live loop holds it here. It checks what
+        run checks before it takes any issue, then, before any worktree or agent, refuses a closed issue, one
+        without ready_label, one with blocked_label and one with an unsent block. Hours don't apply: someone
+        asked for this issue, and it can't skip one assigned to someone else without gh api user.
+
+        Exits 0 when the issue ended with a pull request, 2 blocked, 3 blocked over max_issue_tokens, and 1 for
+        anything else, such as an issue fresh() couldn't read or held() left waiting. The exit code comes from
+        the issue's row in status.json, and only when this run changed it, so an earlier run's row never counts.
+        """
+        number = int(number)
+        lock = self.dir / "lock"
+        try:
+            pid = int(lock.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            pid = None  # none, or not a pid: stale, and left as it is
+        if pid is not None and pid_alive(pid):
+            print("A loop is already running in this clone with pid {} (see {}), so run-one took nothing.".format(
+                pid, lock), file=sys.stderr)
+            return 1
+
+        def refuse(why):
+            print(why, file=sys.stderr)
+            self.log("ERROR", why, number)
+            return 1
+
+        if self.start_checks() or self.preflight(forget=False):
+            return 1
+
+        # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
+        # The exit code decides, not the output: gh prints its errors to stdout.
+        code, out = self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
+        if code != 0:
+            return refuse("could not read whether issue #{} is open: {}".format(number, out.strip()[:200]))
+        if out.strip() != "OPEN":
+            return refuse("issue #{} is closed, so run-one took nothing".format(number))
+        code, out = self.gh("issue", "view", str(number), "--json", "labels")
+        try:
+            labels = [l for l in json.loads(out)["labels"] if isinstance(l, dict)] if code == 0 else None
+            names = {str(l.get("name")).casefold() for l in labels or ()}
+        except (ValueError, KeyError, TypeError):
+            labels = None
+        if labels is None:
+            return refuse("could not read issue #{}'s labels: {}".format(number, out.strip()[:200]))
+        ready = self.cfg["ready_label"]
+        # GitHub's label names match whatever their case, as missing_labels() compares them.
+        if ready.casefold() not in names:
+            return refuse("issue #{} doesn't carry {}, so run-one took nothing".format(number, ready))
+        blocked = self.cfg["blocked_label"]
+        if blocked.casefold() in names:
+            return refuse("issue #{} carries {}, so run-one took nothing".format(number, blocked))
+        # As discover() does (#739): a block GitHub hasn't taken yet is sent by run, never worked over.
+        if number in self.unsent_blocks():
+            return refuse("issue #{} has a block GitHub hasn't taken yet, so run-one took nothing; run sends "
+                          "it".format(number))
+
+        def row():
+            """The issue's row as JSON, nested parts and all, or None without one."""
+            with self.write_lock:
+                found = next((r for r in self.status["issues"] if isinstance(r, dict) and r.get("number") == number),
+                             None)
+                return json.dumps(found, sort_keys=True) if found is not None else None
+
+        before = row()
+        try:
+            # fresh() reads the title and body from GitHub, as it does for an issue run lists.
+            self.worker({"number": number, "title": "", "body": "", "labels": labels}, None)
+        finally:
+            self.sweep_marks()
+        after = row()
+        if after is None or after == before:
+            return 1
+        found = json.loads(after)
+        if found.get("state") == "pr":
+            return 0
+        if found.get("state") == "blocked":
+            return 3 if OVER_BUDGET_NOTE.match(str(found.get("note") or "")) else 2
+        return 1
+
+    def preflight(self, forget=True):
+        """What work() checks before it takes any issue, and run-one before its one: 1 with an ERROR line for the
+        first thing that stops it, else None, with a WARN line for each thing worth saying. forget is False for
+        run --dry-run, which changes nothing, and for run-one, which leaves other issues' rows and folders as they
+        are."""
         self.started_with = fingerprint()
         # The loop's review sorts findings by this list, so without it nothing is taken. Here, not in
         # start_checks(): the review watcher and review --pr start as they did.
@@ -8568,7 +8665,7 @@ class Loop:
             self.log("ERROR", "review-pr's list in {} is missing or has no Blocks entries in step 5, so no issue "
                      "is taken".format(ROOT / "skills" / "review-pr" / "SKILL.md"))
             return 1
-        if not dry_run:
+        if forget:
             self.forget_old_issues()
             self.end_left_streams()
         test_first = self.cfg.get("test_first") is True
@@ -8713,6 +8810,14 @@ class Loop:
                         self.log("WARN", "max_issue_tokens is {:,}, but {} gives {} {}, which may not report "
                                  "its tokens, so the budget can't count them".format(
                                      limit, whose, role, marked(roles[role], cap=100)))
+        return None
+
+    def work(self, once, only, dry_run):
+        """Start a worker per ready issue, up to max_workers at once. A stop starts nothing new and
+        waits for each worker, which stops itself before its next round. The end of --for starts
+        nothing new either, and waits for each worker to finish its issue."""
+        if self.preflight(forget=not dry_run):
+            return 1
         idle = False
         running = {}  # issue number -> its worker thread
         most = workers(self.cfg)
@@ -9438,6 +9543,10 @@ def build_parser():
                      help="take no new issue after this long (90m, 8h, 2d); running issues finish, then exit")
     run.add_argument("--hours", metavar="HOURS",
                      help='take issues only in these local hours, such as "Mon-Fri 09:00-17:00"; overrides loop.json')
+    one_help = ("work one open, ready-labelled issue to a pull request or a block, then exit: 0 pull request, "
+                "2 blocked, 3 over max_issue_tokens, 1 anything else; lists no issues and takes no lock")
+    one = sub.add_parser("run-one", help=one_help, description=one_help)
+    one.add_argument("--issue", type=int, required=True, metavar="N", help="the issue to work")
     review = sub.add_parser("review", help="review each pull request that asks for you, once per commit")
     review.add_argument("--once", action="store_true", help="review what is waiting, then exit")
     review.add_argument("--for", dest="until", type=duration, metavar="DURATION",
@@ -9453,7 +9562,7 @@ def build_parser():
     grade.add_argument("--verdict", required=True,
                        help='the review\'s verdict: "ready", "ready with nits" or "changes needed"; '
                             "anything else grades as unreadable")
-    for each in (run, review, stop, grade):
+    for each in (run, one, review, stop, grade):
         each.add_argument("--project", metavar="PATH",
                           help="a clone under projects/ to work instead of this repo; its loop.json sets test_command")
     return parser
@@ -9480,6 +9589,8 @@ def main(argv=None):
         return 0
     if args.command == "review":
         return loop.review(once=args.once, until=args.until, pr=args.pr)
+    if args.command == "run-one":
+        return loop.run_one(args.issue)
     return loop.run(once=args.once, only=args.issue, dry_run=args.dry_run, until=args.until)
 
 

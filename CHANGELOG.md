@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: Run one named issue with run-one
+
+`python3 scripts/loop.py run-one --issue N` works issue N from pickup to a pull request or a block, then exits: 0 for a pull request, 2 for a block, 3 for a block over `max_issue_tokens`, and 1 for anything else. It's for a short-lived container or CI job that runs one issue each, such as one running on a GitHub App's token. It never lists issues, asks `gh api user` on the way in, takes the lock or opens tmux. It makes the checks `run` makes before it takes any issue, then refuses a closed issue, one without `ready_label`, one carrying `blocked_label`, one whose block GitHub hasn't taken yet, and any start while a live loop holds the lock in the same clone. It doesn't skip an issue assigned to someone else, which needs `gh api user`. `run` works as before. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says what it leaves out, and that a Ctrl-C ends it without stopping the agents it started.
+
+**Needs:** 2026-11-30: A caller's agent's setsid child is ended by its sandbox
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
+
 ## 2026-12-03: A caller's commands read fewer sysctls and semaphores
 
 A caller project's commands could read every `sysctl`, process listings included, use any of your named POSIX semaphores, and ask macOS's `diagnosticd` for the unified log. They now read only the `sysctl`s a measured workload reads (OS version, host name, hardware size, CPU feature flags, and the name lookups `sysctl -n` makes), use only the semaphores Python's `multiprocessing` names `/mp-...`, and don't get `diagnosticd`; a failing command's refusals leave `diagnosticd`'s out. The `log stream` that collects refusals now stops at 8 MB, and is read no further than that. A loop killed while a caller's command ran left it running: the next `run` ends it, found by a pid file the loop now writes beside it and checked against its start time and command line, and removes the files it left.
