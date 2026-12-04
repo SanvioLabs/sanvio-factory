@@ -7306,6 +7306,113 @@ class TestSubmoduleSafe(unittest.TestCase):
         self.assertEqual(self.plain(tree, "ls-files", "--stage", "sub"), "")
         self.assertEqual(self.ran(), 0)
 
+    def stand_in(self, which):
+        """A claude stand-in on PATH, as which, that runs git status in its folder, as Claude Code does when a
+        session starts, and writes its exit code and what it listed to said.json (#843)."""
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        said = self.root / "said.json"
+        claude = bin_dir / "claude"
+        claude.write_text("#!{}\nimport json, subprocess\n"
+                          "done = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
+                          "open({!r}, 'w').write(json.dumps([done.returncode, done.stdout]))\n"
+                          "print('done')\n".format(sys.executable, str(said)))
+        claude.chmod(0o755)
+        self.lp.cfg[which] = "claude -p"
+        return said
+
+    def session(self, which="agent"):
+        """(exit code, what it said, [its git status's exit code, what that listed]) for a session started in the
+        worktree through the loop's own agent()."""
+        said = self.stand_in(which)
+        said.unlink(missing_ok=True)
+        path = "{}{}{}".format(self.root / "bin", os.pathsep, os.environ.get("PATH", ""))
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            code, out = self.lp.agent(which, "build it", self.tree)
+        return code, out, json.loads(said.read_text())
+
+    def test_a_sessions_own_git_status_never_runs_what_a_left_repository_names(self):
+        # #843: Claude Code runs git status in the worktree when a session starts, outside any sandbox, with the
+        # environment the loop starts it with. The build's, the tester's and a reader's all get the settings.
+        for which in ("agent", "tester_agent", "reader_agent"):
+            with self.subTest(which=which):
+                self.marker.unlink(missing_ok=True)
+                code, out, (status, listed) = self.session(which)
+                self.assertEqual((code, out.strip()), (0, "done"))
+                self.assertEqual(status, 0)
+                self.assertIn("sub", listed)  # its commit still shows: dirty, not all
+                self.assertEqual(self.ran(), 0)
+        # So the test means something: the same git status, without the session's settings, runs it.
+        subprocess.run(["git", "status", "--porcelain"], cwd=str(self.tree), capture_output=True)
+        self.assertGreater(self.ran(), 0)
+
+    def test_with_a_real_submodule_the_sessions_git_status_works_and_shows_its_commit_moved(self):
+        lp, tree = self.lp, self.tree
+        # The left repository and its entry go, and a real, initialised submodule takes their place.
+        self.plain(tree, "update-index", "--force-remove", "sub")
+        shutil.rmtree(str(self.sub))
+        (tree / ".gitmodules").unlink()
+        lib = self.root / "lib"
+        lib.mkdir()
+        self.plain(lib, "init", "-q", "-b", "main")
+        (lib / "l.txt").write_text("one\n")
+        self.plain(lib, "add", "l.txt")
+        self.plain(lib, "commit", "-q", "-m", "one")
+        self.plain(tree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        self.assertEqual(lp.git(*loop.NO_HOOKS, "commit", "-q", "-m", "with lib", cwd=tree)[0], 0)
+        (tree / "lib" / "l.txt").write_text("two\n")
+        self.plain(tree / "lib", "commit", "-q", "-am", "two")
+        code, out, (status, listed) = self.session()
+        self.assertEqual((code, status), (0, 0))
+        self.assertIn(" M lib", listed.splitlines())
+
+    def test_the_submodules_named_are_those_of_the_gitmodules_git_reads(self):
+        lp, tree = self.lp, self.tree
+
+        def named():
+            return [key for key, value in lp.submodule_ignores(tree) if value == "dirty"]
+
+        dirty, sub = "diff.ignoreSubmodules", "submodule.sub.ignore"
+        self.assertEqual(named(), [dirty, sub])
+        # The index's where the worktree has none, then HEAD's.
+        self.plain(tree, "add", ".gitmodules")
+        (tree / ".gitmodules").unlink()
+        self.assertEqual(named(), [dirty, sub])
+        self.assertEqual(lp.git(*loop.NO_HOOKS, "commit", "-q", "-m", "m", cwd=tree)[0], 0)
+        self.plain(tree, "rm", "-q", "--cached", ".gitmodules")
+        self.assertEqual(named(), [dirty, sub])
+        # A name with dots in it, and a link followed as git follows it.
+        other = self.root / "other-gitmodules"
+        other.write_text('[submodule "x.y"]\n\tpath = sub\n\tignore = none\n')
+        (tree / ".gitmodules").symlink_to(other)
+        self.assertEqual(named(), [dirty, "submodule.x.y.ignore"])
+        # One git can't parse adds nothing: git status stops on it before it looks inside anything.
+        (tree / ".gitmodules").unlink()
+        (tree / ".gitmodules").write_text("[broken\n")
+        self.assertEqual(named(), [dirty])
+        self.assertEqual(lp.agents_env(tree)["GIT_CONFIG_KEY_0"], dirty)
+        # A name that isn't UTF-8 reaches the setting as the same bytes, so git status still stays out.
+        (tree / ".gitmodules").write_bytes(b'[submodule "s\xffb"]\n\tpath = sub\n\tignore = none\n')
+        self.marker.unlink(missing_ok=True)
+        done = subprocess.run(["git", "status", "--porcelain"], cwd=str(tree), env=lp.agents_env(tree),
+                              capture_output=True)
+        self.assertEqual((done.returncode, self.ran()), (0, 0))
+        # So that means something: without the name's own setting, git status goes inside and runs it.
+        subprocess.run(["git", "status", "--porcelain"], cwd=str(tree), capture_output=True,
+                       env=loop.config_pairs(dict(os.environ), [loop.SUBMODULES_DIRTY]))
+        self.assertGreater(self.ran(), 0)
+        # A pipe there refuses the session, which never starts, as the names it holds can't be read, and no git
+        # opens it.
+        (tree / ".gitmodules").unlink()
+        os.mkfifo(str(tree / ".gitmodules"))
+        why = lp.gitmodules_problem(tree)
+        self.assertIn("isn't a plain file", why)
+        self.assertEqual(lp.submodule_ignores(tree), [loop.SUBMODULES_DIRTY])
+        with mock.patch.object(loop.Loop, "agent_run") as ran:
+            code, said = lp.agent("agent", "build it", tree)
+        self.assertEqual((code, said), (loop.REFUSED, why))
+        ran.assert_not_called()
+
 
 class TestSandbox(unittest.TestCase):
     """sandbox_commands: on a Mac, test_command, generate_command and setup_command run inside sandbox-exec,
@@ -17547,9 +17654,12 @@ class TestCallerConfinement(unittest.TestCase):
                     mock.patch.object(runner, "sh", sh):
                 runner.agent(which, "PLAN: add it", tree)
                 self.assertEqual(ran["cmd"], want[which])
+                # #843: and the setting that keeps Claude Code's own git status out of any submodule.
                 self.assertEqual(ran["env"], {"PATH": os.environ["PATH"], "HOME": "/h", "LANG": "C",
                                               "SANVIO_RETRO": "off", "HARNESS_RETRO": "off",
-                                              "SANVIO_UNATTENDED": "1"})
+                                              "SANVIO_UNATTENDED": "1", "GIT_CONFIG_COUNT": "1",
+                                              "GIT_CONFIG_KEY_0": "diff.ignoreSubmodules",
+                                              "GIT_CONFIG_VALUE_0": "dirty"})
 
     def seen(self, step):
         return (json.loads((self.state / (step + "-argv")).read_text()),
