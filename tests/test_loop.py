@@ -6557,6 +6557,24 @@ class TestRunOne(unittest.TestCase):
         self.assertIn("doesn't carry loop-ready", err)
         self.assert_nothing_started()
 
+    def test_an_issue_carrying_the_blocked_label_is_refused_before_any_worktree_or_agent(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "loop:blocked"))]))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("carries loop:blocked", err)
+        self.assert_nothing_started()
+
+    def test_an_issue_whose_block_github_hasnt_taken_is_refused_before_any_worktree_or_agent(self):
+        (self.work / ".loop").mkdir(exist_ok=True)
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"issues": [
+            {"number": 12, "title": "Add the thing", "step": "BUILD", "state": "blocked", "round": 1, "tests": None,
+             "review": None, "pr": None, "note": "build failed", "updated": "2026-12-01T10:00:00",
+             "block_todo": ["comment"]}]}))
+        code, err = self.one()
+        self.assertEqual(code, 1)
+        self.assertIn("block GitHub hasn't taken yet", err)
+        self.assert_nothing_started()
+
     def test_a_live_loop_holding_the_lock_stops_it_and_the_lock_is_left_alone(self):
         runner = loop.Loop(self.work, self.cfg)
         lock = self.work / ".loop" / "lock"

@@ -1247,9 +1247,12 @@ Next to `run`, it leaves out:
 - **Hours and housekeeping.** Someone asked for this issue, so hours don't
   apply, and none of `run`'s clean-up between issues runs.
 
-Before any worktree or agent it refuses a closed issue and one without
-`ready_label`, on stderr and as an `ERROR` line in `.loop/loop.log`. Then it
-makes every check `run` makes before it takes an issue.
+It makes the checks `run` makes before it takes any issue. Then, before any
+worktree or agent, it refuses a closed issue, one without `ready_label`, one
+carrying `blocked_label`, and one whose block GitHub hasn't taken yet (`run`
+sends that first), on stderr and as an `ERROR` line in `.loop/loop.log`. It
+doesn't skip an issue assigned to someone else, as `run` does, because that
+needs `gh api user`.
 
 | Exit | Means |
 |---|---|
@@ -1261,7 +1264,7 @@ makes every check `run` makes before it takes an issue.
 The code comes from the issue's row in `.loop/status.json`, and only when this
 run changed that row, so an earlier run's row never counts.
 
-Three things work differently from `run`:
+Two things work differently from `run`:
 
 - A Ctrl-C or a SIGTERM ends `run-one` but doesn't stop the agents it started,
   which run in sessions of their own. `run` stops them. In a container they go
@@ -1269,8 +1272,6 @@ Three things work differently from `run`:
 - A `.loop/STOP` left by an earlier `loop.py stop` stops it before its first
   round, with exit 1. `run` deletes an old one when it starts; `run-one` leaves
   it.
-- With `fork` set, its two reads of the issue run before the repo is pinned to
-  origin's, so `gh` reads them from whichever repo it picks.
 
 ### Keeping the loop to its own work
 

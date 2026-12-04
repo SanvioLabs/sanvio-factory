@@ -8479,9 +8479,10 @@ class Loop:
         """run-one --issue N: that one issue, from pickup to a pull request or a block, on this thread, then exit.
 
         For a container or CI job that runs one issue each: no issue list, no tmux window, and no lock, which it
-        never takes, writes or deletes, though it refuses to start while a live loop holds it here. It refuses a
-        closed issue and one without ready_label before any worktree or agent, and checks what run checks before
-        it takes an issue. Hours don't apply: someone asked for this issue.
+        never takes, writes or deletes, though it refuses to start while a live loop holds it here. It checks what
+        run checks before it takes any issue, then, before any worktree or agent, refuses a closed issue, one
+        without ready_label, one with blocked_label and one with an unsent block. Hours don't apply: someone
+        asked for this issue, and it can't skip one assigned to someone else without gh api user.
 
         Exits 0 when the issue ended with a pull request, 2 blocked, 3 blocked over max_issue_tokens, and 1 for
         anything else, such as an issue fresh() couldn't read or held() left waiting. The exit code comes from
@@ -8503,6 +8504,10 @@ class Loop:
             self.log("ERROR", why, number)
             return 1
 
+        if self.start_checks() or self.preflight(forget=False):
+            return 1
+
+        # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
         # The exit code decides, not the output: gh prints its errors to stdout.
         code, out = self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
         if code != 0:
@@ -8521,9 +8526,13 @@ class Loop:
         # GitHub's label names match whatever their case, as missing_labels() compares them.
         if ready.casefold() not in names:
             return refuse("issue #{} doesn't carry {}, so run-one took nothing".format(number, ready))
-
-        if self.start_checks() or self.preflight(forget=False):
-            return 1
+        blocked = self.cfg["blocked_label"]
+        if blocked.casefold() in names:
+            return refuse("issue #{} carries {}, so run-one took nothing".format(number, blocked))
+        # As discover() does (#739): a block GitHub hasn't taken yet is sent by run, never worked over.
+        if number in self.unsent_blocks():
+            return refuse("issue #{} has a block GitHub hasn't taken yet, so run-one took nothing; run sends "
+                          "it".format(number))
 
         def row():
             """The issue's row as JSON, nested parts and all, or None without one."""
