@@ -332,13 +332,14 @@ LABEL_CHECK_TIMEOUT = 30  # seconds run's start waits for gh to list the repo's 
 UNTRUSTED_CLAUDE = ["--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 # What agent() returns when it won't start a reader it can't confine on someone else's files.
 REFUSED = 125
-# What stream() returns when it stopped a claude build or tester because its issue went over max_issue_tokens.
+# What stream() returns when it stopped a streaming claude agent of an issue (#871: planner, step-back, tester,
+# build, reviewer, evaluator or retro) because the issue went over max_issue_tokens.
 # Past 255, so no exit status an agent gives itself is taken for it.
 OVER_BUDGET = 1000
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
 STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # How a block note begins when this run went over max_issue_tokens: over_budget()'s reason, or
-# stop_over_budget()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
+# budget_reason()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
 AGENT_NAMES = ("claude", "codex", "ollama")
@@ -4787,6 +4788,7 @@ class Loop:
                 # Still v 2 with model_rule and models (#825), and review_rules, the rule each round's review stepped
                 # up to or null (#826): they only add keys, which a v 2 reader skips.
                 roles = self.role_cfg()
+                cap = budget(self.cfg)[0]
                 line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
                         "started": started, "ended": datetime.now().isoformat(timespec="seconds"),
@@ -4794,6 +4796,8 @@ class Loop:
                         "tests": rounds["tests"], "verdicts": rounds["verdicts"],
                         "fix_reasons": rounds.get("fix_reasons", []), "tests_changed": rounds.get("tests_changed", []),
                         "tokens": tokens, "cost_usd": cost,
+                        # Still v 2 (#871): the tokens past max_issue_tokens, 0 with no cap or tokens not reported.
+                        "over_cap_tokens": max(0, tokens - cap) if cap and tokens is not None else 0,
                         "agent": command_name(roles.get("agent")),
                         "reviewer": command_name(roles.get(self.reviewer())),
                         "model_rule": self.picked_rule(),
@@ -6317,10 +6321,12 @@ class Loop:
         replaced by the reply's text, which goes to the log too and is all the return value holds, so
         everything built from it reads as plain text, and its usage is recorded for number.
 
-        A streaming claude build or tester is watched against max_issue_tokens: the issue's run so far, plus
-        each assistant event's tokens as they come. Once that passes the budget it is killed, with everything
-        it started, and nothing more is read. What its events counted is recorded as its usage, with no cost,
-        and the return is (OVER_BUDGET, what it had said). Any other agent or step always runs to its end.
+        Every streaming claude agent of an issue (#871: planner, step-back, tester, build, reviewer, evaluator and
+        retro) is watched against max_issue_tokens: the issue's run so far, plus each assistant event's tokens as
+        they come. Once that passes the budget it is killed, with everything it started, and nothing more is read.
+        What its events counted is recorded as its usage, with no cost, and the return is (OVER_BUDGET, what it had
+        said). An agent other than claude, and a run with no number (a review of someone else's pull request, with
+        no run to charge), always runs to its end.
 
         The model is the one claude's init event names, which the log shows ahead of the first tool
         call and the status row takes. Without one, it's the model cfg[which] names, or None.
@@ -6381,7 +6387,7 @@ class Loop:
         answered = False
         stray = []  # stream-json: lines that weren't JSON, the reply when no result event comes
         # The budget's watch. base is read once: only one agent of an issue runs at a time.
-        limit = budget(self.cfg)[0] if streaming and step in ("build", "test") and number is not None else None
+        limit = budget(self.cfg)[0] if streaming and number is not None else None
         base = self.run_tokens(number) if limit else 0
         messages = {}  # message id, or a key of its own for an event with none -> its latest token counts
         stopped = False
@@ -6542,6 +6548,17 @@ class Loop:
         if used <= limit:
             return None
         return "used {:,} tokens this run, over max_issue_tokens {:,}".format(used, limit)
+
+    def budget_reason(self, number):
+        """The block note after stream() stopped one of the issue's agents over max_issue_tokens: over_budget()'s
+        reason, or, when the stopped run's usage couldn't be written, what is known."""
+        return self.over_budget(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
+
+    def budget_stop(self, number, step, round_no):
+        """Block the issue after stream() stopped a reader (planner, reviewer or evaluator) over max_issue_tokens:
+        a BUDGET line, then the block. Nothing it said is kept, and no verdict is recorded."""
+        self.log("BUDGET", "{} round {} stopped at {:,} tokens".format(step, round_no, self.run_tokens(number)), number)
+        return self.block(number, self.budget_reason(number))
 
     def usage(self, number):
         """The entries in .loop/issue-N/usage.json: none when it isn't there or can't be read."""
@@ -7228,6 +7245,9 @@ class Loop:
                                  tree, confine=True, number=number, step="retro")
         self.discard_edits(tree, "RETRO", "retro reader", number)
         evidence = "" if logged else NO_SESSION_LOG
+        if code == OVER_BUDGET:  # stopped part way (#871): the outcome stands
+            self.log("RETRO", "unclassified: cut short over max_issue_tokens", number)
+            return evidence + UNCLASSIFIED
         if code != 0:
             self.log("RETRO", "unclassified: agent exit {}".format(code), number)
             return evidence + UNCLASSIFIED
@@ -7279,8 +7299,10 @@ class Loop:
         step-back.md and ends PROCEED or REPLAN. A REPLAN plans once more, with the answer as evidence, keeping the
         first plan as plan-1.md, and the new plan isn't stepped back from. A non-zero exit, no VERDICT line, or a
         run over max_issue_tokens before or after it is logged and goes on as a PROCEED, and so does a replan that
-        fails: it never blocks the issue. Returns (the plan to build, the answer, whether it replanned), and adds
-        {"at": "plan", ...} to the run's step_back list for the history line and the pull request."""
+        fails: none of those blocks the issue. Only a step-back or its replan that stream() stopped over
+        max_issue_tokens part way (#871) returns None as the plan, and the caller blocks. Returns (the plan to build,
+        the answer, whether it replanned), and adds {"at": "plan", ...} to the run's step_back list for the history
+        line and the pull request."""
         number = issue["number"]
         entry = {"at": "plan", "verdict": None, "replanned": False, "file": "step-back.md"}
         self.rounds[number].setdefault("step_back", []).append(entry)
@@ -7292,6 +7314,9 @@ class Loop:
                                   number=number, step="step-back")
         self.discard_edits(tree, "STEPBACK", "step-back", number)
         write_unfollowed(folder / "step-back.md", answer or "")
+        if code == OVER_BUDGET:
+            self.log("STEPBACK", "plan: stopped over max_issue_tokens", number)
+            return None, "", False
         verdict = step_back_verdict(code, answer)
         why = ("exited {}".format(code) if code != 0 else "gave no VERDICT line" if verdict is None
                else self.over_budget(number))
@@ -7304,6 +7329,9 @@ class Loop:
         if verdict != "REPLAN":
             return plan, answer, False
         rcode, replan = self.plan(issue, tree, review, step_back=(plan, answer))
+        if rcode == OVER_BUDGET:
+            self.log("STEPBACK", "plan: stopped over max_issue_tokens", number)
+            return None, "", False
         if rcode != 0 or not replan.strip():
             self.log("SHAPE", "the replan after the step-back failed (agent exit {}); building the first plan".format(
                 rcode), number)
@@ -7321,9 +7349,10 @@ class Loop:
         evidence, keeping the plan so far as plan-<round_no>.md; the branch keeps its work. replanned_before, a
         plan-time step-back's replan, means this run has had its one replan for a step-back, so a REPLAN is logged
         and the run carries on. A non-zero exit, no VERDICT line, a run over max_issue_tokens before or after it,
-        and a replan that fails all go on as a CONTINUE: it never blocks the issue. Returns (the plan for the round,
-        step_back_round_note()'s text after a replan or ""), and adds {"at": round_no, ...} to the run's step_back
-        list."""
+        and a replan that fails all go on as a CONTINUE: none of those blocks the issue. Only a step-back or its
+        replan that stream() stopped over max_issue_tokens part way (#871) returns None as the plan, and the caller
+        blocks. Returns (the plan for the round, step_back_round_note()'s text after a replan or ""), and adds
+        {"at": round_no, ...} to the run's step_back list."""
         number = issue["number"]
         name = "step-back-round-{}.md".format(round_no)
         entry = {"at": round_no, "verdict": None, "replanned": False, "file": name}
@@ -7342,6 +7371,9 @@ class Loop:
                                   tree, confine=True, number=number, step="step-back", round_no=round_no)
         self.discard_edits(tree, "STEPBACK", "step-back", number)
         write_unfollowed(folder / name, answer or "")
+        if code == OVER_BUDGET:
+            self.log("STEPBACK", "{}: stopped over max_issue_tokens".format(where), number)
+            return None, ""
         verdict = step_back_verdict(code, answer, STEP_BACK_ROUND_VERDICT)
         why = ("exited {}".format(code) if code != 0 else "gave no VERDICT line" if verdict is None
                else self.over_budget(number))
@@ -7359,6 +7391,9 @@ class Loop:
             return plan, ""
         self.log("STEPBACK", "{}: REPLAN".format(where), number)
         rcode, replan = self.plan(issue, tree, review, round_no=round_no, step_back=(plan, answer, round_no))
+        if rcode == OVER_BUDGET:
+            self.log("STEPBACK", "{}: stopped over max_issue_tokens".format(where), number)
+            return None, ""
         if rcode != 0 or not replan.strip():
             entry["held"] = "failed"
             self.log("SHAPE", "the replan after round {}'s step-back failed (agent exit {}); carrying on with the plan "
@@ -7441,6 +7476,8 @@ class Loop:
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
         code, plan = self.plan(issue, tree, review)
+        if code == OVER_BUDGET:
+            return self.budget_stop(number, "plan", 0)
         if code != 0 or not plan.strip():
             return self.block(number, "shape failed (agent exit {})".format(code))
         (folder / "plan.md").write_text(plan, encoding="utf-8")
@@ -7449,6 +7486,8 @@ class Loop:
         noted, stepped_back = "", False
         if self.cfg.get("step_back") is True:
             plan, said_back, stepped_back = self.step_back(issue, tree, plan, review, folder)
+            if plan is None:  # it, or its replan, was stopped over max_issue_tokens (#871)
+                return self.block(number, self.budget_reason(number))
             noted = step_back_note(said_back, stepped_back)
         # The open pull request's review, for a round step-back's replan: the round loop reuses the name (#834).
         pr_review = review
@@ -7486,6 +7525,8 @@ class Loop:
                 plan, round_noted = self.step_back_round(
                     issue, tree, plan, pr_review, folder, round_no,
                     [(r, reviews.get(r, "")) for r in (round_no - 2, round_no - 1)], stepped_back)
+                if plan is None:  # it, or its replan, was stopped over max_issue_tokens (#871)
+                    return self.block(number, self.budget_reason(number))
             self.mark(number, step="BUILD", round=round_no)
 
             # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
@@ -7527,6 +7568,8 @@ class Loop:
                     return self.block(number, "the plan's diagnosis didn't hold in round 1", said=said)
                 self.mark(number, step="SHAPE")
                 rcode, replan = self.plan(issue, tree, review, replan=(plan, said), round_no=2)
+                if rcode == OVER_BUDGET:
+                    return self.budget_stop(number, "plan", 2)
                 if rcode != 0 or not replan.strip():
                     return self.block(number, "shape failed on the replan (agent exit {})".format(rcode))
                 # After a step-back's replan, plan-1.md is the plan before that one, so this run's keeps it (#833).
@@ -7647,6 +7690,8 @@ class Loop:
                 self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
             self.add_part(number, "review", clock() - review_started)
             self.discard_edits(tree, "REVIEW", "reviewer", number)
+            if rcode == OVER_BUDGET:  # stopped part way (#871): no verdict, no review.md for a later build to read
+                return self.budget_stop(number, "review", round_no)
             (folder / "review.md").write_text(review, encoding="utf-8")
             reviews[round_no] = review
             verdict = parse_verdict(review) if rcode == 0 else "FIX"
@@ -7701,6 +7746,10 @@ class Loop:
                 up = self.app_up(tree, while_up=while_up if browser else None)
                 self.add_part(number, "app", (answered[0] if answered else clock()) - app_started)
                 self.halt_if_interrupted()  # a Ctrl-C stopped the wait, which isn't an app that didn't answer
+                if ran and ran[0][0] == OVER_BUDGET:
+                    # Stopped part way (#871), and the app has ended: what it wrote goes, and no verdict is judged.
+                    self.discard_edits(tree, "EVAL", "evaluator", number)
+                    return self.budget_stop(number, "evaluate", round_no)
                 if up:
                     self.log("APP", "round {} app_url {} answered".format(round_no, self.cfg["app_url"]), number)
                 else:
@@ -7864,8 +7913,7 @@ class Loop:
             ccode = self.git(*NO_HOOKS, "commit", "-q", "-m", stop_message(number, round_no), cwd=tree)[0]
         total = self.run_tokens(number)
         self.log("BUDGET", "{} round {} stopped at {:,} tokens".format(step, round_no, total), number)
-        # over_budget() is None only if the stopped run's usage couldn't be written: say what is known.
-        why = self.over_budget(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
+        why = self.budget_reason(number)
         if refused:
             return self.block(number, "{}; the {} was stopped part way, and {}".format(why, who, refused))
         if not staged:

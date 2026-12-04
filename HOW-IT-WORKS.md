@@ -173,10 +173,11 @@ answer as evidence it may reject: the new plan is `plan.md`, the first is kept
 as `plan-1.md`, and the new plan isn't stepped back from. Either way, the
 answer reaches each build and review prompt under `## Step back`, quoted and
 capped at 8,000 characters, as another agent's view and never as
-instructions. The step-back never says PASS or FIX and never blocks the issue:
-one that exits non-zero, gives no `VERDICT` line or takes the issue over
-`max_issue_tokens`, or a replan that fails, is logged and the run goes on as
-if it said PROCEED, with the first plan. `loop.log` gets a `STEPBACK` line
+instructions. The step-back never says PASS or FIX, and blocks the issue only
+when the budget's watch stops it, or its replan, part way (see *A token
+budget*): one that exits non-zero, gives no `VERDICT` line or takes the issue
+over `max_issue_tokens` in a run it finishes, or a replan that fails, is logged
+and the run goes on as if it said PROCEED, with the first plan. `loop.log` gets a `STEPBACK` line
 such as `plan: PROCEED`, its usage is under its own step, `step-back`, and
 the pull request has a `## Step back` section quoting the answer as a report,
 saying whether it led to a replan. If a bug's diagnosis later doesn't hold
@@ -197,7 +198,8 @@ review prompts say so under `## Step back before round N`, with the answer
 quoted: the build may undo whatever the new plan doesn't need. A run replans
 for a step-back once in total, so after a plan-time replan a REPLAN here is
 logged and the run carries on. It never runs again in the same run, and it
-fails the way the plan-time one does, going on as if it said CONTINUE. Its
+fails the way the plan-time one does, going on as if it said CONTINUE, or
+blocking when the budget's watch stops it part way. Its
 `STEPBACK` line names the round, such as `round 3: CONTINUE`, its usage is the
 `step-back` step of that round, and the pull request's `## Step back` section
 quotes it after the plan-time one. See
@@ -273,7 +275,10 @@ the round's review stepped up to, or `null`), `step_back` (each step-back's
 `{"at": "plan", "verdict": "PROCEED"}`, or the round's number for one after two
 FIX reviews, its verdict `null` where it gave none
 or one that didn't count, and `[]` with `step_back` off), the run's `tokens` and
-`cost_usd` (`null` when not reported), and the `agent` and
+`cost_usd` (`null` when not reported), `over_cap_tokens` (how many of those
+tokens went past `max_issue_tokens`, and `0` with no cap, under it, or tokens
+not reported; a retro that runs after a pull request opens comes after the line
+is written, so its tokens aren't in either), and the `agent` and
 `reviewer` command names, never a path. A round's `fix_reasons` is what the
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
 `untested-requirement`, `worked-around-tests` and `real-cost` in that order,
@@ -300,10 +305,12 @@ written, `loop.log` gets an `ERROR` line and the run ends as it would have.
 the loop counts the tokens one run of an issue has used, over its plan, builds
 and reviews. Before each build and before each review it checks: over the
 number, it starts no more agents and blocks the issue, and the block comment
-says `used N tokens this run, over max_issue_tokens M`. A `claude` build or
-tester that streams its events, as it does unless its command sets another
-`--output-format`, is also watched while it works, and it is stopped as soon as the run
-passes the number. What it had changed is committed on the local
+says `used N tokens this run, over max_issue_tokens M`. Every `claude` agent
+of the issue that streams its events, as it does unless its command sets
+another `--output-format`, is also watched while it works: the planner, the
+step-back, the tester, the build, the reviewer, the evaluator and the retro.
+Each is stopped as soon as the run passes the number. A stopped build or
+tester's work is kept. What it had changed is committed on the local
 `loop/issue-N` branch and not pushed, `loop.log` gets a `BUDGET` line, the
 issue is blocked, and its comment adds that the build or tester was stopped
 part way. To carry on, a person finishes that branch and pushes it, or
@@ -313,9 +320,16 @@ the round starts from the pull request's branch, so it blocks rather than drop
 that commit: push it to the pull request's branch, or reset the branch to drop
 it, then relabel. A stopped tester's commit also blocks a relabel, because a
 new tester can't add to unfinished tests: finish them in that commit and
-reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. Planning
-and review agents, and agents other than `claude`, still finish their run, so
-they can overshoot by up to a run's worth. Relabelling the issue starts a
+reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. A
+stopped planner, step-back, reviewer or evaluator blocks the issue with the
+same reason, and its edits are thrown away, as a reader's always are. Nothing
+it said is used as a plan, a verdict or a report, and no pull request opens.
+A stopped planner, reviewer or evaluator also gets a `BUDGET` line, and a
+stopped step-back a `STEPBACK` line saying it was stopped. A stopped retro
+leaves the run's outcome as it was, and `loop.log` gets `RETRO unclassified:
+cut short over max_issue_tokens`. A review of someone else's pull request has
+no issue run to charge, so it isn't watched. Agents other than `claude` still
+finish their run, so they can overshoot by up to a run's worth. Relabelling the issue starts a
 fresh budget, though `usage.json` keeps the earlier runs.
 Only a run that reports its tokens counts, so `codex`, `ollama` and a timed-out
 run add nothing, and the loop logs a `WARN` at start-up naming each such
