@@ -815,6 +815,65 @@ loop refuses to start, with one `ERROR` line, when it isn't a string, when
 it's set without both `app_command` and `app_url`, when `reader_agent` isn't a
 claude command, and for a caller project.
 
+**What the ticket's words mean.** With `context_connector` set, a reader
+looks up the issue's business terms before the plan, through an MCP server
+that answers what the company's words, metrics and tables mean: a data
+catalog's, a glossary's or a context graph's. The planner and the build then
+work from the company's definition of "active customers" rather than a guess.
+[`examples/context-connector/`](examples/context-connector/) is one to try, on invented data, and
+[SPEC-008](docs/specs/008-context-connector/SPEC.md) is the spec.
+
+| Key | Default | Means |
+|---|---|---|
+| `context_connector` | `{}` | `{"command": "...", "tools": [...]}`: the shell command that starts the server, and each of its lookup tools the reader may call, by the server's name for it. `{}` looks nothing up |
+| `context_refuse` | `[]` | More words that refuse a tool by name, on top of the loop's own list. It can add words, never remove one |
+
+It reads definitions, never data. The loop refuses to start when a tool's
+name holds a word that marks one reaching data or changing something (query,
+sql, execute, run, sample, preview, profile, export, download, row, write,
+create, update, delete, insert or drop, a plural counting as its word, plus
+`context_refuse`'s), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the name as a
+plain read. A server that also has a query tool is fine, as long as the list
+doesn't name it: what the reader can call is the list, and nothing else.
+
+The reader is a fresh `reader_agent` session, held as the evaluator is: no
+built-in tools, the one server, `--allowedTools` with exactly the named tools,
+`--permission-mode default` so `claude -p` denies every other tool, and 12
+turns. It's told the ticket and the tool names, and replies with a
+`TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
+it found, then the definition as the tool gave it. The report goes to
+`.loop/issue-N/context.md`. The planner gets it under
+`## Definitions from the context connector`, quoted, capped at 8,000
+characters, marked as another system's answers rather than instructions, and
+asked to copy each definition the change rests on into the plan, since the
+build gets only the plan. The build gets the same section after its plan, and
+so does a replan. The pull request's description has `## Context looked up`
+after the review: the tools called, any other tool of the server it tried and
+was refused, and each term with its status and source. The log gets a
+`CONTEXT` line when it starts and one when it ends, and its tokens count toward
+`max_issue_tokens` as step `context`.
+
+A lookup is a help, never a gate. One that exits non-zero, says nothing or
+takes the issue over `max_issue_tokens` is logged, the pull request says it
+wasn't used, and the issue is planned without it. A term the report marks
+`draft` or `deprecated` doesn't stop the issue either; the pull request shows
+its status.
+
+The script starts the server itself, from a temp folder of its own, removed
+when the step ends, never the worktree, and without the sign-in variables,
+`agent_env`'s names or anything named like a secret (every `AWS_` name
+included). A credential the server needs comes from a name in its own command,
+such as a profile flag. It doesn't run under `test_command`'s sandbox: it's
+your command, and it may need the network. Add the server to Approved tools in
+[`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
+for a customer's graph, have the customer's agreement in writing first.
+
+`context_connector` belongs to the factory's `loop.json`, like
+`app_browser_command`. The loop refuses to start, with one `ERROR` line, when
+it isn't `{}` or an object with a command and a list of tool names, when a
+tool is refused as above, when `reader_agent` isn't a claude command, and for a
+caller project.
+
 **Coverage, if you want it.** Put it in `test_command`, for instance
 `"test_command": "uv run pytest --cov --cov-fail-under=80"`. The number is
 the project's to choose, and a round below it fails like any other test

@@ -15,8 +15,8 @@ This folder is a working one, on an invented bike retailer's data:
 [`server.py`](server.py) is an MCP server with four lookup tools over
 [`graph.json`](graph.json), and [`demo.sh`](demo.sh) has Claude Code write the
 ticket's SQL twice, once without the connector and once with it. It works in a
-Claude Code session today. The factory's loop doesn't use it yet (see *In the
-loop* below). New to Sanvio Factory? The [main README](../../README.md) explains
+Claude Code session, and the factory's loop can look terms up through it too
+(see *In the loop* below). New to Sanvio Factory? The [main README](../../README.md) explains
 the loop, the guard and the rest of the words used here.
 
 ![How a context connector fits. On the left, the ticket: add active customers to the weekly KPI report. In the middle, the agent working it, which has the repo's code and schema. On the right, the company's context graph, where the definition of active customer is kept. The agent asks the graph through four lookup tools (search_terms, get_definition, get_table, get_lineage) and gets back definitions, rules, owners and lineage. Data never comes back: no rows, no sample values, no profiles, no queries. The agent then writes the ticket's SQL to the company's definition.](how-it-fits.svg)
@@ -126,15 +126,24 @@ in. Before it reads anything:
 
 ## In the loop
 
-Today this is for sessions, where a person is there to answer Claude Code's
-questions. The loop's agents run with nobody watching, so they start with no
-MCP servers of yours (`--strict-mcp-config`); the one server the loop starts
-itself is the evaluator's browser, held to a fixed list of tools.
-[SPEC-008](../../docs/specs/008-context-connector/SPEC.md) is the draft for
-letting a loop run look terms up before it plans, held the same way to a list
-of lookup tools the person running the factory sets, with tools that run
-queries or return samples refused whatever the list says. Until it's ready, a
-loop run doesn't use this.
+Set `context_connector` in the factory's `loop.json` and the loop looks the
+issue's terms up before it plans, the same way:
+
+```json
+{
+  "context_connector": {
+    "command": "python3 /path/to/sanvio-factory/examples/context-connector/server.py",
+    "tools": ["search_terms", "get_definition", "get_table", "get_lineage"]
+  }
+}
+```
+
+A reader that can call only those four tools writes `.loop/issue-N/context.md`,
+the planner and the build get it as quoted reference, and the pull request
+lists the terms it rested on with their status. The loop refuses to start if a
+tool's name reaches data, such as `run_query` or `get_sample_rows`.
+[`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*What the ticket's words mean*) has the
+detail, and [SPEC-008](../../docs/specs/008-context-connector/SPEC.md) the spec.
 
 ## Files
 
