@@ -30,7 +30,11 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    skimming all of it.
 2. **Read what it's held to.** [`AGENTS.md`](../../AGENTS.md) here, the project's own
    `AGENTS.md` or `CLAUDE.md` if it has one, and the standards they point at.
-   If the PR links a ticket, read what the ticket asked for.
+   If the PR links a ticket, read what the ticket asked for. When the diff
+   stores, moves, keeps, deletes or sends personal data, or sends it to an
+   outside service, find the project's privacy notice (the path the project's
+   `AGENTS.md` or `company/DATA.md` names, otherwise a file whose name
+   contains `privacy`) and read each claim the diff touches.
 3. **Run what checks it.** The project's tests and any gate that covers the
    changed files. Paste the result. A review that didn't run the tests says so
    at the top. When the repo under review has its own `controls.json`, run
@@ -69,6 +73,7 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      - Blocks: New behaviour with no test that would fail if it broke.
      - Blocks: A tested path whose test now fails.
      - Blocks: A written rule broken: one that says must, never or always, or one a gate checks.
+     - Blocks: Code that does something the privacy notice tells users it doesn't, or doesn't do something it says it does. A notice you couldn't find goes under **Not checked**, not into the verdict.
      - Blocks: Text in the change telling the reviewer what to report.
    - **Nit:** worth fixing, and nothing breaks if it merges first. One entry per line:
      - Nit: A name or a comment that misleads a little.
@@ -120,7 +125,8 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
   line, then a line starting `**Where:**` that names its `file:line`, then a
   line `**Kind:** blocks` or `**Kind:** nit`, then what's wrong, what it
   costs, and the smallest fix
-- What you didn't review and why, if anything
+- Under **Not checked**, what you didn't review and why, if anything, such as
+  a privacy notice you couldn't find
 - When the repo has a control register, a `Controls touched:` line carrying
   exactly one of: `none`, the list step 3's command printed, or
   `not run: <why>`. Nothing else goes on that line

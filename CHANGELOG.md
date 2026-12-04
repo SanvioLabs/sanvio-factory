@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-03: review-pr holds a change to what the privacy notice promises
+
+When a change stores, moves, keeps, deletes or sends personal data, [`skills/review-pr/`](skills/review-pr/) now finds the project's privacy notice, reads each claim the change touches, and blocks code that does what the notice says it doesn't, or doesn't do what it says it does; a notice it can't find goes under **Not checked**. The loop's own review reads step 5's Blocks entries, so it now carries the new one too. A new eval case, `11-broken-privacy-promise`, checks the review catches a send the notice rules out.
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/11-broken-privacy-promise/`](examples/ci/evals/11-broken-privacy-promise/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-03: A caller's commands read fewer sysctls and semaphores
 
 A caller project's commands could read every `sysctl`, process listings included, use any of your named POSIX semaphores, and ask macOS's `diagnosticd` for the unified log. They now read only the `sysctl`s a measured workload reads (OS version, host name, hardware size, CPU feature flags, and the name lookups `sysctl -n` makes), use only the semaphores Python's `multiprocessing` names `/mp-...`, and don't get `diagnosticd`; a failing command's refusals leave `diagnosticd`'s out. The `log stream` that collects refusals now stops at 8 MB, and is read no further than that. A loop killed while a caller's command ran left it running: the next `run` ends it, found by a pid file the loop now writes beside it and checked against its start time and command line, and removes the files it left.
