@@ -18427,6 +18427,18 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
 
+    def test_a_key_that_isn_t_auto_merge_s_lists_hold_paths_among_its_keys(self):
+        sha = self.push(7, "seven.txt")
+        self.list_prs(self.pr(7, sha))
+        self.view(7, sha)
+        self.cfg["auto_merge"] = dict(self.ON, hold_path=["infra/**"])
+        self.assertEqual(self.go(), 1)
+        self.assertEqual(self.errors()[-1], "ERROR auto_merge.hold_path in loop.json isn't one of auto_merge's keys: "
+                                            "enabled, min_grade, bases, method, authors, hold_paths, so no pull "
+                                            "request is reviewed")
+        self.assertFalse((self.state / "gh-calls").exists())  # nothing was asked of GitHub
+        self.assertEqual(self.agents_started(), 0)
+
     def test_a_pull_request_changing_held_paths_is_held_naming_five_and_logged_once(self):
         self.cfg["auto_merge"] = dict(self.ON, hold_paths=["infra/**"])
         self.changes(7, "app.py", *["infra/{}.tf".format(c) for c in "gfedcba"])
