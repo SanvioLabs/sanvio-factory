@@ -4959,13 +4959,12 @@ class Loop:
             with self.launch(command, tree, env) as (cmd, shell, run_env):
                 if shell:
                     return self.sh(cmd, cwd=tree, shell=True, timeout=timeout, env=run_env, partial=partial)
-                # Under sandbox_strict, held: no stdin, no terminal, and nothing it started still running when the
-                # loop's own git runs in tree, outside the sandbox, where it could put an index in place after the
-                # #721 check (#753). app_up() starts its app in a session of its own and ends it the same way.
-                if self.cfg.get("sandbox_strict") is True:
-                    return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env,
-                                                          partial=partial, held=True))
-                return self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial)
+                # Held, under the default profile as under sandbox_strict: no stdin, no terminal, and nothing it
+                # started still running when the loop's own git runs in tree, outside the sandbox, where it could
+                # put an index in place after the #721 check (#753) or stage a repository between add_all()'s look
+                # and its git add (#844). app_up() starts its app in a session of its own and ends it the same way.
+                return self.held_result(tree, self.sh(cmd, cwd=tree, timeout=timeout, env=run_env, partial=partial,
+                                                      held=True))
 
         if self.strict_git():
             # #766: a repository it moved into tree, from its temp folder, is found before the next git runs there.
@@ -5863,6 +5862,14 @@ class Loop:
         a process that started a session of its own with setsid, and a sandbox it can't confirm empty counts the
         same as a session. So that sweep can't find no one only because the kernel's answer changed, the command
         itself has to show as in its sandbox while it runs, sandbox_seen(), or it counts the same (#805)."""
+        if marks is None:
+            # #844: a session's leader takes a terminal it opens as the session's own, and when the session ends
+            # macOS revokes that terminal for every process holding it, so a command opening the loop's pane, or
+            # any terminal of yours, by name would cut it off. So the leader is a shell that only runs the command
+            # as its child and passes on its exit code, and nothing the command starts can take a terminal. A
+            # caller's command, run with marks, is denied every terminal by its profile, and its own process has to
+            # show as in its sandbox (sandbox_seen()), so it stays the leader.
+            cmd = ["/bin/sh", "-c", '"$@"\nexit $?', "sh"] + list(cmd)
         proc = subprocess.Popen(cmd, cwd=str(cwd or self.root), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         parts = {"out": [], "err": []}

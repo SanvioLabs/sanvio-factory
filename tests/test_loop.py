@@ -5681,14 +5681,18 @@ class TestAPass(unittest.TestCase):
     def sandboxed_run(self, available=True, probe=None):
         """go() with sandbox_available() saying available and sandbox_probe() answering probe, kept as
         self.probe to count its calls. Returns (exit code, each sh call as (cmd, kwargs), each Popen's argv).
-        A sandbox-exec call runs its command in the shell, so the run is the same on any OS."""
+        A sandbox-exec call runs its command in the shell, so the run is the same on any OS: held, as /bin/sh -c,
+        since a held command is an argv (#844)."""
         calls, popens = [], []
         sh, popen = loop.Loop.sh, subprocess.Popen
 
         def spy(me, cmd, *args, **kwargs):
             calls.append((cmd, kwargs))
             if isinstance(cmd, list) and cmd[:1] == [loop.SANDBOX_EXEC]:
-                cmd, kwargs = cmd[-1], dict(kwargs, shell=True)
+                if kwargs.get("held"):
+                    cmd = ["/bin/sh", "-c", cmd[-1]]
+                else:
+                    cmd, kwargs = cmd[-1], dict(kwargs, shell=True)
             return sh(me, cmd, *args, **kwargs)
 
         def seen(*args, **kwargs):
@@ -8247,6 +8251,100 @@ class TestSandboxStrict(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(loop.pid_alive(pid), "a strict command's background child outlived it")
 
+    def test_by_default_what_the_command_left_running_is_gone_when_it_returns(self):
+        # #844: the default profile's commands are held too, so a background child can't stage a repository
+        # between add_all()'s look at the index and its git add. The stand-in sandbox-exec, as above.
+        factory, own, tree = self.factory_project()
+        stub = self.root / "sandbox-exec"
+        stub.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+        os.chmod(stub, 0o755)
+        pid_file = tree / "bg.pid"
+
+        def kill_it():
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+        self.addCleanup(kill_it)
+        lp = loop.Loop(factory, dict(loop.DEFAULTS), project=own)
+        # What the loop's own stdin holds, here a line: a command that isn't held would read it.
+        saved, (read_end, write_end) = os.dup(0), os.pipe()
+        os.write(write_end, b"typed\n")
+        os.close(write_end)
+        os.dup2(read_end, 0)
+        os.close(read_end)
+        try:
+            with mock.patch.object(loop, "SANDBOX_EXEC", str(stub)), \
+                    mock.patch.object(lp, "sandboxed", return_value=True):
+                code, out = lp.own_command("sleep 60 >/dev/null 2>&1 & echo $! > bg.pid; read line; "
+                                           "echo \"got:$line\"; { true < /dev/tty; } 2>/dev/null || echo no-tty", tree)
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+        # Nothing on stdin and no terminal, as for a strict command.
+        self.assertEqual((code, out.split()), (0, ["got:", "no-tty"]))
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while loop.pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(loop.pid_alive(pid), "a default command's background child outlived it")
+
+    @unittest.skipIf(sys.platform == "win32", "pty doesn't import on Windows")
+    def test_a_held_command_that_opens_a_terminal_by_name_leaves_it_working(self):
+        """#844: a held command's session leader took a terminal it opened as the session's own, and macOS revoked
+        it for every process when the session ended, the loop's pane or any terminal of yours included. Default and
+        strict, with the stand-in sandbox-exec, so the held path runs here."""
+        import pty
+        factory, own, tree = self.factory_project()
+        stub = self.root / "sandbox-exec"
+        stub.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+        os.chmod(stub, 0o755)
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                master, slave = pty.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                name = os.ttyname(slave)
+                lp = loop.Loop(factory, dict(loop.DEFAULTS, sandbox_strict=strict), project=own)
+                with mock.patch.object(loop, "SANDBOX_EXEC", str(stub)), \
+                        mock.patch.object(lp, "sandboxed", return_value=True), \
+                        mock.patch.object(lp, "strict_launch", lambda command, tree, env, allow: contextlib.nullcontext(
+                            ([str(stub), "-p", "x", "/bin/sh", "-c", command], False, env))):
+                    code, out = lp.own_command('exec 3<"{}"; echo opened; exit 7'.format(name), tree)
+                self.assertEqual((code, out.strip()), (7, "opened"))
+                self.assertEqual(os.ttyname(slave), name)
+
+    def test_on_a_real_mac_a_default_commands_background_writer_stops_when_it_returns(self):
+        """#844: under the real default profile, a test_command that leaves a process writing a file every tenth of
+        a second leaves nothing running once own_command() returns, and the file stops changing."""
+        TestSandbox.real_sandbox(self)
+        factory, own, tree = self.factory_project()
+        pid_file, written = tree / "bg.pid", tree / "bg.txt"
+
+        def kill_it():
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+        self.addCleanup(kill_it)
+        lp = loop.Loop(factory, dict(loop.DEFAULTS), project=own)
+        code, out = lp.own_command("(while :; do echo x >> bg.txt; sleep 0.1; done) >/dev/null 2>&1 & "
+                                   "echo $! > bg.pid; sleep 0.5; echo started", tree)
+        self.assertEqual((code, out.strip()), (0, "started"), out)
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while loop.pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(loop.pid_alive(pid), "a default command's background writer outlived it")
+        size = written.stat().st_size
+        self.assertGreater(size, 0)
+        time.sleep(0.5)
+        self.assertEqual(written.stat().st_size, size, "the file kept changing after the command returned")
+
     def test_under_strict_the_app_runs_under_the_test_commands_profile(self):
         # #756 on top of #754: app_command gets the profile test_command does, no .git in the worktree included,
         # and starts in a session of its own, which end_session() ends (#753).
@@ -8312,7 +8410,8 @@ class TestSandboxStrict(unittest.TestCase):
                                                lp.default_profile(tree, allow),
                                                "/bin/sh", "-c", "true"])
                 self.assertEqual(seen["env"], loop.sandbox_env(loop.env_for_tests(os.environ)))
-                self.assertNotIn("held", seen["kwargs"])
+                # #844: held under the default profile too, so nothing it started outlives it.
+                self.assertIs(seen["kwargs"].get("held"), True)
 
     def test_strict_for_one_project_leaves_another_projects_profile_alone(self):
         factory, own, tree = self.factory_project()
@@ -14141,9 +14240,9 @@ class TestCallerSandbox(unittest.TestCase):
 
         def sh(cmd, **kwargs):
             seen.update(cmd=cmd, env=kwargs["env"], kwargs=kwargs)
-            if kwargs.get("held"):
-                # Only a caller's run has a temp folder of its own; elsewhere TMPDIR is whatever the machine has,
-                # and on Linux CI there's none.
+            if kwargs.get("held") and "scratch" not in seen:
+                # Only a caller's run, the first here, has a temp folder of its own; elsewhere TMPDIR is whatever
+                # the machine has, and on Linux CI there's none. #844 holds the default run too.
                 scratch = Path(kwargs["env"]["TMPDIR"]).parent
                 seen.update(scratch=scratch, existed=scratch.is_dir())
             return 0, ""
@@ -14167,7 +14266,8 @@ class TestCallerSandbox(unittest.TestCase):
         self.assertEqual(seen["cmd"], [loop.SANDBOX_EXEC, "-p", lp.default_profile(self.root / "tree"),
                                        "/bin/sh", "-c", "true"])
         self.assertEqual(seen["env"], loop.sandbox_env(loop.env_for_tests(os.environ)))
-        self.assertNotIn("held", seen["kwargs"])
+        # #844: a project that isn't a caller's is held under the default profile, as under sandbox_strict.
+        self.assertIs(seen["kwargs"].get("held"), True)
 
     def test_sandbox_allow_leaves_a_callers_git_settings_as_they_are(self):
         factory = self.root / "factory"
