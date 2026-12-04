@@ -20238,7 +20238,7 @@ class TestContextConnector(unittest.TestCase):
         for name in TestAPass.SECRETS:
             self.assertIn(name, unset)
         self.assertEqual(argv[i:i + 2], ["/bin/sh", "-c"])
-        self.assertEqual(argv[i + 2], 'cd -- "$SANVIO_CONTEXT_HOME" && exec python3 /opt/context/server.py')
+        self.assertEqual(argv[i + 2], 'cd -- "$SANVIO_CONTEXT_HOME" && python3 /opt/context/server.py')
         self.assertEqual(list(server["env"]), ["SANVIO_CONTEXT_HOME"])
         home = server["env"]["SANVIO_CONTEXT_HOME"]
         self.assertFalse(home.startswith(str(self.tree())))
@@ -20428,6 +20428,23 @@ class TestContextConnector(unittest.TestCase):
         for step in ("plan", "test", "build", "review"):
             with self.subTest(step=step):
                 self.assertNotIn(loop.CONTEXT_HEADING, self.prompt(step))
+
+    def test_the_server_command_runs_through_the_shell_as_written(self):
+        # review-spec R04: the command line the loop builds, run by the real /bin/sh: a variable set in front of the
+        # server and a && work, the shell starts in the server's own folder, and a secret-like name is unset.
+        home = Path(self.tmp.name) / "context-home"
+        home.mkdir()
+        script = ("import os; print(os.environ.get('PROBE_TOKEN'), os.environ.get('GITHUB_TOKEN'), "
+                  "os.path.realpath(os.getcwd()))")
+        self.cfg["context_connector"] = {
+            "command": 'PROBE_TOKEN=$(printf hi) python3 -c "{}" && echo after'.format(script),
+            "tools": ["get_definition"]}
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test"}):
+            server = json.loads(loop.Loop(self.work, self.cfg).context_mcp(home))["mcpServers"]["context"]
+            done = subprocess.run([server["command"]] + server["args"], env=dict(os.environ, **server["env"]),
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ["hi", "None", os.path.realpath(str(home)), "after"])
 
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a

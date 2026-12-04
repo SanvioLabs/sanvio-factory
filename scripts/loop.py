@@ -5473,10 +5473,11 @@ class Loop:
     def context_mcp(self, home):
         """The context reader's MCP config as JSON text, for --mcp-config to take as a string (SPEC-008): one server,
         named CONTEXT_SERVER, context_connector's command run by a shell that first moves to home, a temp folder of
-        its own, so nothing is found from the worktree, with every name server_unset() gives unset. It isn't run
-        under test_command's sandbox: it's the factory's own command, and it may need the network and a credential
-        it finds by a name in the command."""
-        text = 'cd -- "$SANVIO_CONTEXT_HOME" && exec {}'.format(self.cfg["context_connector"]["command"].strip())
+        its own, so nothing is found from the worktree, with every name server_unset() gives unset. The command is
+        shell text as written, not exec'd, so a credential set in front of it (TOKEN=$(...) server), a && or a pipe
+        works. It isn't run under test_command's sandbox: it's the factory's own command, and it may need the
+        network and a credential it finds by a name in the command."""
+        text = 'cd -- "$SANVIO_CONTEXT_HOME" && {}'.format(self.cfg["context_connector"]["command"].strip())
         argv = ["/usr/bin/env"] + [word for name in self.server_unset() for word in ("-u", name)]
         argv += ["/bin/sh", "-c", text]
         return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:],

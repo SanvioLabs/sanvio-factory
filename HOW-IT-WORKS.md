@@ -882,8 +882,12 @@ The script starts the server itself, from a temp folder of its own, removed
 when the step ends, never the worktree, and without the sign-in variables,
 `agent_env`'s names or anything named like a secret (every `AWS_` name
 included). A credential the server needs comes from a name in its own command,
-such as a profile flag. It doesn't run under `test_command`'s sandbox: it's
-your command, and it may need the network. Add the server to Approved tools in
+such as a profile flag, or set in front of it, as in
+`TOKEN=$(security find-generic-password -s my-catalog -w) uvx my-catalog-mcp`:
+the command runs through the shell as written, so that, a `&&` or a pipe
+works. It doesn't run under `test_command`'s sandbox: it's your command, and
+it may need the network and that credential. So a server you didn't write can
+read what your own account can; allow only one whose source you trust. Add the server to Approved tools in
 [`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
 for a customer's graph, have the customer's agreement in writing first.
 
