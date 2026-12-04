@@ -65,8 +65,9 @@ AGENTS.md says the same thing as a rule. This is the part that holds when the
 agent decides otherwise. It's a backstop for honest mistakes, not a sandbox: a
 command built to dodge it can.
 
-Claude Code only, but for one case: a Kiro build or tester scripts/loop.py starts runs these rules through
-kiro_guard.py beside it, which reads Kiro's tool calls and asks decide() about each. The git hook in .githooks/
+Claude Code only, but for two cases: a Kiro or Gemini CLI build or tester scripts/loop.py starts runs these
+rules through kiro_guard.py or gemini_guard.py beside it, which reads that tool's calls and asks decide() about
+each. The git hook in .githooks/
 is the check every tool shares.
 """
 import fnmatch

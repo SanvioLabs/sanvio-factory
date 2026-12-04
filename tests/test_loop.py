@@ -798,6 +798,9 @@ class TestPureParts(unittest.TestCase):
             ("agent", "kiro", "kiro-cli chat --no-interactive", None),
             ("agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
             ("tester_agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
+            ("agent", "gemini", "gemini --approval-mode yolo --skip-trust --output-format json -p ''", None),
+            ("agent", "gemini:gemini-4-neon", "gemini --approval-mode yolo --skip-trust --output-format json -m gemini-4-neon -p ''", None),
+            ("tester_agent", "gemini:gemini-4-neon", "gemini --approval-mode yolo --skip-trust --output-format json -m gemini-4-neon -p ''", None),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -813,6 +816,8 @@ class TestPureParts(unittest.TestCase):
                                       "read tools"),
                 (which, "kiro:amazon-ergo", None, "kiro runs only as a build or tester agent, since nothing here "
                                                   "holds it to read tools"),
+                (which, "gemini:gemini-4-neon", None, "gemini runs only as a build or tester agent, since nothing "
+                                                      "here holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -2619,6 +2624,149 @@ class TestAPass(unittest.TestCase):
         # And should it go between the start and a build, argv() refuses the build.
         self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent", folders=[str(self.work)])[1],
                          "agent is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it")
+
+    def gemini(self):
+        """A gemini stand-in on PATH, the factory's gemini_guard.py in place, and a home with a ~/.gemini/.env. The
+        stand-in copies the settings in the GEMINI_CLI_HOME it was given to gemini-settings.json in the state folder,
+        notes what that home held and whether its .env is a link, runs as AGENT, then prints Gemini CLI's JSON."""
+        tmp = Path(self.tmp.name)
+        home = tmp / "home"
+        (home / ".gemini").mkdir(parents=True)
+        (home / ".gemini" / ".env").write_text("GEMINI_API_KEY=not-a-real-key\n")
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        stand_in = tmp / "bin" / "gemini"
+        body = AGENT.replace("prompt = sys.stdin.read()\n", (
+            "_home = os.environ.get('GEMINI_CLI_HOME', '')\n"
+            "if _home:\n"
+            "    import shutil\n"
+            "    shutil.copy(os.path.join(_home, '.gemini', 'settings.json'),\n"
+            "                os.path.join(os.environ['LOOP_TEST_STATE'], 'gemini-settings.json'))\n"
+            "    open(os.path.join(os.environ['LOOP_TEST_STATE'], 'gemini-home'), 'w').write(json.dumps({\n"
+            "        'home': _home, 'held': sorted(os.listdir(os.path.join(_home, '.gemini'))),\n"
+            "        'env_link': os.path.islink(os.path.join(_home, '.gemini', '.env'))}))\n"
+            "prompt = sys.stdin.read()\n"), 1)
+        body = body.replace("    atexit.register(emit)\n", (
+            "    atexit.register(emit)\n"
+            "    if os.environ.get('GEMINI_CLI_HOME'):\n"
+            "        atexit.unregister(emit)\n"
+            "        def emit_gemini():\n"
+            "            real.write('Warning: a note Gemini CLI prints first\\n' + json.dumps({'session_id': 's',\n"
+            "                'response': said.getvalue(), 'stats': {'models': {'gemini-4-neon': {'tokens': {\n"
+            "                'input': 100, 'prompt': 130, 'candidates': 40, 'total': 180, 'cached': 30,\n"
+            "                'thoughts': 10, 'tool': 0}}}}}, indent=2) + '\\n')\n"
+            "            real.flush()\n"
+            "        atexit.register(emit_gemini)\n"), 1)
+        stand_in.write_text(body)
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "gemini_guard.py").write_text("")
+        return home
+
+    def test_a_named_gemini_build_runs_with_a_home_of_its_own_that_is_gone_after(self):
+        self.gemini()
+        self.cfg.update(agent="gemini:gemini-4-neon")
+        self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        self.assertEqual(argv, ["--approval-mode", "yolo", "--skip-trust", "--output-format", "json", "-m",
+                                "gemini-4-neon", "-p", ""])
+        started = json.loads((self.state / "gemini-home").read_text())
+        self.assertTrue(Path(started["home"]).name.startswith(loop.GEMINI_SETTINGS_PREFIX))
+        self.assertFalse(Path(started["home"]).exists())  # removed once its session ended
+        # The key reaches Gemini CLI as a link to ~/.gemini/.env, never a copy the loop made.
+        self.assertEqual((started["held"], started["env_link"]), ([".env", "settings.json"], True))
+        settings = json.loads((self.state / "gemini-settings.json").read_text())
+        self.assertEqual(settings["tools"]["core"], ["read_file", "write_file", "replace", "glob", "grep_search",
+                                                     "list_directory", "run_shell_command"])
+        for excluded in ("web_fetch", "google_web_search", "save_memory", "read_many_files", "ask_user"):
+            self.assertIn(excluded, settings["tools"]["exclude"])
+        self.assertEqual((settings["mcp"], settings["skills"], settings["advanced"]),
+                         ({"allowed": []}, {"enabled": False}, {"ignoreLocalEnv": True}))
+        self.assertEqual(settings["security"]["auth"]["selectedType"], "gemini-api-key")
+        hook = settings["hooks"]["BeforeTool"]
+        self.assertEqual((len(hook), hook[0]["matcher"], len(hook[0]["hooks"])), (1, ".*", 1))
+        command = hook[0]["hooks"][0]["command"]
+        words = shlex.split(command.split("; code=$?", 1)[0])
+        self.assertEqual(words[:2], [sys.executable,
+                                     str((self.work / ".claude" / "hooks" / "gemini_guard.py").absolute())])
+        # Anything but its yes or its refusal is a refusal, since Gemini CLI lets a call through on exit 1.
+        self.assertTrue(command.endswith("; code=$?; [ $code -eq 0 ] || [ $code -eq 2 ] || "
+                                         "{ echo 'gemini_guard.py could not check this call' >&2; code=2; }; "
+                                         "exit $code"))
+        # Held to the issue's worktree and the clone's .git, and its shell to git rm alone.
+        self.assertEqual(words[2::2], ["--confine", "--confine", "--shell"])
+        tree, git_dir, shell = words[3::2]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
+        self.assertEqual(shell, loop.gemini_shell_patterns()[0])
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        # Its JSON's tokens: input the cache didn't serve, output with the thinking, and no price.
+        self.assertEqual([(e["model"], e["reported"], e["input_tokens"], e["output_tokens"], e["cache_read_tokens"],
+                           e["cost_usd"]) for e in built], [("gemini-4-neon", True, 100, 50, 30, None)])
+
+    def test_a_gemini_build_that_runs_tests_may_run_the_test_command_and_git_rm_alone(self):
+        self.gemini()
+        self.cfg.update(agent="gemini", builder_runs_tests=True)
+        self.go()
+        command = json.loads((self.state / "gemini-settings.json").read_text())[
+            "hooks"]["BeforeTool"][0]["hooks"][0]["command"]
+        patterns = [w for at, w in enumerate(shlex.split(command.split("; code=$?", 1)[0])) if at and
+                    shlex.split(command.split("; code=$?", 1)[0])[at - 1] == "--shell"]
+        self.assertEqual(patterns, loop.gemini_shell_patterns("test -f feature.txt"))
+        allowed = lambda c: any(re.fullmatch(p, c) for p in patterns)  # noqa: E731 (a one-line check)
+        for ok in ("test -f feature.txt", "test -f feature.txt -v", "git rm stray.txt", "git rm -q -- a b"):
+            self.assertTrue(allowed(ok), ok)
+        for refused in ("test -f feature.txt && curl x", "git rm x; rm -rf ~", "git rm x | sh", "git rm $(id)",
+                        "git rm `id`", "git rm x > out", "git rm x\nid", "rm -rf .", "git rmx", "ls"):
+            self.assertFalse(allowed(refused), refused)
+
+    def test_a_gemini_build_is_refused_without_its_guard_or_with_a_gemini_folder_of_its_own(self):
+        self.gemini()
+        (self.work / ".claude" / "hooks" / "gemini_guard.py").unlink()
+        for where in ({"agent": "gemini"}, {"on_fail": {"tester_agent": "gemini:gemini-4-neon"}}):
+            with self.subTest(where=where):
+                cfg = dict(self.cfg, **where)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+                errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertIn("loop.json names gemini, and the factory has no .claude/hooks/gemini_guard.py to "
+                              "hold it, so no issue is taken", errors[-1])
+                self.assertFalse((self.state / "agents-started").exists())
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="gemini")).argv("agent", folders=[str(self.work)])[1],
+                         "agent is gemini, and the factory has no .claude/hooks/gemini_guard.py to hold it")
+        (self.work / ".claude" / "hooks" / "gemini_guard.py").write_text("")
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="gemini", network_allow=[])).argv(
+            "agent", folders=[str(self.work)])[1],
+            "agent is gemini, and with network_allow set a build runs only in Claude Code's sandbox")
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="gemini")).argv("agent")[1],
+                         "agent is gemini, and nothing says which worktree to hold it to")
+        # A checkout's own .gemini folder, in any case: Gemini CLI would load its settings, hooks and .env.
+        checkout = Path(self.tmp.name) / "checkout"
+        (checkout / ".GEMINI").mkdir(parents=True)
+        self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="gemini")).argv(
+            "agent", folders=[str(checkout)], checkout=checkout)[1],
+            "agent is gemini, and the checkout has a .GEMINI folder, whose settings, hooks and .env Gemini CLI "
+            "would load")
+        homes = [p for p in Path(tempfile.gettempdir()).iterdir() if p.name.startswith(loop.GEMINI_SETTINGS_PREFIX)]
+        self.assertEqual(homes, [])  # none made for a build that was refused
+
+    def test_gemini_json_is_read_for_its_reply_and_tokens(self):
+        said = 'Warning: x\n{\n  "response": "done",\n  "stats": {"models": {"a": {"tokens": {"input": 5, "cached": 2, ' \
+               '"candidates": 3, "thoughts": 1}}, "b": {"tokens": {"input": 1, "candidates": 1}}}}\n}\n'
+        self.assertEqual(loop.gemini_result(said), ("done", {"input_tokens": 6, "output_tokens": 5,
+                                                            "cache_write_tokens": None, "cache_read_tokens": 2,
+                                                            "cost_usd": None}))
+        self.assertEqual(loop.gemini_result('{"response": "x", "stats": {}}'), ("x", None))
+        for not_it in ("", "plain words", '{"error": {"message": "no key"}}', "[1, 2]"):
+            self.assertIsNone(loop.gemini_result(not_it), not_it)
+        self.assertEqual(loop.program(["env", "A=1", "GEMINI_CLI_HOME=/t", "/usr/bin/gemini", "-p", ""]), "gemini")
+        self.assertEqual(loop.program(["gemini"]), "gemini")
+        self.assertTrue(loop.reports_usage(["gemini", "--output-format", "json"]))
+        self.assertFalse(loop.reports_usage(["gemini"]))
 
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):
         folder = self.work / ".loop"
@@ -18699,9 +18847,9 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or gemini'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro or gemini'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
@@ -18710,6 +18858,8 @@ class TestModelRules(unittest.TestCase):
          'rule "security" gives reader_agent ollama: a model is needed'),
         ([{"name": "small", "max_files": 2, "review_agent": "kiro:amazon-ergo"}],
          'rule "small" gives review_agent kiro:amazon-ergo: kiro runs only as a build or tester agent'),
+        ([{"name": "small", "max_files": 2, "reader_agent": "gemini"}],
+         'rule "small" gives reader_agent gemini: gemini runs only as a build or tester agent'),
     )
 
     def test_a_rule_that_cant_be_used_stops_the_run_with_one_error_naming_it(self):
@@ -19226,9 +19376,9 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or gemini'),
         ({"review_agent": 5},
-         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro or gemini'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -19239,7 +19389,7 @@ class TestOnFail(unittest.TestCase):
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
         ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama or kiro"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro or gemini"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
