@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Review blocks a data job that reports success after failing
+
+The review-pr skill, and the loop's reviewer, which reads the same rule, now block a failure swallowed or reported as success in a job that deletes, scrubs or expires personal data or applies a user's consent, where the rule used to say only "money or data", and a new eval case, [`11-retention-job-reports-ok`](examples/ci/evals/11-retention-job-reports-ok/), checks a review finds one.
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/11-retention-job-reports-ok/`](examples/ci/evals/11-retention-job-reports-ok/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing
+
 ## 2026-12-04: The eval how-to's start command makes the loop:blocked label
 
 The start command in [`examples/eval-suite/README.md`](examples/eval-suite/README.md) created only the `loop-ready` label, and the loop now won't start in a repo without `loop:blocked`, so a run that followed it stopped before its first issue. The command creates both now.

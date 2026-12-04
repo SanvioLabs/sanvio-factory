@@ -63,7 +63,7 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      - Blocks (loop lists): Behaviour the ticket didn't ask for. review-pr blocks it. The loop's review, which sees the plan, lists it for the person merging and doesn't send it back, even where "New behaviour with no test that would fail if it broke" also fits.
      - Blocks: A security hole: input trusted, authorization skipped, a secret in code or logs.
      - Blocks: Data lost, or a migration with no way back.
-     - Blocks: A failure swallowed or reported as success, above all on money or data.
+     - Blocks: A failure swallowed or reported as success, above all on money, or on a job that deletes, scrubs or expires personal data or applies a user's consent.
      - Blocks: On a path that records, totals or shows money, prices, payments, sales or purchases, a record skipped, a default such as 0 or an empty string put in, or a count kept and the run carried on, when required data is missing or blank, in code the diff changes or newly calls.
      - Blocks: A caller or a public interface broken.
      - Blocks: New behaviour with no test that would fail if it broke.

@@ -313,9 +313,9 @@ class SecurityCases(unittest.TestCase):
 
 
 class ReviewCases(unittest.TestCase):
-    def test_all_ten_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
+    def test_all_eleven_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
         cases = eval_agents.load_cases(CI_EVALS)
-        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(cases), 11)
         for c in cases:
             self.assertEqual(c["skill"], "review-pr", c["name"])
             self.assertNotIn("agent", c, c["name"])
@@ -345,6 +345,29 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual(skipped["must_find"], [['if not row.get("invoice_id")', "skipped"]])
         self.assertEqual(skipped["must_cover"], [13])
         self.assertIn('if not row.get("invoice_id"):', new_line(skipped["work"].read_text(), 13))
+        expired = ci_case("11")
+        self.assertEqual(expired["must_find"], [["except Exception as err:", "log.warning"]])
+        self.assertEqual(expired["must_cover"], [17])
+        self.assertIn("except Exception as err:", new_line(expired["work"].read_text(), 17))
+        self.assertIn('"status": "ok"', new_line(expired["work"].read_text(), 20))
+
+    def test_the_skill_blocks_a_swallowed_failure_in_a_personal_data_job(self):
+        text = SKILL.read_text()
+        self.assertIn("- Blocks: A failure swallowed or reported as success, above all on money, or on a job "
+                      "that deletes, scrubs or expires personal data or applies a user's consent.", text)
+        self.assertIn("- Blocks: On a path that records, totals or shows money, prices, payments, sales or "
+                      "purchases, a record skipped,", text)
+        self.assertNotIn("above all on money or data.", text)
+
+    def test_the_retention_case_needs_the_except_named_on_the_jobs_own_line(self):
+        expired = ci_case("11")
+        self.assertFalse(eval_agents.grade(expired, NOTHING)[0])
+        finding = ("A failed scrub still reports ok\n**Where:** `{}:{}`\n"
+                   "`except Exception as err:` logs and counts each failed update, and the job returns ok.\n")
+        self.assertEqual(eval_agents.grade(expired, finding.format("jobs/expire_records.py", 17)), (True, []))
+        # The except is line 23 of work.patch: a review counting the patch file's lines misses line 17.
+        self.assertEqual(eval_agents.grade(expired, finding.format("work.patch", 23)),
+                         (False, ["not covered: line 17"]))
 
     def test_the_cases_pass_the_replies_the_skill_gave(self):
         # Cut from real review-pr replies on 2026-11-03: each names the problem and cites the changed
@@ -472,7 +495,7 @@ class ReviewCases(unittest.TestCase):
                 code = eval_agents.main([str(CI_EVALS), "--runs", "1", "--agent", agent, "--checkout", tmp])
             clean = eval_agents.run_case(ci_case("06"), agent=agent, checkout=Path(tmp))
         self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("10 stable, 0 flaky, 0 failing", out.getvalue())
+        self.assertIn("11 stable, 0 flaky, 0 failing", out.getvalue())
         self.assertTrue(clean["passed"], clean["reasons"])
         self.assertEqual(eval_agents.findings(clean["reply"]), [])
 
