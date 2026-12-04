@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-03: auto_merge holds pull requests that change held paths
+## 2026-12-04: auto_merge holds pull requests that change held paths
 
 With `auto_merge` on, `loop.py review` no longer merges a pull request that changes a held path, whatever its grade, and the log says `it changes held paths:` and names them. A person merges it by hand. A held path is one a glob in the new `auto_merge.hold_paths` matches. Where the base has `security/VERSION` from [`tools/api-security/`](tools/api-security/), `security/**`, `.github/workflows/**`, `.github/actions/**`, `**/CODEOWNERS` and `config.json`'s `deploy_workflows` are held too, and a hardened project's `security/hold-paths.txt` globs as well. The hold files are read from the base just fetched from `origin`, never from a working tree or the pull request. Anything that can't be read holds the merge: a base that can't be fetched, a security file that's missing or unreadable, or a changed-file list GitHub can't give whole. `hold_paths` is set where `auto_merge` is, and one set at the top level reaches every project.
 
@@ -53,6 +53,14 @@ With `auto_merge` on, `loop.py review` no longer merges a pull request that chan
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless `auto_merge` is on. If it is, add `"hold_paths"` for any paths a person should always merge, and expect any pull request on a base with `security/VERSION` that touches `security/`, workflows or `CODEOWNERS` to wait for you.
+
+## 2026-12-04: The eval how-to's start command makes the loop:blocked label
+
+The start command in [`examples/eval-suite/README.md`](examples/eval-suite/README.md) created only the `loop-ready` label, and the loop now won't start in a repo without `loop:blocked`, so a run that followed it stopped before its first issue. The command creates both now.
+
+Files: [`examples/eval-suite/README.md`](examples/eval-suite/README.md), [`CHANGELOG.md`](CHANGELOG.md)
+
+**Do:** if you copied the old start command, add `gh label create loop:blocked -R {repo} --force &&` after the `loop-ready` one.
 
 ## 2026-12-03: Kiro builds in the loop
 

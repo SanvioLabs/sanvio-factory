@@ -18341,7 +18341,7 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
             ({"authors": "pat"}, "auto_merge.authors in loop.json: 'pat' isn't a list of names"),
             ({"authors": [None]}, "auto_merge.authors in loop.json: [None] isn't a list of names"),
             ({"base": ["main"]}, "auto_merge.base in loop.json isn't one of auto_merge's keys: "
-                                 "enabled, min_grade, bases, method, authors"),
+                                 "enabled, min_grade, bases, method, authors, hold_paths"),
         ]
         sha = self.push(7, "seven.txt")
         self.list_prs(self.pr(7, sha))
