@@ -1438,21 +1438,14 @@ def parse_reverses(text, ran):
 
 def parse_conflict(text, ran):
     """The two statements in the plan a review says disagree, from its last CONFLICT: line (#899), as [first, second]
-    with their outer quotes taken off. It splits on the first '" | "' the prompt asks for, so a quoted table row keeps
-    its own pipes, and otherwise on the first " | ". A line with neither gives [the whole line]. [] when the review
-    didn't run, has no CONFLICT line, or the line is blank or says none, matched as parse_reverses() matches it."""
+    split on the first " | ", with their outer quotes taken off. A line with no " | " gives [the whole line]. [] when
+    the review didn't run, has no CONFLICT line, or the line is blank or says none, matched as parse_reverses()
+    matches it."""
     found = CONFLICT.findall(text or "") if ran else []
     said = found[-1].strip() if found else ""
     if said.strip(" .*_`'\"").lower() in ("", "none"):
         return []
-
-    def unquoted(statement):
-        return statement.strip().strip('"').strip()
-    for sep in ('" | "', " | "):
-        first, cut, second = said.partition(sep)
-        if cut:
-            return [unquoted(first), unquoted(second)]
-    return [unquoted(said)]
+    return [statement.strip().strip('"').strip() for statement in said.split(" | ", 1)]
 
 
 def findings(text, limit=3):
@@ -3465,7 +3458,7 @@ def previous_review(previous):
             "contradicts a finding in it, say so.\n\n~~~~\n" + tail(previous.strip()) + "\n~~~~\n\n"
             "On a line of its own just above the REASONS line, write REVERSES: followed by each earlier finding this "
             "review contradicts, as \"<the earlier finding> -> <this review's finding>\", separated by semicolons, "
-            "or REVERSES: none.\n")
+            "or REVERSES: none. Put it just below the CONFLICT line, so the order is CONFLICT, REVERSES, REASONS.\n")
 
 
 def retro_prompt(digest, plan, review, diff, rules=""):

@@ -141,8 +141,9 @@ that reverses one opens the pull request as usual, with a
 round 1, or on a review that didn't run, counts for nothing.
 
 **A plan that contradicts itself goes to a person.** On every round, just
-above its `REASONS:` line, the reviewer writes `CONFLICT:` followed by any two
-statements in the plan that disagree about what the build should do, as
+above its `REASONS:` line (and above `REVERSES:` from round 2, so the order is
+`CONFLICT:`, `REVERSES:`, `REASONS:`), the reviewer writes `CONFLICT:`
+followed by any two statements in the plan that disagree about what the build should do, as
 `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review
 that quotes two blocks the issue, whatever its verdict and before any
 reversal: no other build starts and no pull request opens. The comment quotes

@@ -742,6 +742,9 @@ class TestPureParts(unittest.TestCase):
                 self.assertIn(self.CONFLICT_ASK, prompt)
                 self.assertLess(prompt.index("CONFLICT:"), prompt.index("REASONS:"))
         self.assertNotIn("REVERSES", loop.review_prompt("Plan.", "+x", "ok", 0))
+        # Round 2 on asks for both lines above REASONS, so it names their order.
+        self.assertIn("Put it just below the CONFLICT line, so the order is CONFLICT, REVERSES, REASONS.",
+                      loop.review_prompt("Plan.", "+x", "ok", 0, previous="An earlier review."))
 
     def test_the_conflict_ask_stays_out_of_the_other_prompts(self):
         for other in self.other_prompts():
@@ -753,10 +756,6 @@ class TestPureParts(unittest.TestCase):
         self.assertEqual(loop.parse_conflict(text, True), ["a is kept", 'a is removed" | "c'])
         self.assertEqual(loop.parse_conflict("conflict: a is kept | a is removed", True), ["a is kept", "a is removed"])
         self.assertEqual(loop.parse_conflict("CONFLICT: only one statement", True), ["only one statement"])
-
-    def test_parse_conflict_keeps_a_quoted_table_row_whole(self):
-        text = 'CONFLICT: "| Validate | runs the tests |" | "Validate runs nothing"'
-        self.assertEqual(loop.parse_conflict(text, True), ["| Validate | runs the tests |", "Validate runs nothing"])
 
     def test_parse_conflict_is_empty_for_none_blank_missing_and_not_ran(self):
         for text in ("CONFLICT: none", "CONFLICT: None.", "CONFLICT: **NONE**", "CONFLICT: `none`", "CONFLICT:",
@@ -3221,10 +3220,10 @@ class TestAPass(unittest.TestCase):
     # -- the history of runs ----------------------------------------------
 
     HISTORY_KEYS = {"v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests",
-                    "verdicts", "fix_reasons", "tests_changed", "reversed", "conflict", "tokens", "cost_usd", "agent", "reviewer",
-                    "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at", "step_seconds",
-                    "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at", "step_back",
-                    "steps"}
+                    "verdicts", "fix_reasons", "tests_changed", "reversed", "conflict", "tokens", "cost_usd",
+                    "agent", "reviewer", "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at",
+                    "step_seconds", "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at",
+                    "step_back", "steps"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -3603,37 +3602,43 @@ class TestAPass(unittest.TestCase):
         self.go()
         self.assert_blocked_on_a_conflict(2, [False, True])
 
-    def test_a_review_with_no_conflict_runs_as_it_did(self):
-        for verdict in ("FIX", "PASS"):
-            for says in (None, "CONFLICT: none", "CONFLICT:"):
-                with self.subTest(verdict=verdict, says=says):
-                    self.tearDown()
-                    self.setUp()
-                    self.cfg["max_rounds"] = 3
-                    (self.state / "verdict").write_text(verdict)
-                    if says:
-                        (self.state / "review-says").write_text(says)
-                    self.go()
-                    line = self.history()[0]
-                    if verdict == "FIX":
-                        self.assertEqual(len(self.builds()), 3)
-                        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False, False]))
-                        self.assertIn("still failing after 3 rounds", self.comments()[-1])
-                        self.assertNotIn("Which holds?", self.comments()[-1])
-                    else:
-                        self.assertEqual((line["outcome"], line["conflict"]), ("pr", [False]))
-                        self.assertEqual(self.prs_opened(), ["loop/issue-12"])
-                        self.assertNotIn("--add-label loop:blocked", (self.state / "gh-calls").read_text())
+    def test_a_fix_with_no_conflict_goes_on_to_the_next_build(self):
+        # One run whose three rounds say CONFLICT: none, nothing, then a blank CONFLICT:, rather than a run for each.
+        self.cfg["max_rounds"] = 3
+        (self.state / "verdict").write_text("FIX")
+        (self.state / "review-says-once").write_text("CONFLICT: none")
+        (self.state / "review-says-from").write_text("3\nCONFLICT:")
+        self.go()
+        prompts = self.review_prompts()
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("~~~~\nfeature.txt is wrong.\nCONFLICT: none\n", prompts[1])  # round 1's review, quoted
+        self.assertIn("\nCONFLICT:\nVERDICT: FIX", (self.work / ".loop" / "issue-12" / "review.md").read_text())
+        self.assertEqual(len(self.builds()), 3)
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False, False]))
+        self.assertIn("still failing after 3 rounds", self.comments()[-1])
+        self.assertNotIn("Which holds?", self.comments()[-1])
+
+    def test_a_pass_with_no_conflict_opens_its_pull_request(self):
+        # One run of three issues, each review saying nothing, CONFLICT: none or a blank CONFLICT:.
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13), issue(14)]))
+        (self.state / "review-says-issue-13").write_text("CONFLICT: none")
+        (self.state / "review-says-issue-14").write_text("CONFLICT:")
+        self.go_workers(workers=1)
+        found = {l["issue"]: (l["outcome"], l["conflict"]) for l in self.history()}
+        self.assertEqual(found, {n: ("pr", [False]) for n in (12, 13, 14)})
+        self.assertEqual(self.prs_opened(), ["loop/issue-12", "loop/issue-13", "loop/issue-14"])
+        self.assertNotIn("--add-label loop:blocked", (self.state / "gh-calls").read_text())
+        self.assertNotIn("Which holds?", (self.state / "gh-calls").read_text())
 
     def test_a_review_that_exits_non_zero_is_no_conflict(self):
-        self.cfg["max_rounds"] = 3
         (self.state / "verdict").write_text("FIX")
         (self.state / "review-says").write_text(self.CONFLICT)
         (self.state / "review-exits").write_text("1")  # every review prints its text, then exits 3
         self.go()
-        self.assertEqual(len(self.builds()), 3)
+        self.assertEqual(len(self.builds()), 2)  # max_rounds is 2
         line = self.history()[0]
-        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False, False]))
+        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False]))
         self.assertNotIn("Which holds?", self.comments()[-1])
 
     def test_a_conflict_on_one_issue_leaves_the_others_run_alone(self):
