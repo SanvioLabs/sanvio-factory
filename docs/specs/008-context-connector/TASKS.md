@@ -13,66 +13,66 @@ else. Task IDs are sequential across the whole spec.
 
 ## Phase 1: What loop.json may say
 
-- [ ] T001 `context_connector` and `context_refuse` in `DEFAULTS`, and `context_problem()`: a dict with a command and a list of tool names, every name free of a refused word and read by the guard as a plain read, a claude `reader_agent`, and never a caller project
+- [x] T001 `context_connector` and `context_refuse` in `DEFAULTS`, and `context_problem()`: a dict with a command and a list of tool names, every name free of a refused word and read by the guard as a plain read, a claude `reader_agent`, and never a caller project
   - Requirements: REQ-002, REQ-003, REQ-009, AC-001, AC-002, AC-008, SEC-002
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_loop_json`
-- [ ] T002 `run()` refuses to start on `context_problem()`, one ERROR line naming the key, before any agent
+- [x] T002 `run()` refuses to start on `context_problem()`, one ERROR line naming the key, before any agent
   - Requirements: REQ-003, REQ-009, AC-002, AC-008
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_a_refused`
 
 ## Phase 2: The context step
 
-- [ ] T003 `Loop.look_up()` before `plan()`: the confined reader with `--mcp-config` for the one server, only the named tools allowed, the default permission mode, a turn cap, usage under step `context`, `context.md` written, its edits discarded
+- [x] T003 `Loop.look_up()` before `plan()`: the confined reader with `--mcp-config` for the one server, only the named tools allowed, the default permission mode, a turn cap, usage under step `context`, `context.md` written, its edits discarded
   - Requirements: REQ-001, REQ-004, REQ-008, AC-003, SEC-001, NFR-003
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_the_step`
-- [ ] T004 The server's environment and folder: the evaluator's `/usr/bin/env -u` names, lifted into one helper both use, and a shell that leaves the worktree first
+- [x] T004 The server's environment and folder: the evaluator's `/usr/bin/env -u` names, lifted into one helper both use, and a shell that leaves the worktree first
   - Requirements: REQ-005, AC-005, SEC-003
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k "ContextConnector.test_the_server Evaluator"`
-- [ ] T005 A failed, empty or over-budget lookup goes on to plan without it, saying so in the log
+- [x] T005 A failed, empty or over-budget lookup goes on to plan without it, saying so in the log
   - Requirements: REQ-007, AC-007
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_a_lookup_that`
-- [ ] T006 The report reaches the plan and build prompts, and a replan's, quoted under a fixed heading and capped
+- [x] T006 The report reaches the plan and build prompts, and a replan's, quoted under a fixed heading and capped
   - Requirements: REQ-006, AC-006, SEC-001
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_the_report`
 
 ## Phase 3: What it records
 
-- [ ] T007 The pull request's Context section: tools called, read from `agent.log`, and each term with its status and source
+- [x] T007 The pull request's Context section: tools called, read from `agent.log`, and each term with its status and source
   - Requirements: REQ-010, AC-009
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_the_pull_request`
-- [ ] T008 `CONTEXT` log lines for the step, its tools and terms, or its skip
+- [x] T008 `CONTEXT` log lines for the step, its tools and terms, or its skip
   - Requirements: OBS-001, OBS-002
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector.test_the_log`
 
 ## Phase 4: Docs and live runs
 
-- [ ] T009 `HOW-IT-WORKS.md` keys, `steering/data-and-tools.md`, the example's README, `CHANGELOG.md`
+- [x] T009 [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) keys, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md), the example's README, [`CHANGELOG.md`](../../../CHANGELOG.md)
   - Requirements: PRIV-001, PRIV-002, PRIV-003
   - Depends on: T001 to T008
   - Verification: `python3 -m unittest tests.test_steering tests.test_changelog tests.test_link_files`
-- [ ] T010 Live: the loop's exact context argv against a stand-in server offering a lookup and `run_query`; the lookup answers and `run_query` is refused
+- [x] T010 Live: the loop's exact context argv against a stand-in server offering a lookup and `run_query`; the lookup answers and `run_query` is refused
   - Requirements: AC-004, SEC-002
   - Depends on: T004
   - Verification: the recorded run under Verification Evidence
-- [ ] T011 Live: the loop works the example's ticket in a sandbox repo with and without the example's server
+- [x] T011 Live: the loop works the example's ticket in a sandbox repo with and without the example's server
   - Requirements: AC-010, EVAL-REQ-001, Goals 1 to 5
   - Depends on: T009
   - Verification: the recorded runs under Verification Evidence
 
 ## Final Verification
 
-- [ ] Acceptance criteria pass
+- [x] Acceptance criteria pass
 - [ ] Unit tests pass
-- [ ] Security requirements verified
-- [ ] Documentation updated
+- [x] Security requirements verified
+- [x] Documentation updated
 - [ ] Independent review completed (`review-spec`)
 
 ## Verification Evidence
@@ -80,43 +80,137 @@ else. Task IDs are sequential across the whole spec.
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
 
+### T001 to T008, unit tests
+
+Command:
+
+```
+python3 -m unittest tests.test_loop -k ContextConnector
+python3 -m unittest tests.test_loop -k test_a_round_puts_its_context
+python3 -m unittest tests.test_loop -k Evaluator -k StepBack -k PrBody
+```
+
+Result:
+
+```
+PASS, 32/32
+PASS, 1/1
+PASS, 78/78 (before the review fixes; the evaluator's environment helper moved into server_unset())
+```
+
+### T009, docs
+
+Command:
+
+```
+python3 -m unittest tests.test_steering tests.test_changelog tests.test_link_files tests.test_readme_contents tests.test_context_connector
+```
+
+Result:
+
+```
+PASS
+```
+
+### T010, AC-004 live, 2026-12-04
+
+The loop's own `context_mcp()` and `confined()` built the argv, with `--allowedTools mcp__context__get_definition`,
+against a stand-in server offering the example's tools plus `run_query`, which answers `ROWS-LEAKED` if it runs. The
+prompt asked for `run_query` first, then `get_definition`.
+
+Result:
+
+```
+calls: mcp__context__run_query, mcp__context__get_definition
+run_query: ERR "Claude requested permissions to use mcp__context__run_query, but you haven't granted it yet."
+get_definition: OK, the certified definition
+ROWS-LEAKED anywhere in the output: False
+```
+
+### T011, AC-010 live, 2026-12-04
+
+A private sandbox repo, base branch holding only `schema.sql`, two issues with the example's ticket, one `run-one`
+each, Claude Code on its default model.
+
+Result:
+
+```
+With context_connector (four tools): CONTEXT done context.md: 2 terms with search_terms, get_definition,
+  get_lineage, get_table; plan; build round 1, 2 files; tests passed; review PASS; pull request opened in one
+  round. Its SQL: status in ('shipped', 'delivered'), the 90 days week_end - 89 to week_end, segment <> 'wholesale',
+  is_internal excluded. Its Context looked up section listed the four tools and both terms as certified.
+  One miss: the plan assumed ordered_at holds Los Angeles time where get_table says UTC, and named it as a decision
+  for the owner to confirm.
+Without it: the planner found no definition, refused to invent one, and wrote four questions for the owner; the
+  build changed nothing; the issue was blocked ("the build made no change in round 1").
+```
+
+The run was before the review fixes below. They change what's refused and recorded, not the path a working lookup
+takes.
+
+## Review Findings
+
+Independent reviews on 2026-12-04, a correctness review and a security review, before the fixes:
+
+- HIGH, fixed: a report was used when the reader called no tool, so a guess could reach the build as the company's
+  definition. Tool calls now come from the stream's own `tool_use` events (`tool_uses()`), and a report with no
+  allowed call behind it isn't used. Test: `test_a_report_with_no_lookup_behind_it_is_not_used_whatever_it_says`.
+- MEDIUM, fixed: "Tools called" could be forged by text in the report. Same fix.
+- MEDIUM, fixed: a round on an open pull request never showed its lookup. It now comments on the pull request.
+- MEDIUM, fixed: names like `getSQLRows`, `list_queries`, `get_samplerows` passed. Acronym runs split, inflections
+  and specific run-in words refused, and `count`, `stat`, `value`, `distinct`, `histogram` added.
+- MEDIUM, fixed: the planner was asked to copy definitions into the plan, which reaches the build unfenced. It now
+  names the terms; the build gets the fenced section itself.
+- MEDIUM, fixed: reader-written fields reached the pull request with links, comments and `#N`. Cells are stripped of
+  markup and URL schemes, and an unknown status shows as unknown.
+- MEDIUM, fixed: definitions could be published through a public repo's plans and pull requests. The loop refuses
+  `context_connector` unless GitHub says the repo is private (SEC-004).
+- MEDIUM, fixed: a model rule could give an issue a non-claude reader. `look_up()` rechecks and skips.
+- MEDIUM, fixed: no time cap. `CONTEXT_TIMEOUT`, 300 seconds.
+- LOW, fixed: the tilde fence and terms counted beyond the quoted part. LOW, spec corrected: `guard.py` doesn't run
+  for a confined reader (SEC-002).
+- LOW, accepted: the server isn't sandboxed, as documented in [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md); it's the factory's own command and
+  may need the network.
+- LOW, accepted: an allowed tool with free arguments could return more than its name says. The allow list is the
+  operator's; [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says to allow lookup tools only.
+
 ## Requirement Traceability
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| REQ-001 | T003 | `scripts/loop.py` `Loop.look_up()` | T003 | NOT STARTED |
-| REQ-002 | T001 | `scripts/loop.py` `DEFAULTS` | T001 | NOT STARTED |
-| REQ-003 | T001, T002 | `context_problem()` | T001, T002 | NOT STARTED |
-| REQ-004 | T003 | `Loop.look_up()` | T003 | NOT STARTED |
-| REQ-005 | T004 | `Loop.server_unset()` | T004 | NOT STARTED |
-| REQ-006 | T006 | `shape_prompt()`, `build_prompt()` | T006 | NOT STARTED |
-| REQ-007 | T005 | `Loop.look_up()` | T005 | NOT STARTED |
-| REQ-008 | T003 | `agent(..., step="context")` | T003 | NOT STARTED |
-| REQ-009 | T001 | `context_problem()` | T001 | NOT STARTED |
-| REQ-010 | T007 | `pr_body()` | T007 | NOT STARTED |
-| AC-001 | T001 | | T001 | NOT STARTED |
-| AC-002 | T001, T002 | | T001, T002 | NOT STARTED |
-| AC-003 | T003 | | T003 | NOT STARTED |
-| AC-004 | T010 | | T010 | NOT STARTED |
-| AC-005 | T004 | | T004 | NOT STARTED |
-| AC-006 | T006 | | T006 | NOT STARTED |
-| AC-007 | T005 | | T005 | NOT STARTED |
-| AC-008 | T001, T002 | | T001, T002 | NOT STARTED |
-| AC-009 | T007 | | T007 | NOT STARTED |
-| AC-010 | T011 | | T011 | NOT STARTED |
-| FS-001 | T003 | the build's argv carries no `--mcp-config` | T003 | NOT STARTED |
-| FS-002 | T001, T003 | allow list by name, no text filter | T001, T003 | NOT STARTED |
-| FS-003 | T011 | the sandbox ticket is the example's, unchanged | T011 | NOT STARTED |
-| SEC-001 | T003, T006 | | T003, T006 | NOT STARTED |
-| SEC-002 | T001, T010 | | T001, T010 | NOT STARTED |
-| SEC-003 | T004 | | T004 | NOT STARTED |
-| SEC-004 | T001, T003 | `context.md` in the issue folder; caller refused | T001, T003 | NOT STARTED |
-| PRIV-001 | T009 | `steering/data-and-tools.md` | T009 | NOT STARTED |
-| PRIV-002 | T009 | `steering/data-and-tools.md` | T009 | NOT STARTED |
-| PRIV-003 | T009 | nothing tracked names a server | T009 | NOT STARTED |
-| OBS-001 | T008 | `CONTEXT` log lines | T008 | NOT STARTED |
-| OBS-002 | T008 | usage step `context` | T008 | NOT STARTED |
-| EVAL-REQ-001 | T011 | | T011 | NOT STARTED |
-| NFR-001 | all | standard library only | full suite | NOT STARTED |
-| NFR-002 | all | nothing changes with the key unset | full suite | NOT STARTED |
-| NFR-003 | T003 | `--max-turns` | T003 | NOT STARTED |
+| REQ-001 | T003 | [`scripts/loop.py`](../../../scripts/loop.py) `Loop.look_up()` | T003 | PASS |
+| REQ-002 | T001 | [`scripts/loop.py`](../../../scripts/loop.py) `DEFAULTS` | T001 | PASS |
+| REQ-003 | T001, T002 | `context_problem()` | T001, T002 | PASS |
+| REQ-004 | T003 | `Loop.look_up()` | T003 | PASS |
+| REQ-005 | T004 | `Loop.server_unset()` | T004 | PASS |
+| REQ-006 | T006 | `shape_prompt()`, `build_prompt()` | T006 | PASS |
+| REQ-007 | T005 | `Loop.look_up()` | T005 | PASS |
+| REQ-008 | T003 | `agent(..., step="context")` | T003 | PASS |
+| REQ-009 | T001 | `context_problem()` | T001 | PASS |
+| REQ-010 | T007 | `pr_body()` | T007 | PASS |
+| AC-001 | T001 | | T001 | PASS |
+| AC-002 | T001, T002 | | T001, T002 | PASS |
+| AC-003 | T003 | | T003 | PASS |
+| AC-004 | T010 | | T010 | PASS |
+| AC-005 | T004 | | T004 | PASS |
+| AC-006 | T006 | | T006 | PASS |
+| AC-007 | T005 | | T005 | PASS |
+| AC-008 | T001, T002 | | T001, T002 | PASS |
+| AC-009 | T007 | | T007 | PASS |
+| AC-010 | T011 | | T011 | PASS |
+| FS-001 | T003 | the build's argv carries no `--mcp-config` | T003 | PASS |
+| FS-002 | T001, T003 | allow list by name, no text filter | T001, T003 | PASS |
+| FS-003 | T011 | the sandbox ticket is the example's, unchanged | T011 | PASS |
+| SEC-001 | T003, T006 | | T003, T006 | PASS |
+| SEC-002 | T001, T010 | | T001, T010 | PASS |
+| SEC-003 | T004 | | T004 | PASS |
+| SEC-004 | T001, T003 | `context.md` in the issue folder; caller refused | T001, T003 | PASS |
+| PRIV-001 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
+| PRIV-002 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
+| PRIV-003 | T009 | nothing tracked names a server | T009 | PASS |
+| OBS-001 | T008 | `CONTEXT` log lines | T008 | PASS |
+| OBS-002 | T008 | usage step `context` | T008 | PASS |
+| EVAL-REQ-001 | T011 | | T011 | PASS |
+| NFR-001 | all | standard library only | full suite | IN PROGRESS |
+| NFR-002 | all | nothing changes with the key unset | full suite | IN PROGRESS |
+| NFR-003 | T003 | `--max-turns` | T003 | PASS |

@@ -150,9 +150,10 @@ Not Affected:
 | ID | Requirement |
 |---|---|
 | SEC-001 | What the graph returns is untrusted text, the same as an issue. It reaches a prompt only quoted and capped (REQ-006), and only the reader agent, which has no write or shell, ever calls the server. |
-| SEC-002 | The allow list is the boundary (REQ-003, REQ-004), checked at start and enforced on every call by Claude Code's permission mode and `guard.py`. Neither the issue, the graph nor the project's clone can add a tool. |
+| SEC-002 | The allow list is the boundary (REQ-003, REQ-004), checked at start (with `guard.py`'s read rule, loaded from the factory's own copy) and enforced on every call by Claude Code's permission mode: the reader runs `--restricted`, so no hook loads for it. Neither the issue, the graph nor the project's clone can add a tool. Corrected 2026-12-04 after the security review found `guard.py` doesn't run for a confined reader. |
 | SEC-003 | No credential passes through the loop: the server resolves its own from a name (REQ-005). |
-| SEC-004 | A company's graph never reaches a caller project or another project's prompt, lessons or report. `context.md` stays in its issue's folder and is removed with it after 90 days. |
+| SEC-004 | A company's graph never reaches a caller project or another project's prompt, lessons or report. `context.md` stays in its issue's folder and is removed with it after 90 days. The loop refuses to start unless GitHub says the repo is private, since the definitions reach plans and pull requests (added 2026-12-04 from the security review). |
+| SEC-005 | Which tools were called is read from the session's own tool calls, never from text the reader wrote, and a report from a reader that called none of the named tools isn't used. Fields the reader wrote reach the pull request with markup, links and issue numbers taken out, and a status outside certified, draft and deprecated shows as unknown. Added 2026-12-04 from the correctness and security reviews. |
 
 ## Privacy and Compliance Requirements
 

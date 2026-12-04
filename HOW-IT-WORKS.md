@@ -830,31 +830,38 @@ work from the company's definition of "active customers" rather than a guess.
 
 It reads definitions, never data. The loop refuses to start when a tool's
 name holds a word that marks one reaching data or changing something (query,
-sql, execute, run, sample, preview, profile, export, download, row, write,
-create, update, delete, insert or drop, a plural counting as its word, plus
-`context_refuse`'s), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the name as a
-plain read. A server that also has a query tool is fine, as long as the list
+sql, execute, run, sample, preview, profile, export, download, row, count,
+stat, statistic, value, distinct, histogram, write, create, update, delete,
+insert or drop, in any inflection, so `list_queries` and `getSQLRows` count,
+plus `context_refuse`'s words), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the
+name as a plain read. It also refuses unless GitHub says the repo is private:
+the definitions reach plans and pull requests, which a public repo publishes. A server that also has a query tool is fine, as long as the list
 doesn't name it: what the reader can call is the list, and nothing else.
 
 The reader is a fresh `reader_agent` session, held as the evaluator is: no
 built-in tools, the one server, `--allowedTools` with exactly the named tools,
-`--permission-mode default` so `claude -p` denies every other tool, and 12
-turns. It's told the ticket and the tool names, and replies with a
+`--permission-mode default` so `claude -p` denies every other tool, 12
+turns and 300 seconds. It's told the ticket and the tool names, and replies with a
 `TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
 it found, then the definition as the tool gave it. The report goes to
 `.loop/issue-N/context.md`. The planner gets it under
 `## Definitions from the context connector`, quoted, capped at 8,000
 characters, marked as another system's answers rather than instructions, and
-asked to copy each definition the change rests on into the plan, since the
-build gets only the plan. The build gets the same section after its plan, and
-so does a replan. The pull request's description has `## Context looked up`
-after the review: the tools called, any other tool of the server it tried and
-was refused, and each term with its status and source. The log gets a
+asked to name the terms the change rests on rather than copy them, so the
+graph's text never reaches the build outside its quote. The build gets the same
+section after its plan, and so does a replan. The pull request's description
+has `## Context looked up` after the review: the tools called, read from the
+session's own tool calls, any other tool of the server it tried and was
+refused, and each term with its status (certified, draft, deprecated or
+unknown) and source, with any markup, link or issue number the reader wrote
+taken out. A round on an open pull request puts its lookup on the pull request
+as a comment. The log gets a
 `CONTEXT` line when it starts and one when it ends, and its tokens count toward
 `max_issue_tokens` as step `context`.
 
-A lookup is a help, never a gate. One that exits non-zero, says nothing or
-takes the issue over `max_issue_tokens` is logged, the pull request says it
+A lookup is a help, never a gate. One that exits non-zero, says nothing,
+called none of the named tools (so its report didn't come from the connector),
+or takes the issue over `max_issue_tokens` is logged, the pull request says it
 wasn't used, and the issue is planned without it. A term the report marks
 `draft` or `deprecated` doesn't stop the issue either; the pull request shows
 its status.
@@ -871,8 +878,9 @@ for a customer's graph, have the customer's agreement in writing first.
 `context_connector` belongs to the factory's `loop.json`, like
 `app_browser_command`. The loop refuses to start, with one `ERROR` line, when
 it isn't `{}` or an object with a command and a list of tool names, when a
-tool is refused as above, when `reader_agent` isn't a claude command, and for a
-caller project.
+tool is refused as above, when the repo isn't private, when `reader_agent`
+isn't a claude command, and for a caller project. A model rule that gives an
+issue a reader that isn't claude skips that issue's lookup.
 
 **Coverage, if you want it.** Put it in `test_command`, for instance
 `"test_command": "uv run pytest --cov --cov-fail-under=80"`. The number is

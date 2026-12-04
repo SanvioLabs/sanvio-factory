@@ -2047,10 +2047,17 @@ CONTEXT_SERVER = "context"
 # samples or a profile, or changes something reaches the company's data, and a context connector reads definitions
 # only (SPEC-008 REQ-003). context_refuse adds to them; nothing removes one. A plural counts as its word.
 CONTEXT_REFUSED = ("query", "sql", "execute", "run", "sample", "preview", "profile", "export", "download", "row",
-                   "write", "create", "update", "delete", "insert", "drop")
+                   "count", "stat", "statistic", "value", "distinct", "histogram", "write", "create", "update",
+                   "delete", "insert", "drop")
+# The refused words that also refuse a word they're run into, such as samplerows: long and specific enough that
+# no metadata word holds one. count, stat and run aren't here, since account, status and runbook would match.
+CONTEXT_RUN_INTO = ("query", "sample", "preview", "profile", "export", "download", "histogram", "distinct",
+                    "statistic")
 CONTEXT_TOOL = re.compile(r"[A-Za-z0-9_-]{1,64}")  # an MCP tool name, as the allow list takes it
 CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carries
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
+CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-003)
+CONTEXT_STATUSES = ("certified", "draft", "deprecated")  # the statuses a pull request shows; any other is unknown
 CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists
 # One looked-up term in the context reader's report, as context_prompt() asks for it.
 CONTEXT_TERM = re.compile(r"^[ \t]*TERM:[ \t]*(.+?)[ \t]*\|[ \t]*STATUS:[ \t]*(.+?)[ \t]*\|[ \t]*SOURCE:[ \t]*(.+?)[ \t]*$",
@@ -2058,16 +2065,39 @@ CONTEXT_TERM = re.compile(r"^[ \t]*TERM:[ \t]*(.+?)[ \t]*\|[ \t]*STATUS:[ \t]*(.
 
 
 def tool_words(name):
-    """The words of a tool's name, lower case: split at _, - and each lower-to-upper step, so getSampleRows is get,
-    sample, rows."""
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    """The words of a tool's name, lower case: split at _, -, each lower-to-upper step and the end of a capital run,
+    so getSampleRows is get, sample, rows and getSQLRows is get, sql, rows."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name)
     return [word.lower() for word in re.split(r"[_-]+", spaced) if word]
 
 
+def word_forms(word):
+    """word and the stems it could be an inflection of: queries is query, previews preview, running run, executed
+    execute. Over-matching only refuses a tool, which is the safe way to be wrong."""
+    forms = {word}
+    if word.endswith("ies"):
+        forms.add(word[:-3] + "y")
+    if word.endswith("es"):
+        forms.add(word[:-2])
+    if word.endswith("s"):
+        forms.add(word[:-1])
+    for end in ("ing", "ed"):
+        if word.endswith(end):
+            stem = word[:-len(end)]
+            forms |= {stem, stem + "e"}
+            if len(stem) > 2 and stem[-1] == stem[-2]:
+                forms.add(stem[:-1])
+    return forms
+
+
 def refused_word(name, words):
-    """The first word of name that words refuses, a plural counting as its word, or None."""
+    """The first word of name that words refuses, an inflection counting as its word, or one that holds a
+    CONTEXT_RUN_INTO word run into others (samplerows), or None."""
     for word in tool_words(name):
-        if word in words or (word.endswith("s") and word[:-1] in words):
+        if word_forms(word) & words:
+            return word
+    for word in tool_words(name):
+        if any(refused in word for refused in CONTEXT_RUN_INTO):
             return word
     return None
 
@@ -2099,8 +2129,9 @@ def context_problem(cfg):
     isn't a caller's, has a claude reader_agent confined() can hold to the named tools, and names no tool that holds
     a refused word or that the guard doesn't read as a plain read."""
     refuse = cfg.get("context_refuse", [])
-    if not (isinstance(refuse, list) and all(isinstance(word, str) and word.strip() for word in refuse)):
-        return "context_refuse", "{} isn't a list of words".format(repr(refuse)[:100])
+    if not (isinstance(refuse, list) and all(isinstance(word, str) and re.fullmatch(r"[A-Za-z]+", word)
+                                             for word in refuse)):
+        return "context_refuse", "{} isn't a list of words, each letters alone".format(repr(refuse)[:100])
     connector = cfg.get("context_connector", {})
     if connector == {}:
         return None
@@ -2127,7 +2158,7 @@ def context_problem(cfg):
     if confined(reader) is None:
         return key, ("set with a reader_agent that isn't a claude command, and only claude can be held to the "
                      "tools the context reader may call")
-    words = set(CONTEXT_REFUSED) | {word.strip().lower() for word in refuse}
+    words = set(CONTEXT_REFUSED) | {word.lower() for word in refuse}
     reads = guard_reads()
     if reads is None:
         return key, "set, and .claude/hooks/guard.py couldn't be loaded to check its tools"
@@ -3183,22 +3214,34 @@ def context_prompt(issue, tools, rules=""):
 
 
 def context_terms(report):
-    """[{"term", "status", "source"}] from a context reader's report, each a TERM line's, at most CONTEXT_TERMS_CAP,
-    each field cut to 120 characters."""
+    """[{"term", "status", "source"}] from a context reader's report, each a TERM line's in the part the prompts quote,
+    at most CONTEXT_TERMS_CAP, each field cut to 120 characters."""
     return [{"term": term[:120], "status": status[:120], "source": source[:120]}
-            for term, status, source in CONTEXT_TERM.findall(report or "")[:CONTEXT_TERMS_CAP]]
+            for term, status, source in CONTEXT_TERM.findall((report or "")[:CONTEXT_REPORT_CAP])[:CONTEXT_TERMS_CAP]]
 
 
-def called_tools(log_text, tools):
+def tool_uses(line):
+    """The names of the tool calls one line of claude's stream-json makes, in order: its assistant event's tool_use
+    blocks. [] for any other line. The reader's own text can't add one: a text block isn't a tool_use."""
+    if not line.lstrip().startswith("{"):
+        return []
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return []
+    message = found.get("message") if isinstance(found, dict) and found.get("type") == "assistant" else None
+    content = message.get("content") if isinstance(message, dict) else None
+    return [block["name"] for block in content if isinstance(block, dict) and block.get("type") == "tool_use"
+            and isinstance(block.get("name"), str)] if isinstance(content, list) else []
+
+
+def called_tools(names, tools):
     """(the allowed tools the context reader called, the server's other tools it tried), each in first-call order,
-    from the lines agent.log shows for its calls (progress_line()'s "-> mcp__context__<name>")."""
-    prefix = "\u2192 mcp__{}__".format(CONTEXT_SERVER)
+    from the tool calls its stream made (tool_uses())."""
+    prefix = "mcp__{}__".format(CONTEXT_SERVER)
     called, refused = [], []
-    for line in (log_text or "").splitlines():
-        line = line.strip()
-        if not line.startswith(prefix):
-            continue
-        name = line[len(prefix):].split()[0] if line[len(prefix):].split() else ""
+    for full in names or ():
+        name = full[len(prefix):] if full.startswith(prefix) else ""
         if not CONTEXT_TOOL.fullmatch(name):
             continue
         bucket = called if name in tools else refused
@@ -3210,7 +3253,9 @@ def called_tools(log_text, tools):
 def context_quoted(report):
     """A context reader's report for a prompt: the start of it, at most CONTEXT_REPORT_CAP characters, saying where it
     was cut, with no run of four tildes left to close the fence it goes in."""
-    text = (report or "").strip().replace("~~~~", "~~~ ~")
+    text = (report or "").strip()
+    while "~~~~" in text:
+        text = text.replace("~~~~", "~~~ ~")
     if len(text) > CONTEXT_REPORT_CAP:
         text = text[:CONTEXT_REPORT_CAP] + "\n(cut at {:,} characters)".format(CONTEXT_REPORT_CAP)
     return text
@@ -3224,13 +3269,13 @@ CONTEXT_FRAMING = ("Another system's answers about this ticket's business terms,
 
 def context_note(report, planning=False):
     """What shape_prompt() and build_prompt() add for a context report: "" for none, which leaves the prompt as it
-    was. The planner is also told to carry each definition the change rests on into the plan, since the build gets
-    only the plan."""
+    was. The planner is told to name the terms the change rests on, not to copy the report: copied into the plan, the
+    graph's text would reach the build outside this fence (SEC-001)."""
     if not (report or "").strip():
         return ""
-    ask = (" The ticket above is what to build. The build agent gets only the plan, so copy each definition the "
-           "change rests on into the plan word for word, naming its term and its status. Where a term's status "
-           "isn't certified, say so in the plan's Decisions.") if planning else ""
+    ask = (" The ticket above is what to build. The build agent gets this same section after the plan, so don't copy "
+           "it into the plan: name each term the change rests on, and where a term's status isn't certified, say so "
+           "in the plan's Decisions.") if planning else ""
     return "\n{}\n\n{}{}\n\n~~~~\n{}\n~~~~\n".format(CONTEXT_HEADING, CONTEXT_FRAMING, ask, context_quoted(report))
 
 
@@ -3239,13 +3284,14 @@ def context_section(number, entry):
     entry: why it was skipped, or the tools called, any the server offered that were refused, and each term with its
     status and source, where the report is."""
     def cell(text):
-        return " ".join(str(text).split()).replace("|", "\\|")
+        # The reader wrote it: no markup, link, image, comment or #number, and one line.
+        return " ".join(re.sub(r"[|<>\[\]()!#`*_~\\]|://", " ", str(text)).split())[:120]
 
     if entry.get("skipped"):
         return ("The context connector wasn't used: {}. The issue was planned without it.".format(entry["skipped"]))
     lines = ["Before the plan, a reader looked the issue's business terms up through the context connector. Its "
-             "report is `.loop/issue-{}/context.md` on the machine that ran the loop, and the plan carries the "
-             "definitions it rests on.".format(number), ""]
+             "report is `.loop/issue-{}/context.md` on the machine that ran the loop, and the plan and the build "
+             "got it as quoted reference.".format(number), ""]
     lines.append("- Tools called: {}".format(", ".join("`{}`".format(n) for n in entry.get("tools") or [])
                                               or "none"))
     if entry.get("refused"):
@@ -3253,7 +3299,9 @@ def context_section(number, entry):
     terms = entry.get("terms") or []
     if terms:
         lines += ["", "| Term | Status | Source |", "|---|---|---|"]
-        lines += ["| {} | {} | {} |".format(*(cell(term[k]) for k in ("term", "status", "source"))) for term in terms]
+        lines += ["| {} | {} | {} |".format(
+            cell(term["term"]), term["status"].strip().lower() if term["status"].strip().lower() in CONTEXT_STATUSES
+            else "unknown", cell(term["source"])) for term in terms]
     else:
         lines += ["", "The report named no term in the form the loop reads."]
     return "\n".join(lines)
@@ -5364,6 +5412,18 @@ class Loop:
         names |= {name for name in keep if isinstance(name, str)} if isinstance(keep, (list, tuple)) else set()
         return sorted(names)
 
+    def context_repo_problem(self):
+        """("context_connector", why) unless GitHub says this repo is private, or None: a company's definitions go
+        into plans and pull requests, which a public repo would publish (SPEC-008 SEC-004). A gh that fails is no
+        answer, so it refuses too."""
+        code, out = self.gh("repo", "view", "--json", "isPrivate", "-q", ".isPrivate")
+        if code != 0:
+            return "context_connector", "set, and gh couldn't say whether this repo is private"
+        if out.strip() != "true":
+            return "context_connector", ("set for a repo that isn't private, and the company's definitions would "
+                                         "be published in its plans and pull requests")
+        return None
+
     def context_mcp(self, home):
         """The context reader's MCP config as JSON text, for --mcp-config to take as a string (SPEC-008): one server,
         named CONTEXT_SERVER, context_connector's command run by a shell that first moves to home, a temp folder of
@@ -5386,8 +5446,9 @@ class Loop:
         Returns the report, which the plan and build prompts quote, or "" when there's none: a lookup that fails,
         says nothing or goes over max_issue_tokens is logged and the issue is planned without it. It never blocks.
         Adds {"tools", "refused", "terms", "skipped", "text"} to the run's rounds as "context", for the pull request
-        and a replan: the tools it called and the ones refused it, read from what agent.log shows of its calls, the
-        terms its report names, and the report itself once it's used."""
+        and a replan: the tools it called and the ones refused it, read from its stream's tool calls, the terms its
+        report names, and the report itself once it's used. A report from a reader that called none of the allowed
+        tools isn't used: it didn't come from the connector. The step is held to CONTEXT_TIMEOUT seconds."""
         connector = self.cfg.get("context_connector") or {}
         if not connector:
             return ""
@@ -5403,26 +5464,33 @@ class Loop:
         why = self.over_budget(number)
         if why:
             return skip(why)
+        if confined(command(self.role_cfg(), "reader_agent")[0]) is None:
+            # A model rule can name another reader for this issue; only claude can be held to the tools.
+            return skip("this issue's reader_agent isn't a claude command")
         tools = list(connector["tools"])
         self.log("CONTEXT", "looking up the issue's terms with {}".format(", ".join(tools))[:300], number)
-        log = folder / "agent.log"
-        before = len(plain_text(log) or "")
         home = tempfile.mkdtemp(prefix="sanvio-context-")
+        self.picked.tool_uses, self.picked.timeout = [], CONTEXT_TIMEOUT
         try:
             allowed = ",".join("mcp__{}__{}".format(CONTEXT_SERVER, name) for name in tools)
             code, report = self.agent(
                 "reader_agent", context_prompt(issue, tools, self.rules), tree, confine=True, number=number,
                 step="context", tools="", extra=["--mcp-config", self.context_mcp(home), "--allowedTools", allowed,
                                                  "--permission-mode", "default", "--max-turns", str(CONTEXT_MAX_TURNS)])
+            names = list(self.picked.tool_uses)
         finally:
+            self.picked.tool_uses = self.picked.timeout = None
             shutil.rmtree(home, ignore_errors=True)
         self.discard_edits(tree, "CONTEXT", "context reader", number)
         write_unfollowed(folder / "context.md", report or "")  # a link planted there is replaced, not followed
-        entry["tools"], entry["refused"] = called_tools((plain_text(log) or "")[before:], tools)
+        entry["tools"], entry["refused"] = called_tools(names, tools)
         if code != 0:
             return skip("the context reader exited {}".format(code))
         if not (report or "").strip():
             return skip("the context reader said nothing")
+        if not entry["tools"]:
+            # Whatever it wrote didn't come from the connector, so it isn't the company's definition.
+            return skip("the context reader called none of the connector's tools")
         why = self.over_budget(number)
         if why:
             return skip(why)
@@ -6789,6 +6857,8 @@ class Loop:
         looked["unseen"] the longest Bash call it never found one during. agent_swept() reads both.
         """
         timeout = self.cfg["agent_timeout"]
+        # A step that holds itself to less, the context reader (SPEC-008 NFR-003), sets picked.timeout.
+        timeout = min(timeout, getattr(self.picked, "timeout", None) or timeout)
         model = configured_model(self.role_cfg(), which)
         # Unless the command already chose a format: that's kept as written, and usage is read only if
         # it's json or stream-json.
@@ -6901,6 +6971,10 @@ class Loop:
                                 if number is not None:
                                     self.mark(number, model=model)
                                 continue
+                            # A step that reads its tool calls back, the context reader's, sets picked.tool_uses.
+                            seen = getattr(self.picked, "tool_uses", None)
+                            if seen is not None:
+                                seen.extend(tool_uses(line))
                             # Progress goes to the log only. Any other event, one it doesn't show, is dropped.
                             shown = progress_line(line)
                             if shown is not None:
@@ -8395,6 +8469,11 @@ class Loop:
             # The push updated the pull request that's open: no second one.
             self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
             self.log("SCALE", "PR updated " + reopened["url"], number)
+            looked = self.rounds.get(number, {}).get("context")
+            if looked:
+                # The description is the first round's; this round's lookup goes on the pull request (REQ-010).
+                self.gh("pr", "comment", reopened["url"], "--body", "## Context looked up for this round\n\n{}".format(
+                    safe_to_post(context_section(number, looked))))
             self.label_pr(reopened["url"], number)
             self.mark(number, state="pr", pr=reopened["url"])
             self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade()))
@@ -9193,6 +9272,8 @@ class Loop:
             self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(*found)[:300])
             return 1
         found = context_problem(self.cfg)
+        if not found and self.cfg.get("context_connector"):
+            found = self.context_repo_problem()
         if found:
             self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(*found)[:300])
             return 1

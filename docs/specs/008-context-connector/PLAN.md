@@ -43,11 +43,11 @@ One optional step at the start of Shape, before `plan()`. With
 
 | File | Change |
 |---|---|
-| `scripts/loop.py` | `DEFAULTS` keys, `context_problem()`, `context_prompt()`, `context_terms()`, the `Loop.look_up()` step, the quoted reference in `shape_prompt()` and `build_prompt()`, `pr_body()`'s section, the server-environment helper |
-| `tests/test_loop.py` | The stand-in's `context` step and `TestContextConnector` |
-| `HOW-IT-WORKS.md` | The two new keys |
-| `steering/data-and-tools.md` | What a context connector may return, and that it needs a row in Approved tools |
-| `examples/context-connector/README.md`, `CHANGELOG.md` | The loop now uses it |
+| [`scripts/loop.py`](../../../scripts/loop.py) | `DEFAULTS` keys, `context_problem()`, `context_prompt()`, `context_terms()`, the `Loop.look_up()` step, the quoted reference in `shape_prompt()` and `build_prompt()`, `pr_body()`'s section, the server-environment helper |
+| [`tests/test_loop.py`](../../../tests/test_loop.py) | The stand-in's `context` step and `TestContextConnector` |
+| [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) | The two new keys |
+| [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | What a context connector may return, and that it needs a row in Approved tools |
+| [`examples/context-connector/README.md`](../../../examples/context-connector/README.md), [`CHANGELOG.md`](../../../CHANGELOG.md) | The loop now uses it |
 
 ## New Files Expected
 

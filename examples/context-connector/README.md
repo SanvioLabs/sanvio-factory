@@ -145,6 +145,20 @@ tool's name reaches data, such as `run_query` or `get_sample_rows`.
 [`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*What the ticket's words mean*) has the
 detail, and [SPEC-008](../../docs/specs/008-context-connector/SPEC.md) the spec.
 
+What it changed, on 2026-12-04, with this ticket in a private sandbox repo
+holding only [`schema.sql`](schema.sql), one loop run each:
+
+- **With the connector**, the reader called all four tools, and the pull
+  request came back in one round. Its SQL counts shipped or delivered orders
+  over the 90 days up to the week's end, leaves out wholesale and internal
+  accounts, and its tests cover the 90-day edge. The plan still assumed
+  `ordered_at` was Los Angeles time when the table's description says UTC, and
+  said so as a decision for the owner to confirm, which is what the pull
+  request's reviewer is there for.
+- **Without it**, the planner found no definition anywhere it could read,
+  refused to invent one, and wrote four questions for the ticket's owner. The
+  build changed nothing, and the issue was blocked for a person.
+
 ## Files
 
 | File | Does |
