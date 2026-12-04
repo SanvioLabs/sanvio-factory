@@ -7390,7 +7390,9 @@ class TestSubmoduleSafe(unittest.TestCase):
         (tree / ".gitmodules").unlink()
         (tree / ".gitmodules").write_text("[broken\n")
         self.assertEqual(named(), [dirty])
-        self.assertEqual(lp.agents_env(tree)["GIT_CONFIG_KEY_0"], dirty)
+        env = lp.agents_env(tree)  # after any GIT_CONFIG_KEY_n the environment holds already
+        keys = [env["GIT_CONFIG_KEY_{}".format(i)] for i in range(int(env["GIT_CONFIG_COUNT"]))]
+        self.assertEqual([key for key in keys if "ubmodule" in key], [dirty])
         # A name that isn't UTF-8 reaches the setting as the same bytes, so git status still stays out.
         (tree / ".gitmodules").write_bytes(b'[submodule "s\xffb"]\n\tpath = sub\n\tignore = none\n')
         self.marker.unlink(missing_ok=True)
