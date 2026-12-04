@@ -4277,8 +4277,9 @@ def auto_merge_problem(cfg):
     found = cfg.get("auto_merge", {})
     if not isinstance(found, dict):
         return "auto_merge in loop.json: {} isn't an object".format(repr(found)[:100])
-    keys = list(DEFAULTS["auto_merge"]) + ["hold_paths"]  # hold_paths has no default of its own: none is []
-    other = sorted(set(found) - set(keys))
+    keys = list(DEFAULTS["auto_merge"])
+    # hold_paths has no default of its own (none is []), so it's allowed here but left out of the list printed
+    other = sorted(set(found) - set(keys) - {"hold_paths"})
     if other:
         return "auto_merge.{} in loop.json isn't one of auto_merge's keys: {}".format(
             marked(other[0], cap=100), ", ".join(keys))
