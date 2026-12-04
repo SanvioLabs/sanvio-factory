@@ -20427,12 +20427,22 @@ class TestContextConnector(unittest.TestCase):
 
     def test_loop_json_refuses_names_that_hide_a_refused_word(self):
         base = dict(loop.DEFAULTS, reader_agent="claude -p")
+        # Every name the reviews raised (review-spec R02): each one that reaches data is refused...
         for name in ("getSQLRows", "get_SQLRows", "list_queries", "running_jobs", "get_samplerows", "get_term_count",
-                     "listDistinctValues", "previewed_assets", "queried_terms"):
+                     "listDistinctValues", "previewed_assets", "queried_terms", "get_rowcount", "list_tablerows",
+                     "get_topvalues", "get_columnstats", "get_table_data", "get_records", "get_data",
+                     "fetch_results", "get_examples", "get_extract", "get_dump", "get_distribution",
+                     "get_cardinality", "get_min_max", "find_examples", "fetch_records", "list_savedqueries",
+                     "get_asset_count", "get_column_stats", "get_owner_value", "get_dataset_profile", "read_file",
+                     "update_term", "getColumnStat"):
             with self.subTest(name=name):
                 self.assertIsNotNone(loop.context_problem(dict(base, context_connector={"command": "s",
                                                                                          "tools": [name]})))
-        for name in ("get_term_status", "get_account", "list_glossary_terms", "find_terms"):
+        # ...and the metadata lookups real catalogs name pass.
+        for name in ("get_term_status", "get_account", "list_glossary_terms", "find_terms", "get_metadata",
+                     "list_runbooks", "list_datasets", "get_dataset", "get_status", "searchAssets", "search_entities",
+                     "get_entity", "list_domains", "get_schema", "get_last_updated", "get_definition",
+                     "search_terms", "get_table", "get_lineage", "get_discount_terms", "list_created_terms"):
             with self.subTest(name=name):
                 self.assertIsNone(loop.context_problem(dict(base, context_connector={"command": "s",
                                                                                       "tools": [name]})))

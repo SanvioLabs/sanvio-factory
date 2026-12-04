@@ -2051,12 +2051,22 @@ CONTEXT_SERVER = "context"
 # samples or a profile, or changes something reaches the company's data, and a context connector reads definitions
 # only (SPEC-008 REQ-003). context_refuse adds to them; nothing removes one. A plural counts as its word.
 CONTEXT_REFUSED = ("query", "sql", "execute", "run", "sample", "preview", "profile", "export", "download", "row",
-                   "count", "stat", "statistic", "value", "distinct", "histogram", "write", "create", "update",
-                   "delete", "insert", "drop")
-# The refused words that also refuse a word they're run into, such as samplerows: long and specific enough that
-# no metadata word holds one. count, stat and run aren't here, since account, status and runbook would match.
+                   "count", "stat", "statistic", "value", "distinct", "histogram", "data", "record", "result",
+                   "example", "extract", "dump", "distribution", "cardinality", "min", "max", "file") + (
+    "write", "create", "update", "delete", "insert", "drop")
+# The write verbs among them: refused as a verb (update, updates, updating) but not as a past participle, which in a
+# tool's name describes metadata, as get_last_updated or list_created_terms do.
+CONTEXT_WRITES = ("write", "create", "update", "delete", "insert", "drop")
+# The refused words that also refuse a word they're run into, such as samplerows or topvalues: long and specific
+# enough that no metadata word holds one. evaluate doesn't hold value; data isn't here, since metadata and dataset
+# would match.
 CONTEXT_RUN_INTO = ("query", "sample", "preview", "profile", "export", "download", "histogram", "distinct",
-                    "statistic")
+                    "statistic", "value", "record", "result", "example", "extract", "distribution", "cardinality",
+                    "dump")
+# Shorter refused words run into others, each only where it can't be part of a metadata word: rows at a word's end
+# (tablerows), row at its start (rowcount), count except in account, discount or viscount, stats anywhere and stat
+# at the end (columnstat), which status doesn't match.
+CONTEXT_RUN_INTO_AT = re.compile(r"rows$|^rows?(?=[a-z])|(?<!ac)(?<!dis)(?<!vis)count|stats|stat$")
 CONTEXT_TOOL = re.compile(r"[A-Za-z0-9_-]{1,64}")  # an MCP tool name, as the allow list takes it
 CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carries
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
@@ -2095,13 +2105,18 @@ def word_forms(word):
 
 
 def refused_word(name, words):
-    """The first word of name that words refuses, an inflection counting as its word, or one that holds a
-    CONTEXT_RUN_INTO word run into others (samplerows), or None."""
+    """The first word of name that words refuses, an inflection counting as its word except a write verb's past
+    participle (updated), or one that holds a CONTEXT_RUN_INTO word, in any of its forms, or a CONTEXT_RUN_INTO_AT
+    match run into others (samplerows, savedqueries, rowcount), or None."""
     for word in tool_words(name):
-        if word_forms(word) & words:
+        forms = word_forms(word)
+        if word.endswith("ed"):
+            forms -= set(CONTEXT_WRITES)
+        if forms & words:
             return word
     for word in tool_words(name):
-        if any(refused in word for refused in CONTEXT_RUN_INTO):
+        if any(refused in form for form in word_forms(word) for refused in CONTEXT_RUN_INTO) or \
+                CONTEXT_RUN_INTO_AT.search(word):
             return word
     return None
 
@@ -2150,7 +2165,8 @@ def context_problem(cfg):
         return key, "has no command that starts the server"
     tools = connector.get("tools")
     if not (isinstance(tools, list) and tools and all(isinstance(t, str) and CONTEXT_TOOL.fullmatch(t) for t in tools)):
-        return key, "its tools {} isn't a list of tool names".format(repr(tools)[:100])
+        return key, ("its tools {} isn't a list of tool names, each letters, digits, _ and - as Claude Code shows "
+                     "them after mcp__<server>__ in a session's /mcp").format(repr(tools)[:100])
     if len(set(tools)) != len(tools):
         return key, "its tools name one tool twice"
     if cfg.get("caller") is True:
@@ -2173,9 +2189,10 @@ def context_problem(cfg):
         word = refused_word(name, words)
         if word:
             return key, ("names {}, whose {!r} marks a tool that reaches data or changes something, and a context "
-                         "connector reads definitions only").format(name, word)
+                         "connector reads definitions only: leave it out of tools").format(name, word)
         if not reads(name):
-            return key, "names {}, which the guard doesn't read as a plain read".format(name)
+            return key, ("names {}, which the guard doesn't read as a plain read: allow only tools named with a read "
+                         "verb, such as get, list, search or fetch").format(name)
     return None
 
 

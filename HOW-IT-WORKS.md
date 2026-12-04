@@ -831,10 +831,19 @@ work from the company's definition of "active customers" rather than a guess.
 It reads definitions, never data. The loop refuses to start when a tool's
 name holds a word that marks one reaching data or changing something (query,
 sql, execute, run, sample, preview, profile, export, download, row, count,
-stat, statistic, value, distinct, histogram, write, create, update, delete,
-insert or drop, in any inflection, so `list_queries` and `getSQLRows` count,
-plus `context_refuse`'s words), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the
-name as a plain read. It also refuses unless GitHub says the repo is private:
+stat, statistic, value, distinct, histogram, data, record, result, example,
+extract, dump, distribution, cardinality, min, max, file, write, create,
+update, delete, insert or drop, in any inflection, so `list_queries`,
+`getSQLRows` and `get_records` count, and the longer ones run into another
+word, so `get_samplerows`, `get_rowcount` and `get_topvalues` count too; a
+write verb's past participle, as in `get_last_updated`, describes metadata and
+passes; plus `context_refuse`'s words), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the
+name as a plain read, which needs a read verb such as get, list, search or
+fetch (so `describe_table` or `lookup_term` is refused: over-refusing is the
+safe way for a name check to be wrong). To see a server's tool names, start a
+Claude Code session with `claude --mcp-config <file>` and run `/mcp`. A name
+check is a lint, not the boundary: the server's own answers are, so allow only
+tools that answer with definitions. It also refuses unless GitHub says the repo is private:
 the definitions reach plans and pull requests, which a public repo publishes. A server that also has a query tool is fine, as long as the list
 doesn't name it: what the reader can call is the list, and nothing else.
 
