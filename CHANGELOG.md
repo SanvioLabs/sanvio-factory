@@ -42,6 +42,26 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: The daily run can draft a workflow change and hold it for your yes
+
+The third part of SPEC-010. `factory-trends`' daily run now looks at every workflow that isn't retired (`python3 scripts/workflow_runs.py due`) and writes one line for each in a new `## Workflows` section of its report. Until `SANVIO_WORKFLOW_LEARNING` is `on`, and it stays off until the pass's eval passes every case, the run only lists each recurring correction's tag and count, and drafts nothing. With it on, for each recurring correction the agent drafts one change. The change goes on a dated local branch in a worktree, stays inside the workflow's folder, and is never pushed. `workflow_runs.py hold` keeps it waiting for your yes, pinned to the commit it checked. `hold` refuses a draft that:
+
+- touches anything outside the folder, including a file moved in from outside
+- changes `workflow.json`, an eval case or a test
+- adds a link
+- isn't committed
+- fails `check_workflow.py`, run on the committed files with almost no environment
+
+`held` lists what's waiting. `note` prints a held change's pulse question with the runs' dates and its confirmed tag, never a summary, and warns when merging would take an installed workflow off `workflow-updates`. Nothing here proposes to the pulse or opens a pull request: asking for your yes at standup is the spec's next phase. A drafted change is kept until it's settled, then for 90 days, the same as the run records, and nothing is removed under `SANVIO_HOLD`.
+
+**Needs:** 2026-12-05: A workflow's recurring corrections can be listed
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-05: The plan check reads the looked-up definitions
 
 With `context_connector` set, the plan check now gets the context reader's definitions after the plan, quoted as the planner got them, and counts a step or decision that reads a term differently from its definition, without saying why in the plan's Decisions, as a conflict. Before, it saw only the ticket and the plan, so it couldn't tell a plan that misread "active customer" from one that followed it. Without a connector its prompt is unchanged.

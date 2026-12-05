@@ -76,7 +76,7 @@ None identified: the spec has no `DATA-` requirements. The record, one JSON line
 
 `{"v": 1, "run": "<name>-<started>", "date": "YYYY-MM-DD", "mode": "chat|loop|schedule", "gate": "pass|fail", "findings": {"<kind>": <count>}, "approved": "yes|no|waiting", "changed": true|false, "summary": "<text>"|null, "tag": "<text>"|null, "confirmed": true|false, "pr": "<url>"|null}`
 
-Held changes in `local-data/workflow-runs/held.jsonl`: `{"workflow", "tag", "branch", "runs": [...], "state": "propose|voting|open|declined|opened", "since", "voted": "YYYY-MM-DD"|null}`.
+Held changes in `local-data/workflow-runs/_held.jsonl`: `{"workflow", "tag", "branch", "runs": [...], "dates": [...], "state": "propose|voting|open|declined|opened", "since", "voted": "YYYY-MM-DD"|null}`.
 
 ## API and Interface Changes
 
