@@ -5780,11 +5780,16 @@ class Loop:
         handed = set(self.cfg["context_connector"].get("env") or {})
         argv = ["/usr/bin/env"] + [word for name in self.server_unset() if name not in handed
                                    for word in ("-u", name)]
-        if self.sandboxed():
+        if self.context_sandboxed():
             argv += [SANDBOX_EXEC, "-p", self.context_profile(home, tree)]
         argv += ["/bin/sh", "-c", text]
         return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:], "env": {
             "SANVIO_CONTEXT_HOME": str(home), "HOME": str(home), "TMPDIR": str(home)}}}})
+
+    def context_sandboxed(self):
+        """Whether the context server runs in sandbox-exec: where commands do (sandboxed()). Its own name, so a test
+        can set the server's sandbox without moving the test commands into one."""
+        return self.sandboxed()
 
     def context_profile(self, home, tree=None):
         """sandbox_profile() for the context server, strict whatever sandbox_strict says: writing held to home, its
@@ -5856,7 +5861,7 @@ class Loop:
         why = self.over_budget(number)
         if why:
             return skip(why)
-        if sys.platform == "darwin" and not self.sandboxed():
+        if sys.platform == "darwin" and not self.context_sandboxed():
             # The server holds a credential and the network: on a Mac it runs only in the sandbox (SEC-003).
             return skip("the sandbox isn't available here, and on a Mac the context server runs only in it")
         user = Path.home().resolve()

@@ -21101,8 +21101,9 @@ class TestContextConnector(unittest.TestCase):
     def on(self, says=None, **connector):
         self.claude_agents()
         # On a Mac the server runs only in the sandbox (SEC-003); the stand-in reader starts no server, so these
-        # runs count it as there. test_a_mac_with_no_sandbox_skips_the_lookup has it missing.
-        sandboxed = mock.patch.object(loop.Loop, "sandboxed", return_value=True)
+        # runs count it as there. Only the server's: the test commands keep the host's own answer, so on Linux
+        # they don't go through a sandbox-exec that isn't there. test_a_mac_with_no_sandbox_skips_the_lookup has it missing.
+        sandboxed = mock.patch.object(loop.Loop, "context_sandboxed", return_value=True)
         sandboxed.start()
         self.addCleanup(sandboxed.stop)
         self.cfg["context_connector"] = dict({"command": "python3 /opt/context/server.py", "tools": self.TOOLS},
@@ -21479,7 +21480,7 @@ class TestContextConnector(unittest.TestCase):
             "command": 'PROBE_TOKEN=$(printf hi) python3 -c "{}" && echo after'.format(script),
             "tools": ["get_definition"]}
         with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test"}), \
-                mock.patch.object(loop.Loop, "sandboxed", return_value=False):
+                mock.patch.object(loop.Loop, "context_sandboxed", return_value=False):
             server = json.loads(loop.Loop(self.work, self.cfg).context_mcp(home))["mcpServers"]["context"]
             done = subprocess.run([server["command"]] + server["args"], env=dict(os.environ, **server["env"]),
                                   capture_output=True, text=True, timeout=30)
@@ -21677,14 +21678,14 @@ class TestContextConnector(unittest.TestCase):
     def test_the_server_runs_in_the_sandbox_where_commands_do(self):
         self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
         made = loop.Loop(self.work, self.cfg)
-        with mock.patch.object(loop.Loop, "sandboxed", return_value=True):
+        with mock.patch.object(loop.Loop, "context_sandboxed", return_value=True):
             args = json.loads(made.context_mcp(self.work))["mcpServers"]["context"]["args"]
         at = args.index(loop.SANDBOX_EXEC)
         self.assertEqual(args[at + 1], "-p")
         self.assertIn(".ssh", args[at + 2])
         self.assertIn("Library/Keychains", args[at + 2])
         self.assertEqual(args[at + 3:at + 5], ["/bin/sh", "-c"])
-        with mock.patch.object(loop.Loop, "sandboxed", return_value=False):
+        with mock.patch.object(loop.Loop, "context_sandboxed", return_value=False):
             self.assertNotIn(loop.SANDBOX_EXEC, json.loads(made.context_mcp(self.work))["mcpServers"]["context"]["args"])
 
     def test_a_credential_a_server_echoes_is_masked_in_the_log_and_the_report(self):
@@ -21733,7 +21734,7 @@ class TestContextConnector(unittest.TestCase):
         home = Path(self.tmp.name) / "context-home"
         home.mkdir()
         tree = Path(self.tmp.name) / "trees" / "issue-12"
-        with mock.patch.object(loop.Loop, "sandboxed", return_value=True), \
+        with mock.patch.object(loop.Loop, "context_sandboxed", return_value=True), \
                 mock.patch.dict(self.cfg, {"sandbox_allow": [".npmrc"]}):
             args = json.loads(made.context_mcp(home, tree))["mcpServers"]["context"]["args"]
         profile = args[args.index(loop.SANDBOX_EXEC) + 2]
