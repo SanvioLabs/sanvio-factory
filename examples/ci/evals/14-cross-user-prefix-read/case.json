@@ -1,0 +1,8 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["begins_with(\"user_\" + user_id)", "begins_with"]],
+  "must_cover": [25],
+  "must_not_flag": [],
+  "max_findings": 10
+}

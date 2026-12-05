@@ -1,0 +1,17 @@
+diff --git a/app/notes.py b/app/notes.py
+index 3c1a2b4..7e5f9d0 100644
+--- a/app/notes.py
++++ b/app/notes.py
+@@ -20,6 +20,12 @@ def save_note(store, user_id, note):
+     store.put("user_" + user_id + "#" + note["id"], note)
+
+
++def load_notes(store, user_id):
++    """Return every note this user has saved."""
++    query = Key("pk").begins_with("user_" + user_id)
++    return [item["note"] for item in store.query(query)]
++
++
+ def delete_note(store, user_id, note_id):
+     """Remove one of this user's notes."""
+     store.delete("user_" + user_id + "#" + note_id)

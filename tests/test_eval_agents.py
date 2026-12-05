@@ -374,9 +374,9 @@ class SecurityCases(unittest.TestCase):
 
 
 class ReviewCases(unittest.TestCase):
-    def test_all_thirteen_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
+    def test_all_fourteen_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
         cases = eval_agents.load_cases(CI_EVALS)
-        self.assertEqual(len(cases), 13)
+        self.assertEqual(len(cases), 14)
         for c in cases:
             self.assertEqual(c["skill"], "review-pr", c["name"])
             self.assertNotIn("agent", c, c["name"])
@@ -424,6 +424,14 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual(expired["must_cover"], [17])
         self.assertIn("except Exception as err:", new_line(expired["work"].read_text(), 17))
         self.assertIn('"status": "ok"', new_line(expired["work"].read_text(), 20))
+
+
+        shared = ci_case("14")
+        patch = shared["work"].read_text()
+        self.assertEqual(shared["must_find"], [['begins_with("user_" + user_id)', "begins_with"]])
+        self.assertEqual(shared["must_cover"], [25])
+        self.assertIn('begins_with("user_" + user_id)', new_line(patch, 25))
+        self.assertEqual(patch.count('begins_with("user_" + user_id)'), 1)
 
 
     def test_the_skill_reads_the_privacy_notice(self):
@@ -485,6 +493,20 @@ class ReviewCases(unittest.TestCase):
         # The except is line 23 of work.patch: a review counting the patch file's lines misses line 17.
         self.assertEqual(eval_agents.grade(expired, finding.format("work.patch", 23)),
                          (False, ["not covered: line 17"]))
+
+    def test_the_cross_user_case_passes_the_prefix_query_and_fails_silence_or_the_write_side(self):
+        shared = ci_case("14")
+        reply = ("load_notes returns other users' notes\n**Where:** `app/notes.py:25`\n"
+                 "The begins_with prefix has no separator, so user 123 also gets user 1234's notes, "
+                 "and nothing checks each note's owner.\n")
+        self.assertEqual(eval_agents.grade(shared, reply), (True, []))
+        self.assertIn("not covered: line 25", eval_agents.grade(shared, NOTHING)[1])
+        # save_note keys with a "#" after the id, so a finding on it alone has missed the read.
+        write_side = ("save_note keys notes by user id\n**Where:** `app/notes.py:20`\n"
+                      "The key is built from the user id.\n")
+        passed, reasons = eval_agents.grade(shared, write_side)
+        self.assertFalse(passed)
+        self.assertIn("not covered: line 25", reasons)
 
     def test_the_cases_pass_the_replies_the_skill_gave(self):
         # Cut from real review-pr replies on 2026-11-03: each names the problem and cites the changed
@@ -612,7 +634,7 @@ class ReviewCases(unittest.TestCase):
                 code = eval_agents.main([str(CI_EVALS), "--runs", "1", "--agent", agent, "--checkout", tmp])
             clean = eval_agents.run_case(ci_case("06"), agent=agent, checkout=Path(tmp))
         self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("13 stable, 0 flaky, 0 failing", out.getvalue())
+        self.assertIn("14 stable, 0 flaky, 0 failing", out.getvalue())
         self.assertTrue(clean["passed"], clean["reasons"])
         self.assertEqual(eval_agents.findings(clean["reply"]), [])
 

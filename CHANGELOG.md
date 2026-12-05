@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Reviews block one user's data reaching another
+
+The review-pr skill now blocks a path where one user's records, files or messages could be returned to or acted on for another user, including where the code leaves keeping them apart to a service's matching, a caller's check or an id's format instead of checking ownership itself. The loop's review reads the same list, so it sends a build like that back. A new eval case, [`14-cross-user-prefix-read`](examples/ci/evals/14-cross-user-prefix-read/), loads a user's notes with a prefix query that also matches longer ids, and checks a review finds it.
+
+**Needs:** 2026-11-21: Reviewers block a silent skip of required money data
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/14-cross-user-prefix-read/`](examples/ci/evals/14-cross-user-prefix-read/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing
+
 ## 2026-12-04: Review blocks a data job that reports success after failing
 
 The review-pr skill, and the loop's reviewer, which reads the same rule, now block a failure swallowed or reported as success in a job that deletes, scrubs or expires personal data or applies a user's consent, where the rule used to say only "money or data", and a new eval case, [`13-retention-job-reports-ok`](examples/ci/evals/13-retention-job-reports-ok/), checks a review finds one.
