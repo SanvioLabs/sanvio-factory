@@ -62,6 +62,18 @@ Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/factory-
 
 **Do:** nothing.
 
+## 2026-12-05: The plan check reads the looked-up definitions
+
+With `context_connector` set, the plan check now gets the context reader's definitions after the plan, quoted as the planner got them, and counts a step or decision that reads a term differently from its definition, without saying why in the plan's Decisions, as a conflict. Before, it saw only the ticket and the plan, so it couldn't tell a plan that misread "active customer" from one that followed it. Without a connector its prompt is unchanged.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-04: A plan that contradicts itself stops before the build
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-05: A workflow's recurring corrections can be listed
 
 The second part of SPEC-010. `python3 scripts/workflow_runs.py patterns <name>` reads one workflow's run records and lists each correction the person confirmed in 3 or more runs, matching tags exactly, or says in one line that nothing recurs. A correction already drafted as a change isn't listed again. After the team votes a change down, its correction needs 3 newer runs to come back. With `--mark`, as the daily pass will run it, a workflow with no runs since the last pass reports nothing new, so nothing is drafted and no tokens are spent. Nothing calls it on its own yet: drafting the change is the spec's next phase.
