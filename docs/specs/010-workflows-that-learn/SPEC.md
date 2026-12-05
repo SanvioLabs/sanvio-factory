@@ -69,6 +69,7 @@ Affected:
 - scripts/workflows.py (a record command, or a new script beside it)
 - skills/factory-trends/SKILL.md (the pass is a step of its daily run, Q4)
 - scripts/pulse.py (the vote, Q3)
+- skills/standup/SKILL.md (asks for the held yes, Q8)
 - workflows/*/ (the folders a drafted change edits)
 - docs/building-workflows.md
 - steering/data-and-tools.md (the record's retention row)
@@ -97,7 +98,7 @@ Affected:
 | REQ-006 | Unwanted Behavior | If a workflow's runs show no correction recurring at the threshold, then the pass shall draft nothing for it and say so in one line. |
 | REQ-007 | Unwanted Behavior | If the drafted change would make the workflow's gate fail on its own sample inputs, or [`scripts/check_workflow.py`](../../../scripts/check_workflow.py) stop printing `PASS`, then the pass shall not open it. |
 | REQ-008 | Event-Driven | When `factory-trends`' daily run runs (Q4), the pass shall run as one of its steps, over every workflow whose `status` isn't `retired`. |
-| REQ-011 | Optional | Where the daily run is started on a schedule with nobody watching, it shall run unattended up to the point a person's yes is needed, as Q8 settles. |
+| REQ-011 | State-Driven | While a drafted change waits for a person's yes, to put it to the pulse or to open its pull request after the vote, the daily run shall hold it, and the person's next `standup` shall ask for that yes (Q8). Nothing is proposed or opened until they give it. |
 | REQ-009 | Unwanted Behavior | If a workflow was installed from another repo (it has a `source`), then a drafted change shall say that merging it makes the workflow differ from its source, which `workflow-updates` will then leave alone. |
 
 ## Acceptance Criteria
@@ -109,6 +110,7 @@ Affected:
 | AC-003 | REQ-003 | A pass over workflow A never opens a record or file of workflow B | A test with two workflows that fails if B is read |
 | AC-004 | REQ-007 | A drafted change that breaks the workflow's gate on its samples is not opened, and the pass says why | A test with a planted breaking change |
 | AC-005 | REQ-005 | No pull request opens before the vote is yes; after a yes, the pull request body names each source run and quotes the correction; nothing in the pass calls merge | A test with a no, a not-yet and a yes vote from `scripts/pulse.py summary`, a test over the body, and a search of the pass's code for a merge call |
+| AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
 | AC-006 | REQ-010 | After a no vote, 2 new runs with the correction propose nothing, and a third proposes it again | A test over made-up records and votes |
 
 ## Forbidden Shortcuts
@@ -137,7 +139,7 @@ Affected:
 
 ## Infrastructure Requirements
 
-None identified for this spec. The daily run is started by a local job on the machine (Q8), not cloud infrastructure.
+None identified for this spec. The daily run is started by a local job on the machine, not cloud infrastructure.
 
 ## Observability Requirements
 
@@ -187,4 +189,4 @@ None identified for this spec. Records are local files.
 - [ ] Q5. Are records kept 90 days like the usage log, or as long as the workflow's last N runs? (ask: Pat)
 - [ ] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? (ask: Pat)
 - [ ] Q7. How is approval known for a `chat` or `schedule` run, where nothing in the factory records the person's yes today? A `loop` run's merge is its approval. (ask: Pat)
-- [ ] Q8. `factory-trends`' daily run proposes a pulse question only on the person's yes, and opening the pull request after the vote needs someone too. When the daily run starts on a schedule with nobody watching, what holds for that yes: the run drafts the question and waits for the person's next `factory-trends` or `standup`, or something starts the daily run in a session the person is in? (ask: Pat)
+- [x] Q8. When the daily run starts with nobody watching, what holds for the person's yes? **The run holds the drafted change and waits for the person's next `standup`, which asks for the yes.** (Pat, 2026-12-05)
