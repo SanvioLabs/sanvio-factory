@@ -43,6 +43,18 @@ class Runs(unittest.TestCase):
         return self.run_it("record", "supplier-terms", "--mode", mode, "--gate", gate, "--approved", approved,
                            *extra, env=env)
 
+    def corrected(self, tag, times, confirmed=True, name="supplier-terms"):
+        for _ in range(times):
+            extra = ["--changed", "--summary", "Fixed the " + tag, "--tag", tag] + (["--confirmed"] if confirmed
+                                                                                  else [])
+            done = self.run_it("record", name, "--mode", "chat", "--gate", "pass", "--approved", "yes", *extra)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+    def patterns(self, name="supplier-terms"):
+        done = self.run_it("patterns", name, "--json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
     def restricted(self):
         path = self.workflows / "supplier-terms" / "workflow.json"
         manifest = json.loads(path.read_text())
@@ -375,6 +387,124 @@ class Review(Runs):
                               env=environ, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((folder / "dormant.jsonl").read_text(), "")
+
+
+
+class Patterns(Runs):
+    """T008: a tag confirmed in 3 runs of one workflow is a pattern, and 2 aren't; only exact tags match, and an
+    unconfirmed change never counts (REQ-004, REQ-006, REQ-012, AC-002, FS-001)."""
+
+    def test_pattern_at_three_confirmed_runs_and_none_at_two(self):
+        self.corrected("payment terms placement", 2)
+        self.assertEqual(self.patterns()["patterns"], [])
+        self.corrected("payment terms placement", 1)
+        found = self.patterns()
+        self.assertEqual([p["tag"] for p in found["patterns"]], ["payment terms placement"])
+        self.assertEqual(len(found["patterns"][0]["runs"]), 3)
+        self.assertEqual(found["patterns"][0]["dates"], [date.today().isoformat()] * 3)
+
+    def test_pattern_at_three_counts_only_exact_tags_and_confirmed_runs(self):
+        self.corrected("payment terms placement", 2)
+        self.corrected("payment terms", 1)  # a similar tag is a different correction (FS-001)
+        self.corrected("payment terms placement", 2, confirmed=False)  # unconfirmed never counts (REQ-012)
+        self.assertEqual(self.patterns()["patterns"], [])
+
+    def test_pattern_at_three_says_nothing_recurring_in_one_line(self):
+        self.corrected("delivery clause", 1)
+        done = self.run_it("patterns", "supplier-terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip().splitlines(), ["supplier-terms: 1 run read, nothing recurring"])
+
+
+
+class OnlyItsOwn(Runs):
+    """T009: a pass over one workflow reads only that workflow's records (REQ-003, AC-003)."""
+
+    def test_only_its_own_records_are_read(self):
+        shutil.copytree(ROOT / "examples" / "workflows" / "event-contacts", self.workflows / "event-contacts")
+        self.corrected("payment terms placement", 3, name="event-contacts")
+        self.corrected("payment terms placement", 1)
+        other = self.records / "event-contacts.jsonl"
+        other.chmod(0)  # reading it would fail the run
+        self.addCleanup(other.chmod, 0o644)
+        found = self.patterns()
+        self.assertEqual((found["runs"], found["patterns"]), (1, []))
+
+
+
+class Declined(Runs):
+    """T010: after the team votes no, a tag counts again only once 3 new runs show it, and a tag already held
+    isn't reported a second time (REQ-010, AC-006)."""
+
+    def hold_entry(self, state, runs):
+        self.records.mkdir(parents=True, exist_ok=True)
+        with open(self.records / "_held.jsonl", "a") as out:
+            out.write(json.dumps({"workflow": "supplier-terms", "tag": "late fee", "state": state,
+                                  "runs": runs}) + "\n")
+
+    def test_declined_tag_needs_three_new_runs(self):
+        self.corrected("late fee", 3)
+        self.hold_entry("declined", [line["run"] for line in self.lines()])
+        self.corrected("late fee", 2)
+        self.assertEqual(self.patterns()["patterns"], [])
+        self.corrected("late fee", 1)
+        found = self.patterns()["patterns"]
+        self.assertEqual(len(found), 1)
+        newest = [line["run"] for line in self.lines()][3:]
+        self.assertEqual(found[0]["runs"], newest)
+
+    def test_declined_tag_of_another_workflow_changes_nothing(self):
+        self.corrected("late fee", 3)
+        self.records.mkdir(parents=True, exist_ok=True)
+        (self.records / "_held.jsonl").write_text(json.dumps({"workflow": "event-contacts", "tag": "late fee",
+                                                             "state": "declined", "runs": []}) + "\n")
+        self.assertEqual(len(self.patterns()["patterns"]), 1)
+
+    def test_declined_or_not_a_tag_already_held_isnt_reported_again(self):
+        self.corrected("late fee", 3)
+        self.hold_entry("voting", [line["run"] for line in self.lines()])
+        self.corrected("late fee", 3)
+        self.assertEqual(self.patterns()["patterns"], [])
+
+
+
+class NothingNew(Runs):
+    """T011: a pass over a workflow with no runs since its last pass reports nothing new and nothing to draft, so
+    it spends no tokens (NFR-001)."""
+
+    def marked(self):
+        done = self.run_it("patterns", "supplier-terms", "--json", "--mark")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_nothing_new_after_a_marked_pass_until_another_run(self):
+        self.corrected("late fee", 3)
+        first = self.marked()
+        self.assertEqual((first["new"], len(first["patterns"])), (True, 1))
+        again = self.marked()
+        self.assertEqual((again["new"], again["patterns"]), (False, []))
+        self.corrected("late fee", 1)
+        self.assertEqual(self.marked()["new"], True)
+
+    def test_nothing_new_isnt_marked_by_a_pass_without_mark(self):
+        self.corrected("late fee", 3)
+        self.patterns()
+        self.assertEqual(self.marked()["new"], True)
+
+    def test_nothing_new_says_so_in_one_line(self):
+        self.corrected("late fee", 1)
+        self.marked()
+        done = self.run_it("patterns", "supplier-terms", "--mark")
+        self.assertEqual(done.stdout.strip().splitlines(), ["supplier-terms: nothing new since the last pass"])
+
+    def test_nothing_new_and_the_held_changes_survive_pruning(self):
+        self.corrected("late fee", 3)
+        self.marked()
+        (self.records / "_held.jsonl").write_text(json.dumps({"workflow": "supplier-terms", "tag": "x",
+                                                              "state": "voting", "runs": []}) + "\n")
+        self.assertEqual(self.run_it("prune").returncode, 0)
+        self.assertTrue((self.records / "_held.jsonl").read_text())
+        self.assertTrue((self.records / "_passes.json").read_text())
 
 
 if __name__ == "__main__":
