@@ -52,6 +52,16 @@ Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-work
 
 **Do:** nothing. Running a workflow now asks one more question at the end, whether you approve it and what you changed.
 
+## 2026-12-05: loop.py imports scripts/context_connector.py
+
+The context connector's pure parts moved out of [`scripts/loop.py`](scripts/loop.py) into [`scripts/context_connector.py`](scripts/context_connector.py): its constants, how a tool's name is read, what the context reader is told, and what of its report reaches a prompt or a pull request. Nothing behaves differently. `loop.py` now imports it, as it imports `names.py`, so the reusable review workflows check it out beside them.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only
+
+Files: [`scripts/context_connector.py`](scripts/context_connector.py), [`scripts/loop.py`](scripts/loop.py), [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** a copy that takes files one by one takes [`scripts/context_connector.py`](scripts/context_connector.py) with [`scripts/loop.py`](scripts/loop.py), or the loop won't start. A product repo that calls the review workflow by a pinned commit needs nothing until it moves the pin.
+
 ## 2026-12-05: An issue run's state can leave the machine
 
 A new machine key in the factory's `loop.json`, `state_sink_command`, is a command the loop runs each time an issue run's state changes, so a machine that's thrown away doesn't take `.loop/` with it. It gets `status N` after each `status.json` write from issue N's run, `history N` after its `history.jsonl` line, and `done N` once, after the run's last write to `.loop/issue-N/`, whether it opened a pull request, was blocked or failed. A run stopped with Ctrl-C may not get its `done`. It runs in the state folder with the agents' environment, which keeps the model's sign-in variables and the `agent_env` names, for 30 seconds at most. A failure is one `WARN` line and the run carries on. The loop waits for each call, so a slow command slows the loop. Where the state goes is up to the command. It's empty by default, which runs nothing, it doesn't run for `review`, and a project's own `loop.json` that sets it is refused.

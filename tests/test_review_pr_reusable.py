@@ -389,12 +389,12 @@ class ReusableReviewWorkflow(unittest.TestCase):
     def test_the_harness_checkout_is_sparse(self):
         self.assertEqual(sparse(self.step(HARNESS)), [
             "/AGENTS.md", "/steering/", "/skills/", "/agents/", "/standards/", "/.github/workflows/review-pr.yml",
-            "/review-rubric.json", "/scripts/loop.py", "/scripts/names.py", "/scripts/review_grade.py",
-            "/scripts/review_report.py", "/scripts/review_threads.py"])
+            "/review-rubric.json", "/scripts/loop.py", "/scripts/names.py", "/scripts/context_connector.py",
+            "/scripts/review_grade.py", "/scripts/review_report.py", "/scripts/review_threads.py"])
         self.assertEqual(sparse(self.step(AGENTS_HARNESS)), ["/skills/", "/agents/"])
         self.assertEqual(sparse(self.step(GRADE_HARNESS)), [
             "/review-rubric.json", "/skills/review-pr/report.schema.json", "/scripts/loop.py", "/scripts/names.py",
-            "/scripts/review_grade.py", "/scripts/review_report.py"])
+            "/scripts/context_connector.py", "/scripts/review_grade.py", "/scripts/review_report.py"])
         for name in CHECKOUTS:
             self.assertIn("sparse-checkout-cone-mode: false", self.step(name), name)
         for name in (BASE, HEAD):
@@ -648,7 +648,7 @@ class GradeTheReview(unittest.TestCase):
             ws = Path(tmp)
             scripts = ws / "harness" / "scripts"
             scripts.mkdir(parents=True)
-            for name in ("loop.py", "names.py", "review_grade.py", "review_report.py"):
+            for name in ("loop.py", "names.py", "context_connector.py", "review_grade.py", "review_report.py"):
                 (scripts / name).write_text((ROOT / "scripts" / name).read_text())
             (ws / "harness" / "skills" / "review-pr").mkdir(parents=True)
             (ws / "harness" / "skills" / "review-pr" / "report.schema.json").write_text(SCHEMA_TEXT)
