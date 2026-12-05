@@ -1227,6 +1227,16 @@ def load_project_config(root, project):
     return cfg
 
 
+def context_left_at_top(root):
+    """Whether the factory's loop.json sets a context_connector at its top level, which load_project_config() leaves
+    out for a project (ENTRY_ONLY_KEYS): run() says so, so a connector put there isn't silently doing nothing."""
+    try:
+        harness = json.loads((Path(root) / "loop.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(harness, dict) and harness.get("context_connector") not in (None, {})
+
+
 def caller_ignored(project):
     """The CALLER_KEYS a caller project's own loop.json sets, sorted: the loop takes each from the factory's
     loop.json instead, and says so. Empty where the file is missing or isn't a JSON object."""
@@ -2071,7 +2081,13 @@ CONTEXT_TOOL = re.compile(r"[A-Za-z0-9_-]{1,64}")  # an MCP tool name, as the al
 # context_connector's env: a variable name the server reads, and the Keychain item the loop takes its value from.
 CONTEXT_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 CONTEXT_ENV_SOURCE = re.compile(r"keychain:([A-Za-z0-9._@-]{1,128})")
-CONTEXT_ENV_KEPT = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "SANVIO_CONTEXT_HOME")  # never set by env
+CONTEXT_ENV_KEPT = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "SANVIO_CONTEXT_HOME", "SANVIO_RETRO",
+                    "HARNESS_RETRO", "SANVIO_UNATTENDED", "PWD", "TERM", "LANG")  # never set by env
+# Nor any name a runtime or Claude Code reads to change what it loads, where it sends, or what it allows: the value
+# is set in the reader's own process for the server to inherit, so it would steer the reader too.
+CONTEXT_ENV_REFUSED = re.compile(r"^(SANVIO_|HARNESS_|CLAUDE|ANTHROPIC_|NODE_|NPM_|DYLD_|LD_|PYTHON|GIT_|SSH_|GH_|"
+                                 r"OPENAI_|CODEX_|BASH_|ZDOTDIR|ENV$|XDG_|SSL_|REQUESTS_CA|CURL_CA|.*_PROXY$|"
+                                 r"(HTTP|HTTPS|ALL|NO)_PROXY$)", re.IGNORECASE)
 CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carries
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
 CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-003)
@@ -2182,7 +2198,7 @@ def context_problem(cfg):
         return key, "its env isn't an object of variable names and keychain:<item> sources"
     for name, source in env.items():
         if not (isinstance(name, str) and CONTEXT_ENV_NAME.fullmatch(name)) or name in CONTEXT_ENV_KEPT \
-                or name in AGENT_SIGN_IN:
+                or name in AGENT_SIGN_IN or CONTEXT_ENV_REFUSED.match(name):
             return key, "its env names {!r}, which isn't a variable the server may be handed".format(name)[:200]
         if not (isinstance(source, str) and CONTEXT_ENV_SOURCE.fullmatch(source)):
             return key, "its env gives {} as {!r}, and only keychain:<item> is read".format(name, source)[:200]
@@ -3266,21 +3282,31 @@ def context_prompt(issue, tools, rules=""):
 
 
 def context_digest(report):
-    """What the prompts quote of a context reader's report: its TERM and NOT FOUND blocks alone, each from its line
-    to the next such line, at most CONTEXT_TERMS_CAP of them, each cut at CONTEXT_BLOCK_CAP characters. Anything
-    before the first, prose the reader added or text a graph entry steered it into, is dropped, so what reaches a
-    prompt is bound to a term the reader says it looked up (SPEC-008 SEC-001). "" when it names no term."""
-    blocks = []
+    """What the prompts quote of a context reader's report: its TERM blocks, each a TERM line and the lines right
+    under it up to the first blank line, at most CONTEXT_TERMS_CAP of them, each cut at CONTEXT_BLOCK_CAP
+    characters, then its NOT FOUND lines, each one line, at most CONTEXT_TERMS_CAP of them. Every other line,
+    before, between or after them, prose the reader added or text a graph entry steered it into, is dropped, so
+    what reaches a prompt is bound to a term the reader says it looked up (SPEC-008 SEC-001). A definition's own
+    lines are still quoted: that part is the graph's to say. "" when it has neither."""
+    blocks, missing, current = [], [], None
     for line in (report or "").splitlines():
-        if re.match(r"[ \t]*(TERM:|NOT FOUND:)", line):
-            blocks.append([line.strip()])
-        elif blocks:
-            blocks[-1].append(line.rstrip())
+        if CONTEXT_TERM.match(line):
+            current = [line.strip()]
+            blocks.append(current)
+        elif re.match(r"[ \t]*NOT FOUND:", line):
+            missing.append(line.strip()[:200])
+            current = None
+        elif not line.strip():
+            current = None
+        elif current is not None:
+            current.append(line.rstrip())
     kept = []
     for block in blocks[:CONTEXT_TERMS_CAP]:
-        text = "\n".join(block).strip()
+        text = "\n".join(block)
         kept.append(text if len(text) <= CONTEXT_BLOCK_CAP else text[:CONTEXT_BLOCK_CAP].rstrip() + " [cut]")
-    return "\n\n".join(kept) if any(CONTEXT_TERM.match(block.splitlines()[0]) for block in kept) else ""
+    if missing:
+        kept.append("\n".join(missing[:CONTEXT_TERMS_CAP]))
+    return "\n\n".join(kept)
 
 
 def context_terms(report):
@@ -5621,12 +5647,12 @@ class Loop:
             return skip(why)
         digest = context_digest(report)
         if not digest:
-            return skip("the context reader's report named no term")
+            return skip("the context reader's report had no TERM or NOT FOUND line")
         entry["terms"], entry["text"] = context_terms(digest), digest
         self.log("CONTEXT", "done context.md: {} term{} with {}{}".format(
             len(entry["terms"]), "" if len(entry["terms"]) == 1 else "s", ", ".join(entry["tools"]) or "no tool",
             "; refused " + ", ".join(entry["refused"]) if entry["refused"] else "")[:300], number)
-        return report
+        return digest
 
     def evaluate(self, issue, tree, number, round_no):
         """The evaluator's run, which Validate hands app_up() as while_up, so it runs while the app is up (#757):
@@ -9408,6 +9434,9 @@ class Loop:
             self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(*found)[:300])
             return 1
         found = context_problem(self.cfg)
+        if not found and self.project and not self.cfg.get("context_connector") and context_left_at_top(self.root):
+            self.log("CONTEXT", ("context_connector is set at loop.json's top level, which is the factory's own repo's; "
+                                 "for this project, set it in projects.{}").format(Path(self.project).name)[:300])
         if not found and self.cfg.get("context_connector"):
             found = self.context_repo_problem()
         if found:

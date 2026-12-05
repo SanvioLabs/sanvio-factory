@@ -853,9 +853,12 @@ built-in tools, the one server, `--allowedTools` with exactly the named tools,
 turns and 300 seconds. It's told the ticket and the tool names, and replies with a
 `TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
 it found, then the definition as the tool gave it. The report goes to
-`.loop/issue-N/context.md`. The planner gets its `TERM` and `NOT FOUND`
-blocks alone, each at most 2,000 characters, so prose before the first term
-never reaches a prompt (a report naming no term isn't used), under
+`.loop/issue-N/context.md`. The planner gets its `TERM` blocks alone (a
+`TERM` line and the lines right under it, up to a blank line, each at most
+2,000 characters) and its `NOT FOUND` lines, so any other prose, before,
+between or after them, never reaches a prompt (a report with neither isn't
+used; one of misses alone is, so the planner knows the graph has no
+definition), under
 `## Definitions from the context connector`, quoted, capped at 8,000
 characters, marked as another system's answers rather than instructions, and
 asked to name the terms the change rests on rather than copy them, so the
@@ -893,8 +896,16 @@ login Keychain item that holds it:
 itself, outside the sandbox, before the step, and hands the value to the
 reader's process for the server to inherit: it's in no argv, no MCP config
 text and no log. An item it can't read skips the lookup, saying which item.
-`env` reads the Keychain, so it needs macOS; elsewhere the server finds its
-credential by a name in its own command, such as a profile flag. Add the server to Approved tools in
+Make the item once, in your login Keychain, with
+`security add-generic-password -s my-catalog -a "$USER" -w`, which asks for
+the value rather than taking it on the command line. A name the reader's own
+process reads to change how it runs (`PATH`, `NODE_OPTIONS`, `HTTPS_PROXY`,
+anything starting `CLAUDE`, `ANTHROPIC_` or `SANVIO_`, and the like) is
+refused, since the value is set in that process for the server to inherit.
+`env` reads the Keychain, so it needs macOS, and the sandbox is macOS's too:
+on Linux the server runs unsandboxed, with your account's files in reach, and
+finds its credential itself, by a profile or a file it reads; a token in the
+command text would be in every process listing, so don't put one there. Add the server to Approved tools in
 [`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
 for a customer's graph, have the customer's agreement in writing first.
 
