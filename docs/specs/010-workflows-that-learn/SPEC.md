@@ -90,16 +90,17 @@ Affected:
 | ID | Pattern | Requirement |
 |---|---|---|
 | REQ-001 | Event-Driven | When `run-workflow` finishes a run, in any of `chat`, `loop` or `schedule`, it shall write one record of that run, holding at least the workflow's name, the date, the mode, whether the gate passed, the reviewer's findings by kind, and whether the draft was approved. |
-| REQ-002 | Event-Driven | When a person approves a draft after changing it, the record shall hold what changed between the draft and what was approved, in the form Q2 settles. |
+| REQ-002 | Event-Driven | When a person approves a draft after changing it, the record shall hold a short summary of what they changed, which the agent writes and the person confirms (Q2). The record shall never hold the diff, the draft's text or the approved text. |
 | REQ-003 | Ubiquitous | The pass shall read only the records of the workflow it is looking at, and the files in that workflow's folder. |
 | REQ-004 | Event-Driven | When the same correction appears in at least 3 runs of one workflow (Q1), the pass shall draft one change to the workflow's folder that addresses it, on a branch of its own. |
 | REQ-005 | Ubiquitous | The drafted change shall first go to the team as a pulse question, in the shape `factory-trends`' daily recommendation uses (Q3). Only after the team's vote is yes shall it open as a pull request, naming each run it came from by date and quoting the recurring correction, and the factory shall never merge it. |
-| REQ-010 | Event-Driven | When the team's vote on a drafted change is no, the pass shall not propose that change again for that workflow until 3 new runs show the correction again. |
 | REQ-006 | Unwanted Behavior | If a workflow's runs show no correction recurring at the threshold, then the pass shall draft nothing for it and say so in one line. |
 | REQ-007 | Unwanted Behavior | If the drafted change would make the workflow's gate fail on its own sample inputs, or [`scripts/check_workflow.py`](../../../scripts/check_workflow.py) stop printing `PASS`, then the pass shall not open it. |
 | REQ-008 | Event-Driven | When `factory-trends`' daily run runs (Q4), the pass shall run as one of its steps, over every workflow whose `status` isn't `retired`. |
-| REQ-011 | State-Driven | While a drafted change waits for a person's yes, to put it to the pulse or to open its pull request after the vote, the daily run shall hold it, and the person's next `standup` shall ask for that yes (Q8). Nothing is proposed or opened until they give it. |
 | REQ-009 | Unwanted Behavior | If a workflow was installed from another repo (it has a `source`), then a drafted change shall say that merging it makes the workflow differ from its source, which `workflow-updates` will then leave alone. |
+| REQ-010 | Event-Driven | When the team's vote on a drafted change is no, the pass shall not propose that change again for that workflow until 3 new runs show the correction again. |
+| REQ-011 | State-Driven | While a drafted change waits for a person's yes, to put it to the pulse or to open its pull request after the vote, the daily run shall hold it, and the person's next `standup` shall ask for that yes (Q8). Nothing is proposed or opened until they give it. |
+| REQ-012 | Unwanted Behavior | If the person doesn't confirm the summary, then the record shall hold only that the draft was changed, with no summary, and the pass shall not count that run toward a pattern. |
 
 ## Acceptance Criteria
 
@@ -112,6 +113,7 @@ Affected:
 | AC-005 | REQ-005 | No pull request opens before the vote is yes; after a yes, the pull request body names each source run and quotes the correction; nothing in the pass calls merge | A test with a no, a not-yet and a yes vote from `scripts/pulse.py summary`, a test over the body, and a search of the pass's code for a merge call |
 | AC-006 | REQ-010 | After a no vote, 2 new runs with the correction propose nothing, and a third proposes it again | A test over made-up records and votes |
 | AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
+| AC-008 | REQ-002, REQ-012 | A record holds the confirmed summary and none of the draft's or approved text; an unconfirmed summary leaves `changed` with no summary, and that run doesn't count | A test that plants a marker string in the draft and the approved text and finds it in no record |
 
 ## Forbidden Shortcuts
 
@@ -132,8 +134,8 @@ Affected:
 
 | ID | Requirement |
 |---|---|
-| PRIV-001 | Run records stay on the machine that ran the workflow, gitignored, and are deleted after the same 90 days as the usage log unless Q5 settles otherwise. They get a row in [`steering/data-and-tools.md`](../../../steering/data-and-tools.md)'s retention table. |
-| PRIV-002 | A workflow whose `restricted_data` isn't `none` keeps no draft text or edit text in its records, only counts and kinds, unless Q2 settles otherwise. |
+| PRIV-001 | Run records stay on the machine that ran the workflow, gitignored, and are deleted after 90 days, the same as the usage log (Q5), and `SANVIO_HOLD=on` holds them as it holds the rest. They get a row in [`steering/data-and-tools.md`](../../../steering/data-and-tools.md)'s retention table. |
+| PRIV-002 | A summary describes the kind of correction ("the payment terms clause was moved above the signature"), never a customer's content: no names, figures or quoted text from the draft. For a workflow whose `restricted_data` isn't `none`, the agent writes the summary from the kind of change alone. |
 | PRIV-003 | A drafted change never quotes a customer's document into a tracked file. Where the recurring correction is in customer content, the change describes the kind of correction instead. |
 | PRIV-004 | This widens what an agent does unattended and lets outside text reach a prompt, two kinds in [`steering/compliance.md`](../../../steering/compliance.md): AC-6, CM-7, SI-10, AC-4; OWASP excessive agency and prompt injection; AI RMF MANAGE 2.4 and MEASURE 2; ISO 42001 A.6. |
 
@@ -183,10 +185,10 @@ None identified for this spec. Records are local files.
 ## Open Questions
 
 - [x] Q1. How many runs make a pattern? **3 runs of the same workflow showing the same correction.** (Pat, 2026-12-05)
-- [ ] Q2. What does the record keep of a person's edit to a draft: the full diff, the diff only for workflows with `restricted_data: none`, or a short summary the agent writes and the person confirms? This decides how much the pass can learn and how much customer text sits in a local file. (ask: Pat)
+- [x] Q2. What does the record keep of a person's edit to a draft? **A summary only: one the agent writes and the person confirms, never the diff or the text.** (Pat, 2026-12-05)
 - [x] Q3. Where does a drafted change go? **To the team as a pulse vote first; the pull request opens only after a yes.** (Pat, 2026-12-05)
 - [x] Q4. What runs the pass? **A step in `factory-trends`' daily run.** (Pat, 2026-12-05)
-- [ ] Q5. Are records kept 90 days like the usage log, or as long as the workflow's last N runs? (ask: Pat)
+- [x] Q5. How long are records kept? **90 days, like the usage log.** (Pat, 2026-12-05)
 - [ ] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? (ask: Pat)
 - [ ] Q7. How is approval known for a `chat` or `schedule` run, where nothing in the factory records the person's yes today? A `loop` run's merge is its approval. (ask: Pat)
 - [x] Q8. When the daily run starts with nobody watching, what holds for the person's yes? **The run holds the drafted change and waits for the person's next `standup`, which asks for the yes.** (Pat, 2026-12-05)
