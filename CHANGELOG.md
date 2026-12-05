@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: Every streaming Claude agent stops at the issue's token cap
+
+`max_issue_tokens` used to stop only the build and the tester. Now it stops every streaming `claude` agent in an issue run: the planner, plan check, step-back, reviewer, evaluator and retro too. A stopped planner, plan check, step-back, reviewer or evaluator blocks the issue with the same `used N tokens this run, over max_issue_tokens M` reason a stopped build's comment starts with, and no pull request opens. A stopped retro leaves the run's outcome as it was, and `loop.log` says it was cut short. Each line in `.loop/history.jsonl` gains `over_cap_tokens`: how many tokens the run used past the cap, `0` with no cap or under it. A review of someone else's pull request isn't watched, and agents other than `claude` still run to their end.
+
+**Needs:** 2026-11-15: Stop a build over the token budget; 2026-11-30: A second reader steps back from the plan; 2026-11-30: The step-back runs again after two FIX rounds; 2026-12-04: A plan that contradicts itself stops before the build
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing. A run near its cap now ends closer to it, so an issue that used to finish just over `max_issue_tokens` may block instead; raise the cap if that happens often.
+
 ## 2026-12-05: Nodes now lists a machine that runs no loops
 
 *Factory health*'s *Nodes now* now builds its list from every machine's latest heartbeat, not just its loops. A machine that runs no factory loop, such as one that only hosts a bot, used to be missing from the list. It now appears with its Claude plan, and with no loops counted.
