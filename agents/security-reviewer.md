@@ -88,9 +88,12 @@ change touches, plus any framework the company record names.
 - **Injection:** SQL or shell built from input, unescaped output (XSS), file
   paths from input, server-side requests to a URL from input, unsafe
   deserialization, template injection
-- **Exposure:** secrets in code, config or CI, personal data in logs or error
-  messages, responses that return more than the caller needs, debug routes
-  left on
+- **Exposure:** secrets in code, config or CI; a secret placed into a command
+  string, URL, query string or process argument, including a shell
+  `local-exec`, a `curl` line or a CI `run:` step, because shells, CI runners
+  and infrastructure tools print a failed command and process lists show
+  arguments; personal data in logs or error messages, responses that return
+  more than the caller needs, debug routes left on
 - **Config:** permissions wider than the job, public storage, `*` origins,
   default credentials, containers running as root, secrets baked into an image
 - **Supply chain:** see steps 5 to 7 above

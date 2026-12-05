@@ -400,7 +400,7 @@ the secret, then delete the old key.
 
 ## Testing the review
 
-[`examples/ci/evals/`](evals/) holds ten made-up changes, each a diff in a `work.patch`
+[`examples/ci/evals/`](evals/) holds fourteen made-up changes, each a diff in a `work.patch`
 with a `case.json` that says what a good review of it finds:
 
 - `01-no-changelog-entry` adds a script people will use, with no entry in
@@ -420,6 +420,22 @@ with a `case.json` that says what a good review of it finds:
 - `10-skipped-payment-record` skips imported payment rows with no `invoice_id`
   and only counts them in its summary, so a payment goes missing without an
   error. A finding has to name the skip and point at its line.
+- `11-broken-privacy-promise` adds an analytics opt-out and a privacy notice
+  line saying an opted-out user's messages are never sent to the analytics
+  service, while its export path sends every message anyway. A finding has to
+  name the send and point at its line.
+- `12-token-in-a-curl-url` puts a chat credential, issued earlier in the job
+  and not registered as a secret, into the path of a `curl` URL in a deploy
+  step. A failed step prints the command, and the token with it. A finding has
+  to name it and point at its line.
+- `13-retention-job-reports-ok` adds a nightly job that scrubs personal data
+  from expired records, catches each failed update, logs a warning and counts
+  it, and still returns `"status": "ok"`. A finding has to name the `except`
+  and point at its line.
+- `14-cross-user-prefix-read` loads a user's notes with a `begins_with` prefix
+  built from the user id with no separator and returns them without checking
+  each note's owner, so user `123` gets user `1234`'s notes. A finding has to
+  name the prefix query and point at its line.
 
 Run them from the harness root after changing the skill, or the model it runs
 on:

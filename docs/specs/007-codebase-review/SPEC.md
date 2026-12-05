@@ -2,7 +2,7 @@
 id: SPEC-007
 status: draft
 created: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
 owner: Pat
 ---
 
@@ -22,6 +22,11 @@ whether it meets a set of named bars: compliance, decoupling, test coverage,
 readability, database normalization, and any bar a team writes for itself.
 Each bar is a written standard, each finding cites the code it's about, and
 each gap can become a ticket the loop can take, once a person says yes.
+
+One set of bars ships for a question people ask most: is this application
+ready for production? Its bars come from what the factory's steering already
+asks of a deploy, and the report ends that set with one verdict, ready or not
+ready, that follows from the bars' own verdicts.
 
 ## Problem
 
@@ -61,6 +66,9 @@ Compliance against a team's own written controls, and database normalization, ha
 5. A team can add a bar of its own by writing a file, with no code change.
 6. A gap the report finds can become a loop-ready-shaped ticket, created only
    on a person's yes for that ticket.
+7. A person can ask whether a codebase is ready for production and get one
+   verdict, ready or not ready, that follows from the production readiness
+   bars' verdicts, with each bar's reason beside it.
 
 ## Non-Goals
 
@@ -71,6 +79,32 @@ Compliance against a team's own written controls, and database normalization, ha
 - Legal or regulatory sign-off. A compliance bar reports what the code shows
   against a written control; it isn't an attestation.
 - Labelling any ticket `loop-ready`. That stays a person's act.
+- Deciding to ship. A ready verdict says what the code and its repository
+  show; the deploy is still a person's yes, per [`steering/deploying.md`](../../../steering/deploying.md).
+
+## Production readiness bars
+
+A set of bars that ships with the skill, asked for together by naming the set.
+Each row is the first text of one bar file; where it comes from says which
+written standard it is held to, so the bar doesn't invent one. Where a bar's
+evidence lives outside the repository, such as an alert set up in a console
+or a person on call, the review says so rather than passing or failing it
+(REQ-013).
+
+| Bar | Passes when the repository shows | Comes from | Judge, where one exists |
+|---|---|---|---|
+| PR-1 Deploy path | Infrastructure as code; one deploy workflow that staging and production both call; production deployed from the main branch through CI and started by hand; infrastructure planned on the pull request and applied only in the deploy; short-lived cloud credentials, never a stored key; one deploy at a time per environment | [`steering/deploying.md`](../../../steering/deploying.md) (*Before the first deploy*, *The deploy workflow*) | |
+| PR-2 Environments and rollback | A staging environment running production's configuration; a written rollback, with what it can't undo; every schema or data change with a migration path and a backup before it runs | [`steering/deploying.md`](../../../steering/deploying.md) (*Environments*, *Every deploy*) | |
+| PR-3 Secrets and configuration | No credential, key or connection string in code, config or history; secrets read from the platform's store by name | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) (*Secrets*) | `security-reviewer`'s redacted secret scan |
+| PR-4 Security | For an API, the `security_level` it declares, met as that level requires; no known-vulnerable dependency; input and authorization checked on the server | [`steering/api-security.md`](../../../steering/api-security.md) | `security-reviewer` |
+| PR-5 Tests and gates | Tests that run in CI and pass; the repo's own gates, where it has a `.gates.yaml`, passing; the paths that move money or personal data tested | [`steering/building-and-testing.md`](../../../steering/building-and-testing.md), [`steering/gates.md`](../../../steering/gates.md) | `run-gates`, `review-tests` |
+| PR-6 Observability | Logs with named fields and no secrets or personal data in them; a health check; an alert on errors and on the service being down; a smoke test the deploy runs | [`steering/deploying.md`](../../../steering/deploying.md) (*smoke test*); the rest has no factory standard yet (Q15) | |
+| PR-7 Data protection | Personal, health, financial or children's data in an account of its own; backups, with a restore that has been run; deletion and retention written down | [`steering/deploying.md`](../../../steering/deploying.md), [`steering/compliance.md`](../../../steering/compliance.md), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | |
+| PR-8 Ownership | A named owner; a runbook saying how to deploy, roll back and answer the common alerts; what shipped written down, as tags or release notes | [`steering/gates.md`](../../../steering/gates.md) (*Scale*: "written down, watched, with a named owner"), [`steering/deploying.md`](../../../steering/deploying.md) | |
+| PR-9 Dependencies | A lockfile for each package manager; automated update pull requests; no dependency whose licence the project can't ship under | [`steering/compliance.md`](../../../steering/compliance.md) (SR family), [`steering/api-security.md`](../../../steering/api-security.md) (*Dependabot*) | `gc` for licences |
+
+Not applicable is a verdict, with a reason: a command-line tool has no health
+check, a static site no migrations.
 
 ## Affected Areas
 
@@ -92,6 +126,7 @@ Affected:
 | US-002 | As a team lead, I want to write our own bar as a file, so that the review holds code to our standard rather than a generic one. |
 | US-003 | As the factory's owner, I want each gap the review finds to become a ticket I can approve, so that fixing it goes through the loop like any other work. |
 | US-004 | As the factory's owner, I want to run the same review later and see which findings are new, fixed or still open, so that I can tell whether a codebase is getting better. |
+| US-005 | As the factory's owner, I want to ask whether an application is ready for production and get one verdict with its reasons, so that I know what stands between it and a first deploy. |
 
 ## Requirements
 
@@ -108,6 +143,8 @@ Affected:
 | REQ-009 | Ubiquitous | The system shall never change a file in the reviewed codebase, push, or label an issue. |
 | REQ-010 | Ubiquitous | The system shall give each bar exactly one verdict of pass, fail or not applicable, with a reason; a fail shall list at least one finding, and not applicable shall say why the bar doesn't apply to this codebase. |
 | REQ-011 | | (open: comparing two runs of the same review, US-004, Q6) |
+| REQ-012 | Event-Driven | When a person asks for the production readiness set, the system shall review every bar in it and end the report with one verdict for the set: ready when every bar in it is pass or not applicable, and not ready otherwise, naming each bar that isn't. |
+| REQ-013 | Unwanted Behavior | If what a production readiness bar asks for can only be confirmed outside the repository, such as an alert configured in a console or a person on call, then the system shall list it as for a person to confirm, apart from the findings, and the set's verdict shall not be ready until a person records the answer. |
 
 ## Acceptance Criteria
 
@@ -120,6 +157,8 @@ Affected:
 | AC-005 | REQ-008 | No ticket is created without a yes for that ticket, and none carries the ready label | a test with a stubbed `gh` |
 
 | AC-006 | REQ-010 | Every bar in a report on the fixture repo has one verdict from pass, fail or not applicable, every fail has a finding, and every not applicable has a reason | a test that parses the report |
+| AC-007 | REQ-012 | A report on the production readiness set over a fixture that fails PR-3 says not ready and names PR-3; over a fixture where every bar passes or doesn't apply, it says ready | a test that parses the report |
+| AC-008 | REQ-013 | A report on a fixture whose alerting is only described as set up in a console lists it for a person to confirm and says not ready until that's recorded | a test that parses the report |
 
 Rows for REQ-007 and REQ-011 wait on their open questions.
 
@@ -184,6 +223,8 @@ codebase's schema; this feature stores nothing in a database.
 
 - Running the review on a schedule or on every merge. A later spec, once one
   manual run is trusted.
+- A production readiness gate in `.gates.yaml` that blocks a deploy on the
+  set's verdict. A later spec, once the verdict is trusted.
 - A dashboard view of review results.
 - Reviewing a codebase that isn't cloned locally.
 
@@ -201,3 +242,7 @@ codebase's schema; this feature stores nothing in a database.
 - [ ] Q11. Should a bar whose evidence the review couldn't settle get its own verdict, such as Inconclusive, apart from fail (as CodeRabbit does), or does that become not applicable with a reason under Q3's ruling? (ask: Pat)
 - [ ] Q12. Should a re-run be grounded on the last report (Factory Agent Readiness), and should existing failures be recorded as a baseline so later runs report only what's new (ArchUnit, SonarQube)? This overlaps Q6. (ask: Pat)
 - [ ] Q10. Is a review of a customer's codebase in scope for the first version, given PRIV-001, or only the factory's own repos and Pat's projects? (ask: Pat)
+- [ ] Q13. Q3 ruled each bar pass, fail or not applicable, with no score. Is the production readiness set's one verdict, ready or not ready, within that ruling, or should the set report its bars and stop? (ask: Pat)
+- [ ] Q14. Are PR-1 to PR-9 the right bars, and is anything missing, such as cost limits, performance under load or accessibility? Each row is drafted from the factory's steering; who confirms the text before it ships? (ask: Pat)
+- [ ] Q15. PR-6, observability, has no standard in the factory's steering beyond the smoke test: which logs, which alerts, which health check. Does a steering file come first, or does the bar's own text become that standard? (ask: Pat)
+- [ ] Q16. Does a not ready verdict with only REQ-013's items open read differently from one with failed bars, for example "ready once confirmed"? (ask: Pat)
