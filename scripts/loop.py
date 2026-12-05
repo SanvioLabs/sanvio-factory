@@ -138,6 +138,12 @@ DEFAULTS = {
     # The agent that steps back, named as reader_agent is and held to read tools the same way. Empty means
     # reader_agent steps back.
     "step_back_agent": "",
+    # Asked by this script once per issue run, after the dependency check and before the worktree, as
+    # `<command> OWNER/NAME N` (#869): exit 0 takes the issue, anything else leaves it as it is, so two machines
+    # sharing a repo don't both take one. It runs on this machine with the agents' environment, outside any
+    # sandbox, for CLAIM_TIMEOUT seconds at most. Its owner releases the claim. Empty asks nothing. A machine
+    # key: a clone anyone can push to mustn't choose what runs here.
+    "claim_command": "",
     # Run by this script, never by the agent, so the agent can't grade its own work.
     "test_command": "python3 -m unittest discover -s tests",
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
@@ -1188,6 +1194,8 @@ MACHINE_KEYS = frozenset(DEFAULTS) - set(PROJECT_KEYS) | {"allow_lockfile_change
 # loop.json, and the person accepting its issue reads the issue, not that file.
 CALLER_KEYS = ("ready_label", "blocked_label", "test_command", "test_timeout", "setup_command", "generate_command",
                "base")
+# Seconds claim_command may run before the loop stops it and leaves the issue alone (#869).
+CLAIM_TIMEOUT = 60
 
 
 def is_caller(harness, entry):
@@ -4816,6 +4824,9 @@ class Loop:
         self.session = None  # the tmux session this run is in, once locked() has asked
         self.windows = {}  # issue number -> the tmux window following its agent.log
         self.claims = {}  # issue number -> the paths its Scope named when a worker started on it
+        # issue number -> time.monotonic() when claim_command last refused it (#869), not self.claims' Scope lock:
+        # discover() passes it by for poll_seconds, so a refused issue doesn't starve the rest of the queue.
+        self.refused = {}
         # issue number -> {"tests": [...], "verdicts": [...], "fix_reasons": [...], "tests_changed": [...]},
         # a round each, for its history line
         self.rounds = {}
@@ -6980,6 +6991,10 @@ class Loop:
         for i in waiting:
             if i["number"] in busy:
                 continue
+            # Refused by claim_command less than a poll ago: ask again at the next poll, not straight away (#869).
+            refused = self.refused.get(i["number"])
+            if refused is not None and time.monotonic() - refused < self.cfg.get("poll_seconds", 0):
+                continue
             if not self.accepted(i):
                 reasons[i["number"]] = "not_accepted"
                 continue
@@ -7500,6 +7515,36 @@ class Loop:
             self.log("ERROR", "could not comment on the issue: " + out.strip()[:200], number)
         return code == 0
 
+    def ask_claim(self, number):
+        """Ask claim_command whether this machine may take the issue (#869): None to go ahead, or why not, which
+        one CLAIM line in loop.log says. Empty asks nothing. Not hold() or self.claims, this machine's Scope lock.
+
+        It runs as `<command> OWNER/NAME N`, as argv and never through a shell, in the factory's folder, with
+        nothing on stdin and the agents' environment. Its output is never logged: a claim store's reply can name
+        hosts or tokens. A repo the loop can't name refuses, since taking the issue anyway is the double pickup
+        the claim is there to stop."""
+        command = self.cfg.get("claim_command") or ""
+        if isinstance(command, str) and not command.strip():
+            return None
+        repo = self.pinned or origin(self.repo)[0]
+        if not repo:
+            reason = "claim refused: could not name the repo, so claim_command didn't run"
+        else:
+            try:
+                done = subprocess.run(shlex.split(command) + [repo, str(number)], cwd=str(self.root),
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
+                                      env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
+            except subprocess.TimeoutExpired:
+                reason = "claim command timed out after {} seconds".format(CLAIM_TIMEOUT)
+            except (OSError, ValueError, AttributeError, TypeError):  # the last two: a claim_command not a string
+                reason = "claim command could not be started"
+            else:
+                if done.returncode == 0:
+                    return None
+                reason = "claim refused (exit {})".format(done.returncode)
+        self.log("CLAIM", reason, number)
+        return reason
+
     def setup(self, number, tree):
         """Run setup_command in the worktree unless it already succeeded there. False when it blocked the issue.
 
@@ -7900,6 +7945,10 @@ class Loop:
         if issue is None or self.held(issue) != "ok":
             return
         number = issue["number"]
+        # Before ticket.md, any label or comment and the worktree, so a refused issue is left as it was (#869).
+        if self.ask_claim(number) is not None:
+            self.refused[number] = time.monotonic()
+            return
         folder = self.dir / "issue-{}".format(number)
         folder.mkdir(exist_ok=True)
         (folder / "ticket.md").write_text("# #{}: {}\n\n{}\n".format(
