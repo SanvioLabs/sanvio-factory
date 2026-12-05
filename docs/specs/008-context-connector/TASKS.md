@@ -138,6 +138,9 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T033 The N1 check: the home rule placed an allow before the denials, which voided them inside the factory. It is now one deny with require-not exceptions, the toolchains narrowed to their bin folders (no `~/.cargo/credentials.toml`), and a test runs the profile under sandbox-exec. The sweep test reads the calling step. Both tests fail on revert
   - Requirements: SEC-003
   - Verification: `python3 -m unittest tests.test_loop -k test_the_server_s_sandbox_holds_when_run -k test_what_the_context_step_left_running_is_swept`
+- [x] T034 The N1 re-verify's low finding: a factory at the home folder or above it would exempt the whole home folder, so on a Mac the lookup is skipped there
+  - Requirements: SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_factory_at_the_home_folder`
 - [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
 
 ## Final Verification

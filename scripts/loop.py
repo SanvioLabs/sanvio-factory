@@ -5693,6 +5693,11 @@ class Loop:
         if sys.platform == "darwin" and not self.sandboxed():
             # The server holds a credential and the network: on a Mac it runs only in the sandbox (SEC-003).
             return skip("the sandbox isn't available here, and on a Mac the context server runs only in it")
+        user = Path.home().resolve()
+        if sys.platform == "darwin" and Path(self.root).resolve() in (user, *user.parents):
+            # A factory at the home folder or above it would exempt the whole home folder from the sandbox's read rule.
+            return skip("the factory is at the home folder or above it, where the context server's sandbox can't "
+                        "keep the rest of the home folder from it")
         reader = command(self.role_cfg(), "reader_agent")[0]
         if confined(reader) is None or output_format(reader) not in (None, "stream-json"):
             # A model rule can name another reader for this issue; only claude can be held to the tools, and only

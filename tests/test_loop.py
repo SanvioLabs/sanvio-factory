@@ -20769,6 +20769,13 @@ class TestContextConnector(unittest.TestCase):
             self.go()
         self.assertIn("context", steps, "end_session wasn't called for the context step")
 
+    def test_a_factory_at_the_home_folder_skips_the_lookup(self):
+        self.on()
+        with mock.patch.object(loop.Path, "home", return_value=self.work), \
+                mock.patch.object(loop.sys, "platform", "darwin"):
+            self.go()
+        self.assertIn("the factory is at the home folder or above it", "".join(self.context_lines()))
+
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a
         # project the factory works; only that project's own projects[<name>] entry gives it one.
