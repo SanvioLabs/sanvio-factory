@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: The daily run can draft a workflow change and hold it for your yes
+
+The third part of SPEC-010. `factory-trends`' daily run now looks at every workflow that isn't retired (`python3 scripts/workflow_runs.py due`). It writes one line per workflow in a new `## Workflows` section of its report. While `SANVIO_WORKFLOW_LEARNING` isn't `on`, which is the default until the pass's eval passes every case, it only lists the corrections that recur and drafts nothing. With it on, for each recurring correction the agent drafts one change on a local branch in a worktree, inside the workflow's folder only, and never pushes it. `workflow_runs.py hold` keeps the draft waiting for your yes. It refuses a draft that touches anything outside the workflow's folder, including a file moved in from outside, one that isn't committed, and one where `check_workflow.py` doesn't print `PASS`. `held` lists what's waiting. `note` prints a held change's pulse question, naming the runs by date and warning when merging would take an installed workflow off `workflow-updates`. It never carries a record's text. Nothing here proposes to the pulse or opens a pull request: asking for the yes at standup is the spec's next phase.
+
+**Needs:** 2026-12-05: A workflow's recurring corrections can be listed
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-05: A workflow's recurring corrections can be listed
 
 The second part of SPEC-010. `python3 scripts/workflow_runs.py patterns <name>` reads one workflow's run records and lists each correction the person confirmed in 3 or more runs, matching tags exactly, or says in one line that nothing recurs. A correction already drafted as a change isn't listed again. After the team votes a change down, its correction needs 3 newer runs to come back. With `--mark`, as the daily pass will run it, a workflow with no runs since the last pass reports nothing new, so nothing is drafted and no tokens are spent. Nothing calls it on its own yet: drafting the change is the spec's next phase.
