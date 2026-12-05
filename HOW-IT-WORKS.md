@@ -339,8 +339,9 @@ number, it starts no more agents and blocks the issue, and the block comment
 says `used N tokens this run, over max_issue_tokens M`. Every `claude` agent
 of the issue that streams its events, as it does unless its command sets
 another `--output-format`, is also watched while it works: the planner, the
-step-back, the tester, the build, the reviewer, the evaluator and the retro.
-Each is stopped as soon as the run passes the number. A stopped build or
+plan check, the step-back, the tester, the build, the reviewer, the evaluator
+and the retro. Each is stopped at its first message after the run passes the
+number, so a tool call already running finishes first. A stopped build or
 tester's work is kept. What it had changed is committed on the local
 `loop/issue-N` branch and not pushed, `loop.log` gets a `BUDGET` line, the
 issue is blocked, and its comment adds that the build or tester was stopped
@@ -353,11 +354,14 @@ it, then relabel. A stopped tester's commit also blocks a relabel, because a
 new tester can't add to unfinished tests: finish them in that commit and
 reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. A
 stopped planner, plan check, step-back, reviewer or evaluator blocks the issue
-with the same reason, and its edits are thrown away, as a reader's always are.
-Nothing it said is used as a plan, a verdict or a report, and no pull request
-opens. A stopped planner, reviewer or evaluator also gets a `BUDGET` line, a
-stopped plan check a `PLANCHECK` line saying it was stopped, and a stopped
-step-back a `STEPBACK` line. A stopped retro
+with the same `used N tokens this run` reason, and its edits are thrown away,
+as a reader's always are. Nothing it said is used as a plan, a verdict or a
+report, and no pull request opens. A stopped plan check or step-back still
+leaves its partial answer in `plan-check.md` or `step-back.md`, for a person
+to read; a stopped reviewer leaves no `review.md`. A stopped planner, reviewer
+or evaluator also gets a `BUDGET` line, a stopped plan check a `PLANCHECK`
+line saying it was stopped, and a stopped step-back a `STEPBACK` line, plus a
+`BUDGET` line when it was its replan's planner that stopped. A stopped retro
 leaves the run's outcome as it was, and `loop.log` gets `RETRO unclassified:
 cut short over max_issue_tokens`. A review of someone else's pull request has
 no issue run to charge, so it isn't watched. Agents other than `claude` still

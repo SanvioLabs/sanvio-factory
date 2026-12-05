@@ -1726,13 +1726,15 @@ else:
 # each, all one message's when same-<step> is there, as claude repeats a message's usage on each of its blocks,
 # and sleeps linger-<step> seconds (none by default), writes LATE-<step> in the state folder, and prints its
 # result: 100 tokens an event, or 10 with none. The review passes, or asks for a fix when fix-review is there,
-# or once when fix-once is there, which it then deletes. The step-back, retro and evaluator (#871) are steps too.
+# or once when fix-once is there, which it then deletes. The step-back, plan check, retro and evaluator (#871) are
+# steps too.
 BUDGET_AGENT = """#!/usr/bin/env python3
 import json, os, sys, time
 prompt = sys.stdin.read()
 state = os.environ["LOOP_TEST_STATE"]
 step = ("retro" if "You are reading a finished run" in prompt else "evaluate" if "You are the evaluator" in prompt
         else "step-back" if "You are stepping back" in prompt
+        else "plan-check" if "You are checking a plan" in prompt
         else "plan" if "You are planning" in prompt else "test" if "You are writing the tests" in prompt
         else "review" if "You are the reviewer" in prompt else "build")
 def setting(name):
@@ -1913,6 +1915,20 @@ class TestChangelogRedated(unittest.TestCase):
         sections, changes = self.redated(newer, self.entry("2026-11-05", "Older"))
         self.assertEqual(sections, [newer, self.entry(self.TODAY, "Older")])
         self.assertEqual(changes, [("Older", "2026-11-05", self.TODAY)])
+
+
+def stopped_at(step, nth):
+    """A Loop.agent that returns OVER_BUDGET, as stream() does when it stops an agent part way (#871), for the nth
+    call of step, and runs every other call as it would."""
+    real, seen = loop.Loop.agent, []
+
+    def agent(this, which, prompt, cwd, *args, **kwargs):
+        if kwargs.get("step") == step:
+            seen.append(step)
+            if len(seen) == nth:
+                return loop.OVER_BUDGET, ""
+        return real(this, which, prompt, cwd, *args, **kwargs)
+    return agent
 
 
 class TestAPass(unittest.TestCase):
@@ -6463,6 +6479,20 @@ class TestAPass(unittest.TestCase):
     def plan_prompts(self):
         path = self.state / "plan-prompts"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_a_bugs_replan_stopped_over_the_budget_blocks_the_issue_with_that_reason(self):
+        # Stopped part way (#871): the over-budget reason, which run-one exits 3 for, never "shape failed".
+        self.cfg["max_issue_tokens"] = 1_000_000
+        self.a_replan()
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 2 stopped at ", log)
+        self.assertNotIn("shape failed", log)
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "build"])
 
     def test_a_bugs_unresolved_first_round_is_planned_again_and_goes_on_to_a_pull_request(self):
         self.a_replan()
@@ -20527,6 +20557,21 @@ class TestStepBack(unittest.TestCase):
         self.assertIn("#12 SHAPE replanned after the step-back", "\n".join(self.lines()))
         self.assertEqual(self.history()[0]["step_back"], [{"at": "plan", "verdict": "REPLAN"}])
 
+    def test_a_replan_stopped_over_the_budget_blocks_the_issue_and_builds_nothing(self):
+        self.on(REPLAN_ANSWER)
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        self.assertEqual(self.stepbacks(), ["#12 STEPBACK plan: REPLAN",
+                                            "#12 STEPBACK plan: stopped over max_issue_tokens"])
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 0 stopped at ", log)
+        self.assertNotIn("building the first plan", log)
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "step-back"])
+
     def test_the_second_planner_gets_the_first_plan_and_the_answer_as_evidence_it_may_reject(self):
         self.on(REPLAN_ANSWER)
         self.go()
@@ -20826,23 +20871,10 @@ class TestPlanCheck(unittest.TestCase):
         self.assertEqual(reasons, {12: "plan-conflict", 13: None})
         self.assertFalse((self.work / ".loop" / "issue-13" / "plan-1.md").exists())
 
-    def stopped_at(self, step, nth):
-        """A Loop.agent that returns OVER_BUDGET, as stream() does when it stops an agent part way (#871), for the
-        nth call of step, and runs every other call as it would."""
-        real, seen = loop.Loop.agent, []
-
-        def agent(this, which, prompt, cwd, *args, **kwargs):
-            if kwargs.get("step") == step:
-                seen.append(step)
-                if len(seen) == nth:
-                    return loop.OVER_BUDGET, ""
-            return real(this, which, prompt, cwd, *args, **kwargs)
-        return agent
-
     def test_a_plan_check_stopped_over_the_budget_blocks_the_issue_with_nothing_built(self):
         # No usage is reported here, so the reason is the one for a stop whose usage couldn't be written (#871).
         self.cfg["max_issue_tokens"] = 1_000_000
-        with mock.patch.object(loop.Loop, "agent", self.stopped_at("plan-check", 1)):
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan-check", 1)):
             self.go()
         self.assertEqual(self.started_steps(), ["plan"])
         self.assertEqual(self.checks(), ["#12 PLANCHECK plan: stopped over max_issue_tokens"])
@@ -20861,7 +20893,7 @@ class TestPlanCheck(unittest.TestCase):
                 self.setUp()
                 self.cfg["max_issue_tokens"] = 1_000_000
                 (self.state / "plan-check-says-1").write_text(CONFLICT_ANSWER)
-                with mock.patch.object(loop.Loop, "agent", self.stopped_at(step, nth)):
+                with mock.patch.object(loop.Loop, "agent", stopped_at(step, nth)):
                     self.go()
                 self.assertEqual(self.checks(), check)
                 row = self.status()["issues"][0]
@@ -21186,6 +21218,23 @@ class TestStepBackRounds(unittest.TestCase):
         self.assertEqual(len(self.plan_prompts()), 1)
         self.assertFalse((self.folder() / "plan-3.md").exists())
         self.assertEqual(self.round_entries(), [{"at": 3, "verdict": None}])
+
+    def test_a_round_replan_stopped_over_the_budget_blocks_the_issue(self):
+        self.fixes(2)
+        self.round_says(ROUND_REPLAN_ANSWER)
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        self.assertEqual(self.stepbacks(), ["#12 STEPBACK plan: PROCEED", "#12 STEPBACK round 3: REPLAN",
+                                            "#12 STEPBACK round 3: stopped over max_issue_tokens"])
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 3 stopped at ", log)
+        self.assertNotIn("carrying on with the plan", log)
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "step-back", "build", "review", "build", "review",
+                                                "step-back"])
 
     def test_a_round_step_back_stopped_over_the_budget_blocks_the_issue(self):
         # stream() stopped it part way (#871). No usage is reported here, so the reason is the one for a stop whose

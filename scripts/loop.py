@@ -7802,7 +7802,8 @@ class Loop:
         if verdict != "REPLAN":
             return plan, answer, False
         rcode, replan = self.plan(issue, tree, review, step_back=(plan, answer))
-        if rcode == OVER_BUDGET:
+        if rcode == OVER_BUDGET:  # the planner was stopped, so a BUDGET line too, as for any stopped planner
+            self.log("BUDGET", "plan round 0 stopped at {:,} tokens".format(self.run_tokens(number)), number)
             self.log("STEPBACK", "plan: stopped over max_issue_tokens", number)
             return None, "", False
         if rcode != 0 or not replan.strip():
@@ -7864,7 +7865,9 @@ class Loop:
             return plan, ""
         self.log("STEPBACK", "{}: REPLAN".format(where), number)
         rcode, replan = self.plan(issue, tree, review, round_no=round_no, step_back=(plan, answer, round_no))
-        if rcode == OVER_BUDGET:
+        if rcode == OVER_BUDGET:  # the planner was stopped, so a BUDGET line too, as for any stopped planner
+            self.log("BUDGET", "plan round {} stopped at {:,} tokens".format(round_no, self.run_tokens(number)),
+                     number)
             self.log("STEPBACK", "{}: stopped over max_issue_tokens".format(where), number)
             return None, ""
         if rcode != 0 or not replan.strip():
