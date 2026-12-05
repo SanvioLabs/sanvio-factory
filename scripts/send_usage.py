@@ -51,6 +51,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -277,15 +278,7 @@ def github_repo(clone):
     return "{}/{}".format(*found.groups()) if found else None
 
 
-def utc_of(local):
-    """The loop's time, written in its machine's own clock with no zone, as UTC in the shape's form."""
-    try:
-        when = datetime.datetime.fromisoformat(local)
-    except (TypeError, ValueError):
-        return None
-    if when.tzinfo is None:
-        when = when.astimezone()  # the machine's zone, which is the loop's
-    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+utc_of = export.utc_of  # the loop's own clock as UTC, shared with the bundle's steps
 
 
 def pr_number(link):
@@ -349,7 +342,53 @@ def beat(folder, label, budget, detail, clone=None):
     return {"label": label, "alive": alive, "on_purpose": on_purpose(folder, status, alive), "waiting": len(queue),
             "issue": issue, "tokens": tokens, "budget": (budget or None) if detail else None,
             "repo": github_repo(clone) if detail and clone is not None else None,
-            "work": work_of(rows) if detail and alive else [], "prs": prs_of(rows) if detail else []}
+            "work": work_of(rows) if detail and alive else [], "prs": prs_of(rows) if detail else [],
+            "model": last_model(folder) if detail else None}
+
+
+CLAUDE_PLACES = (Path.home() / ".local" / "bin" / "claude", Path("/opt/homebrew/bin/claude"),
+                 Path("/usr/local/bin/claude"))  # where claude lives when a timer's PATH leaves it out
+
+
+def claude_login():
+    """This machine's Claude login (RQ-11): how it signs in, and its plan and tier, from `claude auth status`. Only
+    those three words, and only in the shape's form: never the email, organization or ids the command also prints.
+    None where there's no claude, no login, or the command fails."""
+    found = shutil.which("claude") or next((str(p) for p in CLAUDE_PLACES if p.is_file()), None)
+    if not found:
+        return None
+    try:
+        result = subprocess.run([found, "auth", "status", "--json"], capture_output=True, text=True, timeout=30)
+        status = json.loads(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(status, dict) or status.get("loggedIn") is False:
+        return None
+    def word(value):
+        value = value.lower() if isinstance(value, str) else None
+        return value if value and usage_shape.WORD_RE.match(value) else None
+    login = {"method": word(status.get("authMethod")), "plan": word(status.get("subscriptionType")),
+             "tier": word(status.get("planTier"))}
+    return login if any(login.values()) else None
+
+
+def last_model(folder, newest=5):
+    """The model a loop's agent last ran on (RQ-11): the newest usage record that names one, from the newest few
+    issue folders. None where none does."""
+    try:
+        files = sorted(folder.glob("issue-*/usage.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:newest]
+    except OSError:
+        return None
+    for path in files:
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for entry in reversed(entries if isinstance(entries, list) else []):
+            model = entry.get("model") if isinstance(entry, dict) else None
+            if isinstance(model, str) and usage_shape.MODEL_RE.match(model):
+                return model
+    return None
 
 
 def heartbeat(root, now=None):
@@ -372,7 +411,7 @@ def heartbeat(root, now=None):
             label = "project-" + hmac.new(label_salt(root), folder.name.encode("utf-8"), hashlib.sha256).hexdigest()[:8]
             loops.append(beat(folder, label, None, False))
     return {"v": usage_shape.V, "kind": "heartbeat", "node": export.node_name(cfg),
-            "ts": usage_log.stamp_of(now), "loops": loops,
+            "ts": usage_log.stamp_of(now), "loops": loops, "claude": claude_login(),
             "factory": {"commit": export.head_commit(root), "changelog": export.changelog_day(root)}}
 
 

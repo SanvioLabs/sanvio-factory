@@ -33,6 +33,8 @@ QUESTIONS = {
     "RQ-6": "Which shell commands do agents run most, and which get refused or asked about?",
     "RQ-8": "What is each node's loop working on now, at which step, and where can someone review it?",
     "RQ-9": "How many pull requests does the loop open, and how many get merged or closed, by project?",
+    "RQ-10": "What did each node's loop work on through the day, step by step?",
+    "RQ-11": "Which Claude plan does each node sign in on, and which model does each of its loops run?",
 }
 
 
@@ -68,6 +70,14 @@ LABEL = Kind("a label of at most 100 letters, digits, spaces and :_./@-", lambda
 TS = Kind("a UTC time, YYYY-MM-DDTHH:MM:SSZ", lambda v: isinstance(v, str) and bool(TS_RE.match(v)))
 REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
 REPO = Kind("a GitHub repository as owner/name", lambda v: isinstance(v, str) and bool(REPO_RE.match(v)))
+# A word from the agent's own login or usage records: a plan or tier such as max_20x, a sign-in method such as
+# claude.ai, or a model such as claude-opus-5-5 or opus[1m]. Never an email, an organization or an id.
+WORD_RE = re.compile(r"[a-z0-9_.-]{1,40}\Z")
+WORD = Kind("a lowercase word of at most 40 letters, digits and _.-", lambda v: isinstance(v, str)
+            and bool(WORD_RE.match(v)))
+MODEL_RE = re.compile(r"[A-Za-z0-9._:\[\]-]{1,80}\Z")
+MODEL = Kind("a model name of at most 80 letters, digits and ._:[]-", lambda v: isinstance(v, str)
+             and bool(MODEL_RE.match(v)))
 STEPS = ("SHAPE", "BUILD", "TEST", "VALIDATE", "SCALE", "")  # the loop's steps, and "" before the first
 
 
@@ -191,7 +201,24 @@ class Obj(Check):
 FACTORY = Obj({"commit": Maybe(STR), "changelog": Maybe(DAY)})
 LOOP_RUN_KEYS = ("v", "run", "issue", "project", "started", "ended", "outcome", "rounds", "tests", "verdicts",
                  "fix_reasons", "tests_changed", "tokens", "cost_usd", "agent", "reviewer")
-LOOP_RUN = Obj({key: FLAT for key in LOOP_RUN_KEYS})
+
+
+class Pair(Check):
+    """A two-item list: a step a run worked at, or "" for the moment the run ended, and that moment in UTC (RQ-10)."""
+
+    def check(self, value, path, out):
+        if not isinstance(value, list) or len(value) != 2:
+            out.append("{}: expected [step, start]".format(path))
+            return
+        OneOf(*STEPS).check(value[0], path + "[0]", out)
+        TS.check(value[1], path + "[1]", out)
+
+
+# Each step a run worked at and when it began, in order, then ["", when the run ended], all in UTC: export.py turns
+# the loop's own clock into UTC on the machine that knows its zone. Optional, so a line from before #862 still
+# passes, and export.py leaves the key out of such a line rather than sending it as null.
+STEP_PAIRS = ListOf(Pair())
+LOOP_RUN = Obj(dict({key: FLAT for key in LOOP_RUN_KEYS}, steps=Optional(STEP_PAIRS)))
 LOOP_CONFIG = Obj({"agent": Maybe(STR), "reviewer": Maybe(STR), "max_workers": Maybe(INT),
                    "max_rounds": Maybe(INT), "max_issue_tokens": Maybe(INT)})
 USAGE = Obj({"sessions": INT, "log_off": INT, "skills": MapOf(INT), "agents": MapOf(INT),
@@ -218,9 +245,11 @@ PULL = Obj({"issue": INT, "pr": INT, "state": OneOf("open", "merged", "closed"),
             "closed": Maybe(TS)})
 LOOP_BEAT = Obj({"label": LABEL, "alive": BOOL, "on_purpose": Optional(BOOL), "waiting": INT, "issue": Maybe(INT), "tokens": Maybe(INT),
                  "budget": Maybe(INT), "repo": Optional(Maybe(REPO)), "work": Optional(ListOf(WORK)),
-                 "prs": Optional(ListOf(PULL))})
+                 "prs": Optional(ListOf(PULL)), "model": Optional(Maybe(MODEL))})
+# The machine's Claude login (RQ-11): how it signs in, its plan and its tier, as `claude auth status` names them.
+CLAUDE = Obj({"method": Maybe(WORD), "plan": Maybe(WORD), "tier": Maybe(WORD)})
 HEARTBEAT_KEYS = {"v": OneOf(V), "kind": OneOf("heartbeat"), "node": NAME, "ts": TS, "factory": FACTORY,
-                  "loops": ListOf(LOOP_BEAT)}
+                  "loops": ListOf(LOOP_BEAT), "claude": Optional(Maybe(CLAUDE))}
 
 ENVELOPE = "envelope: needed to read, order or de-duplicate any bundle"
 SERVES = {
@@ -238,7 +267,7 @@ SERVES = {
     "loop.started": ["RQ-2"], "loop.ended": ["RQ-2"], "loop.outcome": ["RQ-2", "RQ-3"],
     "loop.rounds": ["RQ-3"], "loop.tests": ["RQ-3"], "loop.verdicts": ["RQ-3"], "loop.fix_reasons": ["RQ-3"],
     "loop.tests_changed": ["RQ-3"], "loop.tokens": ["RQ-2"], "loop.cost_usd": ["RQ-2"],
-    "loop.agent": ["RQ-2", "RQ-3"], "loop.reviewer": ["RQ-3"],
+    "loop.agent": ["RQ-2", "RQ-3"], "loop.reviewer": ["RQ-3"], "loop.steps": ["RQ-10"],
     "usage": ["RQ-1", "RQ-4"], "usage.sessions": ["RQ-1"], "usage.log_off": ["RQ-1"],
     "usage.skills": ["RQ-1"], "usage.agents": ["RQ-1"], "usage.commands": ["RQ-1"],
     "usage.guard_deny": ["RQ-4"], "usage.guard_ask": ["RQ-4"], "usage.ask_approved": ["RQ-4"],
@@ -250,7 +279,8 @@ SERVES = {
     "loops.work.round": ["RQ-8"], "loops.work.max_rounds": ["RQ-8"], "loops.work.pr": ["RQ-8"],
     "loops.work.since": ["RQ-8"], "loops.work.tokens": ["RQ-8"],
     "loops.prs": ["RQ-9"], "loops.prs.issue": ["RQ-9"], "loops.prs.pr": ["RQ-9"], "loops.prs.state": ["RQ-9"],
-    "loops.prs.opened": ["RQ-9"], "loops.prs.closed": ["RQ-9"],
+    "loops.prs.opened": ["RQ-9"], "loops.prs.closed": ["RQ-9"], "loops.model": ["RQ-11"],
+    "claude": ["RQ-11"], "claude.method": ["RQ-11"], "claude.plan": ["RQ-11"], "claude.tier": ["RQ-11"],
 }
 
 

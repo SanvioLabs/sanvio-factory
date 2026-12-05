@@ -23,7 +23,7 @@ datasources:
             'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
             'loop_config': 'MAP(VARCHAR, STRUCT(agent VARCHAR, reviewer VARCHAR, max_workers INTEGER, max_rounds INTEGER, max_issue_tokens BIGINT))',
             'chain_head': 'VARCHAR', 'bundle_id': 'VARCHAR',
-            'loop': 'STRUCT(v INTEGER, run VARCHAR, issue BIGINT, project VARCHAR, started VARCHAR, ended VARCHAR, outcome VARCHAR, rounds INTEGER, tests VARCHAR[], verdicts VARCHAR[], fix_reasons JSON, tests_changed JSON, tokens BIGINT, cost_usd DOUBLE, agent VARCHAR, reviewer VARCHAR)[]',
+            'loop': 'STRUCT(v INTEGER, run VARCHAR, issue BIGINT, project VARCHAR, started VARCHAR, ended VARCHAR, outcome VARCHAR, rounds INTEGER, tests VARCHAR[], verdicts VARCHAR[], fix_reasons JSON, tests_changed JSON, tokens BIGINT, cost_usd DOUBLE, agent VARCHAR, reviewer VARCHAR, steps VARCHAR[][])[]',
             'usage': 'STRUCT(sessions INTEGER, log_off INTEGER, skills MAP(VARCHAR, INTEGER), agents MAP(VARCHAR, INTEGER), commands MAP(VARCHAR, INTEGER), guard_deny MAP(VARCHAR, INTEGER), guard_ask MAP(VARCHAR, INTEGER), ask_approved MAP(VARCHAR, INTEGER))'
         })
         WHERE kind = 'bundle';
@@ -44,6 +44,22 @@ datasources:
             FROM bundles
         )
         ORDER BY r.run, exported DESC;
+
+        -- RQ-10: each step of each loop run, one row a step, from the run's steps: when it began, and when it ended, at the
+        -- next pair, which for the last step is the "" pair export.py adds at the run's end. Times are UTC. A run from
+        -- before steps, or with none, has no rows. The project is "factory" for the factory's own loop.
+        CREATE OR REPLACE VIEW loop_steps AS
+        SELECT node, project, issue, run, step, start, "end"
+        FROM (
+            SELECT node, project, issue, run, step, start,
+                   lead(start) OVER (PARTITION BY node, project, run ORDER BY ordinal) AS "end"
+            FROM (
+                SELECT node, coalesce(project, 'factory') AS project, issue, run, i AS ordinal, steps[i][1] AS step,
+                       CAST(steps[i][2] AS TIMESTAMPTZ) AS start
+                FROM (SELECT *, generate_subscripts(steps, 1) AS i FROM loop_runs WHERE len(coalesce(steps, [])) > 0)
+            )
+        )
+        WHERE step <> '' AND "end" IS NOT NULL;
 
         -- The bundles whose counts are summed. A bundle's usage covers its whole period with no per-day split, so
         -- where two of one person's bundles cover the same day, only one is counted: the longer period, then the
@@ -75,17 +91,18 @@ datasources:
         -- Each node's latest heartbeat: the validator keeps only that one, as latest.json, so a query reads one small
         -- file a node. Older heartbeats under accepted/ from before it did are left to expire, unread.
         CREATE OR REPLACE VIEW heartbeats AS
-        SELECT node, ts, factory, loops FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
+        SELECT node, ts, factory, loops, claude FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
             'v': 'INTEGER', 'kind': 'VARCHAR', 'node': 'VARCHAR', 'ts': 'TIMESTAMPTZ',
             'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
-            'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[], prs STRUCT(issue BIGINT, pr BIGINT, state VARCHAR, opened TIMESTAMPTZ, closed TIMESTAMPTZ)[])[]'
+            'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[], prs STRUCT(issue BIGINT, pr BIGINT, state VARCHAR, opened TIMESTAMPTZ, closed TIMESTAMPTZ)[], model VARCHAR)[]',
+            'claude': 'STRUCT(method VARCHAR, plan VARCHAR, tier VARCHAR)'
         })
         WHERE kind = 'heartbeat';
 
-        -- Each node's latest heartbeat, one row per loop on it.
+        -- Each node's latest heartbeat, one row per loop on it, with the node's Claude login (RQ-11).
         CREATE OR REPLACE VIEW loop_beats AS
-        SELECT node, ts, l.* FROM (
-            SELECT node, ts, unnest(loops) AS l FROM (
+        SELECT node, ts, claude, l.* FROM (
+            SELECT node, ts, claude, unnest(loops) AS l FROM (
                 SELECT *, row_number() OVER (PARTITION BY node ORDER BY ts DESC) AS newest FROM heartbeats
             ) WHERE newest = 1
         );

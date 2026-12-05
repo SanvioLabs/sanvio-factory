@@ -18,6 +18,17 @@ sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import export  # noqa: E402 (needs scripts/ on the path first)
 import send_usage  # noqa: E402 (same reason)
+
+
+# A heartbeat asks the machine's own claude for its login. Tests answer for it, so they never run the real one;
+# the login tests call the real function, kept here.
+REAL_CLAUDE_LOGIN = send_usage.claude_login
+
+
+def setUpModule():
+    patcher = mock.patch.object(send_usage, "claude_login", lambda: None)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 import usage_log  # noqa: E402 (same reason)
 
 PERSON = {"SANVIO_HEADLESS": "", "HARNESS_HEADLESS": "", "SANVIO_USAGE_LOG": "", "HARNESS_USAGE_LOG": ""}
@@ -118,6 +129,22 @@ class Sending(unittest.TestCase):
         self.assertEqual((self.store / keys[0]).read_bytes(), path.read_bytes())
         self.assertEqual(self.log_events(), ["export_sent"])
         self.assertEqual(json.loads((self.root / ".sanvio" / "usage" / "last-send").read_text())["mode"], "general")
+
+    def test_a_bundle_with_a_runs_steps_lands_byte_for_byte_and_one_without_is_sent_too(self):
+        self.folder()
+        run = {"v": 2, "run": "4-2026-11-20T09:00:00", "issue": 4, "project": None, "started": "2026-11-20T09:00:00",
+               "ended": "2026-11-20T10:00:00", "outcome": "pr", "rounds": 1, "tests": ["passed"],
+               "verdicts": ["PASS"], "tokens": 100, "cost_usd": 0.1, "agent": "claude", "reviewer": "claude"}
+        steps = [["SHAPE", "2026-11-20T09:00:00"], ["BUILD", "2026-11-20T09:05:00"], ["SCALE", "2026-11-20T09:55:00"]]
+        history = self.root / ".loop" / "history.jsonl"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        for lines, has_steps in (([dict(run, steps=steps)], True), ([run], False)):
+            with self.subTest(has_steps=has_steps):
+                history.write_text("".join(json.dumps(l) + "\n" for l in lines))
+                path = self.bundle_file()
+                self.assertEqual("steps" in json.loads(path.read_text())["loop"][0], has_steps)
+                keys = send_usage.send_file(self.root, path)
+                self.assertEqual((self.store / keys[0]).read_bytes(), path.read_bytes())
 
     def test_an_extra_key_is_refused_and_nothing_lands(self):
         self.folder()
@@ -270,6 +297,67 @@ class Sending(unittest.TestCase):
         self.assertEqual(json.loads((self.store / key).read_text())["node"], "Bench_Mac_s")
 
 
+class ClaudeLogin(unittest.TestCase):
+    """RQ-11: the machine's Claude plan from `claude auth status`, and a loop's last model from its usage records."""
+
+    def folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def fake_claude(self, status, code=0):
+        folder = self.folder()
+        exe = folder / "claude"
+        (folder / "status.json").write_text(json.dumps(status))
+        exe.write_text("#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json", code))
+        exe.chmod(0o755)
+        return str(exe)
+
+    def login(self, status):
+        with mock.patch.object(send_usage.shutil, "which", lambda name: self.fake_claude(status)):
+            return REAL_CLAUDE_LOGIN()
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
+    def test_only_the_method_plan_and_tier_leave_the_machine(self):
+        got = self.login({"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.com",
+                          "orgId": "8941d022-0000", "orgName": "someone@example.com's Organization",
+                          "subscriptionType": "max", "planTier": "max_20x"})
+        self.assertEqual(got, {"method": "claude.ai", "plan": "max", "tier": "max_20x"})
+        beat = {"v": send_usage.usage_shape.V, "kind": "heartbeat", "node": "pi-1", "ts": "2026-12-05T10:00:00Z",
+                "factory": {"commit": None, "changelog": None}, "loops": [], "claude": got}
+        self.assertEqual(send_usage.usage_shape.problems(beat), [])
+        self.assertTrue(send_usage.usage_shape.problems(dict(beat, claude=dict(got, plan="someone@example.com"))))
+        self.assertEqual(self.login({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "team",
+                                     "planTier": "other"})["plan"], "team")
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
+    def test_no_login_or_an_odd_answer_sends_nothing_of_it(self):
+        self.assertIsNone(self.login({"loggedIn": False, "authMethod": "claude.ai", "subscriptionType": "max"}))
+        self.assertIsNone(self.login({"loggedIn": True}))
+        # a value off the shape's form is left out, never sent as it came
+        self.assertEqual(self.login({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "a b@c.d"}),
+                         {"method": "claude.ai", "plan": None, "tier": None})
+
+    def test_no_claude_anywhere_is_none(self):
+        with mock.patch.object(send_usage.shutil, "which", lambda name: None), \
+                mock.patch.object(send_usage, "CLAUDE_PLACES", ()):
+            self.assertIsNone(REAL_CLAUDE_LOGIN())
+
+    def test_a_loops_last_model_is_its_newest_usage_records(self):
+        folder = self.folder()
+        self.assertIsNone(send_usage.last_model(folder))
+        for n, entries, when in ((1, [{"model": "claude-sonnet-5-5"}], 100), (2, [{"model": "claude-opus-5-5"},
+                                                                               {"cost_usd": 1}], 200)):
+            path = folder / "issue-{}".format(n) / "usage.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(entries))
+            os.utime(path, (when, when))
+        self.assertEqual(send_usage.last_model(folder), "claude-opus-5-5")
+        (folder / "issue-2" / "usage.json").write_text(json.dumps([{"model": "not a model name!"}]))
+        os.utime(folder / "issue-2" / "usage.json", (300, 300))
+        self.assertEqual(send_usage.last_model(folder), "claude-sonnet-5-5")
+
+
 class Heartbeat(unittest.TestCase):
     """SPEC-004 REQ-012: alive, waiting, the issue in progress; an unlisted project only alive and waiting."""
 
@@ -301,7 +389,7 @@ class Heartbeat(unittest.TestCase):
                                             "issue": 7, "tokens": 1200, "budget": 5000, "repo": None,
                                             "work": [{"issue": 7, "step": "", "round": 0, "max_rounds": None,
                                                       "pr": None, "since": None, "tokens": 1200}],
-                                            "prs": []})
+                                            "prs": [], "model": None})
         # an unlisted project's loop says nothing of its issues
         self.assertEqual([l["work"] for l in got["loops"] if l["label"].startswith("project-")], [[]])
         self.assertEqual(loops["web-app"]["alive"], False)

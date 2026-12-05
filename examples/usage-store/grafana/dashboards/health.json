@@ -31,7 +31,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Health: each node now, from its latest heartbeat: when it last reported, whether that's longer than the\n-- silent-node alert allows (30 minutes), and how many of its loops are running, stopped on purpose, or died.\nSELECT node, CASE WHEN date_diff('minute', max(ts), now()) > 30 THEN 'silent' ELSE 'reporting' END AS status,\n       count(*) FILTER (WHERE NOT alive AND NOT coalesce(on_purpose, false)) AS died,\n       count(*) FILTER (WHERE NOT alive AND coalesce(on_purpose, false)) AS stopped,\n       count(*) FILTER (WHERE alive) AS running,\n       date_diff('minute', max(ts), now()) AS minutes_since, max(ts) AS last_heartbeat\nFROM loop_beats\nGROUP BY node\nORDER BY died DESC, minutes_since DESC, node;",
+          "rawSql": "-- Health: each node now, from its latest heartbeat: when it last reported, whether that's longer than the\n-- silent-node alert allows (30 minutes), how many of its loops are running, stopped on purpose, or died, and\n-- the Claude plan it signs in on (RQ-11), such as max and max_20x, or team.\nSELECT node, CASE WHEN date_diff('minute', max(ts), now()) > 30 THEN 'silent' ELSE 'reporting' END AS status,\n       any_value(claude.plan) AS claude_plan, any_value(claude.tier) AS claude_tier,\n       count(*) FILTER (WHERE NOT alive AND NOT coalesce(on_purpose, false)) AS died,\n       count(*) FILTER (WHERE NOT alive AND coalesce(on_purpose, false)) AS stopped,\n       count(*) FILTER (WHERE alive) AS running,\n       date_diff('minute', max(ts), now()) AS minutes_since, max(ts) AS last_heartbeat\nFROM loop_beats\nGROUP BY node\nORDER BY died DESC, minutes_since DESC, node;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -68,7 +68,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Health: each loop now, from its node's latest heartbeat (RQ-8), a row for each issue it's working on. \"died\"\n-- is what the dead-loop alert fires on: killed, or ended on an error. \"stopped\" is a loop someone stopped,\n-- whose --for ran out, or that finished. Step, round, issue and pull request show only for a project the\n-- machine lists in export_projects, and repo is what the dashboard links each issue and pull request with.\nSELECT node, label AS loop,\n       CASE WHEN alive THEN (CASE WHEN w.issue IS NULL THEN 'idle' ELSE 'working' END)\n            WHEN coalesce(on_purpose, false) THEN 'stopped' ELSE 'died' END AS state,\n       w.step AS step, CASE WHEN w.issue IS NULL THEN NULL\n                            ELSE w.round || coalesce('/' || w.max_rounds, '') END AS round,\n       w.issue AS issue, w.pr AS pr, date_diff('minute', w.since, now()) AS minutes_on_step, w.tokens AS tokens,\n       waiting, repo, ts AS reported\nFROM (SELECT *, unnest(CASE WHEN len(coalesce(work, [])) = 0 THEN [NULL] ELSE work END) AS w FROM loop_beats)\nORDER BY CASE state WHEN 'died' THEN 0 WHEN 'working' THEN 1 WHEN 'idle' THEN 2 ELSE 3 END, node, loop, issue;",
+          "rawSql": "-- Health: each loop now, from its node's latest heartbeat (RQ-8), a row for each issue it's working on. \"died\"\n-- is what the dead-loop alert fires on: killed, or ended on an error. \"stopped\" is a loop someone stopped,\n-- whose --for ran out, or that finished. Step, round, issue and pull request show only for a project the\n-- machine lists in export_projects, and repo is what the dashboard links each issue and pull request with. model\n-- is the one the loop's agent last ran on (RQ-11).\nSELECT node, label AS loop,\n       CASE WHEN alive THEN (CASE WHEN w.issue IS NULL THEN 'idle' ELSE 'working' END)\n            WHEN coalesce(on_purpose, false) THEN 'stopped' ELSE 'died' END AS state,\n       w.step AS step, CASE WHEN w.issue IS NULL THEN NULL\n                            ELSE w.round || coalesce('/' || w.max_rounds, '') END AS round,\n       w.issue AS issue, w.pr AS pr, date_diff('minute', w.since, now()) AS minutes_on_step, w.tokens AS tokens,\n       model, waiting, repo, ts AS reported\nFROM (SELECT *, unnest(CASE WHEN len(coalesce(work, [])) = 0 THEN [NULL] ELSE work END) AS w FROM loop_beats)\nORDER BY CASE state WHEN 'died' THEN 0 WHEN 'working' THEN 1 WHEN 'idle' THEN 2 ELSE 3 END, node, loop, issue;",
           "format": 1,
           "editorMode": "code",
           "rawQuery": true
@@ -217,6 +217,135 @@
       }
     },
     {
+      "id": 6,
+      "type": "state-timeline",
+      "title": "Step timeline: what each node's loop worked on, step by step",
+      "description": "A lane for each node and loop, showing the step it was at and the issue, such as BUILD #12, colored by step. A lane is empty while its loop is idle, and where two issues overlap it shows the step that began last. The step a live loop is at now runs to its node's latest heartbeat. Finished steps are each node's own clock and the live step is UTC, so on a node outside UTC the live step sits apart from the ones before it. The Project picker narrows the lanes to the projects chosen, and a step shows if it ended inside the time range.",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "usage"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "usage"
+          },
+          "rawSql": "-- Health: RQ-10, what each node's loop worked on through the day, step by step. A lane for each node and loop,\n-- showing the step it was at and the issue, such as BUILD #12: each finished run's steps from loop_steps, and the\n-- step each live loop is at now, from when that step began up to its node's latest heartbeat. Every time is UTC,\n-- so a lane's finished and live steps line up whatever the node's zone. A row marks each moment a lane changes,\n-- holding the step that covers that moment, the one that began last where two issues overlap, or null where none\n-- does, so a lane is empty while its loop is idle.\nWITH spans AS (\n    SELECT node || ' / ' || project AS lane, step || coalesce(' #' || issue, '') AS state, start, \"end\"\n    FROM (SELECT * FROM loop_steps WHERE project IN (${project:sqlstring}) AND $__timeFilter(\"end\"))\n    UNION ALL\n    SELECT node || ' / ' || label, w.step || ' #' || w.issue, w.since, ts\n    FROM (SELECT node, label, ts, unnest(work) AS w FROM (SELECT * FROM loop_beats WHERE label IN (${project:sqlstring})) WHERE alive AND len(coalesce(work, [])) > 0)\n    WHERE w.since IS NOT NULL AND coalesce(w.step, '') <> ''\n),\nchanges AS (\n    SELECT lane, start AS time FROM spans\n    UNION\n    SELECT lane, \"end\" FROM spans\n)\nSELECT c.time AS time, c.lane AS lane, arg_max(s.state, s.start) AS state\nFROM changes c LEFT JOIN spans s ON s.lane = c.lane AND s.start <= c.time AND c.time < s.\"end\"\nGROUP BY c.time, c.lane\nORDER BY lane, time;",
+          "format": 1,
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "lane"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          },
+          "mappings": [
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^SHAPE( |$)/",
+                "result": {
+                  "color": "purple",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^BUILD( |$)/",
+                "result": {
+                  "color": "blue",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^TEST( |$)/",
+                "result": {
+                  "color": "yellow",
+                  "index": 2
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^VALIDATE( |$)/",
+                "result": {
+                  "color": "orange",
+                  "index": 3
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^SCALE( |$)/",
+                "result": {
+                  "color": "green",
+                  "index": 4
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "string"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "${__field.labels.lane}"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "mergeValues": false,
+        "showValue": "auto",
+        "alignValue": "left",
+        "rowHeight": 0.9,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
       "id": 3,
       "type": "alertlist",
       "title": "Alerts now: firing, pending or in error",
@@ -225,7 +354,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 16
+        "y": 26
       },
       "options": {
         "viewMode": "list",
@@ -254,7 +383,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 33
       },
       "datasource": {
         "type": "motherduck-duckdb-datasource",
@@ -367,7 +496,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 41
       },
       "datasource": {
         "type": "motherduck-duckdb-datasource",
@@ -399,5 +528,34 @@
   "tags": [
     "sanvio-factory",
     "usage"
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "query",
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "usage"
+        },
+        "query": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "definition": "SELECT DISTINCT coalesce(project, 'factory') AS project FROM loop_runs ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      }
+    ]
+  }
 }
