@@ -54,6 +54,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing.
 
+## 2026-12-05: Each workflow run leaves a local record
+
+The first part of SPEC-010, workflows that learn from their runs. `run-workflow` now ends each run by recording it with the new [`scripts/workflow_runs.py`](scripts/workflow_runs.py): the mode, whether the gate passed, the reviewer's findings by kind, whether the person approved the draft, and, if they changed it, a one-line summary of the kind of correction and a short tag, which they confirm in the chat. A record never holds a draft's or an input's text, and for a workflow whose `restricted_data` isn't `none` the summary is the tag alone. A workflow with no `restricted_data` counts as restricted. A loop or schedule run is recorded as waiting: `waiting` lists them, a loop run's merged pull request is its yes, and `approve` settles it. Records live in `local-data/workflow-runs/`, which git ignores, and go after 90 days (`SANVIO_KEEP_DAYS`), dropped whenever a run is recorded and at each Claude Code session start, none while `SANVIO_HOLD` is on. Nothing reads them yet: the pass that finds a recurring correction is the spec's next phase.
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`.claude/hooks/usage_log.py`](.claude/hooks/usage_log.py), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing. Running a workflow now asks one more question at the end, whether you approve it and what you changed.
+
 ## 2026-12-05: loop.py imports scripts/context_connector.py
 
 The context connector's pure parts moved out of [`scripts/loop.py`](scripts/loop.py) into [`scripts/context_connector.py`](scripts/context_connector.py): its constants, how a tool's name is read, what the context reader is told, and what of its report reaches a prompt or a pull request. Nothing behaves differently. `loop.py` now imports it, as it imports `names.py`, so the reusable review workflows check it out beside them.

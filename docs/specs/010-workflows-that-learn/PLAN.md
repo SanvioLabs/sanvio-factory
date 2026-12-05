@@ -35,7 +35,7 @@ this line is how a later reader knows the plan may be stale.
 - **A local record with a script beside it.** The usage log ([`.claude/hooks/usage_log.py`](../../../.claude/hooks/usage_log.py)) and `reports/standup/answers.jsonl` are JSON lines on the machine, gitignored, read and pruned by a standard-library script. The run records follow that shape.
 - **Retention.** `names.keep_days()` and `names.held()`, as `usage_log.prune()` uses them. No new retention code.
 - **A script decides, the skill follows.** `workflows.py show` decides whether a workflow may run and `run-workflow` obeys it; `pulse.py propose` writes the bank and `factory-trends` calls it. Pattern finding, held changes and the vote reading are deterministic, so they go in a script with tests, and the skills call it.
-- **A new script, not `workflows.py`.** `workflows.py` promises to write nothing, and `run-workflow` runs it as a check. Recording runs is a different job, so it gets `scripts/workflow_runs.py` rather than a write command in a read-only script.
+- **A new script, not `workflows.py`.** `workflows.py` promises to write nothing, and `run-workflow` runs it as a check. Recording runs is a different job, so it gets [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) rather than a write command in a read-only script.
 - **No new dependency.** Standard library only, as every script here.
 
 ## Architecture Impact
@@ -66,8 +66,8 @@ Three new flows, all local:
 
 | File | Purpose |
 |---|---|
-| `scripts/workflow_runs.py` | `record`, `approve`, `patterns`, `hold`, `held`, `vote`, `prune` |
-| `tests/test_workflow_runs.py` | Its tests |
+| [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | `record`, `approve`, `patterns`, `hold`, `held`, `vote`, `prune` |
+| [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py) | Its tests |
 | `examples/workflow-learning/evals/` | EVAL-REQ-001's cases |
 
 ## Data Model Changes
@@ -80,7 +80,7 @@ Held changes in `local-data/workflow-runs/held.jsonl`: `{"workflow", "tag", "bra
 
 ## API and Interface Changes
 
-`scripts/workflow_runs.py`, standard library, Python 3.9+, each command exiting 1 with one line on stderr when it refuses:
+[`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), standard library, Python 3.9+, each command exiting 1 with one line on stderr when it refuses:
 
 - `record <name> --mode M --gate pass|fail [--finding KIND ...] --approved yes|no|waiting [--changed --summary TEXT --tag TEXT --confirmed] [--pr URL]`
 - `approve <name> <run> --approved yes|no [--summary TEXT --tag TEXT --confirmed]`, for a later chat
@@ -115,7 +115,7 @@ None identified: the spec has no `INFRA-` requirements.
 
 Covers: REQ-001, REQ-002, REQ-012, REQ-013, PRIV-001, PRIV-002, AC-001, AC-008, AC-009
 
-Expected changes: `scripts/workflow_runs.py` (`record`, `approve`, `prune`), its tests, `run-workflow` step 7, the retention row.
+Expected changes: [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) (`record`, `approve`, `prune`), its tests, `run-workflow` step 7, the retention row.
 
 Verification: `python3 -m unittest tests.test_workflow_runs`
 
