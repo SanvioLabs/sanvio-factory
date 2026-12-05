@@ -131,6 +131,7 @@ the problem afterwards.
 | Your usage log, `.sanvio/usage/<user>.jsonl` | 90 days | [`.claude/hooks/usage_log.py`](../.claude/hooks/usage_log.py), at each session start, log on or off |
 | Detailed mode's commands, `.sanvio/usage/<user>.commands.jsonl` | 90 days, and none are added once detailed mode ends | [`.claude/hooks/usage_log.py`](../.claude/hooks/usage_log.py), at each session start |
 | The loop's `.loop/issue-N/` folders | 90 days after their last file changed, once `.loop/status.json` no longer lists the issue | [`scripts/loop.py`](../scripts/loop.py), each time a run starts |
+| A workflow's run records, `local-data/workflow-runs/<name>.jsonl` | 90 days. Each run's mode, gate result, the reviewer's findings by kind, whether it was approved, and a one-line summary of the kind of correction the person confirmed, never a draft's or an input's text | [`scripts/workflow_runs.py`](../scripts/workflow_runs.py), each time it records or settles a run, and its `prune` command |
 | Session retro copies, `local-data/retro/` | 30 days, or once read | [`.claude/hooks/session_retro.py`](../.claude/hooks/session_retro.py) |
 | Test run status files, `.sanvio/tests/` | 30 days after their last update | [`scripts/run_tests.py`](../scripts/run_tests.py), each time a run starts |
 | Pull request timelines for wait times, `.sanvio/cache/waits.json` | Until you delete it. Each merged or closed loop pull request's times, review states and check names, never a login or any text, so the dashboard doesn't ask GitHub again | Nothing removes it. Deleting it costs one read per pull request on the next refresh |
@@ -165,7 +166,7 @@ approved for the team's data, the same as any other tool here, and a hosted
 analytics service isn't one unless it's been approved like any other.
 
 `SANVIO_KEEP_DAYS` changes the 90 days for the usage log, detailed mode's
-commands and the loop's issue folders. An investigation holds everything:
+commands, the loop's issue folders and a workflow's run records. An investigation holds everything:
 [`incidents.md`](incidents.md) says what to keep, and a period never outranks
 it. `SANVIO_HOLD=on` is that hold: while it's set, none of the removals in the
 table runs, whatever its period, and the retro skill's `record` and `drop`

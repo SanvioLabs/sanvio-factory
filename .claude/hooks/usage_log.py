@@ -282,6 +282,11 @@ def main():
                 prune(root)
             except Exception:  # a log it can't rewrite is kept as it is
                 pass
+            try:  # each workflow's run records too (SPEC-010), so a workflow never run again still loses them
+                import workflow_runs
+                workflow_runs.prune_all(Path(root) / "local-data" / "workflow-runs")
+            except Exception:  # records it can't rewrite are kept as they are
+                pass
         if names.logging_off():
             if hook == "SessionStart":
                 record_off(root)
