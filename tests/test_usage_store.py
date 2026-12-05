@@ -464,6 +464,19 @@ class Queries(Fixture):
         (row,) = self.rows("health-loops.sql")
         self.assertEqual((row["loop"], row["model"]), ("factory", "claude-opus-5-5"))
 
+    def test_a_node_that_runs_no_loops_still_shows_in_nodes_now_with_its_plan(self):
+        obj = dict(send_usage.heartbeat(self.repo), node="bot-host", loops=[],
+                   claude={"method": "claude.ai", "plan": "team", "tier": "other"})
+        self.assertEqual(usage_shape.problems(obj), [])
+        path = self.store / "incoming" / "bot-host" / "heartbeat" / "h.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(obj))
+        validator.sort_all(validator.FolderStore(self.store))
+        (node,) = self.rows("health-nodes.sql")
+        self.assertEqual((node["node"], node["status"], node["claude_plan"], node["claude_tier"]),
+                         ("bot-host", "reporting", "team", "other"))
+        self.assertEqual((node["running"], node["stopped"], node["died"]), (0, 0, 0))
+
     def test_overlapping_bundles_count_each_day_once(self):
         # two default 14-day exports a day apart, both holding the same two review-pr lines
         store = send_usage.store_of(export.config(self.repo))
