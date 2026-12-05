@@ -52,6 +52,16 @@ With `context_connector` set, the plan check now gets the context reader's defin
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
+## 2026-12-05: A workflow's recurring corrections can be listed
+
+The second part of SPEC-010. `python3 scripts/workflow_runs.py patterns <name>` reads one workflow's run records and lists each correction the person confirmed in 3 or more runs, matching tags exactly, or says in one line that nothing recurs. A correction already drafted as a change isn't listed again. After the team votes a change down, its correction needs 3 newer runs to come back. With `--mark`, as the daily pass will run it, a workflow with no runs since the last pass reports nothing new, so nothing is drafted and no tokens are spent. Nothing calls it on its own yet: drafting the change is the spec's next phase.
+
+**Needs:** 2026-12-05: Each workflow run leaves a local record
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
 **Do:** nothing.
 
 ## 2026-12-05: Each workflow run leaves a local record

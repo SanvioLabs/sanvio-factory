@@ -3,6 +3,7 @@
 
     python3 scripts/workflow_runs.py prune [--records R]
     python3 scripts/workflow_runs.py waiting <name> [--dir D] [--records R]
+    python3 scripts/workflow_runs.py patterns <name> [--json] [--mark] [--dir D] [--records R]
     python3 scripts/workflow_runs.py approve <name> <run> --approved yes|no [--changed ...] [--dir D] [--records R]
     python3 scripts/workflow_runs.py record <name> --mode chat|loop|schedule --gate pass|fail
                                             --approved yes|no|waiting [--finding KIND ...] [--pr URL]
@@ -15,6 +16,10 @@ before approving it, --changed with --summary, one line naming the kind of corre
 later pass matches exactly; --confirmed says the person confirmed both. A loop or schedule run is recorded
 --approved waiting, since nobody has approved it yet, and `approve` settles it from a later chat with the
 person's yes or no and the same change flags. `waiting` lists the runs still waiting, so a chat can find one.
+`patterns` reads one workflow's records and reports each tag confirmed in 3 or more runs, matching tags exactly,
+or says in one line that nothing recurs. A tag with a change already held for it isn't reported again, and
+after the team voted a change down, its tag needs 3 runs newer than that change's to come back. With --mark, as the daily pass runs it, a workflow
+with no run since the last marked pass reports nothing new and nothing to draft.
 Records older than SANVIO_KEEP_DAYS (90 days by default), and lines with no date it can read, are dropped from
 every workflow's file by `record` and `prune`, from the settled workflow's by `approve`, and at each Claude Code
 session start by .claude/hooks/usage_log.py; nothing is dropped while SANVIO_HOLD is on. Each write takes the
@@ -43,6 +48,9 @@ KIND = re.compile(r"^[a-z][a-z0-9-]{0,39}$")  # a reviewer's finding kind, such 
 TAG = re.compile(r"^[a-z0-9][a-z0-9 -]{0,39}$")  # a few words naming the kind of correction
 RESTRICTED_TAG = re.compile(r"^[a-z][a-z -]{0,39}$")  # no digits: a figure from restricted data stays out
 SUMMARY_MAX = 200
+HELD = "_held.jsonl"  # the changes drafted from a pattern, by workflow and tag; no workflow's name starts with _
+PASSES = "_passes.json"  # each workflow's newest run the last marked pass read, so an unchanged one costs nothing
+PATTERN_RUNS = 3  # how many confirmed runs showing the same correction make a pattern (SPEC-010 Q1)
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 VERSION = 1
 
@@ -166,7 +174,8 @@ def prune_all(records):
     """prune() every workflow's records in the folder records."""
     folder = Path(records)
     for path in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:
-        prune(folder, path.stem)
+        if not path.name.startswith("_"):  # a workflow's own records, not the held changes
+            prune(folder, path.stem)
 
 
 def run_prune(args):
@@ -218,6 +227,110 @@ def run_waiting(args):
     return 0
 
 
+def recurring(entries):
+    """Each tag in 3 or more of entries that are confirmed changes, as {"tag", "summary", "runs", "dates"},
+    the summary its latest run's. Tags match exactly: two corrections are the same only when the person
+    confirmed the same tag (FS-001). An unconfirmed change never counts (REQ-012)."""
+    by_tag = {}
+    for entry in entries:
+        tag = entry.get("tag")
+        if entry.get("changed") is True and entry.get("confirmed") is True and isinstance(tag, str) and tag:
+            by_tag.setdefault(tag, []).append(entry)
+    found = []
+    for tag, runs in sorted(by_tag.items()):
+        if len(runs) >= PATTERN_RUNS:
+            found.append({"tag": tag, "summary": runs[-1].get("summary"), "runs": [r.get("run") for r in runs],
+                          "dates": [r.get("date") for r in runs]})
+    return found
+
+
+def read_held(records, name):
+    """The held changes for workflow name: each line of R/_held.jsonl that names it."""
+    try:
+        text = (Path(records) / HELD).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    held = []
+    for raw in text.splitlines():
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("workflow") == name:
+            held.append(entry)
+    return held
+
+
+def countable(entries, held):
+    """entries without the ones a held change already accounts for (REQ-010). A tag held in any state but
+    declined isn't counted at all, so it isn't drafted twice. After a no, only the runs newer than the newest one
+    the declined change came from count, so it needs 3 new runs to come back. Run ids sort by when they ran."""
+    blocked, after = set(), {}
+    for entry in held:
+        tag = entry.get("tag")
+        if entry.get("state") != "declined":
+            blocked.add(tag)
+            continue
+        runs = [run for run in entry.get("runs") or [] if isinstance(run, str)]
+        if runs:
+            after[tag] = max([after.get(tag, "")] + runs)
+    return [entry for entry in entries if entry.get("tag") not in blocked
+            and str(entry.get("run", "")) > after.get(entry.get("tag"), "")]
+
+
+def last_pass(records, name):
+    """The newest run id the last marked pass over name read, or "" when there was none."""
+    try:
+        passes = json.loads((Path(records) / PASSES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    value = passes.get(name, "") if isinstance(passes, dict) else ""
+    return value if isinstance(value, str) else ""
+
+
+def mark_pass(records, name, newest):
+    """Record newest as the run the last pass over name read, in one step under the file's lock."""
+    path = Path(records) / PASSES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with log_chain.locked(path):
+        try:
+            passes = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            passes = {}
+        if not isinstance(passes, dict):
+            passes = {}
+        passes[name] = newest
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(passes, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+
+
+def run_patterns(args):
+    """The corrections that recur in one workflow's records, read from its own file alone (REQ-003). With
+    --mark, a workflow with no run newer than the last marked pass reports nothing new and no patterns, so the
+    pass drafts nothing and spends no tokens on it (NFR-001), and the newest run read is marked."""
+    manifest_of(args.dir, args.name)
+    entries = read_records(args.records, args.name)
+    newest = max([str(entry.get("run", "")) for entry in entries] + [""])
+    new = newest > last_pass(args.records, args.name)
+    found = recurring(countable(entries, read_held(args.records, args.name))) if new or not args.mark else []
+    if args.mark and new:
+        mark_pass(args.records, args.name, newest)
+    if args.json:
+        print(json.dumps({"workflow": args.name, "runs": len(entries), "new": new or not args.mark,
+                          "patterns": found}, sort_keys=True))
+        return 0
+    if args.mark and not new:
+        print("{}: nothing new since the last pass".format(args.name))
+        return 0
+    read = "{} run{} read".format(len(entries), "" if len(entries) == 1 else "s")
+    if not found:
+        print("{}: {}, nothing recurring".format(args.name, read))
+    for pattern in found:
+        print("{}: {}, {} in {} runs".format(args.name, read, pattern["tag"], len(pattern["runs"])))
+    return 0
+
+
 def run_approve(args):
     """Settle a waiting run. Everything is checked before anything is written, and the read and the rewrite
     happen under the file's lock, so a run recorded in between isn't lost."""
@@ -257,6 +370,10 @@ def build_parser():
     record.add_argument("--pr")
     waiting = commands.add_parser("waiting", help="list a workflow's runs still waiting for an answer")
     waiting.add_argument("name")
+    patterns = commands.add_parser("patterns", help="the corrections that recur in a workflow's runs")
+    patterns.add_argument("name")
+    patterns.add_argument("--json", action="store_true")
+    patterns.add_argument("--mark", action="store_true")
     approve = commands.add_parser("approve", help="settle a waiting run with the person's answer")
     approve.add_argument("name")
     approve.add_argument("run")
@@ -267,7 +384,7 @@ def build_parser():
         sub.add_argument("--tag")
         sub.add_argument("--confirmed", action="store_true")
     pruning = commands.add_parser("prune", help="drop every workflow's records past keep_days")
-    for sub in (record, approve, pruning, waiting):
+    for sub in (record, approve, pruning, waiting, patterns):
         sub.add_argument("--dir", default=str(ROOT / "workflows"))
         sub.add_argument("--records", default=str(ROOT / "local-data" / "workflow-runs"))
     return parser
@@ -276,7 +393,7 @@ def build_parser():
 def main(argv):
     args = build_parser().parse_args(argv)
     try:
-        return {"record": run_record, "approve": run_approve, "prune": run_prune, "waiting": run_waiting}[args.command](args)
+        return {"record": run_record, "approve": run_approve, "prune": run_prune, "waiting": run_waiting, "patterns": run_patterns}[args.command](args)
     except Refused as why:
         print(str(why), file=sys.stderr)
         return 1
