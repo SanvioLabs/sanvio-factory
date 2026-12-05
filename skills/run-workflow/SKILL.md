@@ -62,6 +62,42 @@ Do them in this order, and stop where a step says stop.
    and the reviewer found, and anything left open. Leave the approval lines
    empty for them. Run `--as loop`, the pull request is where they decide.
    Run `--as schedule`, the draft waits in `output` until a person reads it.
+7. **Record the run.** Every run leaves one local record, so the workflow can
+   learn what keeps being corrected (SPEC-010). It goes in
+   `local-data/workflow-runs/`, which git ignores, and it never holds the
+   draft's text, an input's, or the approved copy's: never the draft's text,
+   only what kind of correction was made.
+   - **`--as chat`:** ask the person in the chat whether they approve the
+     draft. If they changed it first, write one line naming the kind of
+     correction (such as "moved the payment terms above the signature") and a
+     few lowercase words as its tag, reusing a tag from that workflow's earlier
+     records when it's the same correction, and ask them to confirm both. No
+     names, figures or quoted text from the draft. For a workflow whose
+     `restricted_data` isn't `none`, the summary is the tag alone. Then:
+
+     ```bash
+     python3 scripts/workflow_runs.py record <name> --mode <mode> --gate pass|fail \
+       --approved yes|no|waiting [--finding <kind> ...] \
+       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]]
+     ```
+
+     `--finding` once per reviewer finding, by its kind (`blocks` or `nit`).
+     `--confirmed` only when they confirmed the summary and the tag in the
+     chat; without it the record says only that the draft changed. If they
+     don't answer now, record `--approved waiting`.
+   - **`--as loop` or `--as schedule`:** nobody has approved it yet, so record
+     `--approved waiting`, with `--pr <link>` for a loop run. When a person
+     reads it in a later chat, ask them the same questions there, then settle
+     it:
+
+     ```bash
+     python3 scripts/workflow_runs.py approve <name> <run> --approved yes|no \
+       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]]
+     ```
+
+   Recording the person's answer isn't filling in an approval: the approval
+   lines stay theirs. If the script refuses, show its line and carry on; the
+   draft doesn't depend on it.
 
 ## Rules
 

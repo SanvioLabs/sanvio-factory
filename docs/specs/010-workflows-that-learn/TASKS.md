@@ -18,31 +18,31 @@ a test the task writes, in `tests/test_workflow_runs.py`, so it fails today.
 
 ## Phase 1: Run records
 
-- [ ] T001 Record one run of a workflow in each mode
+- [x] T001 Record one run of a workflow in each mode
   - Requirements: REQ-001, AC-001
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_workflow_runs -k record_writes`
-- [ ] T002 Keep a confirmed summary and tag of what the person changed, never the draft or approved text, and only the tag for a restricted workflow
+- [x] T002 Keep a confirmed summary and tag of what the person changed, never the draft or approved text, and only the tag for a restricted workflow
   - Requirements: REQ-002, PRIV-002, AC-008
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_workflow_runs -k summary`
-- [ ] T003 Record an unconfirmed change as changed with no summary
+- [x] T003 Record an unconfirmed change as changed with no summary
   - Requirements: REQ-012, AC-008
   - Depends on: T002
   - Verification: `python3 -m unittest tests.test_workflow_runs -k unconfirmed`
-- [ ] T004 Record loop and schedule runs as waiting, and settle them with approve from a later chat
+- [x] T004 Record loop and schedule runs as waiting, and settle them with approve from a later chat
   - Requirements: REQ-013, AC-009
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_workflow_runs -k approve`
-- [ ] T005 Prune records older than keep_days(), and none while SANVIO_HOLD is on
+- [x] T005 Prune records older than keep_days(), and none while SANVIO_HOLD is on
   - Requirements: PRIV-001
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_workflow_runs -k prune`
-- [ ] T006 Add run-workflow's step 7: ask for approval and the summary in the chat, then record the run
+- [x] T006 Add run-workflow's step 7: ask for approval and the summary in the chat, then record the run
   - Requirements: REQ-001, REQ-013
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run`
-- [ ] T007 Add the run records' row to the retention table
+- [x] T007 Add the run records' row to the retention table
   - Requirements: PRIV-001
   - Depends on: T005
   - Verification: `python3 -m unittest tests.test_workflow_runs -k retention_row`
@@ -104,6 +104,11 @@ a test the task writes, in `tests/test_workflow_runs.py`, so it fails today.
   - Depends on: T014, T017, T018
   - Verification: `python3 -m unittest tests.test_workflow_runs -k standup`
 
+- [ ] T023 Settle a waiting loop run as approved, or not, once its pull request has merged or closed
+  - Requirements: REQ-013, AC-009
+  - Depends on: T004
+  - Verification: `python3 -m unittest tests.test_workflow_runs -k settles_merged`
+
 ## Phase 5: Evaluation and docs
 
 - [ ] T020 Add the eval cases with a planted recurring correction and planted noise, and a test that patterns finds only the planted one
@@ -137,18 +142,116 @@ Evidence, never "probably passes". The `verify-done` skill does exactly this.
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
 
-### [T001 or check name]
+### T001
 
 Command:
 
 ```
-[actual command]
+python3 -m unittest tests.test_workflow_runs -k record_writes
 ```
 
 Result:
 
 ```
-[actual output, or a PASS/FAIL summary with the count, e.g. "PASS, 12/12"]
+Ran 3 tests in 0.282s
+
+OK
+```
+
+### T002
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k summary
+```
+
+Result:
+
+```
+Ran 7 tests in 0.534s
+
+OK
+```
+
+### T003
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k unconfirmed
+```
+
+Result:
+
+```
+Ran 2 tests in 0.092s
+
+OK
+```
+
+### T004
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k approve
+```
+
+Result:
+
+```
+Ran 5 tests in 0.470s
+
+OK
+```
+
+### T005
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k prune
+```
+
+Result:
+
+```
+Ran 4 tests in 0.190s
+
+OK
+```
+
+### T006
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k skill_records_the_run
+```
+
+Result:
+
+```
+Ran 2 tests in 0.000s
+
+OK
+```
+
+### T007
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k retention_row
+```
+
+Result:
+
+```
+Ran 1 test in 0.000s
+
+OK
 ```
 
 ## Requirement Traceability
@@ -161,8 +264,8 @@ the plan has silently dropped.
 | US-001 | T019, T021 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
 | US-002 | T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
 | US-003 | T019, T021 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
-| REQ-001 | T001, T006 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | NOT STARTED |
-| REQ-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | NOT STARTED |
+| REQ-001 | T001, T006 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | PASS |
+| REQ-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
 | REQ-003 | T009 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
 | REQ-004 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
 | REQ-005 | T017, T018, T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
@@ -172,17 +275,17 @@ the plan has silently dropped.
 | REQ-009 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
 | REQ-010 | T010 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
 | REQ-011 | T015, T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k held`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| REQ-012 | T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | NOT STARTED |
-| REQ-013 | T004, T006 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | NOT STARTED |
-| AC-001 | T001 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes` | NOT STARTED |
+| REQ-012 | T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| REQ-013 | T004, T006, T023 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
+| AC-001 | T001 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes` | PASS |
 | AC-002 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
 | AC-003 | T009 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
 | AC-004 | T013 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
 | AC-005 | T017, T018 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
 | AC-006 | T010 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
 | AC-007 | T015 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k held` | NOT STARTED |
-| AC-008 | T002, T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | NOT STARTED |
-| AC-009 | T004 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve` | NOT STARTED |
+| AC-008 | T002, T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| AC-009 | T004, T023 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
 | AC-010 | T012 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k due` | NOT STARTED |
 | AC-011 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
 | FS-001 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
@@ -190,8 +293,8 @@ the plan has silently dropped.
 | FS-003 | T018 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
 | SEC-001 | T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | SEC-002 | T013 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
-| PRIV-001 | T005, T007 | `scripts/workflow_runs.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | NOT STARTED |
-| PRIV-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | NOT STARTED |
+| PRIV-001 | T005, T007 | `scripts/workflow_runs.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
+| PRIV-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
 | PRIV-003 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
 | PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | NOT STARTED |
 | OBS-001 | T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
@@ -206,3 +309,4 @@ Verification Evidence above.
 
 | Severity | Finding | File | Source | Status |
 |---|---|---|---|---|
+| MEDIUM | The plan had no task that settles a loop run when its pull request merges, which AC-009 and REQ-013 ask for. Added T023 to phase 4. REQ-012 and AC-008 also wait on phase 2, where `patterns` must skip an unconfirmed run | `docs/specs/010-workflows-that-learn/TASKS.md` | implement-spec, phase 1 | OPEN |
