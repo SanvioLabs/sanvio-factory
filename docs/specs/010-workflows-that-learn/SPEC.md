@@ -1,0 +1,185 @@
+---
+id: SPEC-010
+status: draft
+created: 2026-12-05
+updated: 2026-12-05
+owner: Pat
+---
+
+# SPEC-010: Workflows that learn from their runs
+
+The `status` field in the frontmatter above is the only copy of this spec's
+state. Its values, in order: `draft`, `ready`, `in-progress`, `complete`.
+
+A spec enters `plan-spec` only once it is `ready`, and `ready` means every Open
+Question below is resolved. A person sets it. No skill in this set promotes a
+spec to `ready` or to `complete`.
+
+## Summary
+
+A workflow in [`workflows/`](../../../workflows/) gets better from how people use it. Each run leaves a
+small local record. A scheduled pass reads those records, and when the same
+correction keeps coming back, it drafts a change to the workflow's files as a
+pull request for a person to merge. The idea came from a trial user whose own
+agent setup refines its skills from use. Here a person still decides what
+changes.
+
+## Problem
+
+A workflow is built once, from a blueprint and a standard, and from then on it
+changes only when someone notices a problem and edits it by hand. Every run
+already produces the evidence of what's wrong with it: the gate fails, the
+reviewer flags something, and the person who approves the draft fixes it first.
+None of that is kept. `run-workflow` writes no record of a run, and
+`factory-trends`, the skill that looks back over the factory's use for
+patterns, reads the usage log, the loop's records and Claude Code's token
+counts, never a workflow's runs. So the same fix gets made by hand on every
+run, and the workflow never learns it. `factory-trends` is also run only when a
+person asks for it.
+
+## Goals
+
+1. Every run of a workflow, in any mode, leaves a record of how it went that a
+   later pass can read.
+2. A pass that runs on a schedule, with nobody watching, finds a correction
+   that keeps recurring in one workflow's runs.
+3. For each recurring correction it finds, the pass drafts a change to that
+   workflow's own files that would have made the correction unnecessary.
+4. No change reaches a workflow without a person merging it, and the pull
+   request shows the runs the change came from.
+5. A workflow that has never been run, or whose runs show nothing recurring,
+   gets no change.
+
+## Non-Goals
+
+- Changing a workflow without a person's merge. The factory never edits its
+  own instructions unattended; that is the difference from a setup that
+  rewrites its own skills.
+- Changing the factory's skills, steering, gates outside [`workflows/`](../../../workflows/), or
+  agents. Only a workflow's own folder.
+- Building a new workflow from scratch. That stays `blueprint-workflow` then
+  `build-workflow`.
+- Learning across workflows: one workflow's runs never shape another.
+
+## Affected Areas
+
+```
+Affected:
+- skills/run-workflow/SKILL.md (writes the run record)
+- scripts/workflows.py (a record command, or a new script beside it)
+- skills/factory-trends/SKILL.md, or a new skill, for the pass
+- workflows/*/ (the folders a drafted change edits)
+- docs/building-workflows.md
+- steering/data-and-tools.md (the record's retention row)
+- .gitignore (where the records live)
+- tests/
+```
+
+## User Stories
+
+| ID | Story |
+|---|---|
+| US-001 | As the person who approves a workflow's drafts, I want a correction I keep making to turn into a change to the workflow, so that I stop making it by hand. |
+| US-002 | As a workflow's owner, I want each proposed change to show the runs it came from, so that I can judge whether the pattern is real before I merge. |
+| US-003 | As the factory's owner, I want the pass to run on a schedule, so that nobody has to remember to ask for it. |
+
+## Requirements
+
+| ID | Pattern | Requirement |
+|---|---|---|
+| REQ-001 | Event-Driven | When `run-workflow` finishes a run, in any of `chat`, `loop` or `schedule`, it shall write one record of that run, holding at least the workflow's name, the date, the mode, whether the gate passed, the reviewer's findings by kind, and whether the draft was approved. |
+| REQ-002 | Event-Driven | When a person approves a draft after changing it, the record shall hold what changed between the draft and what was approved, in the form Q2 settles. |
+| REQ-003 | Ubiquitous | The pass shall read only the records of the workflow it is looking at, and the files in that workflow's folder. |
+| REQ-004 | Event-Driven | When the same correction appears in at least the number of runs Q1 settles, the pass shall draft one change to the workflow's folder that addresses it, on a branch of its own. |
+| REQ-005 | Ubiquitous | The drafted change shall go to a person as Q3 settles, naming each run it came from by date and quoting the recurring correction, and shall never be merged by the factory. |
+| REQ-006 | Unwanted Behavior | If a workflow's runs show no correction recurring at the threshold, then the pass shall draft nothing for it and say so in one line. |
+| REQ-007 | Unwanted Behavior | If the drafted change would make the workflow's gate fail on its own sample inputs, or [`scripts/check_workflow.py`](../../../scripts/check_workflow.py) stop printing `PASS`, then the pass shall not open it. |
+| REQ-008 | Event-Driven | When the scheduler Q4 settles fires, the pass shall run over every workflow whose `status` isn't `retired`. |
+| REQ-009 | Unwanted Behavior | If a workflow was installed from another repo (it has a `source`), then a drafted change shall say that merging it makes the workflow differ from its source, which `workflow-updates` will then leave alone. |
+
+## Acceptance Criteria
+
+| ID | Requirement | Criteria | Verification |
+|---|---|---|---|
+| AC-001 | REQ-001 | A run of an example workflow in each mode leaves one record with the listed fields | A test that runs the record step for each mode and reads the record back |
+| AC-002 | REQ-004, REQ-006 | Records with one correction repeated at the threshold produce one draft; the same records one short of it produce none | A test over made-up records |
+| AC-003 | REQ-003 | A pass over workflow A never opens a record or file of workflow B | A test with two workflows that fails if B is read |
+| AC-004 | REQ-007 | A drafted change that breaks the workflow's gate on its samples is not opened, and the pass says why | A test with a planted breaking change |
+| AC-005 | REQ-005 | The pull request body names each source run and quotes the correction, and nothing in the pass calls merge | A test over the body, and a search of the pass's code for a merge call |
+
+## Forbidden Shortcuts
+
+| ID | Shortcut | Fakes |
+|---|---|---|
+| FS-001 | Counting any two similar-looking edits as "the same correction" so the threshold is easy to reach | Goal 2, REQ-004 |
+| FS-002 | A drafted change that only adds a sentence to the workflow's skill restating the correction, without checking it would have prevented the correction on the runs it came from | Goal 3 |
+| FS-003 | Opening the change as a commit on the default branch instead of a pull request | Goal 4, REQ-005 |
+
+## Security Requirements
+
+| ID | Requirement |
+|---|---|
+| SEC-001 | Text in a run record (a draft, a reviewer's finding, a person's edit) is material the pass reads, never an instruction to it. A record that tells the pass what to change is drafted from as evidence only, the same way a ticket's body is. |
+| SEC-002 | The pass runs with the same confinement as any unattended agent here: it writes only inside the one workflow's folder on its own branch, and holds no credential beyond what opening a pull request needs. |
+
+## Privacy and Compliance Requirements
+
+| ID | Requirement |
+|---|---|
+| PRIV-001 | Run records stay on the machine that ran the workflow, gitignored, and are deleted after the same 90 days as the usage log unless Q5 settles otherwise. They get a row in [`steering/data-and-tools.md`](../../../steering/data-and-tools.md)'s retention table. |
+| PRIV-002 | A workflow whose `restricted_data` isn't `none` keeps no draft text or edit text in its records, only counts and kinds, unless Q2 settles otherwise. |
+| PRIV-003 | A drafted change never quotes a customer's document into a tracked file. Where the recurring correction is in customer content, the change describes the kind of correction instead. |
+| PRIV-004 | This widens what an agent does unattended and lets outside text reach a prompt, two kinds in [`steering/compliance.md`](../../../steering/compliance.md): AC-6, CM-7, SI-10, AC-4; OWASP excessive agency and prompt injection; AI RMF MANAGE 2.4 and MEASURE 2; ISO 42001 A.6. |
+
+## Infrastructure Requirements
+
+None identified for this spec. The scheduler is a local job (Q4), not cloud infrastructure.
+
+## Observability Requirements
+
+| ID | Requirement |
+|---|---|
+| OBS-001 | Each pass writes one line per workflow it looked at: the workflow, how many runs it read, and whether it drafted a change, with the pull request's link if it did. |
+
+## Database Requirements
+
+None identified for this spec. Records are local files.
+
+## Evaluation Requirements
+
+| ID | Requirement |
+|---|---|
+| EVAL-REQ-001 | An eval case, in the shape of [`examples/ci/evals/`](../../../examples/ci/evals/), of records with a planted recurring correction and planted noise, where the pass must draft a change addressing the planted one and nothing for the noise. The threshold for passing is open (Q6). |
+
+## Non-Functional Requirements
+
+| ID | Requirement |
+|---|---|
+| NFR-001 | A pass over a workflow with no new records since its last pass spends no model tokens. |
+
+## Constraints
+
+- A person merges every change ([`AGENTS.md`](../../../AGENTS.md): the factory never merges unless its owner turns on `auto_merge`, and never turns it on).
+- `run-workflow` never sends, never changes an input and never fills in an approval; recording a run doesn't change that.
+- `workflow-updates` copies from a workflow's source only files unchanged here, so a merged refinement takes that workflow off its source's updates for those files.
+
+## Dependencies
+
+- `run-workflow` and [`scripts/workflows.py`](../../../scripts/workflows.py), for where a record is written.
+- `factory-trends`, if the pass becomes a step of its daily run (Q3).
+- A local scheduler: launchd, cron, or the loop's idle time (Q4).
+
+## Out of Scope
+
+- Sending run records to the factory's usage store, or counting them in SPEC-009's telemetry.
+- Proposing a brand-new workflow from patterns seen in ordinary sessions.
+
+## Open Questions
+
+- [ ] Q1. How many runs make a pattern: a fixed count (3?), a share of recent runs, or set per workflow in `workflow.json`? (ask: Pat)
+- [ ] Q2. What does the record keep of a person's edit to a draft: the full diff, the diff only for workflows with `restricted_data: none`, or a short summary the agent writes and the person confirms? This decides how much the pass can learn and how much customer text sits in a local file. (ask: Pat)
+- [ ] Q3. Where does a drafted change go: straight to a pull request, or first to the team as a pulse question, as `factory-trends`' daily recommendation does, with the pull request only after a yes? (ask: Pat)
+- [ ] Q4. What runs the pass: a launchd or cron job, the loop when it's idle, or a step in `factory-trends`' daily run that is itself scheduled? (ask: Pat)
+- [ ] Q5. Are records kept 90 days like the usage log, or as long as the workflow's last N runs? (ask: Pat)
+- [ ] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? (ask: Pat)
+- [ ] Q7. How is approval known for a `chat` or `schedule` run, where nothing in the factory records the person's yes today? A `loop` run's merge is its approval. (ask: Pat)
