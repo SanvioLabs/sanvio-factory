@@ -144,7 +144,9 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T035 R07, R09, R10: one check of the reader (`reader_problem()`, `config_reader()`) for the evaluator and the context reader; guard exports `plain_read()`, which its own MCP rule and the loop both call, and the loop catches only a missing or older guard; `CONTEXT_REFUSED` no longer repeats guard's write verbs, keeping only insert and drop, which guard doesn't hold
   - Requirements: REQ-003, SEC-002
   - Verification: `python3 -m unittest tests.test_loop -k test_loop_json_refuses_names -k Evaluator tests.test_context_connector tests.test_agent_hooks`
-- [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
+- [x] T026 R11: the pure context helpers to [`scripts/context_connector.py`](../../../scripts/context_connector.py), in the follow-up PR Pat ruled for (2026-12-04): 32 names, 273 lines, no behaviour changed; the review workflows check the module out beside `loop.py`
+  - Requirements: NFR-001
+  - Verification: `python3 -m unittest tests.test_loop -k ContextConnector tests.test_review_pr_reusable`
 
 ## Final Verification
 
@@ -390,7 +392,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R08 | HIGH | review-principles (significant) | The report reaches the plan and the build by two channels: `rounds[n]["context"]["text"]` and `look_up()`'s return value. | `Loop.plan()`, the Shape step | FIXED 9d51d34 |
 | R09 | HIGH | review-principles (significant) | `guard_reads()` copies guard.py's name split instead of calling a function guard exports, and it swallows every exception. | `guard_reads()` (~l. 2105) | FIXED, guard.plain_read() |
 | R10 | HIGH | review-principles (significant) | `CONTEXT_REFUSED`'s write verbs duplicate guard's `WRITE_VERBS`, which makes three refusal rules to keep in step. | `CONTEXT_REFUSED` | FIXED, guard's write verbs not repeated |
-| R11 | HIGH | review-principles (significant) | About 270 lines of context helpers in a 10,179-line `loop.py`, and `look_up()` mixes seven concerns. The pure helpers belong in their own module; a follow-up PR would do. | [`scripts/loop.py`](../../../scripts/loop.py) | DEFERRED, follow-up PR (Pat) |
+| R11 | HIGH | review-principles (significant) | About 270 lines of context helpers in a 10,179-line `loop.py`, and `look_up()` mixes seven concerns. The pure helpers belong in their own module; a follow-up PR would do. | [`scripts/loop.py`](../../../scripts/loop.py) | FIXED in the follow-up PR |
 | R12 | HIGH | cto | The name check over-refuses real metadata tools (`describe_table`, `lookup_term`, `get_last_updated`). Its message gives no remedy, a dotted name such as `datahub.search` gets a misleading error, and nothing says how to list a server's tool names. | `context_problem()` messages, the example README | FIXED, context_allow (Pat) |
 | R13 | MEDIUM | code-review | The example server dies on a malformed request (a non-object `arguments`, a list `name`), and every later lookup in the run fails. | [`examples/context-connector/server.py`](../../../examples/context-connector/server.py) `call()`, `reply()`, `serve()` | FIXED a8a5cc8 |
 | R14 | MEDIUM | cto | A `gh` failure at start refuses the whole loop ("no issue is taken"), though a lookup is meant to be a help and never a gate. | `run()` (~l. 9300) | OPEN |
@@ -440,7 +442,7 @@ report lines, credential echo, the privacy check's repo, a factory at the home f
 ran live five times, the last at eb46696.
 
 Open, none blocking: R14 to R17 (MEDIUM: start-time gh failure is fatal, fixed timeouts, no CI run of the real
-`claude` path, small duplications), R21 to R23 (LOW), R24, R25 and R27 (INFO), and R11, deferred by Pat to a follow-up PR (T026). Known limits, in
+`claude` path, small duplications), R21 to R23 (LOW), R24, R25 and R27 (INFO), and R11, done in its follow-up PR (T026). Known limits, in
 HOW-IT-WORKS.md: the sandbox is macOS's, and the credential mask is line by line.
 
 **Recommendation: Complete.** Every requirement is met with a test or a recorded live run, and no CRITICAL or HIGH

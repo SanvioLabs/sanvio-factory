@@ -401,6 +401,7 @@ jobs:
             /review-rubric.json
             /scripts/loop.py
             /scripts/names.py
+            /scripts/context_connector.py
             /scripts/review_grade.py
             /scripts/review_report.py
             /scripts/review_threads.py
@@ -741,6 +742,7 @@ jobs:
             /skills/review-pr/report.schema.json
             /scripts/loop.py
             /scripts/names.py
+            /scripts/context_connector.py
             /scripts/review_grade.py
             /scripts/review_report.py
           sparse-checkout-cone-mode: false
