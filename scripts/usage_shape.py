@@ -34,6 +34,7 @@ QUESTIONS = {
     "RQ-8": "What is each node's loop working on now, at which step, and where can someone review it?",
     "RQ-9": "How many pull requests does the loop open, and how many get merged or closed, by project?",
     "RQ-10": "What did each node's loop work on through the day, step by step?",
+    "RQ-11": "Which Claude plan does each node sign in on, and which model does each of its loops run?",
 }
 
 
@@ -69,6 +70,14 @@ LABEL = Kind("a label of at most 100 letters, digits, spaces and :_./@-", lambda
 TS = Kind("a UTC time, YYYY-MM-DDTHH:MM:SSZ", lambda v: isinstance(v, str) and bool(TS_RE.match(v)))
 REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
 REPO = Kind("a GitHub repository as owner/name", lambda v: isinstance(v, str) and bool(REPO_RE.match(v)))
+# A word from the agent's own login or usage records: a plan or tier such as max_20x, a sign-in method such as
+# claude.ai, or a model such as claude-opus-5-5 or opus[1m]. Never an email, an organization or an id.
+WORD_RE = re.compile(r"[a-z0-9_.-]{1,40}\Z")
+WORD = Kind("a lowercase word of at most 40 letters, digits and _.-", lambda v: isinstance(v, str)
+            and bool(WORD_RE.match(v)))
+MODEL_RE = re.compile(r"[A-Za-z0-9._:\[\]-]{1,80}\Z")
+MODEL = Kind("a model name of at most 80 letters, digits and ._:[]-", lambda v: isinstance(v, str)
+             and bool(MODEL_RE.match(v)))
 STEPS = ("SHAPE", "BUILD", "TEST", "VALIDATE", "SCALE", "")  # the loop's steps, and "" before the first
 
 
@@ -236,9 +245,11 @@ PULL = Obj({"issue": INT, "pr": INT, "state": OneOf("open", "merged", "closed"),
             "closed": Maybe(TS)})
 LOOP_BEAT = Obj({"label": LABEL, "alive": BOOL, "on_purpose": Optional(BOOL), "waiting": INT, "issue": Maybe(INT), "tokens": Maybe(INT),
                  "budget": Maybe(INT), "repo": Optional(Maybe(REPO)), "work": Optional(ListOf(WORK)),
-                 "prs": Optional(ListOf(PULL))})
+                 "prs": Optional(ListOf(PULL)), "model": Optional(Maybe(MODEL))})
+# The machine's Claude login (RQ-11): how it signs in, its plan and its tier, as `claude auth status` names them.
+CLAUDE = Obj({"method": Maybe(WORD), "plan": Maybe(WORD), "tier": Maybe(WORD)})
 HEARTBEAT_KEYS = {"v": OneOf(V), "kind": OneOf("heartbeat"), "node": NAME, "ts": TS, "factory": FACTORY,
-                  "loops": ListOf(LOOP_BEAT)}
+                  "loops": ListOf(LOOP_BEAT), "claude": Optional(Maybe(CLAUDE))}
 
 ENVELOPE = "envelope: needed to read, order or de-duplicate any bundle"
 SERVES = {
@@ -268,7 +279,8 @@ SERVES = {
     "loops.work.round": ["RQ-8"], "loops.work.max_rounds": ["RQ-8"], "loops.work.pr": ["RQ-8"],
     "loops.work.since": ["RQ-8"], "loops.work.tokens": ["RQ-8"],
     "loops.prs": ["RQ-9"], "loops.prs.issue": ["RQ-9"], "loops.prs.pr": ["RQ-9"], "loops.prs.state": ["RQ-9"],
-    "loops.prs.opened": ["RQ-9"], "loops.prs.closed": ["RQ-9"],
+    "loops.prs.opened": ["RQ-9"], "loops.prs.closed": ["RQ-9"], "loops.model": ["RQ-11"],
+    "claude": ["RQ-11"], "claude.method": ["RQ-11"], "claude.plan": ["RQ-11"], "claude.tier": ["RQ-11"],
 }
 
 

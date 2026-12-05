@@ -52,6 +52,20 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
 
+## 2026-12-05: Factory health shows each machine's Claude plan and each loop's model
+
+*Nodes now* has two new columns, the Claude plan and tier each machine signs in on, such as `max` / `max_20x` or `team`. *Loops now* has a new column, the model each loop's agent last ran on, such as `claude-opus-5-5`. This answers RQ-11.
+
+Each heartbeat now carries:
+- `claude`: the sign-in method, plan and tier, read from `claude auth status`. Nothing else that command prints leaves the machine: no email, no organization, no ids.
+- `model` on each listed loop, taken from its newest usage record.
+
+A heartbeat without them still passes.
+
+Files: [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/usage_shape.py`](scripts/usage_shape.py), [`examples/usage-store/queries/views.sql`](examples/usage-store/queries/views.sql), [`examples/usage-store/queries/health-nodes.sql`](examples/usage-store/queries/health-nodes.sql), [`examples/usage-store/queries/health-loops.sql`](examples/usage-store/queries/health-loops.sql), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`docs/specs/004-usage-export/SPEC.md`](docs/specs/004-usage-export/SPEC.md), [`tests/test_send_usage.py`](tests/test_send_usage.py), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** update the store before the machines. A store on the old shape rejects a heartbeat carrying `claude` or `model`, so rebuild and deploy the store first, then update each machine. The heartbeat finds `claude` on its `PATH`, or in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
+
 ## 2026-12-05: Three Claude Code settings, tested at the flag tier
 
 [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) records what happened when three settings were tried (#632), at the flag tier: the tier the loop gives its build agents their sandbox block through, and a stand-in for an administrator's managed settings. `sandbox.allowUnsandboxedCommands: false` stopped a command the model retried with the sandbox off, even with permission prompts bypassed, and a settings `env` value beat the person's own `export` in Bash and in a hook. Claude Code didn't exit at start-up when the sandbox binary was blocked, as `failIfUnavailable` promises: each command failed with exit 126 instead, and `sandbox_settings`' docstring in [`scripts/loop.py`](scripts/loop.py) now says so. `sandbox.failIfUnavailable` and the managed MCP allowlist weren't tested, and none of the three has been tried at the managed tier yet: the doc has the steps for that run.
