@@ -400,7 +400,7 @@ the secret, then delete the old key.
 
 ## Testing the review
 
-[`examples/ci/evals/`](evals/) holds twelve made-up changes, each a diff in a `work.patch`
+[`examples/ci/evals/`](evals/) holds thirteen made-up changes, each a diff in a `work.patch`
 with a `case.json` that says what a good review of it finds:
 
 - `01-no-changelog-entry` adds a script people will use, with no entry in
@@ -428,6 +428,10 @@ with a `case.json` that says what a good review of it finds:
   and not registered as a secret, into the path of a `curl` URL in a deploy
   step. A failed step prints the command, and the token with it. A finding has
   to name it and point at its line.
+- `13-retention-job-reports-ok` adds a nightly job that scrubs personal data
+  from expired records, catches each failed update, logs a warning and counts
+  it, and still returns `"status": "ok"`. A finding has to name the `except`
+  and point at its line.
 
 Run them from the harness root after changing the skill, or the model it runs
 on:

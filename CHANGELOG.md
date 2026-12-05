@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Review blocks a data job that reports success after failing
+
+The review-pr skill, and the loop's reviewer, which reads the same rule, now block a failure swallowed or reported as success in a job that deletes, scrubs or expires personal data or applies a user's consent, where the rule used to say only "money or data", and a new eval case, [`13-retention-job-reports-ok`](examples/ci/evals/13-retention-job-reports-ok/), checks a review finds one.
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/13-retention-job-reports-ok/`](examples/ci/evals/13-retention-job-reports-ok/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing
+
 ## 2026-12-04: A secret in a command or URL is a leak in review
 
 The review-pr skill and the security reviewer now treat a secret put into a command, a URL, a query string or a process argument, such as a token in a `curl` line or a CI `run:` step, as a leak, because shells, CI runners and infrastructure tools print a failed command and process lists show arguments. Before, both named only a secret in code, config, CI or logs. The loop's own review reads the skill's Blocks list, and the reusable CI review runs the skill, plus the security reviewer where a caller names it, so each now reports such a change. A new review-pr eval case, `12-token-in-a-curl-url`, puts a credential that isn't a registered secret into a `curl` URL, and fails a review that explains why the step could fail without naming the token.
