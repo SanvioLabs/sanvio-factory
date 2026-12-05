@@ -78,17 +78,18 @@ FROM (
 -- Each node's latest heartbeat: the validator keeps only that one, as latest.json, so a query reads one small
 -- file a node. Older heartbeats under accepted/ from before it did are left to expire, unread.
 CREATE OR REPLACE VIEW heartbeats AS
-SELECT node, ts, factory, loops FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
+SELECT node, ts, factory, loops, claude FROM read_json('${USAGE_ROOT}/accepted/*/heartbeat/latest.json', ignore_errors = true, columns = {
     'v': 'INTEGER', 'kind': 'VARCHAR', 'node': 'VARCHAR', 'ts': 'TIMESTAMPTZ',
     'factory': 'STRUCT("commit" VARCHAR, changelog VARCHAR)',
-    'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[], prs STRUCT(issue BIGINT, pr BIGINT, state VARCHAR, opened TIMESTAMPTZ, closed TIMESTAMPTZ)[])[]'
+    'loops': 'STRUCT(label VARCHAR, alive BOOLEAN, on_purpose BOOLEAN, waiting INTEGER, issue BIGINT, tokens BIGINT, budget BIGINT, repo VARCHAR, work STRUCT(issue BIGINT, step VARCHAR, round INTEGER, max_rounds INTEGER, pr BIGINT, since TIMESTAMPTZ, tokens BIGINT)[], prs STRUCT(issue BIGINT, pr BIGINT, state VARCHAR, opened TIMESTAMPTZ, closed TIMESTAMPTZ)[], model VARCHAR)[]',
+    'claude': 'STRUCT(method VARCHAR, plan VARCHAR, tier VARCHAR)'
 })
 WHERE kind = 'heartbeat';
 
--- Each node's latest heartbeat, one row per loop on it.
+-- Each node's latest heartbeat, one row per loop on it, with the node's Claude login (RQ-11).
 CREATE OR REPLACE VIEW loop_beats AS
-SELECT node, ts, l.* FROM (
-    SELECT node, ts, unnest(loops) AS l FROM (
+SELECT node, ts, claude, l.* FROM (
+    SELECT node, ts, claude, unnest(loops) AS l FROM (
         SELECT *, row_number() OVER (PARTITION BY node ORDER BY ts DESC) AS newest FROM heartbeats
     ) WHERE newest = 1
 );
