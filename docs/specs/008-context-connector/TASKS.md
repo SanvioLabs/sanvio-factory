@@ -262,6 +262,19 @@ The same miss as before: ordered_at assumed to be Los Angeles time, named in the
 The earlier runs: issue #11 with PR #13 (bb125fd), issue #14 with PR #15 (a4ff1be), and issue #12 without the
 connector, blocked.
 
+### AC-010 on the hardened loop, at e72b282, 2026-12-05
+
+Connector in the project's entry, server in the strict sandbox, the reader closing blocks with END TERM, issue
+SanvioLabs/sanvio-starter-loop-sandbox#18:
+
+```
+CONTEXT done context.md: 2 terms with search_terms, get_definition, get_lineage (2 END TERM lines in the report);
+  plan; build round 1, 2 files; tests passed; review PASS; pull request SanvioLabs/sanvio-starter-loop-sandbox#19.
+SQL: shipped or delivered, the 90 days to the reporting date, wholesale and internal accounts left out, and this
+  time ordered_at read as UTC and shifted to Los Angeles days, daylight saving included.
+Context looked up: the three tools called, both terms certified.
+```
+
 ### R06 live probe, 2026-12-04
 
 `context_mcp()`'s argv for a connector with `"env": {"CATALOG_TOKEN": "keychain:x"}`, run as built, `sandboxed()`
@@ -355,7 +368,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R16 | MEDIUM | cto | No CI test runs the real `claude -p --mcp-config --allowedTools` path, so a CLI change breaks it into a quiet no-op. The docs don't name the `claude` version it was verified on. | tests | OPEN |
 | R17 | MEDIUM | review-principles (minor) | The env-scrub argv is built twice. `picked.timeout` and `picked.tool_uses` are hidden side channels into `agent()`. `context_problem()` is 50 lines. The reopened-PR comment repeats `pr_body`'s composition. | `evaluator_mcp()`, `context_mcp()`, `stream()` | OPEN |
 | R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | FIXED, tell the planner (Pat) |
-| R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | FIXED, run at c558384 |
+| R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | FIXED, run at e72b282 (#18, PR #19) |
 | R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | FIXED, gh's own repo checked against origin |
 | R21 | LOW | viper (risk 2), requirement walk | PR cells still pass `www.` autolinks and `GH-3`, and SOURCE is free text. | `context_section()` `cell()` | OPEN |
 | R22 | LOW | code-review | An errored call is reported as "called none of the connector's tools". A reader naming stream-json without `--verbose` passes the start check. `context.md` is written even when it isn't used. | `called_tools()`, `context_problem()`, `look_up()` | OPEN |
