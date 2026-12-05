@@ -827,6 +827,7 @@ work from the company's definition of "active customers" rather than a guess.
 |---|---|---|
 | `context_connector` | `{}` | `{"command": "...", "tools": [...]}`: the shell command that starts the server, and each of its lookup tools the reader may call, by the server's name for it. `{}` looks nothing up |
 | `context_refuse` | `[]` | More words that refuse a tool by name, on top of the loop's own list. It can add words, never remove one |
+| `context_allow` | `[]` | Tool names from `context_connector`'s `tools` that skip the tool-name check, on your word that each returns definitions only, such as a catalog's `get_data_product` or `describe_table`. The loop says at start which it lets through. Set it beside the connector, in the project's entry |
 
 It reads definitions, never data. The loop refuses to start when a tool's
 name holds a word that marks one reaching data or changing something (query,
@@ -879,7 +880,9 @@ A lookup is a help, never a gate. One that exits non-zero, says nothing,
 got no answer from any of the named tools (so its report didn't come from the
 connector: a call that errored, an expired sign-in say, doesn't count),
 or takes the issue over `max_issue_tokens` is logged, the pull request says it
-wasn't used, and the issue is planned without it. A term the report marks
+wasn't used, and the issue is planned without it: the planner is told a
+lookup was tried and not used, and why, so it names the business terms the
+change rests on as assumptions in the plan's Decisions. A term the report marks
 `draft` or `deprecated` doesn't stop the issue either; the pull request shows
 its status.
 
@@ -902,10 +905,14 @@ the value rather than taking it on the command line. A name the reader's own
 process reads to change how it runs (`PATH`, `NODE_OPTIONS`, `HTTPS_PROXY`,
 anything starting `CLAUDE`, `ANTHROPIC_` or `SANVIO_`, and the like) is
 refused, since the value is set in that process for the server to inherit.
-`env` reads the Keychain, so it needs macOS, and the sandbox is macOS's too:
-on Linux the server runs unsandboxed, with your account's files in reach, and
-finds its credential itself, by a profile or a file it reads; a token in the
-command text would be in every process listing, so don't put one there. Add the server to Approved tools in
+`keychain:` needs macOS. Elsewhere, and on a Mac too if you'd rather, name
+one of the loop's own variables instead, `"env": {"CATALOG_TOKEN":
+"env:FERNHILL_CATALOG_TOKEN"}`, set where the loop starts, such as a systemd
+unit's `EnvironmentFile`; it's handed over the same way, and an unset one
+skips the lookup. The sandbox is macOS's alone: on Linux the server runs
+unsandboxed, with your account's files in reach, so allow only a server whose
+source you trust. Never put a token in the command text: it would be in every
+process listing. Add the server to Approved tools in
 [`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
 for a customer's graph, have the customer's agreement in writing first.
 

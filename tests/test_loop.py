@@ -11382,7 +11382,9 @@ class TestProject(unittest.TestCase):
                 (self.harness / "loop.json").unlink(missing_ok=True)
                 self.assertEqual(loop.Loop(self.harness, project=self.project).cfg.get(key, default), default)
                 self.harness_config({key: "from harness", "projects": {"other": {key: "other"}}})
-                self.assertEqual(loop.Loop(self.harness, project=self.project).cfg[key], "from harness")
+                # An ENTRY_ONLY_KEYS key at the top level is the factory's own repo's, never a project's (R01).
+                self.assertEqual(loop.Loop(self.harness, project=self.project).cfg[key],
+                                 default if key in loop.ENTRY_ONLY_KEYS else "from harness")
                 self.harness_config({key: "from harness", "projects": {"app": {key: "from entry"}}})
                 self.assertEqual(loop.Loop(self.harness, project=self.project).cfg[key], "from entry")
                 # What the project's own file says is never used, whatever it is.
@@ -20560,8 +20562,9 @@ class TestContextConnector(unittest.TestCase):
                          ({"HTTPS_PROXY": "keychain:x"}, "isn't a variable"),
                          ({"https_proxy": "keychain:x"}, "isn't a variable"),
                          ({"DYLD_INSERT_LIBRARIES": "keychain:x"}, "isn't a variable"),
-                         ({"TOKEN": "plain-value"}, "only keychain:<item>"),
-                         ({"TOKEN": "keychain:a b"}, "only keychain:<item>")):
+                         ({"TOKEN": "plain-value"}, "only keychain:<item> or env:<NAME>"),
+                         ({"TOKEN": "keychain:a b"}, "only keychain:<item> or env:<NAME>"),
+                         ({"TOKEN": "env:lower"}, "only keychain:<item> or env:<NAME>")):
             with self.subTest(env=env):
                 found = loop.context_problem(dict(base, context_connector=dict(good, env=env)))
                 self.assertIsNotNone(found)
@@ -20569,6 +20572,57 @@ class TestContextConnector(unittest.TestCase):
         with mock.patch.object(loop.sys, "platform", "darwin"):
             self.assertIsNone(loop.context_problem(dict(base, context_connector=dict(
                 good, env={"CATALOG_TOKEN": "keychain:fernhill-catalog"}))))
+        with mock.patch.object(loop.sys, "platform", "linux"):
+            found = loop.context_problem(dict(base, context_connector=dict(good, env={"T": "keychain:x"})))
+            self.assertIn("use env:<NAME> here", found[1])
+            self.assertIsNone(loop.context_problem(dict(base, context_connector=dict(
+                good, env={"CATALOG_TOKEN": "env:FERNHILL_CATALOG_TOKEN"}))))
+
+    def test_an_env_credential_from_the_loop_s_own_environment_is_handed_the_same_way(self):
+        # Pat's ruling for Linux: env:<NAME> reads the loop's own variable, set where it starts.
+        self.on(env={"CATALOG_TOKEN": "env:FERNHILL_CATALOG_TOKEN"})
+        with mock.patch.dict(os.environ, {"FERNHILL_CATALOG_TOKEN": "fake-env-token-for-test"}), \
+                mock.patch.object(loop.sys, "platform", "linux"):
+            self.go()
+        self.assertEqual((self.state / "context-env").read_text(), "fake-env-token-for-test")
+        self.assertNotIn("fake-env-token-for-test", (self.state / "context-mcp.json").read_text())
+        self.assertNotEqual((self.state / "plan-catalog-token").read_text(), "fake-env-token-for-test")
+
+    def test_an_unset_env_credential_skips_the_lookup(self):
+        self.on(env={"CATALOG_TOKEN": "env:FERNHILL_CATALOG_TOKEN"})
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FERNHILL_CATALOG_TOKEN", None)
+            self.go()
+        self.assertIn("#12 CONTEXT not used, the variable FERNHILL_CATALOG_TOKEN for CATALOG_TOKEN isn't set where "
+                      "the loop runs; planning without it", self.context_lines())
+
+    def test_context_allow_lets_a_named_tool_past_the_name_check_and_says_so(self):
+        base = dict(loop.DEFAULTS, reader_agent="claude -p")
+        tools = {"command": "s", "tools": ["get_data_product", "describe_table", "get_definition"]}
+        self.assertIsNotNone(loop.context_problem(dict(base, context_connector=tools)))
+        self.assertIn("context_allow", loop.context_problem(dict(base, context_connector=tools))[1])
+        self.assertIsNone(loop.context_problem(dict(base, context_connector=tools,
+                                                    context_allow=["get_data_product", "describe_table"])))
+        found = loop.context_problem(dict(base, context_connector=tools, context_allow=["get_rows"]))
+        self.assertEqual(found[0], "context_allow")
+        self.assertIn("get_rows", found[1])
+        self.assertEqual(loop.context_problem(dict(base, context_connector=tools, context_allow="x"))[0],
+                         "context_allow")
+        self.on()
+        self.cfg["context_connector"]["tools"] = ["get_data_product"]
+        self.cfg["context_allow"] = ["get_data_product"]
+        self.go()
+        self.assertIn("context_allow lets get_data_product through the tool-name check, on loop.json's word that "
+                      "each returns definitions only", "\n".join(self.context_lines()))
+
+    def test_a_lookup_that_was_not_used_is_said_to_the_planner_alone(self):
+        # Pat's ruling on review-spec R18: the planner is told, so it names the terms as assumptions.
+        self.on()
+        (self.state / "context-fails").write_text("1")
+        self.go()
+        self.assertIn("A context lookup was tried for this issue and not used (the context reader exited 3)",
+                      self.prompt("plan"))
+        self.assertNotIn("context lookup was tried", self.prompt("build"))
 
     def test_the_server_runs_in_the_sandbox_where_commands_do(self):
         self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}

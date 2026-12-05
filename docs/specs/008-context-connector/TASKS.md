@@ -91,13 +91,41 @@ else. Task IDs are sequential across the whole spec.
   - Requirements: AC-007
   - Verification: `python3 -m unittest tests.test_context_connector`
 
+## Phase 6: the fix round's re-review, and Pat's rulings of 2026-12-04
+
+A re-review of 415306a..551b9a9 ran four lenses: a requirement walk, `viper`, `code-review` and `cto`. The walk and
+`viper` ended early on a network error, so they ran again after this phase. The findings `code-review` and `cto`
+returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a follow-up, R18 tell the planner).
+
+- [x] T019 `context_digest()` ends a TERM block at its first blank line, takes a NOT FOUND line as one line, and caps misses apart from definitions; a report of misses alone is used
+  - Requirements: SEC-001
+  - Verification: `python3 -m unittest tests.test_loop -k test_text_after_a_block_or_a_miss -k test_misses_never_crowd_out -k test_a_report_of_misses_alone`
+- [x] T020 `env` refuses a name the reader's own process reads (SANVIO_, CLAUDE, ANTHROPIC_, NODE_, DYLD_, LD_, proxies and the like); no other step's process gets the credential
+  - Requirements: SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_loop_json_checks_the_connector_env -k test_a_keychain_credential`
+- [x] T021 The Keychain tests fake macOS, so they pass on Linux CI
+  - Verification: the same tests, `sys.platform` patched
+- [x] T022 A top-level connector a project run leaves out is said at start (`context_left_at_top()`)
+  - Requirements: SEC-004
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_top_level_connector_a_project_drops_is_said`
+- [x] T023 `context_allow`: tool names that skip the name check on the operator's word, each one of the connector's tools, said at start (Pat: R12)
+  - Requirements: REQ-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_context_allow`
+- [x] T024 `env:<NAME>`: a credential from the loop's own environment, any platform, handed the same way (Pat: Linux credentials)
+  - Requirements: REQ-005, SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_an_env_credential -k test_an_unset_env_credential`
+- [x] T025 A lookup that wasn't used is said to the planner, with why (Pat: R18)
+  - Requirements: REQ-007, AC-007
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_lookup_that_was_not_used_is_said_to_the_planner_alone`
+- [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
+
 ## Final Verification
 
 - [x] Acceptance criteria pass
-- [x] Unit tests pass
+- [ ] Unit tests pass (to rerun in full after Phase 6)
 - [x] Security requirements verified
 - [x] Documentation updated
-- [x] Independent review completed (`review-spec`, 2026-12-04: Not Complete, see Review Findings)
+- [ ] Independent review completed (`review-spec` ran 2026-12-04: Not Complete; a second run is due after Phase 6)
 
 ## Verification Evidence
 
@@ -307,14 +335,14 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R08 | HIGH | review-principles (significant) | The report reaches the plan and the build by two channels: `rounds[n]["context"]["text"]` and `look_up()`'s return value. | `Loop.plan()`, the Shape step | FIXED 9d51d34 |
 | R09 | HIGH | review-principles (significant) | `guard_reads()` copies guard.py's name split instead of calling a function guard exports, and it swallows every exception. | `guard_reads()` (~l. 2105) | OPEN |
 | R10 | HIGH | review-principles (significant) | `CONTEXT_REFUSED`'s write verbs duplicate guard's `WRITE_VERBS`, which makes three refusal rules to keep in step. | `CONTEXT_REFUSED` | OPEN |
-| R11 | HIGH | review-principles (significant) | About 270 lines of context helpers in a 10,179-line `loop.py`, and `look_up()` mixes seven concerns. The pure helpers belong in their own module; a follow-up PR would do. | [`scripts/loop.py`](../../../scripts/loop.py) | OPEN |
-| R12 | HIGH | cto | The name check over-refuses real metadata tools (`describe_table`, `lookup_term`, `get_last_updated`). Its message gives no remedy, a dotted name such as `datahub.search` gets a misleading error, and nothing says how to list a server's tool names. | `context_problem()` messages, the example README | OPEN |
+| R11 | HIGH | review-principles (significant) | About 270 lines of context helpers in a 10,179-line `loop.py`, and `look_up()` mixes seven concerns. The pure helpers belong in their own module; a follow-up PR would do. | [`scripts/loop.py`](../../../scripts/loop.py) | DEFERRED, follow-up PR (Pat) |
+| R12 | HIGH | cto | The name check over-refuses real metadata tools (`describe_table`, `lookup_term`, `get_last_updated`). Its message gives no remedy, a dotted name such as `datahub.search` gets a misleading error, and nothing says how to list a server's tool names. | `context_problem()` messages, the example README | FIXED, context_allow (Pat) |
 | R13 | MEDIUM | code-review | The example server dies on a malformed request (a non-object `arguments`, a list `name`), and every later lookup in the run fails. | [`examples/context-connector/server.py`](../../../examples/context-connector/server.py) `call()`, `reply()`, `serve()` | FIXED a8a5cc8 |
 | R14 | MEDIUM | cto | A `gh` failure at start refuses the whole loop ("no issue is taken"), though a lookup is meant to be a help and never a gate. | `run()` (~l. 9300) | OPEN |
 | R15 | MEDIUM | cto | `CONTEXT_TIMEOUT` and `CONTEXT_MAX_TURNS` can't be tuned, and a cold `npx` or slow catalog times out with only a "not used" line. | constants (~l. 2058) | OPEN |
 | R16 | MEDIUM | cto | No CI test runs the real `claude -p --mcp-config --allowedTools` path, so a CLI change breaks it into a quiet no-op. The docs don't name the `claude` version it was verified on. | tests | OPEN |
 | R17 | MEDIUM | review-principles (minor) | The env-scrub argv is built twice. `picked.timeout` and `picked.tool_uses` are hidden side channels into `agent()`. `context_problem()` is 50 lines. The reopened-PR comment repeats `pr_body`'s composition. | `evaluator_mcp()`, `context_mcp()`, `stream()` | OPEN |
-| R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | OPEN, Pat's ruling |
+| R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | FIXED, tell the planner (Pat) |
 | R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | FIXED, run at c558384 |
 | R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | OPEN |
 | R21 | LOW | viper (risk 2), requirement walk | PR cells still pass `www.` autolinks and `GH-3`, and SOURCE is free text. | `context_section()` `cell()` | OPEN |
