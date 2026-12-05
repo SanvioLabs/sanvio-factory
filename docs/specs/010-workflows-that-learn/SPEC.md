@@ -67,7 +67,8 @@ person asks for it.
 Affected:
 - skills/run-workflow/SKILL.md (writes the run record)
 - scripts/workflows.py (a record command, or a new script beside it)
-- skills/factory-trends/SKILL.md, or a new skill, for the pass
+- skills/factory-trends/SKILL.md (the pass is a step of its daily run, Q4)
+- scripts/pulse.py (the vote, Q3)
 - workflows/*/ (the folders a drafted change edits)
 - docs/building-workflows.md
 - steering/data-and-tools.md (the record's retention row)
@@ -90,11 +91,13 @@ Affected:
 | REQ-001 | Event-Driven | When `run-workflow` finishes a run, in any of `chat`, `loop` or `schedule`, it shall write one record of that run, holding at least the workflow's name, the date, the mode, whether the gate passed, the reviewer's findings by kind, and whether the draft was approved. |
 | REQ-002 | Event-Driven | When a person approves a draft after changing it, the record shall hold what changed between the draft and what was approved, in the form Q2 settles. |
 | REQ-003 | Ubiquitous | The pass shall read only the records of the workflow it is looking at, and the files in that workflow's folder. |
-| REQ-004 | Event-Driven | When the same correction appears in at least the number of runs Q1 settles, the pass shall draft one change to the workflow's folder that addresses it, on a branch of its own. |
-| REQ-005 | Ubiquitous | The drafted change shall go to a person as Q3 settles, naming each run it came from by date and quoting the recurring correction, and shall never be merged by the factory. |
+| REQ-004 | Event-Driven | When the same correction appears in at least 3 runs of one workflow (Q1), the pass shall draft one change to the workflow's folder that addresses it, on a branch of its own. |
+| REQ-005 | Ubiquitous | The drafted change shall first go to the team as a pulse question, in the shape `factory-trends`' daily recommendation uses (Q3). Only after the team's vote is yes shall it open as a pull request, naming each run it came from by date and quoting the recurring correction, and the factory shall never merge it. |
+| REQ-010 | Event-Driven | When the team's vote on a drafted change is no, the pass shall not propose that change again for that workflow until 3 new runs show the correction again. |
 | REQ-006 | Unwanted Behavior | If a workflow's runs show no correction recurring at the threshold, then the pass shall draft nothing for it and say so in one line. |
 | REQ-007 | Unwanted Behavior | If the drafted change would make the workflow's gate fail on its own sample inputs, or [`scripts/check_workflow.py`](../../../scripts/check_workflow.py) stop printing `PASS`, then the pass shall not open it. |
-| REQ-008 | Event-Driven | When the scheduler Q4 settles fires, the pass shall run over every workflow whose `status` isn't `retired`. |
+| REQ-008 | Event-Driven | When `factory-trends`' daily run runs (Q4), the pass shall run as one of its steps, over every workflow whose `status` isn't `retired`. |
+| REQ-011 | Optional | Where the daily run is started on a schedule with nobody watching, it shall run unattended up to the point a person's yes is needed, as Q8 settles. |
 | REQ-009 | Unwanted Behavior | If a workflow was installed from another repo (it has a `source`), then a drafted change shall say that merging it makes the workflow differ from its source, which `workflow-updates` will then leave alone. |
 
 ## Acceptance Criteria
@@ -102,10 +105,11 @@ Affected:
 | ID | Requirement | Criteria | Verification |
 |---|---|---|---|
 | AC-001 | REQ-001 | A run of an example workflow in each mode leaves one record with the listed fields | A test that runs the record step for each mode and reads the record back |
-| AC-002 | REQ-004, REQ-006 | Records with one correction repeated at the threshold produce one draft; the same records one short of it produce none | A test over made-up records |
+| AC-002 | REQ-004, REQ-006 | Records with one correction in 3 runs produce one draft; the same correction in 2 runs produces none | A test over made-up records |
 | AC-003 | REQ-003 | A pass over workflow A never opens a record or file of workflow B | A test with two workflows that fails if B is read |
 | AC-004 | REQ-007 | A drafted change that breaks the workflow's gate on its samples is not opened, and the pass says why | A test with a planted breaking change |
-| AC-005 | REQ-005 | The pull request body names each source run and quotes the correction, and nothing in the pass calls merge | A test over the body, and a search of the pass's code for a merge call |
+| AC-005 | REQ-005 | No pull request opens before the vote is yes; after a yes, the pull request body names each source run and quotes the correction; nothing in the pass calls merge | A test with a no, a not-yet and a yes vote from `scripts/pulse.py summary`, a test over the body, and a search of the pass's code for a merge call |
+| AC-006 | REQ-010 | After a no vote, 2 new runs with the correction propose nothing, and a third proposes it again | A test over made-up records and votes |
 
 ## Forbidden Shortcuts
 
@@ -133,7 +137,7 @@ Affected:
 
 ## Infrastructure Requirements
 
-None identified for this spec. The scheduler is a local job (Q4), not cloud infrastructure.
+None identified for this spec. The daily run is started by a local job on the machine (Q8), not cloud infrastructure.
 
 ## Observability Requirements
 
@@ -166,8 +170,8 @@ None identified for this spec. Records are local files.
 ## Dependencies
 
 - `run-workflow` and [`scripts/workflows.py`](../../../scripts/workflows.py), for where a record is written.
-- `factory-trends`, if the pass becomes a step of its daily run (Q3).
-- A local scheduler: launchd, cron, or the loop's idle time (Q4).
+- `factory-trends`' daily run, which the pass is a step of (Q4).
+- The pulse skill and [`scripts/pulse.py`](../../../scripts/pulse.py), for the vote (Q3), and a `Pulse folder` cleared in `company/DATA.md`.
 
 ## Out of Scope
 
@@ -176,10 +180,11 @@ None identified for this spec. Records are local files.
 
 ## Open Questions
 
-- [ ] Q1. How many runs make a pattern: a fixed count (3?), a share of recent runs, or set per workflow in `workflow.json`? (ask: Pat)
+- [x] Q1. How many runs make a pattern? **3 runs of the same workflow showing the same correction.** (Pat, 2026-12-05)
 - [ ] Q2. What does the record keep of a person's edit to a draft: the full diff, the diff only for workflows with `restricted_data: none`, or a short summary the agent writes and the person confirms? This decides how much the pass can learn and how much customer text sits in a local file. (ask: Pat)
-- [ ] Q3. Where does a drafted change go: straight to a pull request, or first to the team as a pulse question, as `factory-trends`' daily recommendation does, with the pull request only after a yes? (ask: Pat)
-- [ ] Q4. What runs the pass: a launchd or cron job, the loop when it's idle, or a step in `factory-trends`' daily run that is itself scheduled? (ask: Pat)
+- [x] Q3. Where does a drafted change go? **To the team as a pulse vote first; the pull request opens only after a yes.** (Pat, 2026-12-05)
+- [x] Q4. What runs the pass? **A step in `factory-trends`' daily run.** (Pat, 2026-12-05)
 - [ ] Q5. Are records kept 90 days like the usage log, or as long as the workflow's last N runs? (ask: Pat)
 - [ ] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? (ask: Pat)
 - [ ] Q7. How is approval known for a `chat` or `schedule` run, where nothing in the factory records the person's yes today? A `loop` run's merge is its approval. (ask: Pat)
+- [ ] Q8. `factory-trends`' daily run proposes a pulse question only on the person's yes, and opening the pull request after the vote needs someone too. When the daily run starts on a schedule with nobody watching, what holds for that yes: the run drafts the question and waits for the person's next `factory-trends` or `standup`, or something starts the daily run in a session the person is in? (ask: Pat)
