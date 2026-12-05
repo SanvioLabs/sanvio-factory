@@ -20802,7 +20802,7 @@ class TestContextConnector(unittest.TestCase):
                      "fetch_results", "get_examples", "get_extract", "get_dump", "get_distribution",
                      "get_cardinality", "get_min_max", "find_examples", "fetch_records", "list_savedqueries",
                      "get_asset_count", "get_column_stats", "get_owner_value", "get_dataset_profile", "read_file",
-                     "update_term", "getColumnStat"):
+                     "update_term", "getColumnStat", "insert_term", "drop_glossary", "createTerm"):
             with self.subTest(name=name):
                 self.assertIsNotNone(loop.context_problem(dict(base, context_connector={"command": "s",
                                                                                          "tools": [name]})))
@@ -20810,7 +20810,8 @@ class TestContextConnector(unittest.TestCase):
         for name in ("get_term_status", "get_account", "list_glossary_terms", "find_terms", "get_metadata",
                      "list_runbooks", "list_datasets", "get_dataset", "get_status", "searchAssets", "search_entities",
                      "get_entity", "list_domains", "get_schema", "get_last_updated", "get_definition",
-                     "search_terms", "get_table", "get_lineage", "get_discount_terms", "list_created_terms"):
+                     "search_terms", "get_table", "get_lineage", "get_discount_terms", "list_created_terms",
+                     "get_inserted_at"):
             with self.subTest(name=name):
                 self.assertIsNone(loop.context_problem(dict(base, context_connector={"command": "s",
                                                                                       "tools": [name]})))

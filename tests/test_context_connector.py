@@ -98,8 +98,7 @@ class DefinitionsOnly(unittest.TestCase):
         names = [tool["name"] for tool in server.TOOLS]
         self.assertEqual(names, ["search_terms", "get_definition", "get_table", "get_lineage"])
         for name in names:
-            self.assertTrue(guard.READ_VERBS.search(name), name)
-            self.assertFalse(guard.WRITE_VERBS.search(name), name)
+            self.assertTrue(guard.plain_read(name), name)
 
     def test_no_tool_takes_a_query_language(self):
         for tool in server.TOOLS:

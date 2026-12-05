@@ -2017,13 +2017,9 @@ def app_problem(cfg):
             return "app_browser_command", "set for a caller project, and the loop runs no evaluator for a caller"
         if not (command_text.strip() and url.strip()):
             return "app_browser_command", "set without app_command and app_url, and the evaluator needs the app"
-        try:
-            reader = command(cfg, "reader_agent")[0] if "reader_agent" in cfg else None
-        except (ValueError, AttributeError, TypeError):  # a quote shlex can't close, or a value that isn't text
-            reader = None
-        if confined(reader) is None:
-            return "app_browser_command", ("set with a reader_agent that isn't a claude command, and only claude "
-                                           "can be held to the browser tools the evaluator may use")
+        why = reader_problem(config_reader(cfg))
+        if why:
+            return "app_browser_command", "set with a reader_agent that {}".format(why)
     wait = cfg.get("app_timeout", DEFAULTS["app_timeout"])
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not wait > 0:
         return "app_timeout", "{} isn't a number of seconds above 0".format(repr(wait)[:100])
@@ -2066,11 +2062,11 @@ CONTEXT_SERVER = "context"
 # only (SPEC-008 REQ-003). context_refuse adds to them; nothing removes one. A plural counts as its word.
 CONTEXT_REFUSED = ("query", "sql", "execute", "run", "sample", "preview", "profile", "export", "download", "row",
                    "count", "stat", "statistic", "value", "distinct", "histogram", "data", "record", "result",
-                   "example", "extract", "dump", "distribution", "cardinality", "min", "max", "file") + (
-    "write", "create", "update", "delete", "insert", "drop")
-# The write verbs among them: refused as a verb (update, updates, updating) but not as a past participle, which in a
-# tool's name describes metadata, as get_last_updated or list_created_terms do.
-CONTEXT_WRITES = ("write", "create", "update", "delete", "insert", "drop")
+                   "example", "extract", "dump", "distribution", "cardinality", "min", "max", "file", "insert", "drop")
+# The write verbs among them, which guard's WRITE_VERBS don't hold (it refuses write, create, update and delete, so
+# they aren't repeated here): refused as a verb (inserts, dropping) but not as a past participle, which in a tool's
+# name describes metadata, as get_inserted_at does.
+CONTEXT_WRITES = ("insert", "drop")
 # The refused words that also refuse a word they're run into, such as samplerows or topvalues: long and specific
 # enough that no metadata word holds one. evaluate doesn't hold value; data isn't here, since metadata and dataset
 # would match.
@@ -2181,24 +2177,37 @@ def keychain_value(item):
     return value if done.returncode == 0 and value else None
 
 
+def config_reader(cfg):
+    """The reader_agent command cfg names, as words, or None when it names none or one shlex can't split."""
+    try:
+        return command(cfg, "reader_agent")[0] if "reader_agent" in cfg else None
+    except (ValueError, AttributeError, TypeError):  # a quote shlex can't close, or a value that isn't text
+        return None
+
+
+def reader_problem(reader, streams=False):
+    """Why reader can't be held to an MCP server's named tools, completing "reader_agent ...", or None: it isn't a
+    claude command confined() can hold, or, where streams is set, it names an --output-format other than stream-json,
+    so which tools answered can't be read back. The evaluator's check and the context reader's, in one place."""
+    if confined(reader) is None:
+        return "isn't a claude command, and only claude can be held to an MCP server's named tools"
+    if streams and output_format(reader) not in (None, "stream-json"):
+        return "names --output-format {}, and only stream-json says which tools answered".format(output_format(reader))
+    return None
+
+
 def guard_reads():
     """A function telling whether .claude/hooks/guard.py, the factory's own copy, reads an MCP tool of a given name as
-    a plain read, so it runs unasked: guard's READ_VERBS match the name and its WRITE_VERBS don't, after the split
-    guard makes of a camelCase or hyphened name. One copy of the rule, guard's. None when guard.py can't be loaded,
+    a plain read, so it runs unasked: guard's own plain_read(), the one copy of the rule. None when guard.py can't be loaded,
     which context_problem() refuses."""
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("_factory_guard", str(ROOT / ".claude" / "hooks" / "guard.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        reads, writes = module.READ_VERBS, module.WRITE_VERBS
-    except Exception:  # noqa: BLE001 (any failure to load the guard is the same answer: no check, so refuse)
+        return module.plain_read
+    except (OSError, ImportError, SyntaxError, AttributeError):  # no guard, or one too old to export the rule
         return None
-
-    def check(name):
-        action = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).replace("-", "_")
-        return bool(reads.search(action)) and not writes.search(action)
-    return check
 
 
 def context_problem(cfg):
@@ -2254,16 +2263,9 @@ def context_problem(cfg):
         return key, "its tools name one tool twice"
     if cfg.get("caller") is True:
         return key, "set for a caller project, and a caller's issue never reaches a company's context"
-    try:
-        reader = command(cfg, "reader_agent")[0] if "reader_agent" in cfg else None
-    except (ValueError, AttributeError, TypeError):  # a quote shlex can't close, or a value that isn't text
-        reader = None
-    if confined(reader) is None:
-        return key, ("set with a reader_agent that isn't a claude command, and only claude can be held to the "
-                     "tools the context reader may call")
-    if output_format(reader) not in (None, "stream-json"):
-        return key, ("set with a reader_agent that names --output-format {}, and only stream-json says which of "
-                     "the connector's tools answered".format(output_format(reader)))
+    why = reader_problem(config_reader(cfg), streams=True)
+    if why:
+        return key, "set with a reader_agent that {}".format(why)
     words = set(CONTEXT_REFUSED) | {word.lower() for word in refuse}
     reads = guard_reads()
     if reads is None:
@@ -5698,11 +5700,9 @@ class Loop:
             # A factory at the home folder or above it would exempt the whole home folder from the sandbox's read rule.
             return skip("the factory is at the home folder or above it, where the context server's sandbox can't "
                         "keep the rest of the home folder from it")
-        reader = command(self.role_cfg(), "reader_agent")[0]
-        if confined(reader) is None or output_format(reader) not in (None, "stream-json"):
-            # A model rule can name another reader for this issue; only claude can be held to the tools, and only
-            # its stream says which tools answered.
-            return skip("this issue's reader_agent isn't a claude command that streams its tool calls")
+        why = reader_problem(command(self.role_cfg(), "reader_agent")[0], streams=True)
+        if why:  # a model rule can name another reader for this issue
+            return skip("this issue's reader_agent {}".format(why))
         found = self.context_repo_problem()
         if found:
             # Checked again for each issue: a watcher runs for days, and a repo can be made public meanwhile.
@@ -5762,8 +5762,9 @@ class Loop:
         if self.caller():
             # work() refuses a caller with app_browser_command set; this holds for any path that reaches here anyway.
             return REFUSED, "A caller project runs no evaluator."
-        if confined(command(self.role_cfg(), "reader_agent")[0]) is None:
-            return REFUSED, "reader_agent isn't a claude command, so it can't be held to the browser tools."
+        why = reader_problem(command(self.role_cfg(), "reader_agent")[0])
+        if why:
+            return REFUSED, "reader_agent {}.".format(why)
         tmp = tempfile.mkdtemp(prefix="sanvio-eval-")
         try:
             with self.evaluator_mcp(tree, tmp) as config:
