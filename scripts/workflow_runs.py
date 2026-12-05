@@ -174,11 +174,71 @@ def prune(records, name):
 
 
 def prune_all(records):
-    """prune() every workflow's records in the folder records."""
+    """prune() every workflow's records in the folder records, then the held changes and the passes."""
     folder = Path(records)
     for path in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:
         if not path.name.startswith("_"):  # a workflow's own records, not the held changes
             prune(folder, path.stem)
+    prune_held(folder)
+    prune_passes(folder)
+
+
+def settled_long_ago(entry, oldest):
+    """Whether a held change was settled, by a no or by its pull request, before oldest. One still waiting is
+    kept however old it is: someone owes it an answer."""
+    if entry.get("state") not in SETTLED:
+        return False
+    days = [str(entry.get(key)) for key in ("since", "voted") if entry.get(key)]
+    try:
+        return max(date.fromisoformat(day) for day in days) < oldest
+    except ValueError:
+        return False  # no date it can read: kept, since dropping a no would let its correction back early
+
+
+def prune_held(folder):
+    """Drop held changes settled more than names.keep_days() ago, none while names.held(). By then the runs
+    they came from are past keeping too, so countable() loses nothing it still needs."""
+    path = Path(folder) / HELD
+    if names.held() or not path.is_file():
+        return
+    oldest = date.today() - timedelta(days=names.keep_days())
+    with log_chain.locked(path):
+        raws = path.read_text(encoding="utf-8").splitlines()
+        kept = []
+        for raw in raws:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and not settled_long_ago(entry, oldest):
+                kept.append(raw)
+        if len(kept) != len(raws):
+            temporary = path.with_name(path.name + ".tmp")
+            temporary.write_text("".join(raw + "\n" for raw in kept), encoding="utf-8")
+            os.replace(temporary, path)
+
+
+def prune_passes(folder):
+    """Drop a workflow's last-pass mark once the run it names is past keeping, none while names.held(). Its
+    records are gone by then, so the next pass reads nothing new either way."""
+    path = Path(folder) / PASSES
+    if names.held() or not path.is_file():
+        return
+    oldest = (date.today() - timedelta(days=names.keep_days())).strftime("%Y%m%d")
+    with log_chain.locked(path):
+        try:
+            passes = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(passes, dict):
+            return
+        kept = {name: run for name, run in passes.items()
+                if isinstance(run, str) and re.search(r"-(\d{8})T\d{12}$", run)
+                and re.search(r"-(\d{8})T\d{12}$", run).group(1) >= oldest}
+        if kept != passes:
+            temporary = path.with_name(path.name + ".tmp")
+            temporary.write_text(json.dumps(kept, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(temporary, path)
 
 
 def run_prune(args):
@@ -265,13 +325,14 @@ def read_held(records, name):
 
 
 def countable(entries, held):
-    """entries without the ones a held change already accounts for (REQ-010). A tag held in any state but
-    declined isn't counted at all, so it isn't drafted twice. After a no, only the runs newer than the newest one
-    the declined change came from count, so it needs 3 new runs to come back. Run ids sort by when they ran."""
+    """entries without the ones a held change already accounts for (REQ-010). A tag held and not yet settled
+    isn't counted at all, so it isn't drafted twice. Once settled, by a no or by its pull request, only the runs
+    newer than the newest one the change came from count, so it needs 3 new runs to come back. Run ids sort by
+    when they ran."""
     blocked, after = set(), {}
     for entry in held:
         tag = entry.get("tag")
-        if entry.get("state") != "declined":
+        if entry.get("state") not in SETTLED:
             blocked.add(tag)
             continue
         runs = [run for run in entry.get("runs") or [] if isinstance(run, str)]
@@ -380,66 +441,137 @@ def run_due(args):
     return 0
 
 
-def git(worktree, *args):
-    """git's output in worktree, or Refused naming what it said."""
+BASE = "origin/main"  # a draft is judged from where it left main, never from a base the caller names
+LINKS = ("120000", "160000")  # git's modes for a symbolic link and a submodule
+
+
+class NotHeld(Refused):
+    """hold's refusal. Its first line is one of a fixed set of reasons, with no path or tool output in it, so a
+    report can quote it; the detail follows on the lines after."""
+
+    def __init__(self, reason, detail=""):
+        super().__init__("not held: {}{}".format(reason, "\n" + detail if detail else ""))
+
+
+def branch_for(name, tag, day):
+    """The one branch a drafted change for name and tag may be on, dated so a correction that comes back after a
+    no gets a branch and a pulse question of its own."""
+    return "workflow/{}-{}-{}".format(slug(name), slug(tag), day.strftime("%Y%m%d"))
+
+
+def run_branch(args):
+    manifest_of(args.dir, args.name)
+    print(branch_for(args.name, args.tag, date.today()))
+    return 0
+
+
+def git(worktree, *args, binary=False):
+    """git's output in worktree, or NotHeld with what it said."""
     import subprocess
     try:
-        done = subprocess.run(["git", "-C", str(worktree)] + list(args), capture_output=True, text=True,
-                              timeout=120)
+        done = subprocess.run(["git", "-C", str(worktree)] + list(args), capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as err:
-        raise Refused("git {} didn't run in {}: {}".format(args[0], worktree, err))
+        raise NotHeld("git failed", "git {}: {}".format(args[0], err))
     if done.returncode != 0:
-        raise Refused("git {} failed in {}: {}".format(args[0], worktree, done.stderr.strip()))
-    return done.stdout
+        raise NotHeld("git failed", "git {}: {}".format(args[0], done.stderr.decode("utf-8", "replace").strip()))
+    return done.stdout if binary else done.stdout.decode("utf-8", "replace")
 
 
-def outside(worktree, name, base, branch):
-    """Every path the branch adds, changes or removes since it left base that isn't inside workflows/<name>/.
-    Renames are split into a delete and an add, so a file moved in from outside names where it came from."""
-    changed = git(worktree, "diff", "--name-only", "--no-renames", "-z", "{}...{}".format(base, branch))
-    paths = [path for path in changed.split("\0") if path]
-    if not paths:
-        raise Refused("{} changes nothing since {}".format(branch, base))
-    return [path for path in paths if not path.startswith("workflows/{}/".format(name))]
+def changes(worktree, base, commit):
+    """(old mode, new mode, status, path) for each file commit changes since base, renames split into a delete
+    and an add so a file moved in from outside names where it came from."""
+    fields = git(worktree, "diff", "--raw", "-z", "--no-renames", base, commit, "--").split("\0")
+    found = []
+    for meta, path in zip(fields[0::2], fields[1::2]):
+        parts = meta.lstrip(":").split()
+        if len(parts) >= 5 and path:
+            found.append((parts[0], parts[1], parts[4], path))
+    return found
+
+
+def judged(name, changed):
+    """NotHeld for the first thing a draft may not do, or None. It changes only files inside workflows/<name>/
+    (SEC-002); it never touches the manifest, never changes or removes an eval case or a test, so it's judged by
+    the checks it came with (REQ-007), and it adds no link or submodule that reaches outside the folder."""
+    if not changed:
+        raise NotHeld("the branch changes nothing")
+    prefix = "workflows/{}/".format(name)
+    strays = [path for _, _, _, path in changed if not path.startswith(prefix)]
+    if strays:
+        raise NotHeld("it changes files outside the workflow's folder", "\n".join(strays))
+    links = [path for old, new, _, path in changed if old in LINKS or new in LINKS]
+    if links:
+        raise NotHeld("it adds a link or a submodule", "\n".join(links))
+    checks = [path for _, _, status, path in changed if path == prefix + "workflow.json"
+              or (path.startswith((prefix + "evals/", prefix + "tests/")) and status != "A")]
+    if checks:
+        raise NotHeld("it changes what the workflow is checked by", "\n".join(checks))
+
+
+def check_commit(worktree, name, commit):
+    """Run this checkout's check_workflow.py on the workflow folder as commit holds it, exported to a folder of
+    its own, so nothing uncommitted or ignored in the worktree can help it pass. The check runs the draft's own
+    gate and tests, so it gets no environment beyond what Python needs."""
+    import io
+    import subprocess
+    import tarfile
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = ["workflows/{}".format(name)]
+        try:
+            git(worktree, "cat-file", "-e", "{}:blueprints".format(commit))
+            paths.append("blueprints")  # a manifest names its blueprint by a path outside its folder
+        except NotHeld:
+            pass
+        archive = git(worktree, "archive", "--format=tar", commit, "--", *paths, binary=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(tmp, filter="data")
+            else:
+                tar.extractall(tmp)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "PYTHONDONTWRITEBYTECODE": "1",
+               "LANG": "C.UTF-8"}
+        try:
+            done = subprocess.run([sys.executable, str(CHECK), str(Path(tmp) / "workflows" / name)], cwd=tmp,
+                                  env=env, capture_output=True, text=True, timeout=600)
+            said = (done.stdout + done.stderr).strip()
+        except subprocess.TimeoutExpired:
+            raise NotHeld("the workflow's check doesn't pass", "it didn't finish in 600 seconds")
+    if done.returncode != 0 or said.splitlines()[-1:] != ["PASS"]:
+        raise NotHeld("the workflow's check doesn't pass", said)
 
 
 def run_hold(args):
     """Hold a drafted change for a person's yes (REQ-011). Refused, with nothing written, unless the tag is a
-    pattern the workflow's records show now, the draft is committed on --branch in --worktree, everything it
-    touches is inside workflows/<name>/ (SEC-002), and check_workflow.py prints PASS on it (REQ-007)."""
-    import subprocess
+    pattern the workflow's records show now, the draft is committed on its own branch (branch_for) in
+    --worktree, judged() allows every file it changes since it left origin/main, and check_workflow.py prints
+    PASS on the commit (REQ-007). The entry pins that commit, so what's opened later is what was checked."""
     manifest_of(args.dir, args.name)
     entries = read_records(args.records, args.name)
     found = [p for p in recurring(countable(entries, read_held(args.records, args.name))) if p["tag"] == args.tag]
     if not found:
-        raise Refused("{} isn't a correction {}'s records show in {} runs now, or it's already held".format(
-            args.tag, args.name, PATTERN_RUNS))
+        raise NotHeld("not a recurring correction", "{} isn't in {} confirmed runs of {} now, or it's already "
+                      "held".format(args.tag, PATTERN_RUNS, args.name))
+    today = date.today()
+    branch = branch_for(args.name, args.tag, today)
     on = git(args.worktree, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    if on != args.branch:
-        raise Refused("{} is on {}, not {}".format(args.worktree, on, args.branch))
+    if on != branch:
+        raise NotHeld("the worktree isn't on its branch", "it's on {}, not {}".format(on, branch))
     if git(args.worktree, "status", "--porcelain", "--untracked-files=all").strip():
-        raise Refused("{} has changes that aren't committed: commit the draft on {} first".format(
-            args.worktree, args.branch))
-    strays = outside(args.worktree, args.name, args.base, args.branch)
-    if strays:
-        raise Refused("{} touches files outside workflows/{}/: {}".format(args.branch, args.name, ", ".join(strays)))
-    folder = Path(args.worktree) / "workflows" / args.name
-    try:
-        done = subprocess.run([sys.executable, str(CHECK), str(folder)], capture_output=True, text=True,
-                              timeout=600)
-        said = (done.stdout + done.stderr).strip()
-    except subprocess.TimeoutExpired:
-        done, said = None, "it didn't finish in 600 seconds"
-    if done is None or done.returncode != 0 or said.splitlines()[-1:] != ["PASS"]:
-        raise Refused("check_workflow.py doesn't print PASS on the draft, so it isn't held:\n{}".format(said))
-    entry = {"v": VERSION, "workflow": args.name, "tag": args.tag, "branch": args.branch,
+        raise NotHeld("the draft isn't committed")
+    commit = git(args.worktree, "rev-parse", "HEAD").strip()
+    base = git(args.worktree, "merge-base", BASE, commit).strip()
+    judged(args.name, changes(args.worktree, base, commit))
+    check_commit(args.worktree, args.name, commit)
+    entry = {"v": VERSION, "workflow": args.name, "tag": args.tag, "branch": branch, "commit": commit,
              "runs": found[0]["runs"], "dates": found[0]["dates"], "state": "propose",
-             "since": date.today().isoformat(), "voted": None}
+             "since": today.isoformat(), "voted": None}
     path = Path(args.records) / HELD
     path.parent.mkdir(parents=True, exist_ok=True)
     with log_chain.locked(path):
-        if any(e.get("tag") == args.tag and e.get("state") != "declined" for e in read_held(args.records, args.name)):
-            raise Refused("{} is already held for {}".format(args.tag, args.name))
+        if any(e.get("tag") == args.tag and e.get("state") not in SETTLED
+               for e in read_held(args.records, args.name)):
+            raise NotHeld("it's already held")
         with open(path, "a", encoding="utf-8") as out:
             out.write(json.dumps(entry, sort_keys=True) + "\n")
     print("Held {} for {}: waiting for a yes at the next standup.".format(args.tag, args.name))
@@ -464,8 +596,8 @@ def waiting_changes(records):
 
 
 def run_held(args):
-    """Each held change waiting for someone, one tab-separated line: workflow, tag, state, since. It reads only:
-    nothing is proposed or opened from here (REQ-011)."""
+    """Each held change waiting for someone, one tab-separated line: workflow, tag, state, since. It proposes and
+    opens nothing (REQ-011); the only thing it writes is the pruning every command here does."""
     prune_all(args.records)
     found = waiting_changes(args.records)
     if args.json:
@@ -478,8 +610,10 @@ def run_held(args):
 
 def run_note(args):
     """The held change's question in the pulse bank's format, with no Date: line, for pulse.py propose. It
-    names the workflow, the tag and the runs' dates, never a record's summary (PRIV-003), and says where merging
-    takes the workflow off workflow-updates (REQ-009)."""
+    names the workflow, the confirmed tag and the runs' dates, never a record's summary (PRIV-003); for a
+    restricted workflow the tag is the summary, which record already keeps to a kind with no figure in it. It
+    says where merging takes the workflow off workflow-updates (REQ-009). The id carries the day it was held, so
+    a correction that comes back after a no is a new question."""
     manifest = manifest_of(args.dir, args.name)
     found = [e for e in read_held(args.records, args.name) if e.get("tag") == args.tag
              and e.get("state") not in SETTLED]
@@ -492,7 +626,7 @@ def run_note(args):
     if manifest.get("source"):
         yes += ", after which {} differs from its source and workflow-updates leaves it alone".format(args.name)
     print("\n".join([
-        "## workflow-{}-{}".format(slug(args.name), slug(args.tag)),
+        "## workflow-{}-{}-{}".format(slug(args.name), slug(args.tag), slug(entry.get("since"))),
         "Chip: Workflow",
         "Question: Change the {} workflow so its runs stop needing the \"{}\" correction, made in {} runs on {}?"
         .format(args.name, args.tag, len(runs), ", ".join(dates)),
@@ -533,14 +667,15 @@ def build_parser():
     hold.add_argument("name")
     hold.add_argument("tag")
     hold.add_argument("--worktree", required=True)
-    hold.add_argument("--branch", required=True)
-    hold.add_argument("--base", default="origin/main")
+    branch = commands.add_parser("branch", help="the branch a drafted change for a tag goes on today")
+    branch.add_argument("name")
+    branch.add_argument("tag")
     held = commands.add_parser("held", help="the drafted changes waiting for someone")
     held.add_argument("--json", action="store_true")
     note = commands.add_parser("note", help="a held change's pulse question, for pulse.py propose")
     note.add_argument("name")
     note.add_argument("tag")
-    for sub in (record, approve, pruning, waiting, patterns, due, hold, held, note):
+    for sub in (record, approve, pruning, waiting, patterns, due, hold, held, note, branch):
         sub.add_argument("--dir", default=str(ROOT / "workflows"))
         sub.add_argument("--records", default=str(ROOT / "local-data" / "workflow-runs"))
     return parser
@@ -551,7 +686,7 @@ def main(argv):
     try:
         return {"record": run_record, "approve": run_approve, "prune": run_prune, "waiting": run_waiting,
                 "patterns": run_patterns, "due": run_due, "hold": run_hold, "held": run_held,
-                "note": run_note}[args.command](args)
+                "note": run_note, "branch": run_branch}[args.command](args)
     except Refused as why:
         print(str(why), file=sys.stderr)
         return 1

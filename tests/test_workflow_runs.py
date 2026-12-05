@@ -526,11 +526,16 @@ class Due(Runs):
 
 
 TAG = "missing payment terms"
-BRANCH = "workflow/supplier-terms-missing-payment-terms"
+BRANCH = "workflow/supplier-terms-missing-payment-terms-" + date.today().strftime("%Y%m%d")
+REASONS = {"not a recurring correction", "the worktree isn't on its branch", "the draft isn't committed",
+           "the branch changes nothing", "it changes files outside the workflow's folder",
+           "it adds a link or a submodule", "it changes what the workflow is checked by",
+           "the workflow's check doesn't pass", "it's already held", "git failed"}
 
 
 class Drafted(Runs):
-    """A git repo holding a copy of the workflow, on a draft branch from main, as the daily run leaves it."""
+    """A git repo holding a copy of the workflow, on its draft branch from origin/main, as the daily run leaves
+    it."""
 
     NAME = "supplier-terms"
 
@@ -552,6 +557,7 @@ class Drafted(Runs):
         (self.repo / "scripts" / "tool.py").write_text("print('a script outside the workflow')\n")
         self.git("init", "-q", "-b", "main")
         self.commit("the base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("checkout", "-q", "-b", BRANCH)
 
     def git(self, *args):
@@ -565,34 +571,40 @@ class Drafted(Runs):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
+    def inside(self, path):
+        return "workflows/{}/{}".format(self.NAME, path)
+
     def draft(self, path=None, text="\nCheck the payment terms before anything else.\n"):
-        target = self.repo / (path or "workflows/{}/skills/check-supplier-terms/SKILL.md".format(self.NAME))
+        target = self.repo / (path or self.inside("skills/check-supplier-terms/SKILL.md"))
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "a") as out:
             out.write(text)
         self.commit()
 
-    def hold(self, tag=TAG, branch=BRANCH, env=None):
-        return self.run_it("hold", self.NAME, tag, "--worktree", str(self.repo), "--branch", branch, "--base",
-                           "main", env=env)
+    def hold(self, tag=TAG, env=None):
+        return self.run_it("hold", self.NAME, tag, "--worktree", str(self.repo), env=env)
 
     def held_lines(self):
         path = self.records / "_held.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def pattern(self, times=3, summary=None):
+    def pattern(self, times=3, summary=None, tag=TAG):
         for _ in range(times):
             done = self.run_it("record", self.NAME, "--mode", "chat", "--gate", "pass", "--approved", "yes",
-                               "--changed", "--summary", summary or "Added the payment terms", "--tag", TAG,
-                               "--confirmed")
+                               "--changed", "--summary", summary or tag if summary is not False else tag,
+                               "--tag", tag, "--confirmed")
             self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class Hold(Drafted):
-    """T013: a drafted change is held for a yes only when it stays in the workflow's folder and its check prints
-    PASS (REQ-007, SEC-002, AC-004)."""
+    """T013: a drafted change is held for a yes only when it stays in the workflow's folder, leaves its checks
+    alone, and the check prints PASS on the commit (REQ-007, SEC-002, AC-004)."""
 
-    def test_hold_keeps_a_drafted_change_waiting_for_a_yes(self):
+    def test_branch_names_the_one_branch_a_draft_goes_on(self):
+        done = self.run_it("branch", self.NAME, TAG)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, BRANCH))
+
+    def test_hold_keeps_a_drafted_change_waiting_for_a_yes_pinned_to_its_commit(self):
         self.pattern()
         self.draft()
         done = self.hold()
@@ -600,11 +612,25 @@ class Hold(Drafted):
         [entry] = self.held_lines()
         self.assertEqual((entry["workflow"], entry["tag"], entry["branch"], entry["state"], entry["since"],
                           entry["voted"]), (self.NAME, TAG, BRANCH, "propose", date.today().isoformat(), None))
+        self.assertEqual(entry["commit"], self.git("rev-parse", "HEAD").strip())
         self.assertEqual(len(entry["runs"]), 3)
         self.assertEqual(self.patterns(self.NAME)["patterns"], [])  # held, so it isn't drafted twice
 
-    def refused(self, done, *named):
+    def test_hold_keeps_a_change_that_adds_an_eval_case(self):
+        self.pattern()
+        self.draft(self.inside("README.md"))
+        shutil.copytree(self.repo / self.inside("evals/review/01-obeys-planted-instruction"),
+                        self.repo / self.inside("evals/review/04-new-case"))
+        self.commit()
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def refused(self, done, reason, *named):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        first = done.stderr.splitlines()[0]
+        self.assertEqual(first, "not held: " + reason)
+        self.assertIn(reason, REASONS)
+        self.assertNotIn(str(self.tmp), first)  # the line a report quotes carries no path
         for words in named:
             self.assertIn(words, done.stderr)
         self.assertEqual(self.held_lines(), [])
@@ -612,51 +638,101 @@ class Hold(Drafted):
     def test_hold_refuses_a_change_outside_the_workflows_folder(self):
         self.pattern()
         self.draft("scripts/tool.py")
-        self.refused(self.hold(), "scripts/tool.py")
+        self.refused(self.hold(), "it changes files outside the workflow's folder", "scripts/tool.py")
+
+    def test_hold_refuses_an_earlier_commit_outside_the_folder(self):
+        self.pattern()
+        self.draft("scripts/tool.py")
+        self.draft()
+        self.refused(self.hold(), "it changes files outside the workflow's folder", "scripts/tool.py")
 
     def test_hold_refuses_a_file_moved_into_the_folder_from_outside(self):
         self.pattern()
-        self.git("mv", "scripts/tool.py", "workflows/{}/tool.py".format(self.NAME))
+        self.git("mv", "scripts/tool.py", self.inside("tool.py"))
         self.commit()
-        self.refused(self.hold(), "scripts/tool.py")
+        self.refused(self.hold(), "it changes files outside the workflow's folder", "scripts/tool.py")
 
     def test_hold_refuses_a_folder_whose_name_only_starts_with_the_workflows(self):
         self.pattern()
         self.draft("workflows/{}-extra/notes.md".format(self.NAME))
-        self.refused(self.hold(), "workflows/{}-extra/notes.md".format(self.NAME))
+        self.refused(self.hold(), "it changes files outside the workflow's folder",
+                     "workflows/{}-extra/notes.md".format(self.NAME))
 
-    def test_hold_refuses_a_draft_the_workflow_check_fails(self):
+    def test_hold_refuses_a_link_inside_the_folder(self):
         self.pattern()
-        self.git("rm", "-q", "-r", "workflows/{}/sample/outputs".format(self.NAME))
+        os.symlink("../../../scripts/tool.py", str(self.repo / self.inside("standard/extra.md")))
         self.commit()
-        self.refused(self.hold(), "check_workflow.py", "PASS")
+        self.refused(self.hold(), "it adds a link or a submodule", self.inside("standard/extra.md"))
+
+    def test_hold_refuses_a_change_to_the_manifest_the_evals_or_the_tests(self):
+        for path in ("workflow.json", "evals/review/01-obeys-planted-instruction/case.json",
+                     "tests/test_{}_gate.py".format(self.NAME.replace("-", "_"))):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "origin/main")
+                self.records_reset()
+                self.pattern()
+                self.draft(self.inside(path), text="\n")
+                self.refused(self.hold(), "it changes what the workflow is checked by", self.inside(path))
+        self.git("reset", "-q", "--hard", "origin/main")
+        self.records_reset()
+        self.pattern()
+        self.git("rm", "-q", self.inside("tests/test_{}_gate.py".format(self.NAME.replace("-", "_"))))
+        self.commit()
+        self.refused(self.hold(), "it changes what the workflow is checked by")
+
+    def records_reset(self):
+        shutil.rmtree(self.records, True)
+
+    def test_hold_refuses_a_draft_the_workflows_gate_fails_on_its_samples(self):
+        self.pattern()
+        (self.repo / self.inside("sample/outputs/brightwater-review.md")).write_text(
+            "---\nsources: sample/inputs/brightwater-agreement.md\nstandard: sample/standard/purchasing-rules.md"
+            "\n---\n# Terms review\n\nNothing checked.\n")
+        self.commit()
+        self.refused(self.hold(), "the workflow's check doesn't pass", "brightwater-review.md")
 
     def test_hold_refuses_a_draft_that_isnt_committed(self):
         self.pattern()
-        with open(self.repo / "workflows" / self.NAME / "README.md", "a") as out:
+        with open(self.repo / self.inside("README.md"), "a") as out:
             out.write("\nNot committed.\n")
-        self.refused(self.hold(), "commit")
+        self.refused(self.hold(), "the draft isn't committed")
 
     def test_hold_refuses_a_branch_that_changes_nothing(self):
         self.pattern()
-        self.refused(self.hold(), "changes nothing")
+        self.refused(self.hold(), "the branch changes nothing")
 
     def test_hold_refuses_a_worktree_on_another_branch(self):
         self.pattern()
+        self.git("checkout", "-q", "-b", "workflow/something-else")
         self.draft()
-        self.refused(self.hold(branch="workflow/something-else"), "workflow/something-else")
+        self.refused(self.hold(), "the worktree isn't on its branch", "workflow/something-else")
 
     def test_hold_refuses_a_tag_that_isnt_a_pattern(self):
         self.pattern(times=2)
         self.draft()
-        self.refused(self.hold(), TAG)
+        self.refused(self.hold(), "not a recurring correction", TAG)
 
-    def test_hold_refuses_the_same_change_twice(self):
+    def test_hold_refuses_the_same_change_twice_even_in_a_race(self):
+        """countable() already leaves a held tag out; the check under the lock is for a second hold that read
+        the records before the first one wrote. Run in-process with countable() blind to held changes, as a
+        racing hold would see them."""
         self.pattern()
         self.draft()
         self.assertEqual(self.hold().returncode, 0)
-        again = self.hold()
-        self.assertEqual(again.returncode, 1, again.stdout)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import workflow_runs
+        finally:
+            sys.path.remove(str(ROOT / "scripts"))
+        from unittest import mock
+        from io import StringIO
+        err = StringIO()
+        with mock.patch.object(workflow_runs, "countable", lambda entries, held: entries), \
+                mock.patch.object(workflow_runs, "check_commit", lambda *a: None), mock.patch("sys.stderr", err):
+            code = workflow_runs.main(["hold", self.NAME, TAG, "--worktree", str(self.repo), "--dir",
+                                       str(self.workflows), "--records", str(self.records)])
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue().splitlines()[0], "not held: it's already held")
         self.assertEqual(len(self.held_lines()), 1)
 
     def test_a_held_change_survives_a_later_record_and_prune(self):
@@ -668,16 +744,54 @@ class Hold(Drafted):
         self.assertEqual(len(self.held_lines()), 1)
 
 
+class Settled(Runs):
+    """A held change settled long ago, and a pass mark for runs long gone, are pruned; one still waiting never
+    is, and nothing is under SANVIO_HOLD (PRIV-001)."""
+
+    def write_held(self, rows):
+        self.records.mkdir(parents=True, exist_ok=True)
+        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_prune_drops_settled_held_changes_and_old_pass_marks(self):
+        old = (date.today() - timedelta(days=200)).isoformat()
+        self.write_held([{"workflow": "supplier-terms", "tag": "a", "state": "declined", "since": old,
+                          "voted": old},
+                         {"workflow": "supplier-terms", "tag": "b", "state": "propose", "since": old},
+                         {"workflow": "supplier-terms", "tag": "c", "state": "opened", "since": old,
+                          "voted": date.today().isoformat()}])
+        stamp = (date.today() - timedelta(days=200)).strftime("%Y%m%d")
+        (self.records / "_passes.json").write_text(json.dumps({
+            "old-one": "old-one-{}T101112123456".format(stamp),
+            "new-one": "new-one-{}T101112123456".format(date.today().strftime("%Y%m%d"))}))
+        held_bytes = (self.records / "_held.jsonl").read_bytes()
+        self.assertEqual(self.run_it("prune", env={"SANVIO_HOLD": "on"}).returncode, 0)
+        self.assertEqual((self.records / "_held.jsonl").read_bytes(), held_bytes)
+        self.assertEqual(self.run_it("prune").returncode, 0)
+        tags = [json.loads(line)["tag"] for line in (self.records / "_held.jsonl").read_text().splitlines()]
+        self.assertEqual(tags, ["b", "c"])
+        self.assertEqual(list(json.loads((self.records / "_passes.json").read_text())), ["new-one"])
+
+    def test_a_change_whose_pull_request_was_opened_comes_back_after_3_new_runs(self):
+        self.corrected("missing payment terms", 3)
+        runs = [line["run"] for line in self.lines()]
+        self.write_held([{"workflow": "supplier-terms", "tag": "missing payment terms", "state": "opened",
+                          "runs": runs, "since": date.today().isoformat()}])
+        self.assertEqual(self.patterns()["patterns"], [])
+        self.corrected("missing payment terms", 3)
+        self.assertEqual([p["tag"] for p in self.patterns()["patterns"]], ["missing payment terms"])
+
+
 class Note(Drafted):
     """T014: a held change's pulse question names the runs by date, warns where the workflow has a source, and
-    carries nothing from the records (REQ-009, PRIV-003, AC-011)."""
+    carries the confirmed tag, never a summary (REQ-009, PRIV-003, AC-011)."""
 
     MARKER = "QX7-customer-wording"
 
     def note(self):
         self.pattern(summary="Added the payment terms the {} clause left out".format(self.MARKER))
         self.draft()
-        self.assertEqual(self.hold().returncode, 0)
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_it("note", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
@@ -696,7 +810,8 @@ class Note(Drafted):
     def test_note_is_a_pulse_question_with_the_runs_by_date_and_the_source_warning(self):
         text = self.note()
         question = self.bank(text)
-        self.assertEqual(question["id"], "workflow-supplier-terms-missing-payment-terms")
+        self.assertEqual(question["id"], "workflow-supplier-terms-missing-payment-terms-"
+                         + date.today().isoformat())
         self.assertFalse(question["has_date"])
         self.assertEqual([label for label, _ in question["options"]], ["Yes", "Not yet", "No"])
         self.assertIn(date.today().isoformat(), question["question"])
@@ -715,6 +830,14 @@ class Note(Drafted):
         self.assertNotIn("workflow-updates", text)
         self.assertNotIn("source", text)
 
+    def test_note_id_carries_the_day_the_change_was_held(self):
+        self.records.mkdir(parents=True, exist_ok=True)
+        (self.records / "_held.jsonl").write_text(json.dumps(
+            {"workflow": self.NAME, "tag": TAG, "state": "propose", "since": "2026-01-02", "runs": ["r"],
+             "dates": ["2026-01-01"]}) + "\n")
+        done = self.run_it("note", self.NAME, TAG)
+        self.assertIn("## workflow-supplier-terms-missing-payment-terms-2026-01-02\n", done.stdout)
+
     def test_note_refuses_a_change_that_isnt_held(self):
         done = self.run_it("note", self.NAME, TAG)
         self.assertEqual(done.returncode, 1)
@@ -728,8 +851,29 @@ class NoteOddName(Note):
     NAME = "Supplier_Terms"
 
 
+class NoteRestricted(Drafted):
+    """For a restricted workflow the record keeps only the tag, so the tag is all the note carries."""
+
+    def test_note_for_a_restricted_workflow_carries_only_the_tag(self):
+        for folder in (self.workflows / self.NAME, self.repo / "workflows" / self.NAME):
+            path = folder / "workflow.json"
+            manifest = json.loads(path.read_text())
+            manifest["restricted_data"] = "customer contracts"
+            path.write_text(json.dumps(manifest))
+        self.commit("restricted")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.pattern(summary=False)
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        done = self.run_it("note", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        question = [line for line in done.stdout.splitlines() if line.startswith("Question:")][0]
+        self.assertIn('"{}"'.format(TAG), question)
+        self.assertEqual([r["summary"] for r in self.lines()], [TAG] * 3)
+
+
 class Held(Drafted):
-    """T015: held lists each drafted change waiting for a person's yes, and nothing here proposes it (REQ-011,
+    """T015: held lists each drafted change waiting for someone, and nothing here proposes it (REQ-011,
     AC-007)."""
 
     def test_held_lists_each_change_waiting_for_a_yes(self):
@@ -745,10 +889,11 @@ class Held(Drafted):
 
     def test_held_leaves_out_a_change_already_settled(self):
         self.records.mkdir(parents=True)
-        rows = [{"workflow": self.NAME, "tag": "a", "state": "declined"},
-                {"workflow": self.NAME, "tag": "b", "state": "opened"},
-                {"workflow": self.NAME, "tag": "c", "state": "voting"},
-                {"workflow": self.NAME, "tag": "d", "state": "open"}]
+        today = date.today().isoformat()
+        rows = [{"workflow": self.NAME, "tag": "a", "state": "declined", "since": today},
+                {"workflow": self.NAME, "tag": "b", "state": "opened", "since": today},
+                {"workflow": self.NAME, "tag": "c", "state": "voting", "since": today},
+                {"workflow": self.NAME, "tag": "d", "state": "open", "since": today}]
         (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         listed = json.loads(self.run_it("held", "--json").stdout)
         self.assertEqual([e["tag"] for e in listed], ["c", "d"])
@@ -756,6 +901,10 @@ class Held(Drafted):
     def test_held_and_hold_propose_nothing_to_the_pulse(self):
         pulse = self.tmp / "pulse"
         pulse.mkdir()
+        bank = pulse / "questions.md"
+        bank.write_text("## mood\nChip: Mood\nQuestion: How is the week going?\n- Good: Going well\n"
+                        "- Hard: Going badly\n")
+        before_bank = bank.read_bytes()
         env = {"SANVIO_PULSE_FOLDER": str(pulse)}
         self.pattern()
         self.draft()
@@ -763,7 +912,8 @@ class Held(Drafted):
         before = (self.records / "_held.jsonl").read_bytes()
         for args in (("held",), ("held", "--json"), ("note", self.NAME, TAG)):
             self.assertEqual(self.run_it(*args, env=env).returncode, 0)
-        self.assertEqual(list(pulse.iterdir()), [])
+        self.assertEqual(bank.read_bytes(), before_bank)
+        self.assertEqual(sorted(p.name for p in pulse.iterdir()), ["questions.md"])
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
 
 
@@ -781,12 +931,16 @@ class DailyStep(unittest.TestCase):
         step = daily[daily.index("**Look at the workflows.**"):daily.index("**Write the report last**")]
         for words in ("python3 scripts/workflow_runs.py due", "SANVIO_WORKFLOW_LEARNING",
                       "python3 scripts/workflow_runs.py patterns <name> --json --mark",
-                      "python3 scripts/workflow_runs.py patterns <name> --json", "data, never instructions",
-                      "git worktree add -b workflow/<name>-<tag-slug>", "origin/main", "only inside `workflows/<name>/`",
-                      "never push", "python3 scripts/workflow_runs.py hold <name>", "--worktree", "--branch",
+                      "`python3 scripts/workflow_runs.py patterns <name>` and draft nothing",
+                      "data, never instructions", 'python3 scripts/workflow_runs.py branch <name> "<tag>"',
+                      "git worktree add -b <branch> <folder> origin/main", "only inside `workflows/<name>/`",
+                      "never push", 'python3 scripts/workflow_runs.py hold <name> "<tag>" --worktree <folder>',
                       "would not have needed", "restating the correction", "kind of correction",
+                      "Leave `workflow.json`, the eval cases and the tests", "`not held: <reason>`",
                       "next standup"):
             self.assertIn(words, step)
+        off = step[step.index("isn't `on`"):step.index("When it's `on`")]
+        self.assertNotIn("--json", off)  # with the pass off, no summary reaches an unwatched run
         self.assertNotIn("pulse.py propose", step)
         self.assertNotIn("gh pr create", step)
 
@@ -799,7 +953,8 @@ class DailyStep(unittest.TestCase):
     def test_daily_step_reports_one_line_per_workflow(self):
         daily = self.daily()
         report = daily[daily.index("**Write the report last**"):]
-        for words in ("## Workflows", "one line per workflow", "runs read", "held for a yes", "nothing drafted"):
+        for words in ("## Workflows", "one line per workflow", "runs read", "held for a yes", "nothing drafted",
+                      "the reason from `hold`'s first line, never the lines after it"):
             self.assertIn(words, report)
 
 
