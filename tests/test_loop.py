@@ -1737,6 +1737,36 @@ with open(os.path.join(state, "tmux-calls"), "a") as f:
 print("loop-work")
 """
 
+# A stand-in state_sink_command (#870): it notes each call's arguments, the folder it ran in, its environment's names
+# and whether issue-12/plan.md was there, as a JSON line in sink-calls. It sleeps on the call that sink-sleeps-on
+# names, and exits 1 when sink-fails is there.
+SINK = """#!/usr/bin/env python3
+import json, os, sys, time
+state = os.environ["LOOP_TEST_STATE"]
+args = sys.argv[1:]
+with open(os.path.join(state, "sink-calls"), "a") as f:
+    f.write(json.dumps({"args": args, "cwd": os.getcwd(), "env": sorted(os.environ),
+                        "plan": os.path.exists(os.path.join("issue-12", "plan.md"))}) + "\\n")
+sleeps_on = os.path.join(state, "sink-sleeps-on")
+if os.path.exists(sleeps_on) and open(sleeps_on).read() == args[0]:
+    time.sleep(30)
+if os.path.exists(os.path.join(state, "sink-fails")):
+    sys.exit(1)
+"""
+
+
+def use_sink(test, folder):
+    """Point test.cfg's state_sink_command at SINK, written into folder."""
+    path = Path(folder) / "sink"
+    path.write_text(SINK)
+    test.cfg["state_sink_command"] = "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(path)))
+
+
+def sink_calls(state):
+    path = Path(state) / "sink-calls"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
 # A stand-in agent for workers side by side: it notes when each issue's plan starts and its build
 # begins and ends, takes LOOP_TEST_BUILD_SECONDS to build, and writes LOOP_TEST_STOP, when that's
 # set, once two builds have begun.
@@ -2066,6 +2096,148 @@ class TestAPass(unittest.TestCase):
             self.assertIn("ANTHROPIC_API_KEY", names, step)
             self.assertIn("LOOP_TEST_STATE", names, step)
             self.assertEqual((self.state / (step + "-unattended")).read_text(), "1", step)
+
+    # -- state_sink_command (#870) --
+
+    def sink_args(self):
+        return [" ".join(call["args"]) for call in sink_calls(self.state)]
+
+    def sink_warns(self):
+        """Each state sink WARN line, from its issue on: "#12 WARN state sink failed: ..."."""
+        return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "WARN" and "state sink" in l]
+
+    def test_the_state_sink_is_off_by_default_and_a_machine_key(self):
+        self.assertEqual(loop.DEFAULTS["state_sink_command"], "")
+        self.assertIn("state_sink_command", loop.MACHINE_KEYS)
+        self.assertNotIn("state_sink_command", loop.PROJECT_KEYS)
+        self.assertEqual(loop.STATE_SINK_TIMEOUT, 30)
+
+    def test_the_state_sink_runs_on_each_status_and_history_write_then_once_done_in_the_state_folder(self):
+        use_sink(self, self.tmp.name)
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        args = self.sink_args()
+        self.assertIn("status 12", args)
+        self.assertIn("history 12", args)
+        self.assertEqual(set(args), {"status 12", "history 12", "done 12"})  # no write here without its issue
+        self.assertEqual(args.count("done 12"), 1)
+        self.assertEqual(args[-1], "done 12")
+        self.assertLess(args.index("history 12"), args.index("done 12"))
+        calls = sink_calls(self.state)
+        for call in calls:
+            self.assertEqual(Path(call["cwd"]).resolve(), (self.work / ".loop").resolve())
+        self.assertTrue(calls[-1]["plan"])
+        self.assertEqual(self.sink_warns(), [])
+
+    def test_a_failed_run_still_gets_done_once_and_last(self):
+        use_sink(self, self.tmp.name)
+        self.cfg["agent"] = "false"
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        args = self.sink_args()
+        self.assertEqual(args.count("done 12"), 1)
+        self.assertEqual(args[-1], "done 12")
+        self.assertIn("history 12", args)
+
+    def test_a_sink_that_exits_non_zero_is_one_warn_and_the_run_carries_on(self):
+        use_sink(self, self.tmp.name)
+        (self.state / "sink-fails").write_text("")
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        self.assertEqual(self.sink_args()[-1], "done 12")
+        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit 1"])
+
+    def test_a_sink_that_isnt_there_is_one_warn_and_the_run_carries_on(self):
+        self.cfg["state_sink_command"] = shlex.quote(str(Path(self.tmp.name) / "no-such-sink"))
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit 127"])
+
+    def test_a_sink_that_runs_too_long_is_stopped_with_one_warn_and_the_run_carries_on(self):
+        use_sink(self, self.tmp.name)
+        (self.state / "sink-sleeps-on").write_text("history")
+        started = time.monotonic()
+        with mock.patch.object(loop, "STATE_SINK_TIMEOUT", 2):
+            self.go()
+        self.assertLess(time.monotonic() - started, 25)  # stopped at the limit, not after the sink's 30 seconds
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit 124"])  # sh()'s code for a timeout
+        self.assertEqual(self.sink_args()[-1], "done 12")
+
+    def test_the_sink_gets_no_token_from_the_loops_environment(self):
+        use_sink(self, self.tmp.name)
+        with mock.patch.dict(os.environ, self.SECRETS):
+            self.go()
+        calls = sink_calls(self.state)
+        self.assertTrue(calls)
+        for call in calls:
+            for secret in ("GH_TOKEN", "AWS_SECRET_ACCESS_KEY"):
+                self.assertNotIn(secret, call["env"])
+            self.assertIn("LOOP_TEST_STATE", call["env"])
+
+    def test_a_status_write_off_an_issues_worker_runs_no_sink(self):
+        use_sink(self, self.tmp.name)
+        runner = loop.Loop(self.work, self.cfg)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.save_status(queue=[{"number": 12, "title": "Add the thing"}])
+            runner.mark(12, state="queued")
+        self.assertTrue((self.work / ".loop" / "status.json").exists())
+        self.assertEqual(sink_calls(self.state), [])
+
+    def test_an_issue_stopped_before_its_ticket_gets_no_done(self):
+        use_sink(self, self.tmp.name)
+        # fresh() turning it away, as a failed read or a refusal does: worker() runs, process() stops before ticket.md.
+        with mock.patch.object(loop.Loop, "fresh", autospec=True, return_value=None) as fresh:
+            self.go()
+        fresh.assert_called_once()
+        self.assertFalse((self.work / ".loop" / "issue-12" / "ticket.md").exists())
+        self.assertNotIn("done 12", self.sink_args())
+
+    def test_a_history_line_that_cant_be_written_runs_no_history_sink(self):
+        use_sink(self, self.tmp.name)
+        (self.work / ".loop" / "history.jsonl").mkdir(parents=True)  # a folder where the file goes: open() fails
+        self.go()
+        self.assertTrue(any("could not write history.jsonl" in l for l in self.lines()), self.lines())
+        args = self.sink_args()
+        self.assertNotIn("history 12", args)
+        self.assertIn("status 12", args)
+        self.assertEqual(args[-1], "done 12")
+
+    def test_a_worker_clears_its_issue_and_its_done_so_the_next_on_its_thread_carries_neither(self):
+        use_sink(self, self.tmp.name)
+        runner = loop.Loop(self.work, self.cfg)
+
+        def ticketed(issue):  # a run that got as far as ticket.md and wrote its status
+            runner.ticketed.add(issue["number"])
+            runner.save_status()
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(runner, "process", side_effect=ticketed):
+                runner.worker(issue(12), None)
+            self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+            self.assertIsNone(runner.picked.issue)
+            self.assertNotIn(12, runner.ticketed)
+            runner.save_status()  # the same thread, off any issue now: no sink
+            self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+            # The same issue again on the same thread, stopped before ticket.md this time: no second done.
+            with mock.patch.object(runner, "process", return_value=None):
+                runner.worker(issue(12), None)
+        self.assertEqual(self.sink_args(), ["status 12", "done 12"])
+        self.assertIsNone(runner.picked.issue)
+
+    def test_a_run_stopped_by_ctrl_c_in_its_worker_still_gets_done(self):
+        use_sink(self, self.tmp.name)
+        runner = loop.Loop(self.work, self.cfg)
+
+        def stopped(issue):
+            runner.ticketed.add(issue["number"])
+            raise loop.Interrupted()
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(runner, "process", side_effect=stopped):
+                runner.worker(issue(12), None)
+        self.assertEqual(self.sink_args(), ["done 12"])
+        self.assertIn(12, runner.finished)
 
     def test_each_agent_runs_with_one_unattended_marker_and_it_goes_when_the_agent_stops(self):
         self.go()
@@ -12569,6 +12741,14 @@ class ReviewFixture:
 
 
 class TestReview(ReviewFixture, unittest.TestCase):
+    def test_the_review_loop_never_runs_the_state_sink(self):
+        use_sink(self, self.bin)  # #870: the review loop's state is out of its scope
+        sha = self.push(7, "thing.txt", "the change under review")
+        self.list_prs(self.pr(7, sha))
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.status()["reviews"]["7"]["state"], "posted")
+        self.assertEqual(sink_calls(self.state), [])
+
     def test_a_new_head_commit_gets_one_comment_and_one_log_line(self):
         sha = self.push(7, "thing.txt", "the change under review")
         self.list_prs(self.pr(7, sha))
@@ -13669,6 +13849,24 @@ class TestAppIsAMachineKey(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(err.startswith("ERROR "), err)
         self.assertIn("app_command", err)
+        built.assert_not_called()
+
+
+class TestStateSinkIsAMachineKey(unittest.TestCase):
+    """A project's own loop.json can't set state_sink_command: only the factory's may (#870)."""
+
+    setUp, tearDown, commit, harness_config, on_github, main = (
+        TestProject.setUp, TestProject.tearDown, TestProject.commit, TestProject.harness_config,
+        TestProject.on_github, TestProject.main)
+
+    def test_a_project_whose_loop_json_sets_it_is_refused_naming_it(self):
+        site = self.on_github("site")
+        (site / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS,
+                                                    "state_sink_command": "aws s3 cp - s3://somewhere"}))
+        code, err, built = self.main("run", "--project", str(site))
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("ERROR "), err)
+        self.assertIn("state_sink_command", err)
         built.assert_not_called()
 
 

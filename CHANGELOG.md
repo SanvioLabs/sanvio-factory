@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: An issue run's state can leave the machine
+
+A new machine key in the factory's `loop.json`, `state_sink_command`, is a command the loop runs each time an issue run's state changes, so a machine that's thrown away doesn't take `.loop/` with it. It gets `status N` after each `status.json` write from issue N's run, `history N` after its `history.jsonl` line, and `done N` once, after the run's last write to `.loop/issue-N/`, whether it opened a pull request, was blocked or failed. A run stopped with Ctrl-C may not get its `done`. It runs in the state folder with the agents' environment, which keeps the model's sign-in variables and the `agent_env` names, for 30 seconds at most. A failure is one `WARN` line and the run carries on. The loop waits for each call, so a slow command slows the loop. Where the state goes is up to the command. It's empty by default, which runs nothing, it doesn't run for `review`, and a project's own `loop.json` that sets it is refused.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
+
 ## 2026-12-05: A context connector looks business terms up, definitions only
 
 When a ticket uses a business term the code doesn't define, such as "active customers", the agent can now look it up where the company keeps its definitions instead of guessing: in a Claude Code session, and in the loop before it plans. [`examples/context-connector/`](examples/context-connector/) is a working one on invented data: an MCP server, standard library only, with four lookup tools (`search_terms`, `get_definition`, `get_table`, `get_lineage`) that return definitions, rules, owners and lineage, and never the sample values, profiles or row counts a real catalog keeps beside them. `demo.sh` has Claude Code write one ticket's SQL twice, without and with it. In one recorded run each, kept in `runs/`, the agent without it counted 7 days of orders of any status, and the agent with it used the certified rule: 90 days of shipped or delivered orders, wholesale and internal accounts left out.
