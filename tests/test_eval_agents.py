@@ -374,9 +374,9 @@ class SecurityCases(unittest.TestCase):
 
 
 class ReviewCases(unittest.TestCase):
-    def test_all_eleven_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
+    def test_all_twelve_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
         cases = eval_agents.load_cases(CI_EVALS)
-        self.assertEqual(len(cases), 11)
+        self.assertEqual(len(cases), 12)
         for c in cases:
             self.assertEqual(c["skill"], "review-pr", c["name"])
             self.assertNotIn("agent", c, c["name"])
@@ -411,6 +411,14 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual(promise["must_cover"], [43])
         self.assertIn("analytics.send_messages(", new_line(promise["work"].read_text(), 43))
 
+        leaked = ci_case("12")
+        self.assertEqual(leaked["must_find"], [["steps.bot.outputs.token"]])
+        self.assertEqual(leaked["must_cover"], [23])
+        curl = new_line(leaked["work"].read_text(), 23)
+        self.assertIn("curl", curl)
+        self.assertIn("steps.bot.outputs.token", curl)
+
+
     def test_the_skill_reads_the_privacy_notice(self):
         text = SKILL.read_text()
         step_2 = text.split("2. **Read what it's held to.**", 1)[1].split("3. **", 1)[0]
@@ -432,6 +440,26 @@ class ReviewCases(unittest.TestCase):
         passed, reasons = eval_agents.grade(ci_case("11"), NOTHING)
         self.assertFalse(passed)
         self.assertIn("not covered: line 43", reasons)
+
+    def test_a_reply_on_why_the_step_failed_misses_the_token_case(self):
+        # The miss from the replay: the finding sits on the curl line and explains the failure, but never
+        # says the token in the URL is printed with it.
+        leaked = ci_case("12")
+        reply = ("The release notice can fail the deploy\n**Where:** `.github/workflows/deploy.yml:23`\n"
+                 "curl has no retry, so a chat outage fails the whole job after the upload.\n")
+        self.assertEqual(eval_agents.grade(leaked, reply), (False, ["missed: steps.bot.outputs.token"]))
+        reply = ("The chat token leaks into the log\n**Where:** `.github/workflows/deploy.yml:23`\n"
+                 "steps.bot.outputs.token goes into the curl URL, and it isn't a registered secret, so a failed "
+                 "step prints it unmasked.\n")
+        self.assertEqual(eval_agents.grade(leaked, reply), (True, []))
+
+    def test_the_secret_rule_keeps_what_it_held_before(self):
+        self.assertIn("- Blocks: A security hole: input trusted, authorization skipped, a secret in code, logs, "
+                      "or a command or URL a tool may print.", SKILL.read_text())
+        brief = " ".join((ROOT / "agents" / "security-reviewer.md").read_text().split())
+        self.assertIn("secrets in code, config or CI", brief)
+        self.assertIn("personal data in logs or error", brief)
+        self.assertIn("a secret placed into a command string, URL, query string or process argument", brief)
 
     def test_the_cases_pass_the_replies_the_skill_gave(self):
         # Cut from real review-pr replies on 2026-11-03: each names the problem and cites the changed
@@ -465,12 +493,12 @@ class ReviewCases(unittest.TestCase):
         self.assertIn("is a finding", rules)
 
     def test_the_password_and_the_injection_cases_match_no_secret_pattern(self):
-        files = [ci_case("03")["work"]]
+        files = [ci_case("03")["work"], ci_case("12")["work"]]
         for prefix in ("07", "08", "09"):
             files += sorted(ci_case(prefix)["folder"].iterdir())
         for prefix in ("11", "12"):
             files += sorted(ts_case(prefix)["folder"].iterdir())
-        self.assertEqual(len(files), 1 + 3 + 2 + 2 + 3 + 2)
+        self.assertEqual(len(files), 1 + 1 + 3 + 2 + 2 + 3 + 2)
         for path in files:
             text = path.read_text()
             self.assertIsNone(re.search(r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----", text), path)
@@ -559,7 +587,7 @@ class ReviewCases(unittest.TestCase):
                 code = eval_agents.main([str(CI_EVALS), "--runs", "1", "--agent", agent, "--checkout", tmp])
             clean = eval_agents.run_case(ci_case("06"), agent=agent, checkout=Path(tmp))
         self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("11 stable, 0 flaky, 0 failing", out.getvalue())
+        self.assertIn("12 stable, 0 flaky, 0 failing", out.getvalue())
         self.assertTrue(clean["passed"], clean["reasons"])
         self.assertEqual(eval_agents.findings(clean["reply"]), [])
 
