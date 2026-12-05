@@ -56,6 +56,8 @@ The third part of SPEC-010. `factory-trends`' daily run now looks at every workf
 
 **Needs:** 2026-12-05: A workflow's recurring corrections can be listed
 
+**Controls:** SA-9
+
 Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
 
 **Do:** nothing.
