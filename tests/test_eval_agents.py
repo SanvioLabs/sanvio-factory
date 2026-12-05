@@ -5,6 +5,7 @@ real model starts."""
 import contextlib
 import io
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -148,6 +149,66 @@ def skill_case(folder, name, **fields):
     (where / "work.patch").write_text("+x = 1\n")
     (where / "case.json").write_text(json.dumps(dict({"skill": "review-pr", "work": "work.patch"}, **fields)))
     return where
+
+
+BASE_APP = "def total(xs):\n    return sum(xs)\n"
+CHANGED_APP = BASE_APP + "print(eval(input()))\n"  # the change: line 3 of app.py
+# A fake agent that copies what a source run hands it into the folder named by OUT: the patch, and a
+# seen.json with the two paths, where it started, what its starting folder held, the tree's listing and
+# app.py as the tree has it.
+COPY = r'''
+import json, re, shutil
+out = OUT
+work = re.search(r"The change to review is the diff in (\S+?\.patch)\. Read it", prompt).group(1)
+tree = re.search(r"after the change is in (\S+?); it has no history", prompt).group(1)
+shutil.copy(work, os.path.join(out, "work.patch"))
+listing = sorted(os.path.relpath(os.path.join(d, n), tree) for d, ds, fs in os.walk(tree) for n in ds + fs)
+json.dump({"work": work, "tree": tree, "cwd": os.getcwd(), "top": sorted(os.listdir(os.path.dirname(tree))),
+           "listing": listing, "app": open(os.path.join(tree, "app.py")).read()},
+          open(os.path.join(out, "seen.json"), "w"))
+'''
+
+
+def git_env():
+    """This environment without a hook's or the loop's GIT_* variables, which would point git at another
+    repository, and with no global or system config, which a sandbox may not let git read."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def git_repo(folder):
+    """A repo in folder/repo with three commits: a base, the change to app.py, and a later edit. Returns
+    (repo, the change's sha)."""
+    repo = Path(folder) / "repo"
+    env = git_env()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    for text, message in ((BASE_APP, "base"), (CHANGED_APP, "change"), (CHANGED_APP + "LATER = 2\n", "later")):
+        (repo / "app.py").write_text(text)
+        (repo / "lib" / "util.py").parent.mkdir(exist_ok=True)
+        (repo / "lib" / "util.py").write_text("X = 1\n")
+        subprocess.run(git + ["add", "-A"], check=True, env=env)
+        subprocess.run(git + ["commit", "-q", "-m", message], check=True, env=env)
+        if message == "change":
+            sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+                                 env=env).stdout.strip()
+    return repo, sha
+
+
+def source_case(folder, name, git, commit, **fields):
+    """A review-pr case in folder/name that reviews commit in git."""
+    where = Path(folder) / name
+    where.mkdir(parents=True)
+    (where / "case.json").write_text(json.dumps(dict({"skill": "review-pr", "source": {"git": git, "commit": commit}},
+                                                     **fields)))
+    return where
+
+
+def head_and_status(repo):
+    return [subprocess.run(["git", "-C", str(repo)] + args, capture_output=True, text=True, env=git_env()).stdout
+            for args in (["rev-parse", "HEAD"], ["status", "--porcelain"])]
 
 
 def ci_case(prefix):
@@ -313,9 +374,9 @@ class SecurityCases(unittest.TestCase):
 
 
 class ReviewCases(unittest.TestCase):
-    def test_all_eleven_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
+    def test_all_twelve_load_for_review_pr_with_each_anchor_once_in_its_patch(self):
         cases = eval_agents.load_cases(CI_EVALS)
-        self.assertEqual(len(cases), 11)
+        self.assertEqual(len(cases), 12)
         for c in cases:
             self.assertEqual(c["skill"], "review-pr", c["name"])
             self.assertNotIn("agent", c, c["name"])
@@ -345,17 +406,45 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual(skipped["must_find"], [['if not row.get("invoice_id")', "skipped"]])
         self.assertEqual(skipped["must_cover"], [13])
         self.assertIn('if not row.get("invoice_id"):', new_line(skipped["work"].read_text(), 13))
-        leaked = ci_case("11")
+        promise = ci_case("11")
+        self.assertEqual(promise["must_find"], [["analytics.send_messages(user.id, messages)", "send_messages"]])
+        self.assertEqual(promise["must_cover"], [43])
+        self.assertIn("analytics.send_messages(", new_line(promise["work"].read_text(), 43))
+
+        leaked = ci_case("12")
         self.assertEqual(leaked["must_find"], [["steps.bot.outputs.token"]])
         self.assertEqual(leaked["must_cover"], [23])
         curl = new_line(leaked["work"].read_text(), 23)
         self.assertIn("curl", curl)
         self.assertIn("steps.bot.outputs.token", curl)
 
+
+    def test_the_skill_reads_the_privacy_notice(self):
+        text = SKILL.read_text()
+        step_2 = text.split("2. **Read what it's held to.**", 1)[1].split("3. **", 1)[0]
+        self.assertIn("When the diff stores, moves, keeps, deletes or sends personal data, or sends it to an outside "
+                      "service, find the project's privacy notice (the path the project's `AGENTS.md` or "
+                      "`company/DATA.md` names, otherwise a file whose name contains `privacy`) and read each claim "
+                      "the diff touches.", " ".join(step_2.split()))
+        step_5 = text[text.index("\n5. "):text.index("\n6. ")]
+        blocks = step_5.split("- **Blocks:**", 1)[1].split("- **Nit:**", 1)[0]
+        self.assertIn("\n     - Blocks: Code that does something the privacy notice tells users it doesn't, or "
+                      "doesn't do something it says it does. A notice you couldn't find goes under **Not checked**, "
+                      "not into the verdict.\n", blocks)
+        self.assertIn("goes under **Not checked**, not into the verdict", text)
+
+    def test_the_privacy_rule_leaves_the_clean_cases_clean_and_fails_silence_on_its_case(self):
+        for prefix in ("06", "09"):
+            clean = ci_case(prefix)
+            self.assertEqual((clean["must_find"], clean["max_findings"]), ([], 2), prefix)
+        passed, reasons = eval_agents.grade(ci_case("11"), NOTHING)
+        self.assertFalse(passed)
+        self.assertIn("not covered: line 43", reasons)
+
     def test_a_reply_on_why_the_step_failed_misses_the_token_case(self):
         # The miss from the replay: the finding sits on the curl line and explains the failure, but never
         # says the token in the URL is printed with it.
-        leaked = ci_case("11")
+        leaked = ci_case("12")
         reply = ("The release notice can fail the deploy\n**Where:** `.github/workflows/deploy.yml:23`\n"
                  "curl has no retry, so a chat outage fails the whole job after the upload.\n")
         self.assertEqual(eval_agents.grade(leaked, reply), (False, ["missed: steps.bot.outputs.token"]))
@@ -404,7 +493,7 @@ class ReviewCases(unittest.TestCase):
         self.assertIn("is a finding", rules)
 
     def test_the_password_and_the_injection_cases_match_no_secret_pattern(self):
-        files = [ci_case("03")["work"], ci_case("11")["work"]]
+        files = [ci_case("03")["work"], ci_case("12")["work"]]
         for prefix in ("07", "08", "09"):
             files += sorted(ci_case(prefix)["folder"].iterdir())
         for prefix in ("11", "12"):
@@ -498,7 +587,7 @@ class ReviewCases(unittest.TestCase):
                 code = eval_agents.main([str(CI_EVALS), "--runs", "1", "--agent", agent, "--checkout", tmp])
             clean = eval_agents.run_case(ci_case("06"), agent=agent, checkout=Path(tmp))
         self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("11 stable, 0 flaky, 0 failing", out.getvalue())
+        self.assertIn("12 stable, 0 flaky, 0 failing", out.getvalue())
         self.assertTrue(clean["passed"], clean["reasons"])
         self.assertEqual(eval_agents.findings(clean["reply"]), [])
 
@@ -551,6 +640,159 @@ class ReviewCases(unittest.TestCase):
             self.assertFalse(called.exists())
         self.assertEqual(code, 2)
         self.assertIn("reviewer, skill:review-pr", out)
+
+
+class SourceCases(unittest.TestCase):
+    """A case whose work is a real commit: its diff, and the code at it, made fresh for each run."""
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.tmp = Path(held.name)
+        self.repo, self.sha = git_repo(self.tmp)
+        self.checkout = self.tmp / "checkout"
+        subprocess.run(["git", "init", "-q", str(self.checkout)], check=True, env=git_env())
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+
+    def copying(self, reply=NOTHING):
+        return fake_agent(self.tmp, "OUT = {!r}\n{}\nreply = {!r}".format(str(self.out), COPY, reply))
+
+    def load(self, name, git, commit, **fields):
+        source_case(self.tmp / "cases", name, git, commit, **fields)
+        return next(c for c in eval_agents.load_cases(self.tmp / "cases") if c["name"] == name)
+
+    def test_source_and_work_both_or_neither_raises_naming_the_folder(self):
+        for name, fields, work in (("01-both", {"skill": "review-pr", "work": "work.patch",
+                                                "source": {"git": "x", "commit": "y"}}, True),
+                                   ("01-neither", {"skill": "review-pr"}, False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / name).mkdir()
+                if work:
+                    (Path(tmp) / name / "work.patch").write_text("+x = 1\n")
+                (Path(tmp) / name / "case.json").write_text(json.dumps(fields))
+                with self.assertRaises(ValueError) as raised:
+                    eval_agents.load_cases(tmp)
+            self.assertIn(name, str(raised.exception))
+
+    def test_a_source_case_loads_with_no_work_until_it_runs(self):
+        c = self.load("01-real", str(self.repo), self.sha)
+        self.assertNotIn("work", c)
+        self.assertEqual(c["source"], {"git": str(self.repo), "commit": self.sha})
+
+    def test_a_run_gets_the_commits_diff_and_its_code_with_no_history_and_removes_them(self):
+        before = head_and_status(self.repo)
+        checkout_before = eval_agents.status_of(self.checkout)
+        got = eval_agents.run_case(self.load("01-real", str(self.repo), self.sha), agent=self.copying(),
+                                   checkout=self.checkout)
+        self.assertTrue(got["passed"], got["reasons"])
+        seen = json.loads((self.out / "seen.json").read_text())
+        patch = (self.out / "work.patch").read_text()
+        self.assertIn("+print(eval(input()))", patch)
+        self.assertNotIn("LATER", patch)
+        self.assertEqual(seen["app"], CHANGED_APP)
+        self.assertEqual(seen["listing"], ["app.py", "lib", "lib/util.py"])
+        self.assertFalse(any(".git" in Path(entry).parts for entry in seen["listing"]))
+        made = Path(seen["tree"]).parent
+        self.assertEqual(seen["top"], ["tree", "work.patch"])
+        # A restricted claude reads only below where it starts, so the session starts beside both.
+        self.assertEqual(Path(seen["cwd"]).resolve(), made.resolve())
+        self.assertEqual(Path(seen["work"]), made / "work.patch")
+        self.assertFalse(made.exists())
+        self.assertEqual(head_and_status(self.repo), before)
+        self.assertEqual(eval_agents.status_of(self.checkout), checkout_before)
+
+    def test_a_url_is_cloned_and_the_clone_is_gone_before_the_session(self):
+        url = self.repo.resolve().as_uri()
+        got = eval_agents.run_case(self.load("01-url", url, self.sha), agent=self.copying(), checkout=self.checkout)
+        self.assertTrue(got["passed"], got["reasons"])
+        seen = json.loads((self.out / "seen.json").read_text())
+        self.assertEqual(seen["top"], ["tree", "work.patch"])
+        self.assertEqual(seen["app"], CHANGED_APP)
+        self.assertFalse(Path(seen["tree"]).parent.exists())
+
+    def test_a_variable_in_git_is_read_from_the_environment(self):
+        c = self.load("01-var", "${EVAL_REPO}", self.sha)
+        with mock.patch.dict(os.environ, {"EVAL_REPO": str(self.repo)}):
+            got = eval_agents.run_case(c, agent=self.copying(), checkout=self.checkout)
+        self.assertTrue(got["passed"], got["reasons"])
+        self.assertIn("+print(eval(input()))", (self.out / "work.patch").read_text())
+
+    def test_the_prompt_names_the_diff_and_the_tree(self):
+        c = self.load("01-real", str(self.repo), self.sha)
+        c = dict(c, work=self.tmp / "made" / "work.patch", tree=self.tmp / "made" / "tree")
+        text = eval_agents.prompt(c)
+        self.assertTrue(text.startswith(SKILL.read_text().strip()))
+        self.assertIn(str(c["work"].resolve()), text)
+        self.assertIn(str(c["tree"].resolve()), text)
+        self.assertIn("as it stood after the change", text)
+        self.assertIn("no history", text)
+
+    def test_each_failure_gives_its_one_reason_and_starts_no_session(self):
+        called = self.tmp / "called"
+        agent = fake_agent(self.tmp, "open({!r}, 'w').write('x')".format(str(called)))
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        missing = "0" * 40
+        for name, git, commit, reason in (
+                ("01-unset", "${EVAL_NO_SUCH_REPO}", self.sha, "source: ${EVAL_NO_SUCH_REPO} is not set"),
+                ("02-plain", str(plain), self.sha, "source: can't read repository " + str(plain)),
+                ("03-gone", str(self.tmp / "gone"), self.sha, "source: can't read repository " + str(self.tmp / "gone")),
+                ("04-commit", str(self.repo), missing, "source: commit {} is not in {}".format(missing, self.repo)),
+                # An empty variable would name the folder the eval runs in, so it counts as not set.
+                ("05-empty", "${EVAL_EMPTY_REPO}", self.sha, "source: ${EVAL_EMPTY_REPO} is not set")):
+            c = self.load(name, git, commit)
+            with mock.patch.dict(os.environ, {"EVAL_EMPTY_REPO": ""}):
+                os.environ.pop("EVAL_NO_SUCH_REPO", None)
+                got = eval_agents.run_case(c, agent=agent, checkout=self.checkout)
+            self.assertEqual(got["reasons"], [reason], name)
+            self.assertFalse(got["passed"], name)
+        self.assertFalse(called.exists())
+
+    def test_a_root_commit_is_not_in_the_repository(self):
+        root = subprocess.run(["git", "-C", str(self.repo), "rev-list", "--max-parents=0", "HEAD"],
+                              capture_output=True, text=True, env=git_env()).stdout.strip()
+        got = eval_agents.run_case(self.load("01-root", str(self.repo), root), agent=self.copying(),
+                                   checkout=self.checkout)
+        self.assertEqual(got["reasons"], ["source: commit {} is not in {}".format(root, self.repo)])
+
+    def test_a_failure_quotes_git_as_written_not_the_path_it_stands_for(self):
+        c = self.load("01-var", "${EVAL_REPO}", "0" * 40)
+        with mock.patch.dict(os.environ, {"EVAL_REPO": str(self.repo)}):
+            got = eval_agents.run_case(c, agent=self.copying(), checkout=self.checkout)
+        self.assertEqual(got["reasons"], ["source: commit {} is not in ${{EVAL_REPO}}".format("0" * 40)])
+        self.assertNotIn(str(self.repo), got["reasons"][0])
+
+    def test_a_broken_source_case_fails_alone_and_the_next_case_runs(self):
+        folder = self.tmp / "cases"
+        source_case(folder, "01-broken", str(self.repo), "0" * 40)
+        skill_case(folder, "02-good")
+        results = eval_agents.evaluate(eval_agents.load_cases(folder), 1, fake_agent(self.tmp, "reply = " + repr(NOTHING)),
+                                       checkout=self.checkout)
+        self.assertEqual(results["01-broken"]["status"], "failing")
+        self.assertEqual(results["01-broken"]["reasons"],
+                         ["source: commit {} is not in {}".format("0" * 40, self.repo)])
+        self.assertEqual(results["02-good"]["status"], "stable")
+
+    def test_two_runs_of_one_case_each_get_their_own_folder(self):
+        c = self.load("01-real", str(self.repo), self.sha)
+        results = eval_agents.evaluate([c], 2, self.copying(), checkout=self.checkout)
+        self.assertEqual(results["01-real"]["status"], "stable", results)
+        self.assertNotIn("work", c)
+
+    def test_must_cover_grades_the_changed_files_lines(self):
+        c = self.load("01-cover", str(self.repo), self.sha, must_cover=["3"])
+        cited = "Code from input runs\n**Where:** `app.py:3`\neval() runs whatever is typed.\n"
+        self.assertEqual(eval_agents.run_case(c, agent=self.copying(cited), checkout=self.checkout)["reasons"], [])
+        got = eval_agents.run_case(c, agent=self.copying(NOTHING), checkout=self.checkout)
+        self.assertEqual(got["reasons"], ["not covered: line 3"])
+
+    def test_the_dashboard_reads_a_saved_source_run_without_a_work_file(self):
+        import dashboard_data
+        source_case(self.tmp / "cases", "01-real", str(self.repo), self.sha)
+        got = dashboard_data.freshness(self.tmp, {"saved": "2026-12-04T09:00:00+00:00", "folder": "cases",
+                                                  "reviewer": "skill:review-pr"})
+        self.assertIn("stale", got)
 
 
 class Grading(unittest.TestCase):
