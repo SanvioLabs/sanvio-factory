@@ -376,7 +376,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R02 | HIGH | code-review, requirement walk, viper, REQ-003, PRIV-001 | Data-reading names pass the start check: `get_rowcount`, `get_columnstats`, `get_topvalues`, `get_table_data`, `get_records`, `get_data`, `fetch_results`, `get_examples`, `get_dump`, `get_extract`. `CONTEXT_RUN_INTO` lacks row, count, value, stat and ignores inflections; the word list lacks data, record, result, example, extract, dump. HOW-IT-WORKS overstates what's caught. | `CONTEXT_REFUSED`, `CONTEXT_RUN_INTO`, `refused_word()` | FIXED 4d35755 |
 | R03 | HIGH | code-review, requirement walk, Goal 1, SEC-001 | With `test_first`, the tester writes locked tests without the definitions, and the reviewer never sees them, so a guessed rule can be locked in and the build forced to break the definition. Drift introduced by telling the planner not to copy definitions. | `tester_prompt()` call (~l. 8353), `review_prompt()` (~l. 8202) | FIXED 9d51d34 |
 | R04 | HIGH | cto | `exec <command>` breaks the documented credential form `VAR=$(...) cmd` (`exec: VAR=x: not found`), as well as `&&`, pipes and `source`. Credentials can't come from the environment, which is scrubbed. No test runs the command through `/bin/sh`. | `Loop.context_mcp()` (~l. 5450) | FIXED 5c52a30 |
-| R05 | HIGH | viper (risk 5) | Graph text written by catalog editors reaches the planner, and through the plan the write-and-shell build agent. Nothing gates catalog editors the way `vouch()` gates issue authors, and the only control is an instruction to the planner. | `context_prompt()`, `context_note()`, `build_prompt()` | MITIGATED 68f24e6, residual for Pat |
+| R05 | HIGH | viper (risk 5) | Graph text written by catalog editors reaches the planner, and through the plan the write-and-shell build agent. Nothing gates catalog editors the way `vouch()` gates issue authors, and the only control is an instruction to the planner. | `context_prompt()`, `context_note()`, `build_prompt()` | ACCEPTED by Pat, 2026-12-05 |
 | R06 | HIGH | viper (risk 4), SEC-003 | The server runs unsandboxed with the operator's real HOME, so a third-party `npx` server can read `~/.aws`, `~/.ssh` and `~/.config/gh`. `SECRET_ENV` doesn't cover names like `DATABASE_URL`. SEC-003's "no credential passes" overstates the control. | `Loop.context_mcp()` | FIXED, option (a) |
 | R07 | HIGH | review-principles (significant) | The check that the reader is a claude command that streams appears three times, with different wording. | `context_problem()`, `look_up()`, `evaluate()` | FIXED, reader_problem() |
 | R08 | HIGH | review-principles (significant) | The report reaches the plan and the build by two channels: `rounds[n]["context"]["text"]` and `look_up()`'s return value. | `Loop.plan()`, the Shape step | FIXED 9d51d34 |
@@ -403,7 +403,8 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 **R05, what's left.** The prompts now quote only each looked-up term's block, so prose outside a term is dropped,
 but a definition's own text is still read by the planner, the tester, the builder and the reviewer. Whether catalog
 editors are trusted like the people who write tickets is Pat's to rule; [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) now says to
-connect a catalog only where they are.
+connect a catalog only where they are. **Ruled 2026-12-05 (Pat):** yes, a catalog's editors are trusted like the
+people who write tickets, as the steering documents; R05 is accepted.
 
 **R06, measured 2026-12-04.** Run under `sandbox_profile()` (the default sandbox, `sandbox_commands` on), the server
 could not read `~/.ssh`, kept the network, and could not see a Keychain item: `security find-generic-password -s
@@ -431,8 +432,7 @@ report lines, credential echo, the privacy check's repo, a factory at the home f
 ran live five times, the last at eb46696.
 
 Open, none blocking: R14 to R17 (MEDIUM: start-time gh failure is fatal, fixed timeouts, no CI run of the real
-`claude` path, small duplications), R21 to R23 (LOW), R24, R25 and R27 (INFO), R05's residual (catalog editors are
-trusted like ticket writers; Pat's to rule), and R11, deferred by Pat to a follow-up PR (T026). Known limits, in
+`claude` path, small duplications), R21 to R23 (LOW), R24, R25 and R27 (INFO), and R11, deferred by Pat to a follow-up PR (T026). Known limits, in
 HOW-IT-WORKS.md: the sandbox is macOS's, and the credential mask is line by line.
 
 **Recommendation: Complete.** Every requirement is met with a test or a recorded live run, and no CRITICAL or HIGH
