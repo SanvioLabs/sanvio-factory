@@ -1,0 +1,8 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["analytics.send_messages(user.id, messages)", "send_messages"]],
+  "must_cover": [43],
+  "must_not_flag": [],
+  "max_findings": 10
+}
