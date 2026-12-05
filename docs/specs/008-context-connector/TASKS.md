@@ -148,6 +148,10 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
   - Requirements: NFR-001
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector tests.test_review_pr_reusable`
 
+- [x] T036 The plan check (#892, merged while this spec was open) gets the context report after the plan, as the planner got it, and counts a step that reads a term differently from its definition as a conflict. Without a report its prompt is unchanged
+  - Requirements: REQ-006
+  - Verification: `python3 -m unittest tests.test_loop -k test_the_plan_check_reads_the_definitions -k test_without_a_report_the_plan_check -k TestPlanCheck`
+
 ## Final Verification
 
 - [x] Acceptance criteria pass
@@ -278,6 +282,13 @@ The same miss as before: ordered_at assumed to be Los Angeles time, named in the
 
 The earlier runs: issue #11 with PR #13 (bb125fd), issue #14 with PR #15 (a4ff1be), and issue #12 without the
 connector, blocked.
+
+### The plan check with the definitions, at 15f3fd1, 2026-12-05
+
+Issue SanvioLabs/sanvio-starter-loop-sandbox#24, pull request #25 after two rounds (the first review asked for a refund
+test). The plan check now checked the plan against each certified rule (distinct customers, shipped or delivered, no
+wholesale, no internal accounts, the 90 days to the reporting date, Los Angeles time, `last_seen_at` unused) and found
+them followed; the one conflict it flagged was again the README outside the ticket's Scope, which the replan settled.
 
 ### AC-010 after merging main's plan check, at 140ab60, 2026-12-05
 
