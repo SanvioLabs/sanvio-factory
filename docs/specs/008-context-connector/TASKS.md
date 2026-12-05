@@ -148,6 +148,10 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
   - Requirements: NFR-001
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector tests.test_review_pr_reusable`
 
+- [x] T036 The plan check (#892, merged while this spec was open) gets the context report after the plan, as the planner got it, and counts a step that reads a term differently from its definition as a conflict. Without a report its prompt is unchanged
+  - Requirements: REQ-006
+  - Verification: `python3 -m unittest tests.test_loop -k test_the_plan_check_reads_the_definitions -k test_without_a_report_the_plan_check -k TestPlanCheck`
+
 ## Final Verification
 
 - [x] Acceptance criteria pass

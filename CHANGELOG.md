@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: The plan check reads the looked-up definitions
+
+With `context_connector` set, the plan check now gets the context reader's definitions after the plan, quoted as the planner got them, and counts a step or decision that reads a term differently from its definition, without saying why in the plan's Decisions, as a conflict. Before, it saw only the ticket and the plan, so it couldn't tell a plan that misread "active customer" from one that followed it. Without a connector its prompt is unchanged.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-04: A plan that contradicts itself stops before the build
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-05: loop.py imports scripts/context_connector.py
 
 The context connector's pure parts moved out of [`scripts/loop.py`](scripts/loop.py) into [`scripts/context_connector.py`](scripts/context_connector.py): its constants, how a tool's name is read, what the context reader is told, and what of its report reaches a prompt or a pull request. Nothing behaves differently. `loop.py` now imports it, as it imports `names.py`, so the reusable review workflows check it out beside them.

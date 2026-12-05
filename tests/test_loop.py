@@ -22398,6 +22398,28 @@ class TestContextConnector(unittest.TestCase):
             self.go()
         self.assertIn("the factory is at the home folder or above it", "".join(self.context_lines()))
 
+    def test_the_plan_check_reads_the_definitions_the_planner_read(self):
+        # The live run on 2026-12-05 had the plan check say it couldn't check the plan's reading of a definition.
+        self.on()
+        with mock.patch.object(loop, "PLAN_CHECK_ON", True):
+            self.go()
+        prompts = [json.loads(line) for line in (self.state / "plan-check-prompts").read_text().splitlines()]
+        self.assertEqual(len(prompts), 1)
+        check = prompts[0]
+        self.assertIn(loop.CONTEXT_HEADING, check)
+        self.assertIn("CONTEXT-MARKER", check)
+        self.assertIn("a step or decision that contradicts one of them is a conflict too", check)
+        self.assertIn("or a looked-up definition", check)
+        self.assertLess(check.index("PLAN:\n"), check.index(loop.CONTEXT_HEADING))  # after the plan, as material
+        self.assertNotIn("don't copy it into the plan", check)  # the planner's ask isn't the check's
+
+    def test_without_a_report_the_plan_check_is_told_what_it_was(self):
+        issue = {"number": 7, "title": "T", "body": "B"}
+        check = loop.plan_check_prompt(issue, "P", "", "")
+        self.assertNotIn(loop.CONTEXT_HEADING, check)
+        self.assertNotIn("looked-up definition", check)
+        self.assertIn("(the plan's steps, its Decisions, or the ticket)", check)
+
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a
         # project the factory works; only that project's own projects[<name>] entry gives it one.
