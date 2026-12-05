@@ -57,7 +57,10 @@ node's latest heartbeat: a node is `silent` past 30 minutes, and each loop is `w
 loop has a row for each issue it's on, with its step (`SHAPE` to `SCALE`), its round out of its limit, how long
 it's been on that step and its tokens; the issue's number and its pull request's open them on GitHub. That
 detail comes only from a project the machine lists in `export_projects`, with the clone's GitHub repository as
-`owner/name`: never its title, and never the origin's URL.
+`owner/name`: never its title, and never the origin's URL. *Nodes now* also shows the Claude plan and tier the
+machine signs in on, such as `max` and `max_20x` or `team`, from `claude auth status`, and *Loops now* the model
+each loop's agent last ran on, from its newest usage record. Only those words leave the machine: never the
+login's email, organization or ids.
 
 The *Step timeline* below them answers what each node's loop worked on through the day. It has a lane for
 each node and loop, such as `pi-1 / web-app`, and a bar for each step a run worked at, labelled with the step

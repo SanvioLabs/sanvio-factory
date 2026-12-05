@@ -9,7 +9,10 @@ and runs. `show` prints the workflow's manifest as JSON, with its paths
 relative to the harness root, or exits 1 with the reason on stderr when the
 workflow isn't there or may not run that way: the mode isn't in its `runs`, it's
 `retired`, or it's run `--as schedule` and its `restricted_data` isn't `none`.
-The run-workflow skill runs `show` before anything else. Neither command writes
+It also exits 1 when the manifest has a `source` (where the workflow was
+installed from, which the workflow-updates skill reads) that isn't sound: an
+https:// repo with no credentials in it, a branch `ref`, a `path` inside the
+repo and a full 40-character `commit`. The run-workflow skill runs `show` before anything else. Neither command writes
 a file. Standard library only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
@@ -17,11 +20,13 @@ From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-fa
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES = ("chat", "loop", "schedule")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
 
 
@@ -34,6 +39,34 @@ def read_manifest(path):
     if not isinstance(manifest, dict):
         return None, "{} isn't a JSON object".format(path)
     return manifest, None
+
+
+def source_problem(manifest):
+    """Why the manifest's `source` can't be trusted to update from, or None when it's absent or sound."""
+    if "source" not in manifest:
+        return None
+    source = manifest["source"]
+    if not isinstance(source, dict):
+        return "its source isn't an object"
+    repo = source.get("repo")
+    if not isinstance(repo, str) or not repo.startswith("https://"):
+        return "its source repo isn't an https:// URL"
+    if "@" in repo:
+        return "its source repo has an @ in it, and a source never carries credentials"
+    if any(ch.isspace() for ch in repo) or len(repo) <= len("https://"):
+        return "its source repo isn't an https:// URL"
+    ref = source.get("ref")
+    if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+        return "its source ref isn't a branch name"
+    where = source.get("path")
+    if not isinstance(where, str) or not where.strip("/") or where.startswith("/") or "\\" in where:
+        return "its source path isn't a folder inside the repo"
+    if any(part in ("", ".", "..") for part in where.strip("/").split("/")):
+        return "its source path isn't a folder inside the repo"
+    commit = source.get("commit")
+    if not isinstance(commit, str) or not SHA.match(commit):
+        return "its source commit isn't a full 40-character lowercase sha"
+    return None
 
 
 def runs_of(manifest):
@@ -83,6 +116,10 @@ def show(where, name, mode):
     manifest, problem = read_manifest(path)
     if problem:
         print(problem, file=sys.stderr)
+        return 1
+    bad_source = source_problem(manifest)
+    if bad_source:
+        print("{} can't be shown: {}".format(name, bad_source), file=sys.stderr)
         return 1
     why = refusal(manifest, mode)
     if why:

@@ -116,6 +116,7 @@ that serves none is cut. AC-012 checks the mapping.
 | RQ-8 | What is each node's loop working on now, at which step and round, and where can someone review it? (added 2026-11-29, Pat: "each factory active state and stage... link to ticket/job being worked on for review") |
 | RQ-9 | How many pull requests does the loop open, and how many get merged or closed without merging, by project? (added 2026-11-29, Pat: "pull requests opened vs closed should be in histogram format") |
 | RQ-10 | What did each node's loop work on through the day, step by step? (added 2026-12-03, #862) |
+| RQ-11 | Which Claude plan does each node sign in on, and which model does each of its loops run? (added 2026-12-05) |
 
 ## Affected Areas
 
@@ -215,6 +216,7 @@ Not Affected:
 | AC-018 | REQ-012 | A listed project's heartbeat names each issue it is working on with its step, round, pull request number and the step's start in UTC, and its repository as `owner/name` from an origin that carries a token, with no title and no part of the token; an unlisted project's names none | Unit test over a fixture clone and `status.json` |
 | AC-019 | REQ-012 | When the loop sees an issue's pull request merged or closed, its row keeps the state and GitHub's time, once; a pull request tidied before that is looked up once a run; and a listed project's heartbeat carries each pull request as open, merged or closed, which the store counts by project | Unit tests over the loop's stand-in `gh`, and over a fixture `status.json` sent to a folder store |
 | AC-020 | REQ-001, REQ-012, REQ-022 | A loop run's history line and its bundle carry `steps`, each step it worked at with its start, in order: the history line in the node's own clock as the loop writes it, the bundle in UTC, which export.py converts on the machine, followed by `["", end]` for the run's end. A line or bundle from before `steps` still passes, and one whose pairs break the shape is sent without them; and `loop_steps` ends each step at the run's next pair, never at another node's or another run's (RQ-10). `health-timeline.sql` adds the step a live loop is at now, from the heartbeat (added 2026-12-03, #862) | Unit tests over the loop's stand-in `claude` and `gh`, the export and the shape, and over bundles and a heartbeat sent to a folder store |
+| AC-021 | REQ-012, REQ-022 | A heartbeat carries the machine's Claude login as `claude`: its sign-in method, plan and tier as `claude auth status` names them, and nothing else that command prints (no email, organization or id); and each listed loop's `model`, the one its newest usage record names. A heartbeat without either still passes. *Nodes now* shows the plan and tier, *Loops now* the model (RQ-11, added 2026-12-05) | Unit tests over a stand-in `claude`, usage records, the shape, and a heartbeat sent to a folder store |
 
 ## Security Requirements
 
@@ -242,7 +244,7 @@ Not Affected:
 |---|---|
 | OBS-001 | `send_usage.py` writes one line per send to the usage log: `export_sent` or `export_refused`, with the mode and the bundle id, never the contents. |
 | OBS-002 | The factory dashboard shows when this machine last sent, and in which mode. |
-| OBS-003 | The reference store's SQL files answer RQ-1 to RQ-10, one per question (REQ-022). RQ-8 is `health-loops.sql`, RQ-9 `activity-prs-by-project.sql`, RQ-10 `health-timeline.sql`. |
+| OBS-003 | The reference store's SQL files answer RQ-1 to RQ-11, one per question (REQ-022). RQ-8 is `health-loops.sql`, RQ-9 `activity-prs-by-project.sql`, RQ-10 `health-timeline.sql`, RQ-11 `health-nodes.sql` and `health-loops.sql`. |
 
 ## Non-Functional Requirements
 
