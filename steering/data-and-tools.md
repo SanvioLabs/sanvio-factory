@@ -48,6 +48,19 @@ false in [`.claude/settings.json`](../.claude/settings.json), so Claude Code ask
 
 `company/DATA.md` says which sources are cleared for which tool.
 
+A context connector, the MCP server a company keeps its definitions behind (a
+data catalog, a glossary, a context graph), is a tool like any other: a row
+here and in `company/DATA.md` before an agent reads it. Through it an agent may
+read definitions, rules, owners and lineage. Never data: no rows, sample
+values, profiles or counts, and no tool that runs a query. In a session, allow
+its lookup tools by name and nothing else. The loop holds its context step to
+that list and refuses a tool whose name reaches data
+([`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md), *What the ticket's words mean*).
+Whoever can edit the catalog can put words in front of the agents that plan
+and build: the loop quotes only each looked-up term's block, marked as another
+system's text, but a definition is still read. Connect a catalog only where its
+editors are people you'd let write a ticket.
+
 ## On by default
 
 Five plugins come switched on in [`.claude/settings.json`](../.claude/settings.json). NIST SP 800-53 CM-7

@@ -864,6 +864,139 @@ loop refuses to start, with one `ERROR` line, when it isn't a string, when
 it's set without both `app_command` and `app_url`, when `reader_agent` isn't a
 claude command, and for a caller project.
 
+**What the ticket's words mean.** With `context_connector` set, a reader
+looks up the issue's business terms before the plan, through an MCP server
+that answers what the company's words, metrics and tables mean: a data
+catalog's, a glossary's or a context graph's. The planner and the build then
+work from the company's definition of "active customers" rather than a guess.
+[`examples/context-connector/`](examples/context-connector/) is one to try, on invented data, and
+[SPEC-008](docs/specs/008-context-connector/SPEC.md) is the spec.
+
+| Key | Default | Means |
+|---|---|---|
+| `context_connector` | `{}` | `{"command": "...", "tools": [...]}`: the shell command that starts the server, and each of its lookup tools the reader may call, by the server's name for it. `{}` looks nothing up |
+| `context_refuse` | `[]` | More words that refuse a tool by name, on top of the loop's own list. It can add words, never remove one |
+| `context_allow` | `[]` | Tool names from `context_connector`'s `tools` that skip the tool-name check, on your word that each returns definitions only, such as a catalog's `get_data_product` or `describe_table`. The loop says at start which it lets through. Set it beside the connector, in the project's entry |
+
+It reads definitions, never data. The loop refuses to start when a tool's
+name holds a word that marks one reaching data or changing something (query,
+sql, execute, run, sample, preview, profile, export, download, row, count,
+stat, statistic, value, distinct, histogram, data, record, result, example,
+extract, dump, distribution, cardinality, min, max, file, write, create,
+update, delete, insert or drop, in any inflection, so `list_queries`,
+`getSQLRows` and `get_records` count, and the longer ones run into another
+word, so `get_samplerows`, `get_rowcount` and `get_topvalues` count too; a
+write verb's past participle, as in `get_last_updated`, describes metadata and
+passes; plus `context_refuse`'s words), or when [`.claude/hooks/guard.py`](.claude/hooks/guard.py) wouldn't read the
+name as a plain read, which needs a read verb such as get, list, search or
+fetch (so `describe_table` or `lookup_term` is refused: over-refusing is the
+safe way for a name check to be wrong). To see a server's tool names, start a
+Claude Code session with `claude --mcp-config <file>` and run `/mcp`. A name
+check is a lint, not the boundary: the server's own answers are, so allow only
+tools that answer with definitions. It also refuses unless GitHub says the repo is private:
+the definitions reach plans and pull requests, which a public repo publishes. A server that also has a query tool is fine, as long as the list
+doesn't name it: what the reader can call is the list, and nothing else.
+
+The reader is a fresh `reader_agent` session, held as the evaluator is: no
+built-in tools, the one server, `--allowedTools` with exactly the named tools,
+`--permission-mode default` so `claude -p` denies every other tool, 12
+turns and 300 seconds. It's told the ticket and the tool names, and replies with a
+`TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
+it found, then the definition as the tool gave it. The report goes to
+`.loop/issue-N/context.md`. The planner gets its `TERM` blocks alone (a
+`TERM` line and the lines under it, blank ones included, up to the `END TERM`
+line the reader closes each with, or the next `TERM` or `NOT FOUND` line,
+each at most 2,000 characters) and its `NOT FOUND` lines, so any other prose,
+before the first, after an `END TERM` or after a miss, never reaches a prompt (a report with neither isn't
+used; one of misses alone is, so the planner knows the graph has no
+definition), under
+`## Definitions from the context connector`, quoted, capped at 8,000
+characters, marked as another system's answers rather than instructions, and
+asked to name the terms the change rests on rather than copy them, so the
+graph's text never reaches the build outside its quote. The build gets the same
+section after its plan, and so do a replan, the tester that writes tests first
+under `test_first` (so the tests it locks hold the company's definition, not a
+guess) and the reviewer. The pull request's description
+has `## Context looked up` after the review: the tools called, read from the
+session's own tool calls, any other tool of the server it tried and was
+refused, and each term with its status (certified, draft, deprecated or
+unknown) and source, with any markup, link or issue number the reader wrote
+taken out. A round on an open pull request puts its lookup on the pull request
+as a comment. The log gets a
+`CONTEXT` line when it starts and one when it ends, and its tokens count toward
+`max_issue_tokens` as step `context`.
+
+A lookup is a help, never a gate. One that exits non-zero, says nothing,
+got no answer from any of the named tools (so its report didn't come from the
+connector: a call that errored, an expired sign-in say, doesn't count),
+or takes the issue over `max_issue_tokens` is logged, the pull request says it
+wasn't used, and the issue is planned without it: the planner is told a
+lookup was tried and not used, and why, so it names the business terms the
+change rests on as assumptions in the plan's Decisions. A term the report marks
+`draft` or `deprecated` doesn't stop the issue either; the pull request shows
+its status.
+
+The script starts the server itself, from a temp folder of its own, removed
+when the step ends, never the worktree, and without the sign-in variables,
+`agent_env`'s names or anything named like a secret (every `AWS_` name
+included). The command runs through the shell as written, so a `&&` or a pipe works.
+Its folder is its `HOME` and `TMPDIR` too, so what it caches (an `npx` or
+`uvx` download, say) starts empty each issue. Where commands run sandboxed
+(`sandbox_commands`, on by default on a Mac), the server runs in a strict
+sandbox whatever `sandbox_strict` says: it keeps the network, writes only in
+its own folder, and can't read `~/.ssh`, `~/.aws`, `~/.config/gh`, the
+Keychain or the rest of the credential folders. Under your home folder it
+reads only the factory and the usual toolchains (`~/.local/bin`, `~/.nvm`,
+`~/.cargo/bin`, `~/.pyenv` and the like), so not another factory's worktrees or
+another repo, and in the factory not its private folders, its `.git`, or any
+project's clone or worktree. It can't reach a unix socket, a launchd job or
+another app. A server installed somewhere else under your home folder won't
+start: install it with a toolchain, or keep it in the factory.
+`sandbox_allow` doesn't apply to it. On a Mac where the sandbox isn't there
+(`sandbox_commands` off, or its check failing), the lookup is skipped rather
+than run without it. A credential it needs goes in `env`, by
+the variable the server reads, named as a credential (ending `_TOKEN`,
+`_SECRET`, `_PASSWORD` or `_API_KEY`), and the login Keychain item that holds
+it:
+`"env": {"CATALOG_TOKEN": "keychain:my-catalog"}`. The loop reads the item
+itself, outside the sandbox, before the step, and hands the value to the
+reader's process for the server to inherit: it's in no argv, no MCP config
+text and no log, and if the server echoes it back, the log and the report
+show `[credential]` instead. An item it can't read skips the lookup, saying
+which item.
+Make the item once, in your login Keychain, with
+`security add-generic-password -s my-catalog -a "$USER" -w`, which asks for
+the value rather than taking it on the command line. A name the reader's own
+process reads to change how it runs (`PATH`, `NODE_OPTIONS`, `HTTPS_PROXY`,
+anything starting `CLAUDE`, `ANTHROPIC_` or `SANVIO_`, and the like) is
+refused, since the value is set in that process for the server to inherit.
+`keychain:` needs macOS. Elsewhere, and on a Mac too if you'd rather, name
+one of the loop's own variables instead, `"env": {"CATALOG_TOKEN":
+"env:FERNHILL_CATALOG_TOKEN"}`, set where the loop starts, such as a systemd
+unit's `EnvironmentFile`; it's handed over the same way, and an unset one
+skips the lookup. That variable has to be named as a credential too, so the
+loop already keeps it from every agent and test command, and can't be one of
+the loop's own sign-ins (`GH_`, `GITHUB_`, `AWS_`, `ANTHROPIC_` and the like). The sandbox is macOS's alone: on Linux the server runs
+unsandboxed, with your account's files in reach, so allow only a server whose
+source you trust. Never put a token in the command text: it would be in every
+process listing. Add the server to Approved tools in
+[`steering/data-and-tools.md`](steering/data-and-tools.md) and `company/DATA.md` before you set the key, and
+for a customer's graph, have the customer's agreement in writing first.
+
+`context_connector` belongs to the factory's `loop.json`, like
+`app_browser_command`, and for a project it goes in that project's entry,
+`"projects": {"<folder>": {"context_connector": {...}}}`: one company's
+connector set at the top level reaches no project, so a factory working two
+customers' repos never sends one's issues to the other's graph. At the top
+level it applies to the factory's own repo only. The loop refuses to start, with one `ERROR` line, when
+it isn't `{}` or an object with a command and a list of tool names, when a
+tool is refused as above, when the repo `gh` would send its pull requests to isn't private or isn't
+the clone's `origin`, when `reader_agent`
+isn't a claude command or names an `--output-format` other than stream-json,
+and for a caller project. The privacy check runs again before each lookup, so
+a repo made public while a watcher runs stops getting them. A model rule that gives an
+issue a reader that isn't claude skips that issue's lookup.
+
 **Coverage, if you want it.** Put it in `test_command`, for instance
 `"test_command": "uv run pytest --cov --cov-fail-under=80"`. The number is
 the project's to choose, and a round below it fails like any other test
