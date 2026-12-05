@@ -1,6 +1,6 @@
 ---
 id: SPEC-010
-status: draft
+status: ready
 created: 2026-12-05
 updated: 2026-12-05
 owner: Pat
@@ -116,6 +116,8 @@ Affected:
 | AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
 | AC-008 | REQ-002, REQ-012 | A record holds the confirmed summary and none of the draft's or approved text; an unconfirmed summary leaves `changed` with no summary, and that run doesn't count | A test that plants a marker string in the draft and the approved text and finds it in no record |
 | AC-009 | REQ-013 | A `chat` run records approved only after the person's yes in the chat; a `schedule` run's record says unapproved until a person confirms it in a later chat; a `loop` run records approved when its pull request merges | A test of each mode's record before and after the yes or the merge |
+| AC-010 | REQ-008 | A daily run over three workflows, one `retired`, runs the pass over the other two and names each in its report | A test of the daily run's workflow selection over three made-up workflow folders |
+| AC-011 | REQ-009 | A drafted change to a workflow with a `source` says, in its pulse note and its pull request body, that merging it takes those files off `workflow-updates`; one with no `source` says nothing about it | A test over the drafted texts for a workflow with and without a `source` |
 
 ## Forbidden Shortcuts
 
@@ -185,6 +187,9 @@ None identified for this spec. Records are local files.
 - Proposing a brand-new workflow from patterns seen in ordinary sessions.
 
 ## Open Questions
+
+All answered. Pat ruled the spec ready on 2026-12-05 ("continue when ready"), after the last answer; AC-010 and AC-011 were added then so that REQ-008 and REQ-009 each have a criterion.
+
 
 - [x] Q1. How many runs make a pattern? **3 runs of the same workflow showing the same correction.** (Pat, 2026-12-05)
 - [x] Q2. What does the record keep of a person's edit to a draft? **A summary only: one the agent writes and the person confirms, never the diff or the text.** (Pat, 2026-12-05)
