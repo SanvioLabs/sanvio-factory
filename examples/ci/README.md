@@ -363,7 +363,7 @@ the product repos use the workflow file;
 the deploy key can read the whole of your factory's repo, and the workflow checks out only the paths it needs.
 A private factory's other files (scripts, docs, examples, reports) aren't
 checked out, so the review can't read them or quote them. The exceptions are
-[`review-rubric.json`](../../review-rubric.json), [`scripts/loop.py`](../../scripts/loop.py), [`scripts/names.py`](../../scripts/names.py) and
+[`review-rubric.json`](../../review-rubric.json), [`scripts/loop.py`](../../scripts/loop.py) with the [`scripts/names.py`](../../scripts/names.py) and [`scripts/context_connector.py`](../../scripts/context_connector.py) it imports, and
 [`scripts/review_grade.py`](../../scripts/review_grade.py), which [the grade](#the-grade) needs, and
 [`scripts/review_report.py`](../../scripts/review_report.py) and [`scripts/review_threads.py`](../../scripts/review_threads.py), which check the report and open
 the review threads.

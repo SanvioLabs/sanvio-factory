@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: loop.py imports scripts/context_connector.py
+
+The context connector's pure parts moved out of [`scripts/loop.py`](scripts/loop.py) into [`scripts/context_connector.py`](scripts/context_connector.py): its constants, how a tool's name is read, what the context reader is told, and what of its report reaches a prompt or a pull request. Nothing behaves differently. `loop.py` now imports it, as it imports `names.py`, so the reusable review workflows check it out beside them.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only
+
+Files: [`scripts/context_connector.py`](scripts/context_connector.py), [`scripts/loop.py`](scripts/loop.py), [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** a copy that takes files one by one takes `scripts/context_connector.py` with [`scripts/loop.py`](scripts/loop.py), or the loop won't start. A product repo that calls the review workflow by a pinned commit needs nothing until it moves the pin.
+
 ## 2026-12-05: A context connector looks business terms up, definitions only
 
 When a ticket uses a business term the code doesn't define, such as "active customers", the agent can now look it up where the company keeps its definitions instead of guessing: in a Claude Code session, and in the loop before it plans. [`examples/context-connector/`](examples/context-connector/) is a working one on invented data: an MCP server, standard library only, with four lookup tools (`search_terms`, `get_definition`, `get_table`, `get_lineage`) that return definitions, rules, owners and lineage, and never the sample values, profiles or row counts a real catalog keeps beside them. `demo.sh` has Claude Code write one ticket's SQL twice, without and with it. In one recorded run each, kept in `runs/`, the agent without it counted 7 days of orders of any status, and the agent with it used the certified rule: 90 days of shipped or delivered orders, wholesale and internal accounts left out.
