@@ -49,19 +49,19 @@ a test the task writes, in [`tests/test_workflow_runs.py`](../../../tests/test_w
 
 ## Phase 2: Finding a pattern
 
-- [ ] T008 Report a tag confirmed in 3 runs of one workflow, and nothing at 2
+- [x] T008 Report a tag confirmed in 3 runs of one workflow, and nothing at 2
   - Requirements: REQ-004, REQ-006, AC-002, FS-001
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_workflow_runs -k pattern_at_three`
-- [ ] T009 Read only the named workflow's records
+- [x] T009 Read only the named workflow's records
   - Requirements: REQ-003, AC-003
   - Depends on: T008
   - Verification: `python3 -m unittest tests.test_workflow_runs -k only_its_own`
-- [ ] T010 Leave a declined tag out until 3 new runs show it again
+- [x] T010 Leave a declined tag out until 3 new runs show it again
   - Requirements: REQ-010, AC-006
   - Depends on: T008
   - Verification: `python3 -m unittest tests.test_workflow_runs -k declined`
-- [ ] T011 Report nothing new, and start no drafting, for a workflow with no records since its last pass
+- [x] T011 Report nothing new, and start no drafting, for a workflow with no records since its last pass
   - Requirements: NFR-001
   - Depends on: T008
   - Verification: `python3 -m unittest tests.test_workflow_runs -k nothing_new`
@@ -254,6 +254,72 @@ Ran 1 test in 0.000s
 OK
 ```
 
+### T008
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k pattern_at_three
+```
+
+Result:
+
+```
+Ran 3 tests in 0.440s
+
+OK
+```
+
+### T009
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k only_its_own
+```
+
+Result:
+
+```
+Ran 1 test in 0.197s
+
+OK
+```
+
+Passed the first time it ran: T008's `patterns` already reads one file, so this test guards that rather than driving new code.
+
+### T010
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k declined
+```
+
+Result:
+
+```
+Ran 3 tests in 0.629s
+
+OK
+```
+
+### T011
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k nothing_new
+```
+
+Result:
+
+```
+Ran 4 tests in 0.662s
+
+OK
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -266,29 +332,29 @@ the plan has silently dropped.
 | US-003 | T019, T021 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
 | REQ-001 | T001, T006 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | PASS |
 | REQ-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
-| REQ-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
-| REQ-004 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| REQ-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | IN PROGRESS |
+| REQ-004 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | IN PROGRESS |
 | REQ-005 | T017, T018, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| REQ-006 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| REQ-006 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | PASS |
 | REQ-007 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
 | REQ-008 | T012, T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k due`; `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | REQ-009 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
-| REQ-010 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
+| REQ-010 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | PASS |
 | REQ-011 | T015, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k held`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| REQ-012 | T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| REQ-012 | T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | PASS |
 | REQ-013 | T004, T006, T023 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
 | AC-001 | T001 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes` | PASS |
-| AC-002 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
-| AC-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
+| AC-002 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | IN PROGRESS |
+| AC-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | IN PROGRESS |
 | AC-004 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
 | AC-005 | T017, T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
-| AC-006 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
+| AC-006 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | PASS |
 | AC-007 | T015 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k held` | NOT STARTED |
-| AC-008 | T002, T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| AC-008 | T002, T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | PASS |
 | AC-009 | T004, T023 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
 | AC-010 | T012 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k due` | NOT STARTED |
 | AC-011 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
-| FS-001 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| FS-001 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | PASS |
 | FS-002 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | FS-003 | T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
 | SEC-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
@@ -299,7 +365,7 @@ the plan has silently dropped.
 | PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | NOT STARTED |
 | OBS-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | EVAL-REQ-001 | T020 | `examples/workflow-learning/evals/` | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | NOT STARTED |
-| NFR-001 | T011 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | NOT STARTED |
+| NFR-001 | T011 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | PASS |
 
 Status values, and only these: `NOT STARTED`, `IN PROGRESS`, `PASS`, `FAIL`,
 `BLOCKED`, `N/A`. A row reads `PASS` only when a matching entry exists under
@@ -311,4 +377,5 @@ Verification Evidence above.
 |---|---|---|---|---|
 | HIGH | Phase 1's review found: a refused `approve` still pruned and rewrote; no lock around approve's rewrite; a missing `restricted_data` read as unrestricted; records of a workflow never run again were never pruned; step 7 contradicted the skill's Rules and skipped a twice-failed gate; loop runs were settled by a chat yes; tests that couldn't fail. Fixed in the same pull request, each with a test that fails on the code before the fix | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](../../../skills/run-workflow/SKILL.md), [`.claude/hooks/usage_log.py`](../../../.claude/hooks/usage_log.py) | reviewer agent, phase 1 | FIXED |
 | MEDIUM | PRIV-002's rule that a summary holds no names or figures is enforced only for a restricted workflow (its tag, no digits); for the rest it rests on the skill's instruction and the person's confirmation. Left IN PROGRESS until the eval (T020) covers it | [`skills/run-workflow/SKILL.md`](../../../skills/run-workflow/SKILL.md) | reviewer agent, phase 1 | OPEN |
+| INFO | Phase 2 left REQ-003, REQ-004, AC-002 and AC-003 IN PROGRESS on purpose: `patterns` finds the correction and reads only the one workflow's records, but drafting the change and reading only that workflow's files are phase 3's. The held changes live in `_held.jsonl` and the last pass in `_passes.json` beside the records; no workflow name starts with `_`, and pruning skips them | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | implement-spec, phase 2 | OPEN |
 | MEDIUM | The plan had no task that settles a loop run when its pull request merges, which AC-009 and REQ-013 ask for. Added T023 to phase 4. REQ-012 and AC-008 also wait on phase 2, where `patterns` must skip an unconfirmed run | `docs/specs/010-workflows-that-learn/TASKS.md` | implement-spec, phase 1 | OPEN |
