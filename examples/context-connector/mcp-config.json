@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "context": {
+      "command": "python3",
+      "args": ["examples/context-connector/server.py"]
+    }
+  }
+}

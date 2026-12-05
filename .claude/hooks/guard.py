@@ -211,6 +211,14 @@ WRITE_VERBS = re.compile(
 )
 READ_VERBS = re.compile(r"(^|_)(get|list|search|read|find|query|fetch|view)(_|$)", re.I)
 
+
+def plain_read(tool):
+    """Whether an MCP tool, by its name's last __ part, reads as a plain read: a READ_VERBS word in it and no
+    WRITE_VERBS word, after camelCase and hyphens are split, so create_draft, notion-create-pages and createIssue all
+    read as create_. The loop's context connector checks its tools with this (SPEC-008), so there is one copy."""
+    action = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", tool.split("__")[-1]).replace("-", "_")
+    return bool(READ_VERBS.search(action)) and not WRITE_VERBS.search(action)
+
 # The agent whose shell is held to AUDITS, by its name in .claude/agents/.
 AUDITOR = "security-reviewer"
 # One `cd <dir> &&` in front is fine; anything else that chains, pipes,
@@ -997,9 +1005,7 @@ def decide(event, held=None):
     if tool.startswith("mcp__"):
         if headless:
             return ("deny", HEADLESS_CONNECTOR)
-        # create_draft, notion-create-pages and createIssue all read as create_...
-        action = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", tool.split("__")[-1]).replace("-", "_")
-        if WRITE_VERBS.search(action) or not READ_VERBS.search(action):
+        if not plain_read(tool):
             return ("ask", "{} isn't named as a plain read, so it may change something outside "
                     "this repo. A human says yes to each one.".format(tool))
 

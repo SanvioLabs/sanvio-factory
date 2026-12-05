@@ -1,0 +1,147 @@
+{
+  "about": "An invented bike retailer's context graph. Every name, rule and value here is made up for the example.",
+  "company": "Fernhill Cycles (invented)",
+  "terms": [
+    {
+      "name": "active customer",
+      "kind": "business term",
+      "definition": "A retail customer with at least one completed order in the 90 days up to and including the reporting date. Signing in, browsing or opening an email doesn't count.",
+      "rules": [
+        "Count distinct customers, not orders.",
+        "Only completed orders count: orders.status is 'shipped' or 'delivered'.",
+        "Exclude wholesale accounts: customers.segment = 'wholesale'.",
+        "Exclude staff and test accounts: customers.is_internal = true.",
+        "The 90 days end on the reporting date, inclusive, in the America/Los_Angeles time zone."
+      ],
+      "synonyms": ["active buyer", "active account", "active customers"],
+      "not_to_be_confused_with": "customers.last_seen_at, which records the last sign-in to the app. It is not a purchase and is not used for this term.",
+      "owner": "Head of Customer Analytics",
+      "status": "certified",
+      "source_columns": ["orders.customer_id", "orders.status", "orders.ordered_at", "customers.segment", "customers.is_internal"],
+      "updated": "2026-10-02"
+    },
+    {
+      "name": "completed order",
+      "kind": "business term",
+      "definition": "An order that left the warehouse: orders.status is 'shipped' or 'delivered'. Cancelled and pending orders are not completed. A refund doesn't undo a completed order; it reduces net revenue.",
+      "rules": ["orders.status in ('shipped', 'delivered')"],
+      "synonyms": ["fulfilled order"],
+      "owner": "Head of Operations",
+      "status": "certified",
+      "source_columns": ["orders.status"],
+      "updated": "2026-09-14"
+    },
+    {
+      "name": "wholesale account",
+      "kind": "business term",
+      "definition": "A bike shop or club that buys at trade prices. Reported separately from retail and left out of every retail customer count.",
+      "rules": ["customers.segment = 'wholesale'"],
+      "synonyms": ["trade account", "b2b customer"],
+      "owner": "Head of Sales",
+      "status": "certified",
+      "source_columns": ["customers.segment"],
+      "updated": "2026-08-30"
+    }
+  ],
+  "metrics": [
+    {
+      "name": "active_customers",
+      "kind": "metric",
+      "definition": "The number of active customers as of the reporting date. See the term 'active customer' for what counts.",
+      "grain": "One value per reporting date. The weekly KPI report reads it as of each week's last day, Sunday.",
+      "rules": [
+        "COUNT(DISTINCT orders.customer_id) over completed orders with ordered_at in the 90 days ending on the reporting date",
+        "joined to customers, excluding segment = 'wholesale' and is_internal = true"
+      ],
+      "time_zone": "America/Los_Angeles",
+      "owner": "Head of Customer Analytics",
+      "status": "certified",
+      "source_columns": ["orders.customer_id", "orders.status", "orders.ordered_at", "customers.segment", "customers.is_internal"],
+      "updated": "2026-10-02"
+    },
+    {
+      "name": "net_revenue",
+      "kind": "metric",
+      "definition": "What customers paid for goods, after discounts and refunds. Sales tax and shipping charged are not revenue.",
+      "grain": "One value per day, summed to weeks and months.",
+      "rules": [
+        "SUM(orders.gross_amount - orders.discount_amount) over completed orders",
+        "minus SUM(refunds.amount) by refunds.refunded_at",
+        "tax_amount and shipping_amount are left out"
+      ],
+      "time_zone": "America/Los_Angeles",
+      "owner": "Head of Finance",
+      "status": "certified",
+      "source_columns": ["orders.gross_amount", "orders.discount_amount", "orders.status", "refunds.amount", "refunds.refunded_at"],
+      "updated": "2026-07-21"
+    }
+  ],
+  "tables": [
+    {
+      "name": "customers",
+      "kind": "table",
+      "description": "One row per customer account, retail and wholesale.",
+      "owner": "Head of Customer Analytics",
+      "grain": "customer_id",
+      "row_count": 48211,
+      "columns": [
+        {"name": "customer_id", "type": "string", "description": "The account's id."},
+        {"name": "segment", "type": "string", "description": "Who the account is.", "allowed_values": ["retail", "wholesale"]},
+        {"name": "is_internal", "type": "boolean", "description": "True for staff and test accounts."},
+        {"name": "created_at", "type": "timestamp", "description": "When the account was opened, UTC."},
+        {"name": "last_seen_at", "type": "timestamp", "description": "The last sign-in to the app, UTC. Not a purchase.",
+         "profile": {"null_fraction": 0.31, "sample_values": ["2026-11-30T18:04:11Z", "2026-11-29T07:51:40Z"]}}
+      ]
+    },
+    {
+      "name": "orders",
+      "kind": "table",
+      "description": "One row per order.",
+      "owner": "Head of Operations",
+      "grain": "order_id",
+      "row_count": 391077,
+      "columns": [
+        {"name": "order_id", "type": "string", "description": "The order's id."},
+        {"name": "customer_id", "type": "string", "description": "Who placed it. Joins to customers.customer_id.",
+         "profile": {"distinct": 40193, "sample_values": ["cus_7Q2M", "cus_X91D", "cus_0KPL"]}},
+        {"name": "status", "type": "string", "description": "Where the order is.", "allowed_values": ["pending", "cancelled", "shipped", "delivered"]},
+        {"name": "ordered_at", "type": "timestamp", "description": "When the order was placed, UTC."},
+        {"name": "gross_amount", "type": "decimal(12,2)", "description": "Goods at list price, before discounts, USD."},
+        {"name": "discount_amount", "type": "decimal(12,2)", "description": "Discounts applied, USD."},
+        {"name": "tax_amount", "type": "decimal(12,2)", "description": "Sales tax charged, USD. Not revenue."},
+        {"name": "shipping_amount", "type": "decimal(12,2)", "description": "Shipping charged, USD. Not revenue."}
+      ]
+    },
+    {
+      "name": "refunds",
+      "kind": "table",
+      "description": "One row per refund, partial or full.",
+      "owner": "Head of Finance",
+      "grain": "refund_id",
+      "row_count": 12904,
+      "columns": [
+        {"name": "refund_id", "type": "string", "description": "The refund's id."},
+        {"name": "order_id", "type": "string", "description": "The order refunded. Joins to orders.order_id."},
+        {"name": "amount", "type": "decimal(12,2)", "description": "Amount refunded, USD."},
+        {"name": "refunded_at", "type": "timestamp", "description": "When the refund was issued, UTC."}
+      ]
+    }
+  ],
+  "lineage": [
+    {
+      "name": "active_customers",
+      "upstream": ["orders.customer_id", "orders.status", "orders.ordered_at", "customers.segment", "customers.is_internal"],
+      "downstream": ["weekly_kpi_report.active_customers", "retention_dashboard.active_base"]
+    },
+    {
+      "name": "net_revenue",
+      "upstream": ["orders.gross_amount", "orders.discount_amount", "orders.status", "refunds.amount", "refunds.refunded_at"],
+      "downstream": ["weekly_kpi_report.net_revenue", "board_pack.revenue"]
+    },
+    {
+      "name": "customers.last_seen_at",
+      "upstream": ["app_events.signed_in_at"],
+      "downstream": ["engagement_dashboard.weekly_signins"]
+    }
+  ]
+}
