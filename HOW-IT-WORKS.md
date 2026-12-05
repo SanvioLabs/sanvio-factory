@@ -897,8 +897,8 @@ Its folder is its `HOME` and `TMPDIR` too, so what it caches (an `npx` or
 sandbox whatever `sandbox_strict` says: it keeps the network, writes only in
 its own folder, and can't read `~/.ssh`, `~/.aws`, `~/.config/gh`, the
 Keychain or the rest of the credential folders. Under your home folder it
-reads only the factory and the usual toolchains (`~/.local`, `~/.nvm`,
-`~/.cargo`, `~/.pyenv` and the like), so not another factory's worktrees or
+reads only the factory and the usual toolchains (`~/.local/bin`, `~/.nvm`,
+`~/.cargo/bin`, `~/.pyenv` and the like), so not another factory's worktrees or
 another repo, and in the factory not its private folders, its `.git`, or any
 project's clone or worktree. It can't reach a unix socket, a launchd job or
 another app. A server installed somewhere else under your home folder won't

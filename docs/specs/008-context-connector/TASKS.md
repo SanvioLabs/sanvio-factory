@@ -135,6 +135,9 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T032 The final requirement walk: under the home folder the server reads only the factory and common toolchains, so not another factory's worktrees or another repo (N1); tests that fail on revert for the sweep and the denials (N2); the docs' END TERM and run descriptions (L1); the stale `tool_events()` names (R26)
   - Requirements: SEC-003, SEC-004
   - Verification: `python3 -m unittest tests.test_loop -k test_the_server_s_sandbox_is_strict -k test_what_the_context_step_left_running_is_swept`
+- [x] T033 The N1 check: the home rule placed an allow before the denials, which voided them inside the factory. It is now one deny with require-not exceptions, the toolchains narrowed to their bin folders (no `~/.cargo/credentials.toml`), and a test runs the profile under sandbox-exec. The sweep test reads the calling step. Both tests fail on revert
+  - Requirements: SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_the_server_s_sandbox_holds_when_run -k test_what_the_context_step_left_running_is_swept`
 - [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
 
 ## Final Verification

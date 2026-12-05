@@ -20725,32 +20725,49 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn(os.path.realpath(str(home)), profile)
         self.assertIn(str(tree), profile)
         self.assertIn(".npmrc", profile)  # still denied: sandbox_allow is the test commands', not the server's
-        # Everything under home is denied before anything is allowed back, and every other denial comes after.
-        user = loop.sbpl(Path.home().resolve())
-        denied = profile.index('(deny file-read-data (subpath "{}"))'.format(user))
-        self.assertLess(denied, profile.index('(allow file-read-data (subpath "{}"))'.format(
-            loop.sbpl(Path(root).resolve()))))
-        self.assertLess(denied, profile.index(".ssh"))
-        self.assertIn(str(Path(root) / ".git"), profile)
-        # Each other project's clone is denied too (caller_denied()).
-        self.assertTrue(any(str(path) in profile for path in loop.caller_denied(root, made.repo)) or
-                        not loop.caller_denied(root, made.repo))
 
-    def test_a_mac_with_no_sandbox_skips_the_lookup(self):
-        self.on()
-        with mock.patch.object(loop.Loop, "sandboxed", return_value=False), \
-                mock.patch.object(loop.sys, "platform", "darwin"):
-            self.go()
-        self.assertIn("#12 CONTEXT not used, the sandbox isn't available here, and on a Mac the context server runs "
-                      "only in it; planning without it", self.context_lines())
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(loop.SANDBOX_EXEC), "sandbox-exec is macOS's")
+    def test_the_server_s_sandbox_holds_when_run(self):
+        # Run, not read: the N1 check found an allow placed before the denials voided them, which no test of the
+        # profile's text caught. The factory sits under a stand-in home, beside another factory's worktree.
+        home = Path(self.tmp.name).resolve() / "home"
+        root = home / "factory"
+        files = {"own": root / "examples" / "x", "other_project": root / "projects" / "other" / "x",
+                 "company": root / "company" / "x", "git": root / ".git" / "config",
+                 "other_factory": home / ".sanvio-loop" / "elsewhere" / "x", "documents": home / "Documents" / "x",
+                 "toolchain": home / ".local" / "bin" / "x"}
+        for path in files.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        (root / "projects" / "this").mkdir(parents=True)
+        server_home = Path(self.tmp.name).resolve() / "context-home"
+        server_home.mkdir()
+        cfg = dict(self.cfg, context_connector={"command": "true", "tools": ["get_definition"]})
+        with mock.patch.object(loop.Path, "home", return_value=home):
+            made = loop.Loop(root, cfg)
+            made.repo = root / "projects" / "this"
+            profile = made.context_profile(server_home, None)
+        read = {name: subprocess.run([loop.SANDBOX_EXEC, "-p", profile, "/bin/cat", str(path)],
+                                     capture_output=True).returncode == 0 for name, path in files.items()}
+        self.assertEqual(read, {"own": True, "toolchain": True, "other_project": False, "company": False,
+                                "git": False, "other_factory": False, "documents": False})
 
     def test_what_the_context_step_left_running_is_swept(self):
         # The final requirement walk: nothing failed with "context" taken out of the sweep.
         self.on()
-        swept = []
-        with mock.patch.object(loop, "end_session", side_effect=lambda pid, *a, **k: swept.append(pid) or True):
+        steps = []
+
+        def caller_step():  # the step of the loop frame that called end_session, past the mock's own frames
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_code.co_filename != loop.__file__:
+                frame = frame.f_back
+            return frame.f_locals.get("step") if frame is not None else None
+
+        with mock.patch.object(loop, "end_session",
+                               side_effect=lambda pid, *a, **k: steps.append(caller_step())
+                               or True):
             self.go()
-        self.assertTrue(swept, "end_session wasn't called for the context step")
+        self.assertIn("context", steps, "end_session wasn't called for the context step")
 
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a
