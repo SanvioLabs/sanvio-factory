@@ -52,6 +52,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
 
+## 2026-12-05: Three Claude Code settings, tested at the flag tier
+
+[`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) records what happened when three settings were tried (#632), at the flag tier: the tier the loop gives its build agents their sandbox block through, and a stand-in for an administrator's managed settings. `sandbox.allowUnsandboxedCommands: false` stopped a command the model retried with the sandbox off, even with permission prompts bypassed, and a settings `env` value beat the person's own `export` in Bash and in a hook. Claude Code didn't exit at start-up when the sandbox binary was blocked, as `failIfUnavailable` promises: each command failed with exit 126 instead, and `sandbox_settings`' docstring in [`scripts/loop.py`](scripts/loop.py) now says so. `sandbox.failIfUnavailable` and the managed MCP allowlist weren't tested, and none of the three has been tried at the managed tier yet: the doc has the steps for that run.
+
+**Controls:** AC-5
+
+Files: [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md), [`scripts/loop.py`](scripts/loop.py), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing yet. None of the three has been tried as a managed setting, and two aren't tested at all: read the doc's table before relying on one.
+
 ## 2026-12-05: Update a workflow from the repo it was installed from
 
 New: the `workflow-updates` skill brings a workflow in [`workflows/`](workflows/) up to date with the repo it was installed from. A workflow records that in an optional `source` block in its `workflow.json`: an https `repo`, the `ref` it follows, its `path` in that repo and the full `commit` it was installed at. The skill fetches the repo into a scratch clone under `$TMPDIR`, and `python3 scripts/workflow_updates.py plan` sorts each changed file into take (unchanged here since install), merge, new, removed and never (the inputs and output folders, dotfiles, and local files the source never had). It shows the diff of each merge file, and on one yes per workflow `apply` copies only the take and new files, saving what they replace and the `workflow.json` under `.sanvio/workflow-updates/`, and moves `source.commit` to the tip. Then it runs [`scripts/check_workflow.py`](scripts/check_workflow.py). It refuses a clone whose origin isn't the recorded repo, follows no source but the one in the installed copy's `workflow.json`, never runs anything from the clone, never deletes a file and never asks for credentials. `scripts/workflows.py show` now refuses a workflow whose `source` block isn't sound, so a malformed one also stops `run-workflow`. The supplier-terms example records its source.
