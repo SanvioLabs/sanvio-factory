@@ -277,6 +277,14 @@ The same miss as before: ordered_at assumed to be Los Angeles time, named in the
 The earlier runs: issue #11 with PR #13 (bb125fd), issue #14 with PR #15 (a4ff1be), and issue #12 without the
 connector, blocked.
 
+### AC-010 after merging main's plan check, at 140ab60, 2026-12-05
+
+Issue SanvioLabs/sanvio-starter-loop-sandbox#22, pull request #23 in one round, review PASS. The plan check (#892) ran
+between the plan and the build: it flagged one conflict that had nothing to do with the connector (the plan touched a
+README outside the ticket's Scope), the replan settled it, and the second check was CONSISTENT. It said it couldn't
+check the plan's reading of the definition, since the context report isn't in its prompt. Giving the plan check the
+report is a follow-up, not part of this spec.
+
 ### AC-010 on the final loop, at eb46696, 2026-12-05
 
 Issue SanvioLabs/sanvio-starter-loop-sandbox#20: `CONTEXT done context.md: 2 terms with search_terms,
