@@ -2809,8 +2809,10 @@ SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc",
 
 
 def sandbox_settings(domains):
-    """Claude Code's sandbox block for a build agent's --settings. It fails closed: Claude Code exits where the
-    sandbox can't start, never runs a command outside it, refuses a host off the list without asking, and
+    """Claude Code's sandbox block for a build agent's --settings. It fails closed: failIfUnavailable asks Claude
+    Code to exit where the sandbox can't start, though with sandbox-exec blocked it started and each command
+    failed with exit 126 instead (docs/managed-settings-tested.md, #632); it never runs a command outside the
+    sandbox, even on the model's own retry with it off; it refuses a host off the list without asking, and
     doesn't auto-approve a sandboxed command, so the shell runs nothing it couldn't run without the sandbox.
     allowAppleEvents is false whatever your user settings say, which --settings outranks: true lets the shell send
     Apple events and Launch Services open requests, so open could start a program outside the sandbox (#855).
