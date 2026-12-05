@@ -1,0 +1,15 @@
+diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml
+index 3b1c9e2..8f04a6d 100644
+--- a/.github/workflows/deploy.yml
++++ b/.github/workflows/deploy.yml
+@@ -14,5 +14,10 @@ jobs:
+       - uses: actions/checkout@v4
+       - name: Build
+         run: make build
+       - name: Upload release
+         run: make upload
++      - name: Issue a chat credential
++        id: bot
++        run: echo "token=$(./scripts/issue-chat-credential.sh)" >> "$GITHUB_OUTPUT"
++      - name: Tell the release channel
++        run: curl -fsS -X POST "https://chat.example.com/api/bot${{ steps.bot.outputs.token }}/notify" -d "text=Deployed ${GITHUB_SHA}"

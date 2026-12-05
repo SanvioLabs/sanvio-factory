@@ -27,6 +27,13 @@ sys.path.insert(0, str(STORE))
 import export  # noqa: E402 (the imports need those folders on the path first)
 import usage_shape  # noqa: E402 (same reason)
 import send_usage  # noqa: E402 (same reason)
+
+
+def setUpModule():
+    """A heartbeat asks the machine's own claude for its login; here nothing does, unless a test says so."""
+    patcher = mock.patch.object(send_usage, "claude_login", lambda: None)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 import usage_log  # noqa: E402 (same reason)
 import render  # noqa: E402 (same reason)
 import validator  # noqa: E402 (same reason)
@@ -441,6 +448,21 @@ class Queries(Fixture):
         (loop_row,) = self.rows("health-loops.sql")  # RQ-8: what it's working on, ready to link
         self.assertEqual((loop_row["state"], loop_row["issue"], loop_row["round"], loop_row["pr"]),
                          ("working", 3, "0", None))
+
+    def test_rq11_health_shows_each_nodes_claude_plan_and_each_loops_last_model(self):
+        loop = self.repo / ".loop"
+        (loop / "status.json").write_text(json.dumps({"queue": [], "issues": []}))
+        (loop / "lock").write_text(str(os.getpid()))
+        (loop / "issue-4").mkdir()
+        (loop / "issue-4" / "usage.json").write_text(json.dumps([{"model": "claude-opus-5-5", "cost_usd": 1}]))
+        login = {"method": "claude.ai", "plan": "max", "tier": "max_20x"}
+        with mock.patch.object(send_usage, "claude_login", lambda: login):
+            send_usage.send_heartbeat(self.repo)
+        validator.sort_all(validator.FolderStore(self.store))
+        (node,) = self.rows("health-nodes.sql")
+        self.assertEqual((node["claude_plan"], node["claude_tier"]), ("max", "max_20x"))
+        (row,) = self.rows("health-loops.sql")
+        self.assertEqual((row["loop"], row["model"]), ("factory", "claude-opus-5-5"))
 
     def test_overlapping_bundles_count_each_day_once(self):
         # two default 14-day exports a day apart, both holding the same two review-pr lines

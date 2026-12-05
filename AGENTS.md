@@ -107,8 +107,10 @@ steps in order.
 | [`skills/test-first/SKILL.md`](skills/test-first/SKILL.md) | Writing or changing code that a test can cover: the failing test comes first |
 | [`skills/verify-done/SKILL.md`](skills/verify-done/SKILL.md) | About to say work is done, fixed, passing or ready. Run the command that proves it first |
 | [`skills/run-gates/SKILL.md`](skills/run-gates/SKILL.md) | Asked whether a repo passes its gates before a merge, a deploy or a phase change, where it has a `.gates.yaml` |
+| [`skills/repo-audit/SKILL.md`](skills/repo-audit/SKILL.md) | Asked to audit a repo, or whether it has what its phase needs: secrets, hooks, tests, linting, dependencies, CI, supply chain and docs. It reports and advises; a repo's own commands run only on a yes, and `--fix` writes only when asked |
+| [`skills/workflow-updates/SKILL.md`](skills/workflow-updates/SKILL.md) | Asked to update a workflow, or whether one has changed in the repo it was installed from. It reads only the `source` its `workflow.json` records, copies only files unchanged here, on one yes per workflow, and never runs anything from the clone |
 
-The last ten rows come from [Stelliad](https://github.com/Stelliad/stelliad-skills) (MIT), copied in at a
+The last eleven rows come from [Stelliad](https://github.com/Stelliad/stelliad-skills) (MIT), copied in at a
 pinned commit and bound to this factory: specs in [`docs/specs/`](docs/specs/), the Ready
 label `loop-ready`. Each `SKILL.md` names its source commit, and each folder
 keeps Stelliad's licence. The Stelliad plugin stays switched on in
