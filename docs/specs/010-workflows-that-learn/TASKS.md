@@ -153,7 +153,7 @@ python3 -m unittest tests.test_workflow_runs -k record_writes
 Result:
 
 ```
-Ran 3 tests in 0.282s
+Ran 3 tests in 0.321s
 
 OK
 ```
@@ -169,7 +169,7 @@ python3 -m unittest tests.test_workflow_runs -k summary
 Result:
 
 ```
-Ran 7 tests in 0.534s
+Ran 7 tests in 0.633s
 
 OK
 ```
@@ -185,7 +185,7 @@ python3 -m unittest tests.test_workflow_runs -k unconfirmed
 Result:
 
 ```
-Ran 2 tests in 0.092s
+Ran 2 tests in 0.106s
 
 OK
 ```
@@ -201,7 +201,7 @@ python3 -m unittest tests.test_workflow_runs -k approve
 Result:
 
 ```
-Ran 5 tests in 0.470s
+Ran 8 tests in 0.866s
 
 OK
 ```
@@ -217,7 +217,7 @@ python3 -m unittest tests.test_workflow_runs -k prune
 Result:
 
 ```
-Ran 4 tests in 0.190s
+Ran 5 tests in 0.296s
 
 OK
 ```
@@ -233,7 +233,7 @@ python3 -m unittest tests.test_workflow_runs -k skill_records_the_run
 Result:
 
 ```
-Ran 2 tests in 0.000s
+Ran 3 tests in 0.000s
 
 OK
 ```
@@ -294,7 +294,7 @@ the plan has silently dropped.
 | SEC-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | SEC-002 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
 | PRIV-001 | T005, T007 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
-| PRIV-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
+| PRIV-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | IN PROGRESS |
 | PRIV-003 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
 | PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | NOT STARTED |
 | OBS-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
@@ -309,4 +309,6 @@ Verification Evidence above.
 
 | Severity | Finding | File | Source | Status |
 |---|---|---|---|---|
+| HIGH | Phase 1's review found: a refused `approve` still pruned and rewrote; no lock around approve's rewrite; a missing `restricted_data` read as unrestricted; records of a workflow never run again were never pruned; step 7 contradicted the skill's Rules and skipped a twice-failed gate; loop runs were settled by a chat yes; tests that couldn't fail. Fixed in the same pull request, each with a test that fails on the code before the fix | `scripts/workflow_runs.py`, `skills/run-workflow/SKILL.md`, `.claude/hooks/usage_log.py` | reviewer agent, phase 1 | FIXED |
+| MEDIUM | PRIV-002's rule that a summary holds no names or figures is enforced only for a restricted workflow (its tag, no digits); for the rest it rests on the skill's instruction and the person's confirmation. Left IN PROGRESS until the eval (T020) covers it | `skills/run-workflow/SKILL.md` | reviewer agent, phase 1 | OPEN |
 | MEDIUM | The plan had no task that settles a loop run when its pull request merges, which AC-009 and REQ-013 ask for. Added T023 to phase 4. REQ-012 and AC-008 also wait on phase 2, where `patterns` must skip an unconfirmed run | `docs/specs/010-workflows-that-learn/TASKS.md` | implement-spec, phase 1 | OPEN |

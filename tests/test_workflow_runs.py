@@ -108,6 +108,12 @@ class Summary(Runs):
         out.mkdir(exist_ok=True)
         (out / "draft.md").write_text("Terms review. " + marker + "\n")
         (out / "approved.md").write_text("Terms review, approved. " + marker + "\n")
+        inbox = self.workflows / "supplier-terms" / "inbox"
+        inbox.mkdir(exist_ok=True)
+        (inbox / "agreement.md").write_text("Agreement. " + marker + "\n")
+        for folder in (out, inbox):  # a script that read the draft or an input would fail here
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o755)
         done = self.record("--changed", "--summary", "Reworded the delivery clause", "--tag", "delivery clause",
                            "--confirmed")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -252,9 +258,17 @@ class Skill(unittest.TestCase):
     def test_skill_records_the_run_after_asking_in_the_chat(self):
         step = self.step()
         for needed in ("python3 scripts/workflow_runs.py record <name> --mode <mode>", "--approved waiting",
-                       "python3 scripts/workflow_runs.py approve", "--changed", "--summary", "--tag",
-                       "--confirmed", "in the chat"):
+                       "python3 scripts/workflow_runs.py approve", "python3 scripts/workflow_runs.py waiting",
+                       "--changed", "--summary", "--tag", "--confirmed", "in the chat", "the person `approves` names",
+                       "`MERGED` is a yes"):
             self.assertIn(needed, step)
+
+    def test_skill_records_the_run_even_when_the_gate_fails_twice(self):
+        text = (ROOT / "skills" / "run-workflow" / "SKILL.md").read_text()
+        step4 = text[text.index("4. **Fix once.**"):text.index("5. **Have the reviewer")]
+        self.assertIn("record the run as step 7 says", step4)
+        self.assertIn("--gate fail", step4)
+        self.assertIn("the run's one record", text[text.index("## Rules"):])
 
     def test_skill_records_the_run_without_the_drafts_text(self):
         step = self.step()
@@ -273,6 +287,94 @@ class Retention(unittest.TestCase):
         self.assertEqual(len(rows), 1, rows)
         self.assertIn("90 days", rows[0])
         self.assertIn("scripts/workflow_runs.py", rows[0])
+
+
+
+class Review(Runs):
+    """What the review of phase 1 found missing: a refused approve writes nothing, the hold covers approve, a
+    workflow with no restricted_data counts as restricted, waiting runs can be listed, and a session start
+    prunes every workflow's records."""
+
+    def seed_raw(self, *raws):
+        self.records.mkdir(parents=True, exist_ok=True)
+        (self.records / "supplier-terms.jsonl").write_text("".join(raw + "\n" for raw in raws))
+
+    def old_line(self):
+        return json.dumps({"v": 1, "run": "supplier-terms-old", "date": (date.today() - timedelta(days=200))
+                           .isoformat(), "approved": "yes"})
+
+    def test_approve_refused_leaves_the_file_exactly_as_it_was(self):
+        self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
+        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        self.seed_raw(self.old_line(), "not json at all", waiting)
+        before = (self.records / "supplier-terms.jsonl").read_bytes()
+        run = json.loads(waiting)["run"]
+        for extra in (("supplier-terms-none", "--approved", "yes"), (run, "--approved", "maybe"),
+                      (run, "--approved", "yes", "--changed", "--summary", "x" * 300, "--tag", "long",
+                       "--confirmed")):
+            done = self.run_it("approve", "supplier-terms", *extra)
+            self.assertEqual(done.returncode, 1, extra)
+            self.assertEqual((self.records / "supplier-terms.jsonl").read_bytes(), before, extra)
+
+    def test_approve_under_sanvio_hold_keeps_every_other_line_as_it_was(self):
+        self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
+        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        self.seed_raw(self.old_line(), "not json at all", waiting)
+        done = self.run_it("approve", "supplier-terms", json.loads(waiting)["run"], "--approved", "yes",
+                           env={"SANVIO_HOLD": "on"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        raws = (self.records / "supplier-terms.jsonl").read_text().splitlines()
+        self.assertEqual(raws[:2], [self.old_line(), "not json at all"])
+        self.assertEqual(json.loads(raws[2])["approved"], "yes")
+
+    def test_approve_without_the_hold_drops_old_and_unreadable_lines(self):
+        self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
+        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        self.seed_raw(self.old_line(), "not json at all", waiting)
+        done = self.run_it("approve", "supplier-terms", json.loads(waiting)["run"], "--approved", "no")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line["approved"] for line in self.lines()], ["no"])
+
+    def test_restricted_when_the_manifest_has_no_restricted_data(self):
+        path = self.workflows / "supplier-terms" / "workflow.json"
+        manifest = json.loads(path.read_text())
+        del manifest["restricted_data"]
+        path.write_text(json.dumps(manifest))
+        done = self.record("--changed", "--summary", "Changed the Acme total", "--tag", "order total",
+                           "--confirmed")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("restricted_data", done.stderr)
+
+    def test_restricted_tag_holds_no_digits(self):
+        self.restricted()
+        done = self.record("--changed", "--summary", "total 4200", "--tag", "total 4200", "--confirmed")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("no digits", done.stderr)
+        self.assertEqual(self.lines(), [])
+
+    def test_waiting_lists_the_runs_still_waiting(self):
+        url = "https://github.com/example/factory/pull/7"
+        self.record(mode="loop", approved="waiting", *("--pr", url))
+        self.record(mode="chat", approved="yes")
+        self.record(mode="schedule", approved="waiting")
+        done = self.run_it("waiting", "supplier-terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = [line.split("\t") for line in done.stdout.splitlines()]
+        self.assertEqual([(row[2], row[3]) for row in rows], [("loop", url), ("schedule", "-")])
+
+    def test_prune_at_session_start_reaches_a_workflow_never_run_again(self):
+        root = self.tmp / "root"
+        folder = root / "local-data" / "workflow-runs"
+        folder.mkdir(parents=True)
+        old = (date.today() - timedelta(days=200)).isoformat()
+        (folder / "dormant.jsonl").write_text(json.dumps({"v": 1, "run": "dormant-1", "date": old}) + "\n")
+        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
+        environ.update(CLAUDE_PROJECT_DIR=str(root), PYTHONDONTWRITEBYTECODE="1", SANVIO_USAGE_LOG="off")
+        done = subprocess.run([sys.executable, str(ROOT / ".claude" / "hooks" / "usage_log.py")],
+                              input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s"}),
+                              env=environ, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((folder / "dormant.jsonl").read_text(), "")
 
 
 if __name__ == "__main__":
