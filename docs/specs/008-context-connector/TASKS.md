@@ -149,10 +149,10 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 ## Final Verification
 
 - [x] Acceptance criteria pass
-- [ ] Unit tests pass (to rerun in full after Phase 6)
+- [x] Unit tests pass: `tests.test_loop` in full at 246f76a (1,351, OK) and every other suite at 6b9f4ad (OK; `test_token_report` needs the live-run `.loop` records moved aside)
 - [x] Security requirements verified
 - [x] Documentation updated
-- [ ] Independent review completed (`review-spec` ran 2026-12-04: Not Complete; a second run is due after Phase 6)
+- [x] Independent review completed (`review-spec` 2026-12-04: Not Complete; re-run 2026-12-05 over the fix rounds: Complete, see Review Findings)
 
 ## Verification Evidence
 
@@ -419,6 +419,24 @@ in what the spec requires. R05 and R06 are security hardening. R07 to R12 are ma
 could go to a follow-up PR if Pat agrees. The requirement walk found 27 of 36 IDs met and 9 partly met (REQ-003, REQ-007,
 AC-010, SEC-001, SEC-005, PRIV-001, EVAL-REQ-001, and Goals 1, 3 and 4), none unmet, and no regression with the key
 unset: 485 regression tests passed, and `tests.test_loop` passed in full at 415306a.
+
+### review-spec re-run, 2026-12-05, over the fix rounds
+
+Fresh, read-only lenses on each round: three requirement walks (at 7f505b3, c282490, and a narrow re-verify at
+02bd536), three `viper` passes (NOT-READY at 7f505b3, READY at c282490, then the sandbox re-run), and mutation checks
+of the tests behind the sandbox and the sweep. Each finding was fixed in Phases 7 and later (T027 to T035): the
+digest's blank-line drop, the `env:` source reaching the build agent, the server outliving the step, the non-strict
+and then mis-ordered sandbox profile (N1, which only running the profile under `sandbox-exec` showed), the regex on
+report lines, credential echo, the privacy check's repo, a factory at the home folder, and R07, R09 and R10. AC-010
+ran live five times, the last at eb46696.
+
+Open, none blocking: R14 to R17 (MEDIUM: start-time gh failure is fatal, fixed timeouts, no CI run of the real
+`claude` path, small duplications), R21 to R23 (LOW), R24, R25 and R27 (INFO), R05's residual (catalog editors are
+trusted like ticket writers; Pat's to rule), and R11, deferred by Pat to a follow-up PR (T026). Known limits, in
+HOW-IT-WORKS.md: the sandbox is macOS's, and the credential mask is line by line.
+
+**Recommendation: Complete.** Every requirement is met with a test or a recorded live run, and no CRITICAL or HIGH
+finding is open. Moving the spec to completed, and merging #897, are Pat's.
 
 ## Requirement Traceability
 
