@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: An issue run's state can leave the machine
+
+A new machine key in the factory's `loop.json`, `state_sink_command`, is a command the loop runs each time an issue run's state changes, so a machine that's thrown away doesn't take `.loop/` with it. It gets `status N` after each `status.json` write from issue N's run, `history N` after its `history.jsonl` line, and `done N` once, after the run's last write to `.loop/issue-N/`, whether it opened a pull request, was blocked or failed. A run stopped with Ctrl-C may not get its `done`. It runs in the state folder with the agents' environment, which keeps the model's sign-in variables and the `agent_env` names, for 30 seconds at most. A failure is one `WARN` line and the run carries on. The loop waits for each call, so a slow command slows the loop. Where the state goes is up to the command. It's empty by default, which runs nothing, it doesn't run for `review`, and a project's own `loop.json` that sets it is refused.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
+
 ## 2026-12-04: Reviewer flags a self-contradicting plan
 
 On every round, from the first, the loop's reviewer writes a `CONFLICT:` line quoting any two statements in the plan that disagree about what the build should do, as `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review that quotes two blocks the issue whatever its verdict, before the reversal check and before any pull request: the issue is labelled `loop:blocked`, and the comment quotes both statements and asks which holds. The history line gains `conflict`, true or false for each round. A `CONFLICT:` line on a review that didn't run counts for nothing.

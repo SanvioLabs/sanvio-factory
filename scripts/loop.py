@@ -143,6 +143,12 @@ DEFAULTS = {
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
     # For files the build agent can't make itself. Empty means nothing runs.
     "generate_command": "",
+    # Run by this script in the state folder each time an issue run's state changes, so a machine that's thrown away
+    # doesn't take it with it (#870): with status N after status.json is written, history N after the run's
+    # history.jsonl line, and done N once after the run's last write to issue-N/. It gets the agents' environment
+    # and STATE_SINK_TIMEOUT seconds; a failure is one WARN and the run carries on. Empty means nothing runs. A
+    # machine key, like app_command: a clone anyone can push to mustn't choose what runs here or where state goes.
+    "state_sink_command": "",
     # Run by this script once per worktree, before its first agent, such as `npm ci`. It may write only
     # what git ignores, since anything else would go in a commit. Empty means nothing runs.
     "setup_command": "",
@@ -333,6 +339,7 @@ STATUS_KEEP = 20  # issues kept in status.json, newest first, and every older on
 BLOCK_COMMENT = "block-comment.md"  # in .loop/issue-N/: a block's comment GitHub didn't take, until it's posted
 BLOCKED_RECHECK_SECONDS = 3600  # how long a blocked issue found open waits before it's looked up again
 LABEL_CHECK_TIMEOUT = 30  # seconds run's start waits for gh to list the repo's labels (#717)
+STATE_SINK_TIMEOUT = 30  # seconds state_sink_command has, each time it runs, before it's stopped (#870)
 # For an agent reading someone else's pull request: read tools only, confined to the checkout.
 UNTRUSTED_CLAUDE = ["--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 # What agent() returns when it won't start a reader it can't confine on someone else's files.
@@ -4823,7 +4830,10 @@ class Loop:
         # as .place, and while a review steps up to a rule above it, (name, review_agent) as .step_up (#826).
         # Workers share this Loop on threads of their own, so one issue's models never reach another's, nor the
         # review watcher's.
+        # The worker's own issue number is .issue on it too, so save_status() knows whose state_sink_command to run
+        # (#870): None on the main thread and the review watcher's.
         self.picked = threading.local()
+        self.ticketed = set()  # issues whose process() wrote ticket.md, so worker() runs the sink's done for them
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
         # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
@@ -4937,6 +4947,26 @@ class Loop:
             part.write_text(json.dumps(self.status, indent=2) + "\n", encoding="utf-8")
             # self.log takes write_lock too, which is an RLock, so it can log from here.
             replace_with_retry(part, self.dir / "status.json", self.log)
+            # Only on an issue's own worker thread: the queue refresh's write carries no issue's number (#870).
+            number = getattr(getattr(self, "picked", None), "issue", None)
+            if number is not None:
+                self.sink("status", number)
+
+    def sink(self, what, number):
+        """Run state_sink_command with what and number, through sh() as the loop's other shell commands run, in the
+        state folder, with the agents' environment and nothing on stdin, for STATE_SINK_TIMEOUT seconds at most
+        (#870). sh() turns a command that isn't there (127), one it can't start (126) and a timeout (124) into a
+        code, so this never raises: a non-zero code is one WARN line, by the code alone, once per run. Its output is
+        never logged. Called under write_lock from mark(), so calls come in the order of the writes, and a slow sink
+        slows the loop."""
+        command = self.cfg.get("state_sink_command") or ""  # .get: a cfg can be built without DEFAULTS
+        if not isinstance(command, str) or not command.strip():
+            return
+        code, _ = self.sh("{} {} {}".format(command, shlex.quote(what), shlex.quote(str(number))), cwd=self.dir,
+                          stdin="", timeout=STATE_SINK_TIMEOUT, shell=True,
+                          env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
+        if code != 0:
+            self.log_once("WARN", "state sink failed: exit {}".format(code), number)
 
     def mark(self, number, **fields):
         """Update one issue's entry and move it to the top: it's the one the loop is on."""
@@ -5059,6 +5089,8 @@ class Loop:
                     handle.write(json.dumps(line) + "\n")
             except (OSError, ValueError) as err:
                 self.log("ERROR", "could not write history.jsonl: {}".format(type(err).__name__), number)
+            else:
+                self.sink("history", number)
 
     def add_part(self, number, name, seconds):
         """Add a part of VALIDATE's seconds (tests, app, evaluate or review) to this run's totals, as soon as the part
@@ -7849,6 +7881,7 @@ class Loop:
         folder.mkdir(exist_ok=True)
         (folder / "ticket.md").write_text("# #{}: {}\n\n{}\n".format(
             number, issue["title"], issue.get("body") or ""), encoding="utf-8")
+        self.ticketed.add(number)  # a run started: worker() runs the sink's done for it, whatever the outcome
         self.log("DISCOVER", 'picked "{}"'.format(issue["title"]), number)
         # Only with rules set, so a factory without them logs what it always did.
         if self.cfg.get("model_rules"):
@@ -9420,6 +9453,7 @@ class Loop:
     def worker(self, issue, window):
         """One issue, start to end. An uncaught error blocks only this issue; the other workers carry on."""
         number = issue["number"]
+        self.picked.issue = number  # each status.json write on this thread runs the state sink for it (#870)
         try:
             try:
                 self.process(issue)
@@ -9443,9 +9477,18 @@ class Loop:
                     if row is not None and row.get("window") == window:
                         row["window"] = None
                         self.save_status()
-            with self.done:
-                self.finished.add(number)
-                self.done.notify_all()
+            # After the last write to issue-N/, whatever the outcome, and only for a run that got as far as
+            # ticket.md: one that never started may have no issue-N/ at all (#870). On a Ctrl-C, run() doesn't wait
+            # for this daemon thread, so the process may end before it gets here.
+            try:
+                if number in self.ticketed:
+                    self.ticketed.discard(number)
+                    self.sink("done", number)
+            finally:
+                self.picked.issue = None
+                with self.done:
+                    self.finished.add(number)
+                    self.done.notify_all()
 
     def open_window(self, number):
         """In tmux or psmux, a window named issue-N that follows .loop/issue-N/agent.log. Its name, or None.
