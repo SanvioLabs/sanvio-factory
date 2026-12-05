@@ -101,6 +101,7 @@ Affected:
 | REQ-010 | Event-Driven | When the team's vote on a drafted change is no, the pass shall not propose that change again for that workflow until 3 new runs show the correction again. |
 | REQ-011 | State-Driven | While a drafted change waits for a person's yes, to put it to the pulse or to open its pull request after the vote, the daily run shall hold it, and the person's next `standup` shall ask for that yes (Q8). Nothing is proposed or opened until they give it. |
 | REQ-012 | Unwanted Behavior | If the person doesn't confirm the summary, then the record shall hold only that the draft was changed, with no summary, and the pass shall not count that run toward a pattern. |
+| REQ-013 | Event-Driven | When a person reads a `chat` or `schedule` run's draft, the agent shall ask them in the chat whether they approve it, and, if they changed it, to confirm the summary of what changed (Q7). Their answer is what the record holds; a `loop` run's merge is its approval. |
 
 ## Acceptance Criteria
 
@@ -114,6 +115,7 @@ Affected:
 | AC-006 | REQ-010 | After a no vote, 2 new runs with the correction propose nothing, and a third proposes it again | A test over made-up records and votes |
 | AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
 | AC-008 | REQ-002, REQ-012 | A record holds the confirmed summary and none of the draft's or approved text; an unconfirmed summary leaves `changed` with no summary, and that run doesn't count | A test that plants a marker string in the draft and the approved text and finds it in no record |
+| AC-009 | REQ-013 | A `chat` run records approved only after the person's yes in the chat; a `schedule` run's record says unapproved until a person confirms it in a later chat; a `loop` run records approved when its pull request merges | A test of each mode's record before and after the yes or the merge |
 
 ## Forbidden Shortcuts
 
@@ -157,7 +159,7 @@ None identified for this spec. Records are local files.
 
 | ID | Requirement |
 |---|---|
-| EVAL-REQ-001 | An eval case, in the shape of [`examples/ci/evals/`](../../../examples/ci/evals/), of records with a planted recurring correction and planted noise, where the pass must draft a change addressing the planted one and nothing for the noise. The threshold for passing is open (Q6). |
+| EVAL-REQ-001 | A set of eval cases, in the shape of [`examples/ci/evals/`](../../../examples/ci/evals/), of records with a planted recurring correction and planted noise, where the pass must draft a change addressing the planted one and nothing for the noise. The pass is turned on for a real workflow only once it passes every case (Q6). |
 
 ## Non-Functional Requirements
 
@@ -189,6 +191,6 @@ None identified for this spec. Records are local files.
 - [x] Q3. Where does a drafted change go? **To the team as a pulse vote first; the pull request opens only after a yes.** (Pat, 2026-12-05)
 - [x] Q4. What runs the pass? **A step in `factory-trends`' daily run.** (Pat, 2026-12-05)
 - [x] Q5. How long are records kept? **90 days, like the usage log.** (Pat, 2026-12-05)
-- [ ] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? (ask: Pat)
-- [ ] Q7. How is approval known for a `chat` or `schedule` run, where nothing in the factory records the person's yes today? A `loop` run's merge is its approval. (ask: Pat)
+- [x] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? **Every case passes.** (Pat, 2026-12-05)
+- [x] Q7. How is approval known for a `chat` or `schedule` run? **The person confirms it in the chat, where the agent asks; a `loop` run's merge is its approval.** (Pat, 2026-12-05)
 - [x] Q8. When the daily run starts with nobody watching, what holds for the person's yes? **The run holds the drafted change and waits for the person's next `standup`, which asks for the yes.** (Pat, 2026-12-05)
