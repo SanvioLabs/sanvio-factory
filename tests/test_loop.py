@@ -1725,12 +1725,17 @@ else:
 # idle-<step> is there. Then each step prints events-<step> assistant events (none by default) of 100 tokens
 # each, all one message's when same-<step> is there, as claude repeats a message's usage on each of its blocks,
 # and sleeps linger-<step> seconds (none by default), writes LATE-<step> in the state folder, and prints its
-# result: 100 tokens an event, or 10 with none. The review passes, or asks for a fix when fix-review is there.
+# result: 100 tokens an event, or 10 with none. The review passes, or asks for a fix when fix-review is there,
+# or once when fix-once is there, which it then deletes. The step-back, plan check, retro and evaluator (#871) are
+# steps too.
 BUDGET_AGENT = """#!/usr/bin/env python3
 import json, os, sys, time
 prompt = sys.stdin.read()
 state = os.environ["LOOP_TEST_STATE"]
-step = ("plan" if "You are planning" in prompt else "test" if "You are writing the tests" in prompt
+step = ("retro" if "You are reading a finished run" in prompt else "evaluate" if "You are the evaluator" in prompt
+        else "step-back" if "You are stepping back" in prompt
+        else "plan-check" if "You are checking a plan" in prompt
+        else "plan" if "You are planning" in prompt else "test" if "You are writing the tests" in prompt
         else "review" if "You are the reviewer" in prompt else "build")
 def setting(name):
     path = os.path.join(state, name + "-" + step)
@@ -1754,10 +1759,14 @@ for i in range(events):
         "input_tokens": 100, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}})
 time.sleep(setting("linger"))
 open(os.path.join(state, "LATE-" + step), "w").write("")
-verdict = "feature.txt is wrong.\\nVERDICT: FIX" if os.path.exists(os.path.join(state, "fix-review")) else \\
-    "Looks right.\\nVERDICT: PASS"
+once = os.path.join(state, "fix-once")
+fix = os.path.exists(os.path.join(state, "fix-review")) or (step == "review" and os.path.exists(once))
+if step == "review" and os.path.exists(once):
+    os.remove(once)
+verdict = "feature.txt is wrong.\\nVERDICT: FIX" if fix else "Looks right.\\nVERDICT: PASS"
 reply = {"plan": "Plan: add feature.txt.", "review": verdict, "test": "Wrote the tests.",
-         "build": "Added feature.txt."}[step]
+         "build": "Added feature.txt.", "step-back": "The plan fixes the cause.\\nVERDICT: PROCEED",
+         "retro": "No findings.", "evaluate": "Saw the thing.\\nVERDICT: PASS"}[step]
 say({"type": "result", "subtype": "success", "result": reply + "\\n", "total_cost_usd": 0.01,
      "usage": {"input_tokens": 100 * events or 10, "output_tokens": 0}})
 """
@@ -1906,6 +1915,20 @@ class TestChangelogRedated(unittest.TestCase):
         sections, changes = self.redated(newer, self.entry("2026-11-05", "Older"))
         self.assertEqual(sections, [newer, self.entry(self.TODAY, "Older")])
         self.assertEqual(changes, [("Older", "2026-11-05", self.TODAY)])
+
+
+def stopped_at(step, nth):
+    """A Loop.agent that returns OVER_BUDGET, as stream() does when it stops an agent part way (#871), for the nth
+    call of step, and runs every other call as it would."""
+    real, seen = loop.Loop.agent, []
+
+    def agent(this, which, prompt, cwd, *args, **kwargs):
+        if kwargs.get("step") == step:
+            seen.append(step)
+            if len(seen) == nth:
+                return loop.OVER_BUDGET, ""
+        return real(this, which, prompt, cwd, *args, **kwargs)
+    return agent
 
 
 class TestAPass(unittest.TestCase):
@@ -3243,7 +3266,7 @@ class TestAPass(unittest.TestCase):
                     "verdicts", "fix_reasons", "tests_changed", "reversed", "conflict", "tokens", "cost_usd",
                     "agent", "reviewer", "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at",
                     "step_seconds", "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at",
-                    "step_back", "steps", "reason"}
+                    "step_back", "steps", "reason", "over_cap_tokens"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -6456,6 +6479,20 @@ class TestAPass(unittest.TestCase):
     def plan_prompts(self):
         path = self.state / "plan-prompts"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_a_bugs_replan_stopped_over_the_budget_blocks_the_issue_with_that_reason(self):
+        # Stopped part way (#871): the over-budget reason, which run-one exits 3 for, never "shape failed".
+        self.cfg["max_issue_tokens"] = 1_000_000
+        self.a_replan()
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 2 stopped at ", log)
+        self.assertNotIn("shape failed", log)
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "build"])
 
     def test_a_bugs_unresolved_first_round_is_planned_again_and_goes_on_to_a_pull_request(self):
         self.a_replan()
@@ -11722,17 +11759,46 @@ class TestProject(unittest.TestCase):
                 self.assert_not_stopped()
                 self.assertEqual(self.budget_row()["state"], "pr")
 
-    def test_a_planner_over_the_budget_finishes_and_the_block_before_the_build_still_applies(self):
+    def budget_log(self):
+        return (self.harness / ".loop" / "projects" / "app" / "loop.log").read_text()
+
+    def budget_history(self):
+        path = self.harness / ".loop" / "projects" / "app" / "history.jsonl"
+        return [json.loads(l) for l in path.read_text().splitlines()]
+
+    def assert_reader_stopped(self, step, used, took):
+        """A reader stopped part way over a cap of 150 (#871): in well under its 30 seconds' linger, before its end,
+        the issue blocked with the budget's reason, and no pull request or push."""
+        self.assertLess(took, 20)
+        self.assertFalse((self.state / ("LATE-" + step)).exists())
+        why = "used {} tokens this run, over max_issue_tokens 150".format(used)
+        self.assertEqual(self.budget_row()["state"], "blocked")
+        self.assertEqual(self.budget_row()["note"], why)
+        self.assertIn(why, self.budget_comment())
+        self.assertNotIn("pr create", (self.state / "gh-calls").read_text())
+        self.assertEqual(self.pushes(), [])
+
+    def test_a_planner_over_the_budget_is_stopped_at_once_and_blocks_the_issue(self):
         (self.state / "events-plan").write_text("3")
-        (self.state / "linger-plan").write_text("0.5")
-        self.budget_run(max_issue_tokens=150)
+        (self.state / "linger-plan").write_text("30")
+        took = self.budget_run(max_issue_tokens=150)  # the planner's first event takes the run to 100, its second 200
+        self.assert_reader_stopped("plan", 200, took)
+        self.assertFalse((self.state / "LATE-build").exists())
+        self.assertEqual(self.budget_lines(), ["plan round 0 stopped at 200 tokens"])
+        self.assertEqual([(e["step"], e["input_tokens"], e["cost_usd"]) for e in self.budget_usage()],
+                         [("plan", 200, None)])
+
+    def test_a_step_back_over_the_budget_is_stopped_at_once_and_blocks_the_issue(self):
+        (self.state / "events-step-back").write_text("3")
+        (self.state / "linger-step-back").write_text("30")
+        took = self.budget_run(max_issue_tokens=150, step_back=True)  # the plan's 10, then the step-back's 100, 200
+        self.assert_reader_stopped("step-back", 210, took)
         self.assertTrue((self.state / "LATE-plan").exists())
         self.assertFalse((self.state / "LATE-build").exists())
-        self.assert_not_stopped()
-        self.assertEqual(self.budget_row()["state"], "blocked")
-        self.assertIn("used 300 tokens this run, over max_issue_tokens 150", self.budget_comment())
+        self.assertIn("#12 STEPBACK plan: stopped over max_issue_tokens", self.budget_log())
+        self.assertNotIn("going on as PROCEED", self.budget_log())
 
-    def test_a_reviewer_over_the_budget_finishes_and_the_block_before_the_next_build_still_applies(self):
+    def test_a_reviewer_over_the_budget_is_stopped_at_once_and_blocks_whatever_it_would_have_said(self):
         for verdict in ("PASS", "FIX"):
             with self.subTest(verdict=verdict):
                 self.tearDown()
@@ -11740,18 +11806,108 @@ class TestProject(unittest.TestCase):
                 if verdict == "FIX":
                     (self.state / "fix-review").write_text("")
                 (self.state / "events-review").write_text("3")
-                (self.state / "linger-review").write_text("0.5")
-                self.budget_run(max_issue_tokens=150)  # the plan's 10 and the build's 10, then the review's 300
-                self.assertTrue((self.state / "LATE-review").exists())
+                (self.state / "linger-review").write_text("30")
+                took = self.budget_run(max_issue_tokens=150)  # the plan's 10 and the build's 10, then 120 and 220
+                self.assert_reader_stopped("review", 220, took)
+                self.assertTrue((self.state / "LATE-build").exists())
+                self.assertEqual([(e["step"], e["input_tokens"]) for e in self.budget_usage()],
+                                 [("plan", 10), ("build", 10), ("review", 200)])
+                self.assertEqual(self.budget_lines(), ["review round 1 stopped at 220 tokens"])
+                # No verdict: nothing in review.md for a later build, and none in the history line.
+                self.assertFalse((self.harness / ".loop" / "projects" / "app" / "issue-12" / "review.md").exists())
+                self.assertEqual(self.budget_history()[-1]["verdicts"], [])
+
+    def test_a_retro_over_the_budget_is_stopped_at_once_and_the_outcome_is_the_same(self):
+        (self.state / "fix-once").write_text("")  # a FIX, then a PASS: a pull request with a problem, so a retro
+        (self.state / "events-retro").write_text("3")
+        (self.state / "linger-retro").write_text("30")
+        took = self.budget_run(max_issue_tokens=150, retro=True)  # five runs of 10, then the retro's 150 and 250
+        self.assertLess(took, 20)
+        self.assertTrue((self.state / "LATE-review").exists())
+        self.assertFalse((self.state / "LATE-retro").exists())
+        self.assertEqual(self.budget_row()["state"], "pr")
+        self.assertIn("pr create", (self.state / "gh-calls").read_text())
+        self.assertIn("#12 RETRO unclassified: cut short over max_issue_tokens", self.budget_log())
+        lessons = (self.harness / ".loop" / "projects" / "app" / "lessons.md").read_text()
+        self.assertIn(loop.UNCLASSIFIED, lessons)
+        self.assertEqual([(e["step"], e["input_tokens"]) for e in self.budget_usage()][-1], ("retro", 200))
+
+    def test_the_history_line_says_how_far_a_run_went_over_the_cap(self):
+        (self.state / "events-plan").write_text("3")
+        (self.state / "linger-plan").write_text("30")
+        self.budget_run(max_issue_tokens=150)
+        line = self.budget_history()[-1]
+        self.assertEqual((line["outcome"], line["tokens"], line["over_cap_tokens"]), ("blocked", 200, 50))
+
+    def test_the_history_line_of_a_run_under_the_cap_or_with_none_says_0_over_it(self):
+        for value in (1000, 0, None):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                (self.state / "events-build").write_text("3")
+                self.budget_run(max_issue_tokens=value)
+                line = self.budget_history()[-1]
+                self.assertEqual((line["outcome"], line["tokens"], line["over_cap_tokens"]), ("pr", 320, 0))
+
+    def test_with_no_budget_a_streaming_planner_is_never_stopped(self):
+        for value in (0, None):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                (self.state / "events-plan").write_text("3")
+                self.budget_run(max_issue_tokens=value)
+                self.assertTrue((self.state / "LATE-plan").exists())
                 self.assert_not_stopped()
-                # No second build: the block before round 2 stops a FIX, and a PASS needs none.
-                self.assertEqual([e["input_tokens"] for e in self.budget_usage()], [10, 10, 300])
-                if verdict == "PASS":
-                    self.assertEqual(self.budget_row()["state"], "pr")
-                else:
-                    self.assertEqual(self.budget_row()["state"], "blocked")
-                    self.assertEqual(self.budget_row()["note"], "used 320 tokens this run, over max_issue_tokens 150")
-                    self.assertNotIn("pr create", (self.state / "gh-calls").read_text())
+                self.assertEqual(self.budget_row()["state"], "pr")
+
+    def test_tokens_from_an_earlier_run_do_not_stop_a_streaming_planner(self):
+        folder = self.harness / ".loop" / "projects" / "app" / "issue-12"
+        folder.mkdir(parents=True)
+        old = {"step": "plan", "round": 0, "run_started": "2020-01-01T00:00:00", "reported": True,
+               "input_tokens": 9_000_000, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0,
+               "cost_usd": 1.0}
+        (folder / "usage.json").write_text(json.dumps([old]))
+        (self.state / "events-plan").write_text("2")
+        self.budget_run(max_issue_tokens=250)  # this run: the plan's 200, the build's 10, the review's 10
+        self.assertTrue((self.state / "LATE-plan").exists())
+        self.assert_not_stopped()
+        self.assertEqual(self.budget_row()["state"], "pr")
+        self.assertEqual(self.budget_usage()[0], old)
+
+    def three_events(self):
+        """A streaming claude whose three assistant events are 100 tokens each, then a result."""
+        usage = {"input_tokens": 100, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                 "cache_read_input_tokens": 0}
+        self.streaming_claude(*[{"type": "assistant", "message": {"id": "msg_{}".format(i), "content": [
+            {"type": "text", "text": "Working."}], "usage": usage}} for i in range(3)],
+            {"type": "result", "subtype": "success", "result": "Saw it.\nVERDICT: PASS\n", "total_cost_usd": 0.01,
+             "usage": {"input_tokens": 300, "output_tokens": 0}})
+        return str(Path(self.tmp.name) / "bin" / "claude")
+
+    def capped_loop(self):
+        cfg = loop.load_project_config(self.harness, self.project)
+        cfg["max_issue_tokens"] = 150
+        return loop.Loop(self.harness, cfg, project=self.project)
+
+    def test_a_streaming_evaluator_over_the_budget_is_stopped(self):
+        claude, lp = self.three_events(), self.capped_loop()
+        with mock.patch.object(loop, "end_session") as ended, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code, said = lp.stream([claude], self.project, "prompt", Path(self.tmp.name) / "eval.log",
+                                   "reader_agent", number=12, step="evaluate", round_no=1)
+        self.assertEqual(code, loop.OVER_BUDGET)
+        self.assertNotIn("VERDICT", said)
+        ended.assert_called_once()
+        self.assertEqual([(e["step"], e["round"], e["input_tokens"], e["cost_usd"]) for e in self.budget_usage()],
+                         [("evaluate", 1, 200, None)])
+
+    def test_a_review_of_someone_elses_pull_request_is_never_stopped(self):
+        claude, lp = self.three_events(), self.capped_loop()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code, said = lp.stream([claude], self.project, "prompt", Path(self.tmp.name) / "review.log",
+                                   "reader_agent", step="review")
+        self.assertEqual(code, 0)
+        self.assertIn("VERDICT: PASS", said)
 
     def test_an_agent_other_than_claude_is_never_stopped(self):
         builder = Path(self.tmp.name) / "bin" / "builder"
@@ -14232,6 +14388,22 @@ class TestEvaluator(unittest.TestCase):
             self.go()
         evaluate.assert_not_called()
         self.assertNotIn("evaluate", self.started_steps())
+
+    def test_an_evaluator_stopped_over_the_budget_blocks_the_issue_with_no_verdict(self):
+        # stream() stopped it part way (#871). The run's own tokens are under the cap, as no usage was recorded for
+        # the patched run, so the reason is the one for a stop whose usage couldn't be written.
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with self.app_answers(), mock.patch.object(loop.Loop, "evaluate", autospec=True,
+                                                   return_value=(loop.OVER_BUDGET, "")) as evaluate:
+            self.go()
+        evaluate.assert_called_once()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertTrue(loop.OVER_BUDGET_NOTE.match(row["note"]))
+        self.assertFalse(self.created_pr())
+        self.assertEqual(self.eval_lines(), [])
+        self.assertFalse((self.work / ".loop" / "issue-12" / "evaluation.md").exists())
+        self.assertIn("#12 BUDGET evaluate round 1 stopped at ", "\n".join(self.lines()))
 
     def test_an_app_that_never_answers_runs_no_evaluator(self):
         self.cfg.update(app_command=self.app(), app_url="http://127.0.0.1:{}/".format(free_port()), app_timeout=1)
@@ -20532,6 +20704,21 @@ class TestStepBack(unittest.TestCase):
         self.assertIn("#12 SHAPE replanned after the step-back", "\n".join(self.lines()))
         self.assertEqual(self.history()[0]["step_back"], [{"at": "plan", "verdict": "REPLAN"}])
 
+    def test_a_replan_stopped_over_the_budget_blocks_the_issue_and_builds_nothing(self):
+        self.on(REPLAN_ANSWER)
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        self.assertEqual(self.stepbacks(), ["#12 STEPBACK plan: REPLAN",
+                                            "#12 STEPBACK plan: stopped over max_issue_tokens"])
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 0 stopped at ", log)
+        self.assertNotIn("building the first plan", log)
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "step-back"])
+
     def test_the_second_planner_gets_the_first_plan_and_the_answer_as_evidence_it_may_reject(self):
         self.on(REPLAN_ANSWER)
         self.go()
@@ -20830,6 +21017,40 @@ class TestPlanCheck(unittest.TestCase):
         reasons = {line["issue"]: line["reason"] for line in self.history()}
         self.assertEqual(reasons, {12: "plan-conflict", 13: None})
         self.assertFalse((self.work / ".loop" / "issue-13" / "plan-1.md").exists())
+
+    def test_a_plan_check_stopped_over_the_budget_blocks_the_issue_with_nothing_built(self):
+        # No usage is reported here, so the reason is the one for a stop whose usage couldn't be written (#871).
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan-check", 1)):
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan"])
+        self.assertEqual(self.checks(), ["#12 PLANCHECK plan: stopped over max_issue_tokens"])
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(git(self.tree(), "log", "--format=%s", "origin/main..HEAD").stdout, "")
+
+    def test_a_replan_or_second_check_stopped_over_the_budget_blocks_the_issue(self):
+        for step, nth, check, budget in (
+                ("plan", 2, ["#12 PLANCHECK plan: CONFLICT"], "#12 BUDGET plan round 0 stopped at "),
+                ("plan-check", 2, ["#12 PLANCHECK plan: CONFLICT", "#12 PLANCHECK replan: stopped over "
+                                   "max_issue_tokens"], None)):
+            with self.subTest(step=step):
+                self.tearDown()
+                self.setUp()
+                self.cfg["max_issue_tokens"] = 1_000_000
+                (self.state / "plan-check-says-1").write_text(CONFLICT_ANSWER)
+                with mock.patch.object(loop.Loop, "agent", stopped_at(step, nth)):
+                    self.go()
+                self.assertEqual(self.checks(), check)
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+                self.assertNotIn("shape failed", "\n".join(self.lines()))
+                if budget:
+                    self.assertTrue(any(l.startswith(budget) for l in
+                                        (l.split(" ", 1)[1] for l in self.lines())), self.lines())
+                self.assertFalse(self.opened_pr())
+                self.assertNotIn("build", self.started_steps())
 
     def test_a_consistent_runs_pull_request_is_the_same_as_with_no_check(self):
         def without_usage(body):
@@ -21143,6 +21364,45 @@ class TestStepBackRounds(unittest.TestCase):
             "#12 STEPBACK round 3: used 1,400 tokens this run, over max_issue_tokens 1,300; going on as CONTINUE"])
         self.assertEqual(len(self.plan_prompts()), 1)
         self.assertFalse((self.folder() / "plan-3.md").exists())
+        self.assertEqual(self.round_entries(), [{"at": 3, "verdict": None}])
+
+    def test_a_round_replan_stopped_over_the_budget_blocks_the_issue(self):
+        self.fixes(2)
+        self.round_says(ROUND_REPLAN_ANSWER)
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("plan", 2)):
+            self.go()
+        self.assertEqual(self.stepbacks(), ["#12 STEPBACK plan: PROCEED", "#12 STEPBACK round 3: REPLAN",
+                                            "#12 STEPBACK round 3: stopped over max_issue_tokens"])
+        log = "\n".join(self.lines())
+        self.assertIn("#12 BUDGET plan round 3 stopped at ", log)
+        self.assertNotIn("carrying on with the plan", log)
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(self.started_steps(), ["plan", "step-back", "build", "review", "build", "review",
+                                                "step-back"])
+
+    def test_a_round_step_back_stopped_over_the_budget_blocks_the_issue(self):
+        # stream() stopped it part way (#871). No usage is reported here, so the reason is the one for a stop whose
+        # usage couldn't be written.
+        self.fixes(2)
+        self.cfg["max_issue_tokens"] = 1_000_000
+        real = loop.Loop.agent
+
+        def agent(this, which, prompt, cwd, *args, **kwargs):
+            if kwargs.get("step") == "step-back" and kwargs.get("round_no"):  # round 3's, not the plan-time one
+                return loop.OVER_BUDGET, ""
+            return real(this, which, prompt, cwd, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "agent", agent):
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan", "step-back", "build", "review", "build", "review"])
+        self.assertEqual(self.stepbacks(), ["#12 STEPBACK plan: PROCEED",
+                                            "#12 STEPBACK round 3: stopped over max_issue_tokens"])
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
         self.assertEqual(self.round_entries(), [{"at": 3, "verdict": None}])
 
     def test_the_pull_request_quotes_it_after_the_plan_time_one(self):
