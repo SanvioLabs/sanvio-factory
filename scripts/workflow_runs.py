@@ -33,7 +33,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import tarfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -508,6 +510,26 @@ def judged(name, changed):
         raise NotHeld("it changes what the workflow is checked by", "\n".join(checks))
 
 
+def export(tar, into):
+    """Write a git archive's folders and regular files under into, and nothing else: a member that's a link or
+    a device, or whose path would land outside into, refuses the hold rather than being written."""
+    root = into.resolve()
+    for member in tar.getmembers():
+        target = (into / member.name).resolve()
+        if target != root and root not in target.parents:
+            raise NotHeld("the workflow's check doesn't pass", "{} would land outside the export".format(member.name))
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif member.isfile():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = tar.extractfile(member)
+            with open(target, "wb") as out:
+                shutil.copyfileobj(source, out)
+            os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
+        elif member.type != tarfile.XGLTYPE:  # git archive's leading comment header carries no file
+            raise NotHeld("the workflow's check doesn't pass", "{} isn't a file or a folder".format(member.name))
+
+
 def check_commit(worktree, name, commit):
     """Run this checkout's check_workflow.py on the workflow folder as commit holds it, exported to a folder of
     its own, so nothing uncommitted or ignored in the worktree can help it pass. The check runs the draft's own
@@ -525,10 +547,7 @@ def check_commit(worktree, name, commit):
             pass
         archive = git(worktree, "archive", "--format=tar", commit, "--", *paths, binary=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            if hasattr(tarfile, "data_filter"):
-                tar.extractall(tmp, filter="data")
-            else:
-                tar.extractall(tmp)
+            export(tar, Path(tmp))
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "PYTHONDONTWRITEBYTECODE": "1",
                "LANG": "C.UTF-8"}
         try:
