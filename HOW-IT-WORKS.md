@@ -890,15 +890,23 @@ The script starts the server itself, from a temp folder of its own, removed
 when the step ends, never the worktree, and without the sign-in variables,
 `agent_env`'s names or anything named like a secret (every `AWS_` name
 included). The command runs through the shell as written, so a `&&` or a pipe works.
-Where commands run sandboxed (`sandbox_commands`, on by default on a Mac), the
-server does too: it keeps the network, and it can't read `~/.ssh`, `~/.aws`,
-`~/.config/gh`, the Keychain or the rest of the credential folders. A
-credential it needs goes in `env`, by the variable the server reads and the
-login Keychain item that holds it:
+Its folder is its `HOME` and `TMPDIR` too, so what it caches (an `npx` or
+`uvx` download, say) starts empty each issue. Where commands run sandboxed
+(`sandbox_commands`, on by default on a Mac), the server runs in a strict
+sandbox whatever `sandbox_strict` says: it keeps the network, writes only in
+its own folder, and can't read `~/.ssh`, `~/.aws`, `~/.config/gh`, the
+Keychain or the rest of the credential folders, nor any project's clone or
+worktree, nor reach a unix socket, a launchd job or another app.
+`sandbox_allow` doesn't apply to it. A credential it needs goes in `env`, by
+the variable the server reads, named as a credential (ending `_TOKEN`,
+`_SECRET`, `_PASSWORD` or `_API_KEY`), and the login Keychain item that holds
+it:
 `"env": {"CATALOG_TOKEN": "keychain:my-catalog"}`. The loop reads the item
 itself, outside the sandbox, before the step, and hands the value to the
 reader's process for the server to inherit: it's in no argv, no MCP config
-text and no log. An item it can't read skips the lookup, saying which item.
+text and no log, and if the server echoes it back, the log and the report
+show `[credential]` instead. An item it can't read skips the lookup, saying
+which item.
 Make the item once, in your login Keychain, with
 `security add-generic-password -s my-catalog -a "$USER" -w`, which asks for
 the value rather than taking it on the command line. A name the reader's own
@@ -909,7 +917,9 @@ refused, since the value is set in that process for the server to inherit.
 one of the loop's own variables instead, `"env": {"CATALOG_TOKEN":
 "env:FERNHILL_CATALOG_TOKEN"}`, set where the loop starts, such as a systemd
 unit's `EnvironmentFile`; it's handed over the same way, and an unset one
-skips the lookup. The sandbox is macOS's alone: on Linux the server runs
+skips the lookup. That variable has to be named as a credential too, so the
+loop already keeps it from every agent and test command, and can't be one of
+the loop's own sign-ins (`GH_`, `GITHUB_`, `AWS_`, `ANTHROPIC_` and the like). The sandbox is macOS's alone: on Linux the server runs
 unsandboxed, with your account's files in reach, so allow only a server whose
 source you trust. Never put a token in the command text: it would be in every
 process listing. Add the server to Approved tools in
@@ -923,7 +933,8 @@ connector set at the top level reaches no project, so a factory working two
 customers' repos never sends one's issues to the other's graph. At the top
 level it applies to the factory's own repo only. The loop refuses to start, with one `ERROR` line, when
 it isn't `{}` or an object with a command and a list of tool names, when a
-tool is refused as above, when the repo isn't private, when `reader_agent`
+tool is refused as above, when the repo `gh` would send its pull requests to isn't private or isn't
+the clone's `origin`, when `reader_agent`
 isn't a claude command or names an `--output-format` other than stream-json,
 and for a caller project. The privacy check runs again before each lookup, so
 a repo made public while a watcher runs stops getting them. A model rule that gives an

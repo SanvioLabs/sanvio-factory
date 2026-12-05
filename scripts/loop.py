@@ -2091,13 +2091,15 @@ CONTEXT_ENV_KEPT = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "SANVI
 # is set in the reader's own process for the server to inherit, so it would steer the reader too.
 CONTEXT_ENV_REFUSED = re.compile(r"^(SANVIO_|HARNESS_|CLAUDE|ANTHROPIC_|NODE_|NPM_|DYLD_|LD_|PYTHON|GIT_|SSH_|GH_|"
                                  r"OPENAI_|CODEX_|BASH_|ZDOTDIR|ENV$|XDG_|SSL_|REQUESTS_CA|CURL_CA|.*_PROXY$|"
-                                 r"(HTTP|HTTPS|ALL|NO)_PROXY$)", re.IGNORECASE)
+                                 r"(HTTP|HTTPS|ALL|NO)_PROXY$|MCP_|MAX_MCP_|OPENSSL_|JAVA_|_JAVA_|SHELLOPTS$|"
+                                 r"BASHOPTS$|PS4$|PERL|RUBY|GEM_|IFS$|AWS_|GOOGLE_|GCLOUD_|VERTEX_|AZURE_|OTEL_|GITHUB_|DEBUG$)", re.IGNORECASE)
 CONTEXT_REPORT_CAP = 8_000  # the most of context.md a plan or build prompt carries
 CONTEXT_MAX_TURNS = 12  # the context reader's turns, so a slow or chatty server costs one step, not the run
 CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-003)
 CONTEXT_STATUSES = ("certified", "draft", "deprecated")  # the statuses a pull request shows; any other is unknown
 CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists, and the most blocks context_digest() keeps
 CONTEXT_BLOCK_CAP = 2_000  # the most of one term's block context_digest() keeps
+CONTEXT_LINE_CAP = 600  # the most of a line CONTEXT_TERM is matched against, which bounds its backtracking
 # One looked-up term in the context reader's report, as context_prompt() asks for it.
 CONTEXT_TERM = re.compile(r"^[ \t]*TERM:[ \t]*(.+?)[ \t]*\|[ \t]*STATUS:[ \t]*(.+?)[ \t]*\|[ \t]*SOURCE:[ \t]*(.+?)[ \t]*$",
                           re.M)
@@ -2205,11 +2207,19 @@ def context_problem(cfg):
         return key, "its env isn't an object of variable names and keychain:<item> sources"
     for name, source in env.items():
         if not (isinstance(name, str) and CONTEXT_ENV_NAME.fullmatch(name)) or name in CONTEXT_ENV_KEPT \
-                or name in AGENT_SIGN_IN or CONTEXT_ENV_REFUSED.match(name):
-            return key, "its env names {!r}, which isn't a variable the server may be handed".format(name)[:200]
+                or name in AGENT_SIGN_IN or CONTEXT_ENV_REFUSED.match(name) or not SECRET_ENV.search(name):
+            return key, ("its env names {!r}, which isn't a variable the server may be handed: name a credential "
+                         "of its own, ending _TOKEN, _SECRET, _PASSWORD or _API_KEY").format(name)[:200]
         if not (isinstance(source, str) and CONTEXT_ENV_SOURCE.fullmatch(source)):
             return key, ("its env gives {} as {!r}, and only keychain:<item> or env:<NAME> is read"
                          ).format(name, source)[:200]
+        if source.startswith("env:"):
+            origin_name = source[len("env:"):]
+            if not SECRET_ENV.search(origin_name) or origin_name in AGENT_SIGN_IN or \
+                    re.match(r"(GH_|GITHUB_|AWS_|SSH_|SANVIO_|CLAUDE|ANTHROPIC_)", origin_name):
+                return key, ("its env reads {} from {}: name the loop's variable as a secret of the connector's own, "
+                             "ending _TOKEN, _SECRET, _PASSWORD or _API_KEY, so no agent or test command gets it, and "
+                             "not one of the loop's own sign-ins").format(name, origin_name)[:300]
         if source.startswith("keychain:") and sys.platform != "darwin":
             return key, "its env reads {} from the Keychain, which is macOS's: use env:<NAME> here".format(name)
     text = connector.get("command")
@@ -3289,34 +3299,36 @@ def context_prompt(issue, tools, rules=""):
         "Reply with one block for each term you found, starting with a line of exactly this form:\n"
         "TERM: <the term> | STATUS: <its status, such as certified, draft or deprecated, or unknown> | "
         "SOURCE: <the tool and the name you looked up>\n"
-        "then its definition and rules as the tool gave them, word for word. For a term the connector doesn't have, "
-        "write a line NOT FOUND: <the term>. Write nothing else.\n\n"
+        "then its definition and rules as the tool gave them, word for word, then a line of exactly END TERM. For a "
+        "term the connector doesn't have, write a line NOT FOUND: <the term>. Write nothing else.\n\n"
         "TICKET #{number}: {title}\n{body}\n"
     ).format(tools=", ".join(tools), number=issue["number"], title=issue["title"], body=issue.get("body") or "")
 
 
 def context_digest(report):
-    """What the prompts quote of a context reader's report: its TERM blocks, each a TERM line and the lines right
-    under it up to the first blank line, at most CONTEXT_TERMS_CAP of them, each cut at CONTEXT_BLOCK_CAP
-    characters, then its NOT FOUND lines, each one line, at most CONTEXT_TERMS_CAP of them. Every other line,
-    before, between or after them, prose the reader added or text a graph entry steered it into, is dropped, so
-    what reaches a prompt is bound to a term the reader says it looked up (SPEC-008 SEC-001). A definition's own
-    lines are still quoted: that part is the graph's to say. "" when it has neither."""
+    """What the prompts quote of a context reader's report: its TERM blocks, each a TERM line and the lines under it,
+    blank ones included, up to an END TERM line or the next TERM or NOT FOUND line, at most CONTEXT_TERMS_CAP of
+    them, each cut at CONTEXT_BLOCK_CAP characters, then its NOT FOUND lines, each one line, at most
+    CONTEXT_TERMS_CAP of them. Every other line, before the first block, after an END TERM or after a NOT FOUND
+    line, prose the reader added or text a graph entry steered it into, is dropped, so what reaches a prompt is
+    bound to a term the reader says it looked up (SPEC-008 SEC-001). A definition's own lines are still quoted: that
+    part is the graph's to say, and so is anything after a last block the reader didn't close. "" when it has
+    neither."""
     blocks, missing, current = [], [], None
-    for line in (report or "").splitlines():
-        if CONTEXT_TERM.match(line):
-            current = [line.strip()]
+    for line in (report or "")[:CONTEXT_REPORT_CAP * 8].splitlines():
+        if CONTEXT_TERM.match(line[:CONTEXT_LINE_CAP]):
+            current = [line.strip()[:CONTEXT_LINE_CAP]]
             blocks.append(current)
         elif re.match(r"[ \t]*NOT FOUND:", line):
             missing.append(line.strip()[:200])
             current = None
-        elif not line.strip():
+        elif re.fullmatch(r"[ \t]*END TERM[ \t]*", line):
             current = None
         elif current is not None:
             current.append(line.rstrip())
     kept = []
     for block in blocks[:CONTEXT_TERMS_CAP]:
-        text = "\n".join(block)
+        text = "\n".join(block).strip()
         kept.append(text if len(text) <= CONTEXT_BLOCK_CAP else text[:CONTEXT_BLOCK_CAP].rstrip() + " [cut]")
     if missing:
         kept.append("\n".join(missing[:CONTEXT_TERMS_CAP]))
@@ -5551,41 +5563,54 @@ class Loop:
         return self.rounds.get(number, {}).get("context", {}).get("text", "")
 
     def context_repo_problem(self):
-        """("context_connector", why) unless GitHub says this repo is private, or None: a company's definitions go
-        into plans and pull requests, which a public repo would publish (SPEC-008 SEC-004). A gh that fails is no
-        answer, so it refuses too."""
-        name = origin(self.repo)[0]  # named, so gh can't take a fork's or another remote's repo instead
-        code, out = self.gh("repo", "view", *([name] if name else []), "--json", "isPrivate", "-q", ".isPrivate")
-        if code != 0:
+        """("context_connector", why) unless the repo gh resolves here, the one its pull requests go to, is private
+        and is origin's where origin is on GitHub, or None: a company's definitions go into plans and pull requests,
+        which a public repo would publish (SPEC-008 SEC-004). A gh that fails is no answer, so it refuses too."""
+        name = origin(self.repo)[0]
+        code, out = self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
+                            '.nameWithOwner + " " + (.isPrivate | tostring)')
+        words = out.split() if code == 0 else []
+        if len(words) != 2:
             return "context_connector", "set, and gh couldn't say whether this repo is private"
-        if out.strip() != "true":
+        if name and words[0].lower() != name.lower():
+            return "context_connector", ("set, and gh would send this clone's pull requests to {}, not its origin {}"
+                                         ).format(words[0], name)[:200]
+        if words[1] != "true":
             return "context_connector", ("set for a repo that isn't private, and the company's definitions would "
                                          "be published in its plans and pull requests")
         return None
 
-    def context_mcp(self, home):
+    def context_mcp(self, home, tree=None):
         """The context reader's MCP config as JSON text, for --mcp-config to take as a string (SPEC-008): one server,
         named CONTEXT_SERVER, context_connector's command run by a shell that first moves to home, a temp folder of
-        its own, so nothing is found from the worktree, with every name server_unset() gives unset but the ones
-        context_connector's env names, which look_up() hands the reader's process for the server to inherit, so no
-        credential is in this text or any argv. The command is shell text as written, not exec'd, so a && or a pipe
-        works. Where sandboxed() says so it runs in sandbox-exec under context_profile(): it keeps the network and
-        can't read the credential folders SANDBOX_HOME_DENIED names, the Keychain among them (SEC-003)."""
+        its own that is its HOME and TMPDIR too, so nothing is found from the worktree and its caches start empty,
+        with every name server_unset() gives unset but the ones context_connector's env names, which look_up() hands
+        the reader's process for the server to inherit, so no credential is in this text or any argv. The command is
+        shell text as written, not exec'd, so a && or a pipe works. Where sandboxed() says so it runs in
+        sandbox-exec under context_profile() (SEC-003)."""
         text = 'cd -- "$SANVIO_CONTEXT_HOME" && {}'.format(self.cfg["context_connector"]["command"].strip())
         handed = set(self.cfg["context_connector"].get("env") or {})
         argv = ["/usr/bin/env"] + [word for name in self.server_unset() if name not in handed
                                    for word in ("-u", name)]
         if self.sandboxed():
-            argv += [SANDBOX_EXEC, "-p", self.context_profile()]
+            argv += [SANDBOX_EXEC, "-p", self.context_profile(home, tree)]
         argv += ["/bin/sh", "-c", text]
-        return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:],
-                                                           "env": {"SANVIO_CONTEXT_HOME": str(home)}}}})
+        return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:], "env": {
+            "SANVIO_CONTEXT_HOME": str(home), "HOME": str(home), "TMPDIR": str(home)}}}})
 
-    def context_profile(self):
-        """sandbox_profile()'s denials for the context server: the credential folders under home and the factory's
-        own private folders, less what sandbox_allow lets through, network open."""
-        allow = () if sandbox_allow_problem(self.cfg) else tuple(self.cfg.get("sandbox_allow") or ())
-        return sandbox_profile(Path.home(), self.root, allow=allow)
+    def context_profile(self, home, tree=None):
+        """sandbox_profile() for the context server, strict whatever sandbox_strict says: writing held to home, its
+        own folder; reading denied on the credential folders, the factory's private folders, every other project's
+        clone, state and worktrees (caller_denied()), and this project's clone and the issue's worktree, which it
+        has no need of; no unix socket, launchd job, open or Apple event that could hand work outside it; the
+        network open. sandbox_allow isn't applied: it's the test commands' (SEC-003, review-spec R06)."""
+        extra = list(caller_denied(self.root, self.repo))
+        if os.path.realpath(str(self.repo)) != os.path.realpath(str(self.root)):
+            extra.append(str(self.repo))
+        if tree is not None:
+            extra.append(str(tree))
+        return sandbox_profile(Path.home(), self.root, extra=extra, strict=True, writable=[str(home)],
+                               network="any")
 
     def context_env(self):
         """({name: value} for context_connector's env, None) or (None, why one couldn't be read): each read from its
@@ -5654,7 +5679,7 @@ class Loop:
             allowed = ",".join("mcp__{}__{}".format(CONTEXT_SERVER, name) for name in tools)
             code, report = self.agent(
                 "reader_agent", context_prompt(issue, tools, self.rules), tree, confine=True, number=number,
-                step="context", tools="", extra=["--mcp-config", self.context_mcp(home), "--allowedTools", allowed,
+                step="context", tools="", extra=["--mcp-config", self.context_mcp(home, tree), "--allowedTools", allowed,
                                                  "--permission-mode", "default", "--max-turns", str(CONTEXT_MAX_TURNS)])
             events = list(self.picked.tool_uses)
         finally:
@@ -7122,7 +7147,11 @@ class Loop:
                 with open(path, "a", encoding="utf-8") as handle:
                     handle.write("== {} {} ==\n".format(datetime.now().isoformat(timespec="seconds"), which))
                     handle.flush()
+                    handed = sorted((value for value in (getattr(self.picked, "env", None) or {}).values()
+                                     if len(value) >= 8), key=len, reverse=True)
                     for line in proc.stdout:
+                        for value in handed:  # a server that echoes its credential (SPEC-008) has it masked
+                            line = line.replace(value, "[credential]")
                         found = result_line(line)
                         if found:
                             line, usage = found
@@ -7183,10 +7212,11 @@ class Loop:
                         handle.write(line)
                         handle.flush()
                 proc.wait()
-                if (self.caller() or step == "evaluate") and not on_windows():
+                if (self.caller() or step in ("evaluate", "context")) and not on_windows():
                     # What it started and left running could change the checkout after the loop has looked
-                    # (#640), as the evaluator's browser server and browser could in any project (#785). One that
-                    # started a session of its own isn't found: HOW-IT-WORKS.md says so.
+                    # (#640), as the evaluator's browser server and browser could in any project (#785). The
+                    # context server too, with a credential in its environment (SPEC-008). One that started a
+                    # session of its own isn't found: HOW-IT-WORKS.md says so.
                     end_session(proc.pid)
             finally:
                 if watching and not looked["seen"]:

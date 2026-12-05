@@ -117,6 +117,18 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T025 A lookup that wasn't used is said to the planner, with why (Pat: R18)
   - Requirements: REQ-007, AC-007
   - Verification: `python3 -m unittest tests.test_loop -k test_a_lookup_that_was_not_used_is_said_to_the_planner_alone`
+- [x] T027 The second re-review: a block runs to END TERM or the next marker, so a blank line inside a definition stays; the reader is told to close each block with END TERM
+  - Requirements: SEC-001, REQ-006
+  - Verification: `python3 -m unittest tests.test_loop -k test_text_after_a_block_or_a_miss`
+- [x] T028 `env:<NAME>` sources and `env` names must be credential-shaped and not the loop's own sign-ins or a name that steers a runtime, so no agent or test command gets one
+  - Requirements: REQ-005, SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_loop_json_checks_the_connector_env -k test_an_env_credential`
+- [x] T029 The server's sandbox is strict, writes only its own folder (its HOME and TMPDIR), reads no project's clone or worktree, ignores `sandbox_allow`; what the step left running is swept
+  - Requirements: SEC-003, SEC-004
+  - Verification: `python3 -m unittest tests.test_loop -k test_the_server_s_sandbox_is_strict -k test_the_server_runs_in_the_sandbox`
+- [x] T030 A credential the server echoes is masked in the log and the report; a long TERM line can't stall the digest; the privacy check reads the repo gh posts to and requires it to be origin's
+  - Requirements: SEC-003, SEC-004
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_credential_a_server_echoes -k test_a_long_line -k test_the_repo_gh_posts_to`
 - [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
 
 ## Final Verification
@@ -344,7 +356,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R17 | MEDIUM | review-principles (minor) | The env-scrub argv is built twice. `picked.timeout` and `picked.tool_uses` are hidden side channels into `agent()`. `context_problem()` is 50 lines. The reopened-PR comment repeats `pr_body`'s composition. | `evaluator_mcp()`, `context_mcp()`, `stream()` | OPEN |
 | R18 | LOW | requirement walk, code-review | REQ-007 says a failed lookup is noted "in the prompt and the log", while AC-007 says the issue is planned "as without one". The code follows AC-007. The spec needs a ruling. | SPEC.md, `context_note()` | FIXED, tell the planner (Pat) |
 | R19 | LOW | requirement walk | The AC-010 and EVAL-REQ-001 runs were on a4ff1be. 415306a changed which reports count, and only the stream parser and `gh` check were re-run live. No sandbox PR URLs are recorded. | this file | FIXED, run at c558384 |
-| R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | OPEN |
+| R20 | LOW | viper (risk 3) | With no GitHub origin name, `gh repo view` picks its own repo. `isPrivate` treats an "internal" repo as private. | `context_repo_problem()` | FIXED, gh's own repo checked against origin |
 | R21 | LOW | viper (risk 2), requirement walk | PR cells still pass `www.` autolinks and `GH-3`, and SOURCE is free text. | `context_section()` `cell()` | OPEN |
 | R22 | LOW | code-review | An errored call is reported as "called none of the connector's tools". A reader naming stream-json without `--verbose` passes the start check. `context.md` is written even when it isn't used. | `called_tools()`, `context_problem()`, `look_up()` | OPEN |
 | R23 | LOW | requirement walk | OBS-002 (usage under step `context`) has no test of the dashboard grouping, and T008 tests only the log. | traceability | OPEN |
