@@ -14,7 +14,7 @@ reset per phase, so a task is never ambiguous when cited elsewhere.
 
 Every task carries the same three lines: the spec IDs it serves (any prefix),
 the task IDs it depends on, and the command that proves it. Every command names
-a test the task writes, in `tests/test_workflow_runs.py`, so it fails today.
+a test the task writes, in [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py), so it fails today.
 
 ## Phase 1: Run records
 
@@ -261,45 +261,45 @@ the plan has silently dropped.
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| US-001 | T019, T021 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
-| US-002 | T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| US-003 | T019, T021 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
-| REQ-001 | T001, T006 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | PASS |
-| REQ-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
-| REQ-003 | T009 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
-| REQ-004 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
-| REQ-005 | T017, T018, T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| REQ-006 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
-| REQ-007 | T013 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
-| REQ-008 | T012, T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k due`; `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
-| REQ-009 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
-| REQ-010 | T010 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
-| REQ-011 | T015, T019 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k held`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
-| REQ-012 | T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
-| REQ-013 | T004, T006, T023 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
-| AC-001 | T001 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes` | PASS |
-| AC-002 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
-| AC-003 | T009 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
-| AC-004 | T013 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
-| AC-005 | T017, T018 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
-| AC-006 | T010 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
-| AC-007 | T015 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k held` | NOT STARTED |
-| AC-008 | T002, T003 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
-| AC-009 | T004, T023 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
-| AC-010 | T012 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k due` | NOT STARTED |
-| AC-011 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
-| FS-001 | T008 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
-| FS-002 | T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
-| FS-003 | T018 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
-| SEC-001 | T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
-| SEC-002 | T013 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
-| PRIV-001 | T005, T007 | `scripts/workflow_runs.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
-| PRIV-002 | T002 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
-| PRIV-003 | T014 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
+| US-001 | T019, T021 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
+| US-002 | T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
+| US-003 | T019, T021 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | NOT STARTED |
+| REQ-001 | T001, T006 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | PASS |
+| REQ-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
+| REQ-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
+| REQ-004 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| REQ-005 | T017, T018, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
+| REQ-006 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| REQ-007 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
+| REQ-008 | T012, T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k due`; `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
+| REQ-009 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
+| REQ-010 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
+| REQ-011 | T015, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k held`; `python3 -m unittest tests.test_workflow_runs -k standup` | NOT STARTED |
+| REQ-012 | T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| REQ-013 | T004, T006, T023 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
+| AC-001 | T001 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes` | PASS |
+| AC-002 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| AC-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | NOT STARTED |
+| AC-004 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
+| AC-005 | T017, T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
+| AC-006 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | NOT STARTED |
+| AC-007 | T015 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k held` | NOT STARTED |
+| AC-008 | T002, T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | IN PROGRESS |
+| AC-009 | T004, T023 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k approve`; `python3 -m unittest tests.test_workflow_runs -k settles_merged` | IN PROGRESS |
+| AC-010 | T012 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k due` | NOT STARTED |
+| AC-011 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
+| FS-001 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | NOT STARTED |
+| FS-002 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
+| FS-003 | T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pr_body` | NOT STARTED |
+| SEC-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
+| SEC-002 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | NOT STARTED |
+| PRIV-001 | T005, T007 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
+| PRIV-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
+| PRIV-003 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | NOT STARTED |
 | PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | NOT STARTED |
-| OBS-001 | T016 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
+| OBS-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | NOT STARTED |
 | EVAL-REQ-001 | T020 | `examples/workflow-learning/evals/` | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | NOT STARTED |
-| NFR-001 | T011 | `scripts/workflow_runs.py`, the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | NOT STARTED |
+| NFR-001 | T011 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | NOT STARTED |
 
 Status values, and only these: `NOT STARTED`, `IN PROGRESS`, `PASS`, `FAIL`,
 `BLOCKED`, `N/A`. A row reads `PASS` only when a matching entry exists under

@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: Each workflow run leaves a local record
+
+The first part of SPEC-010, workflows that learn from their runs. `run-workflow` now ends each run by recording it with the new [`scripts/workflow_runs.py`](scripts/workflow_runs.py): the mode, whether the gate passed, the reviewer's findings by kind, whether the person approved the draft, and, if they changed it, a one-line summary of the kind of correction and a short tag, which they confirm in the chat. A record never holds a draft's or an input's text, and for a workflow whose `restricted_data` isn't `none` the summary is the tag alone. A loop or schedule run is recorded as waiting, and `approve` settles it from a later chat. Records live in `local-data/workflow-runs/`, which git ignores, and go after 90 days (`SANVIO_KEEP_DAYS`), none while `SANVIO_HOLD` is on. Nothing reads them yet: the pass that finds a recurring correction is the spec's next phase.
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing. Running a workflow now asks one more question at the end, whether you approve it and what you changed.
+
 ## 2026-12-05: An issue run's state can leave the machine
 
 A new machine key in the factory's `loop.json`, `state_sink_command`, is a command the loop runs each time an issue run's state changes, so a machine that's thrown away doesn't take `.loop/` with it. It gets `status N` after each `status.json` write from issue N's run, `history N` after its `history.jsonl` line, and `done N` once, after the run's last write to `.loop/issue-N/`, whether it opened a pull request, was blocked or failed. A run stopped with Ctrl-C may not get its `done`. It runs in the state folder with the agents' environment, which keeps the model's sign-in variables and the `agent_env` names, for 30 seconds at most. A failure is one `WARN` line and the run carries on. The loop waits for each call, so a slow command slows the loop. Where the state goes is up to the command. It's empty by default, which runs nothing, it doesn't run for `review`, and a project's own `loop.json` that sets it is refused.
