@@ -52,6 +52,14 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
 
+## 2026-12-05: Nodes now lists a machine that runs no loops
+
+*Factory health*'s *Nodes now* now builds its list from every machine's latest heartbeat, not just its loops. A machine that runs no factory loop, such as one that only hosts a bot, used to be missing from the list. It now appears with its Claude plan, and with no loops counted.
+
+Files: [`examples/usage-store/queries/health-nodes.sql`](examples/usage-store/queries/health-nodes.sql), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** if you run a store, rebuild its image: in the cloud, build and push a new image and apply; locally, rebuild the image. Nothing changes on your machines.
+
 ## 2026-12-05: Factory health shows each machine's Claude plan and each loop's model
 
 *Nodes now* has two new columns, the Claude plan and tier each machine signs in on, such as `max` / `max_20x` or `team`. *Loops now* has a new column, the model each loop's agent last ran on, such as `claude-opus-5-5`. This answers RQ-11.
