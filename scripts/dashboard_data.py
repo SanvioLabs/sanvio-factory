@@ -471,7 +471,9 @@ def freshness(root, result):
     files = [root / "agents" / (reviewer + ".md")] if isinstance(reviewer, str) and reviewer else []
     files.append(root / "scripts" / "eval_agents.py")
     for case in cases:
-        files += [case["folder"] / "case.json", case["work"]]
+        files.append(case["folder"] / "case.json")
+        if "work" in case:  # a source case's work is made when it runs, from a commit elsewhere
+            files.append(case["work"])
         if isinstance(case.get("brief"), str) and case["brief"]:
             files.append(root / case["brief"])
     paths = []

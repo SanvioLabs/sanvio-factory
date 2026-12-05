@@ -47,6 +47,32 @@ Each case runs twice. Both runs passing is stable, one is flaky, and neither is
 failing. Results go to `.sanvio/evals/`, which stays on your machine.
 [Testing the review](../examples/ci/README.md#testing-the-review) says how to add a case of your own.
 
+A made-up diff shows the reviewer only the lines that changed. To test it on a
+real change with the code around it, give a case a `source` in place of a work
+file: a repository and a commit. Before each run, the eval writes that commit's
+diff from its parent to `work.patch` and unpacks the code as it stood at the
+commit into `tree/`, with no history, in a temporary folder. The session starts
+in that folder, and the folder is removed when the session ends. `must_cover`
+lines are the changed file's, as the review cites them.
+
+```json
+{
+  "skill": "review-pr",
+  "source": {"git": "${EVAL_REPO}", "commit": "3f2c9e1"},
+  "must_cover": ["3"]
+}
+```
+
+`git` is a local repository's folder, or a URL your own git can clone without
+asking for a password. Each `${NAME}` in it is read from that environment
+variable. A real commit's code is customer or company material, so a suite of
+real commits belongs in a private repository, with its `git` path given by an
+environment variable such as `${EVAL_REPO}`. That keeps the path out of the
+suite and out of saved results. The factory ships no such case. If the variable
+isn't set, the repository can't be read or the commit isn't in it, that run
+fails with that one reason and the other cases still run. A root commit has no
+parent to diff against, so it fails as not in the repository.
+
 ## Did the change make the factory better?
 
 [`scripts/eval_factory.py`](../scripts/eval_factory.py) runs a factory through a suite of jobs and
