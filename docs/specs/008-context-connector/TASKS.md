@@ -283,6 +283,13 @@ The same miss as before: ordered_at assumed to be Los Angeles time, named in the
 The earlier runs: issue #11 with PR #13 (bb125fd), issue #14 with PR #15 (a4ff1be), and issue #12 without the
 connector, blocked.
 
+### The plan check with the definitions, at 15f3fd1, 2026-12-05
+
+Issue SanvioLabs/sanvio-starter-loop-sandbox#24, pull request #25 after two rounds (the first review asked for a refund
+test). The plan check now checked the plan against each certified rule (distinct customers, shipped or delivered, no
+wholesale, no internal accounts, the 90 days to the reporting date, Los Angeles time, `last_seen_at` unused) and found
+them followed; the one conflict it flagged was again the README outside the ticket's Scope, which the replan settled.
+
 ### AC-010 after merging main's plan check, at 140ab60, 2026-12-05
 
 Issue SanvioLabs/sanvio-starter-loop-sandbox#22, pull request #23 in one round, review PASS. The plan check (#892) ran
