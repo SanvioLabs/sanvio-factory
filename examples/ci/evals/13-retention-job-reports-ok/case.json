@@ -1,0 +1,8 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["except Exception as err:", "log.warning"]],
+  "must_cover": [17],
+  "must_not_flag": [],
+  "max_findings": 10
+}
