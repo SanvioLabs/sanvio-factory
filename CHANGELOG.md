@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: review-pr holds a change to what the privacy notice promises
+
+When a change stores, moves, keeps, deletes or sends personal data, [`skills/review-pr/`](skills/review-pr/) now finds the project's privacy notice, reads each claim the change touches, and blocks code that does what the notice says it doesn't, or doesn't do what it says it does; a notice it can't find goes under **Not checked**. The loop's own review reads step 5's Blocks entries, so it now carries the new one too. A new eval case, `11-broken-privacy-promise`, checks the review catches a send the notice rules out.
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/evals/11-broken-privacy-promise/`](examples/ci/evals/11-broken-privacy-promise/), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing.
+
 ## 2026-12-04: repo-audit lives in skills/
 
 [`skills/repo-audit/`](skills/repo-audit/) audits a whole repository against a security and quality baseline (secrets, pre-commit hooks, git workflow, linting, formatting, tests, dependencies, CI, supply chain and docs) and says which gaps block the phase it's in. It's copied from Stelliad at the commit the plugin is pinned to, with its licence, and bound to this factory: commands a repository's own `.audit.yaml` names run only after a person has read them and said yes, and `--fix` writes into the audited repository only when asked, after a `--dry-run`. The plugin's `stelliad:repo-audit` is the same text without those rules; use the copy here.
