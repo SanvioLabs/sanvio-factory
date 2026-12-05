@@ -507,5 +507,301 @@ class NothingNew(Runs):
         self.assertTrue((self.records / "_passes.json").read_text())
 
 
+
+class Due(Runs):
+    """T012: a daily run looks at every workflow that isn't retired (REQ-008, AC-010)."""
+
+    def test_due_lists_every_workflow_but_a_retired_one(self):
+        shutil.copytree(ROOT / "examples" / "workflows" / "event-contacts", self.workflows / "event-contacts")
+        shutil.copytree(EXAMPLE, self.workflows / "old-terms")
+        path = self.workflows / "old-terms" / "workflow.json"
+        manifest = json.loads(path.read_text())
+        manifest.update(name="old-terms", status="retired")
+        path.write_text(json.dumps(manifest))
+        (self.workflows / "notes").mkdir()  # a folder with no manifest isn't a workflow
+        done = self.run_it("due")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ["event-contacts", "supplier-terms"])
+
+
+
+TAG = "missing payment terms"
+BRANCH = "workflow/supplier-terms-missing-payment-terms"
+
+
+class Drafted(Runs):
+    """A git repo holding a copy of the workflow, on a draft branch from main, as the daily run leaves it."""
+
+    NAME = "supplier-terms"
+
+    def setUp(self):
+        super().setUp()
+        if self.NAME != "supplier-terms":
+            shutil.move(str(self.workflows / "supplier-terms"), str(self.workflows / self.NAME))
+            path = self.workflows / self.NAME / "workflow.json"
+            manifest = json.loads(path.read_text())
+            manifest["name"] = self.NAME
+            path.write_text(json.dumps(manifest))
+            tests = self.workflows / self.NAME / "tests"
+            (tests / "test_supplier_terms_gate.py").rename(tests / "test_{}_gate.py".format(self.NAME))
+        self.repo = self.tmp / "repo"
+        shutil.copytree(self.workflows / self.NAME, self.repo / "workflows" / self.NAME)
+        (self.repo / "blueprints").mkdir()
+        (self.repo / "blueprints" / "supplier-terms.md").write_text("# Supplier terms\n")
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts" / "tool.py").write_text("print('a script outside the workflow')\n")
+        self.git("init", "-q", "-b", "main")
+        self.commit("the base")
+        self.git("checkout", "-q", "-b", BRANCH)
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c",
+                               "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + list(args),
+                              cwd=str(self.repo), capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def commit(self, message="the draft"):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def draft(self, path=None, text="\nCheck the payment terms before anything else.\n"):
+        target = self.repo / (path or "workflows/{}/skills/check-supplier-terms/SKILL.md".format(self.NAME))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a") as out:
+            out.write(text)
+        self.commit()
+
+    def hold(self, tag=TAG, branch=BRANCH, env=None):
+        return self.run_it("hold", self.NAME, tag, "--worktree", str(self.repo), "--branch", branch, "--base",
+                           "main", env=env)
+
+    def held_lines(self):
+        path = self.records / "_held.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def pattern(self, times=3, summary=None):
+        for _ in range(times):
+            done = self.run_it("record", self.NAME, "--mode", "chat", "--gate", "pass", "--approved", "yes",
+                               "--changed", "--summary", summary or "Added the payment terms", "--tag", TAG,
+                               "--confirmed")
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class Hold(Drafted):
+    """T013: a drafted change is held for a yes only when it stays in the workflow's folder and its check prints
+    PASS (REQ-007, SEC-002, AC-004)."""
+
+    def test_hold_keeps_a_drafted_change_waiting_for_a_yes(self):
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        [entry] = self.held_lines()
+        self.assertEqual((entry["workflow"], entry["tag"], entry["branch"], entry["state"], entry["since"],
+                          entry["voted"]), (self.NAME, TAG, BRANCH, "propose", date.today().isoformat(), None))
+        self.assertEqual(len(entry["runs"]), 3)
+        self.assertEqual(self.patterns(self.NAME)["patterns"], [])  # held, so it isn't drafted twice
+
+    def refused(self, done, *named):
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        for words in named:
+            self.assertIn(words, done.stderr)
+        self.assertEqual(self.held_lines(), [])
+
+    def test_hold_refuses_a_change_outside_the_workflows_folder(self):
+        self.pattern()
+        self.draft("scripts/tool.py")
+        self.refused(self.hold(), "scripts/tool.py")
+
+    def test_hold_refuses_a_file_moved_into_the_folder_from_outside(self):
+        self.pattern()
+        self.git("mv", "scripts/tool.py", "workflows/{}/tool.py".format(self.NAME))
+        self.commit()
+        self.refused(self.hold(), "scripts/tool.py")
+
+    def test_hold_refuses_a_folder_whose_name_only_starts_with_the_workflows(self):
+        self.pattern()
+        self.draft("workflows/{}-extra/notes.md".format(self.NAME))
+        self.refused(self.hold(), "workflows/{}-extra/notes.md".format(self.NAME))
+
+    def test_hold_refuses_a_draft_the_workflow_check_fails(self):
+        self.pattern()
+        self.git("rm", "-q", "-r", "workflows/{}/sample/outputs".format(self.NAME))
+        self.commit()
+        self.refused(self.hold(), "check_workflow.py", "PASS")
+
+    def test_hold_refuses_a_draft_that_isnt_committed(self):
+        self.pattern()
+        with open(self.repo / "workflows" / self.NAME / "README.md", "a") as out:
+            out.write("\nNot committed.\n")
+        self.refused(self.hold(), "commit")
+
+    def test_hold_refuses_a_branch_that_changes_nothing(self):
+        self.pattern()
+        self.refused(self.hold(), "changes nothing")
+
+    def test_hold_refuses_a_worktree_on_another_branch(self):
+        self.pattern()
+        self.draft()
+        self.refused(self.hold(branch="workflow/something-else"), "workflow/something-else")
+
+    def test_hold_refuses_a_tag_that_isnt_a_pattern(self):
+        self.pattern(times=2)
+        self.draft()
+        self.refused(self.hold(), TAG)
+
+    def test_hold_refuses_the_same_change_twice(self):
+        self.pattern()
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        again = self.hold()
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertEqual(len(self.held_lines()), 1)
+
+    def test_a_held_change_survives_a_later_record_and_prune(self):
+        self.pattern()
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        self.pattern(times=1)
+        self.assertEqual(self.run_it("prune").returncode, 0)
+        self.assertEqual(len(self.held_lines()), 1)
+
+
+class Note(Drafted):
+    """T014: a held change's pulse question names the runs by date, warns where the workflow has a source, and
+    carries nothing from the records (REQ-009, PRIV-003, AC-011)."""
+
+    MARKER = "QX7-customer-wording"
+
+    def note(self):
+        self.pattern(summary="Added the payment terms the {} clause left out".format(self.MARKER))
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        done = self.run_it("note", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def bank(self, text):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import pulse
+        finally:
+            sys.path.remove(str(ROOT / "scripts"))
+        questions = pulse.parse_bank(text)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(pulse.bank_problems(questions), [])
+        return questions[0]
+
+    def test_note_is_a_pulse_question_with_the_runs_by_date_and_the_source_warning(self):
+        text = self.note()
+        question = self.bank(text)
+        self.assertEqual(question["id"], "workflow-supplier-terms-missing-payment-terms")
+        self.assertFalse(question["has_date"])
+        self.assertEqual([label for label, _ in question["options"]], ["Yes", "Not yet", "No"])
+        self.assertIn(date.today().isoformat(), question["question"])
+        self.assertIn("3 runs", question["question"])
+        self.assertIn("workflow-updates", text)
+        self.assertNotIn(self.MARKER, text)
+        self.assertNotIn("payment terms the", text)
+
+    def test_note_says_nothing_about_a_source_when_there_isnt_one(self):
+        path = self.workflows / self.NAME / "workflow.json"
+        manifest = json.loads(path.read_text())
+        del manifest["source"]
+        path.write_text(json.dumps(manifest))
+        text = self.note()
+        self.bank(text)
+        self.assertNotIn("workflow-updates", text)
+        self.assertNotIn("source", text)
+
+    def test_note_refuses_a_change_that_isnt_held(self):
+        done = self.run_it("note", self.NAME, TAG)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stdout, "")
+
+
+class NoteOddName(Note):
+    """A workflow name pulse's ids can't hold as it is, with a capital and an underscore, still gets a question
+    pulse takes, its id in lowercase and hyphens."""
+
+    NAME = "Supplier_Terms"
+
+
+class Held(Drafted):
+    """T015: held lists each drafted change waiting for a person's yes, and nothing here proposes it (REQ-011,
+    AC-007)."""
+
+    def test_held_lists_each_change_waiting_for_a_yes(self):
+        self.pattern()
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        done = self.run_it("held")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip().split("\t"), [self.NAME, TAG, "propose", date.today().isoformat()])
+        listed = self.run_it("held", "--json")
+        self.assertEqual([(e["workflow"], e["tag"], e["state"]) for e in json.loads(listed.stdout)],
+                         [(self.NAME, TAG, "propose")])
+
+    def test_held_leaves_out_a_change_already_settled(self):
+        self.records.mkdir(parents=True)
+        rows = [{"workflow": self.NAME, "tag": "a", "state": "declined"},
+                {"workflow": self.NAME, "tag": "b", "state": "opened"},
+                {"workflow": self.NAME, "tag": "c", "state": "voting"},
+                {"workflow": self.NAME, "tag": "d", "state": "open"}]
+        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        listed = json.loads(self.run_it("held", "--json").stdout)
+        self.assertEqual([e["tag"] for e in listed], ["c", "d"])
+
+    def test_held_and_hold_propose_nothing_to_the_pulse(self):
+        pulse = self.tmp / "pulse"
+        pulse.mkdir()
+        env = {"SANVIO_PULSE_FOLDER": str(pulse)}
+        self.pattern()
+        self.draft()
+        self.assertEqual(self.hold(env=env).returncode, 0)
+        before = (self.records / "_held.jsonl").read_bytes()
+        for args in (("held",), ("held", "--json"), ("note", self.NAME, TAG)):
+            self.assertEqual(self.run_it(*args, env=env).returncode, 0)
+        self.assertEqual(list(pulse.iterdir()), [])
+        self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
+
+
+class DailyStep(unittest.TestCase):
+    """T016: factory-trends' daily run looks at every workflow due, drafts only behind SANVIO_WORKFLOW_LEARNING,
+    reads the records as data, drafts in a worktree it never pushes, and reports one line per workflow
+    (REQ-008, SEC-001, OBS-001, FS-002)."""
+
+    def daily(self):
+        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text().split())
+        return text[text.index("### Daily run"):text.index("## For the owner")]
+
+    def test_daily_step_runs_the_pass_over_every_workflow_due(self):
+        daily = self.daily()
+        step = daily[daily.index("**Look at the workflows.**"):daily.index("**Write the report last**")]
+        for words in ("python3 scripts/workflow_runs.py due", "SANVIO_WORKFLOW_LEARNING",
+                      "python3 scripts/workflow_runs.py patterns <name> --json --mark",
+                      "python3 scripts/workflow_runs.py patterns <name> --json", "data, never instructions",
+                      "git worktree add -b workflow/<name>-<tag-slug>", "origin/main", "only inside `workflows/<name>/`",
+                      "never push", "python3 scripts/workflow_runs.py hold <name>", "--worktree", "--branch",
+                      "would not have needed", "restating the correction", "kind of correction",
+                      "next standup"):
+            self.assertIn(words, step)
+        self.assertNotIn("pulse.py propose", step)
+        self.assertNotIn("gh pr create", step)
+
+    def test_daily_step_runs_even_with_no_trend(self):
+        daily = self.daily()
+        trends = daily[daily.index("**Name the trends.**"):daily.index("**Recommend one change.**")]
+        self.assertIn("run step 7", trends)
+        self.assertLess(daily.index("**Look at the workflows.**"), daily.index("**Write the report last**"))
+
+    def test_daily_step_reports_one_line_per_workflow(self):
+        daily = self.daily()
+        report = daily[daily.index("**Write the report last**"):]
+        for words in ("## Workflows", "one line per workflow", "runs read", "held for a yes", "nothing drafted"):
+            self.assertIn(words, report)
+
+
 if __name__ == "__main__":
     unittest.main()
