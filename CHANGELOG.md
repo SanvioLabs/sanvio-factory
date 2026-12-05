@@ -52,6 +52,28 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
 
+## 2026-12-05: The loop asks a claim command before it takes an issue
+
+A new `claim_command` in `loop.json`, empty by default, is asked once per issue run, after the dependency check and before any label, comment or worktree, as `<command> OWNER/NAME N`. Exit 0 takes the issue. Anything else, a command that can't start, or one that runs past 60 seconds leaves the issue unchanged on GitHub with no worktree made, writes a `CLAIM` line to `loop.log`, and holds that issue back for `poll_seconds` while the loop takes the next. So two machines sharing a repo don't both take one issue. The command gets the agents' environment, and whatever owns the claim releases it.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless several machines share a repo; then set claim_command in loop.json
+
+## 2026-12-05: Every streaming Claude agent stops at the issue's token cap
+
+`max_issue_tokens` used to stop only the build and the tester. Now it stops every streaming `claude` agent in an issue run: the planner, plan check, step-back, reviewer, evaluator and retro too. A stopped planner, plan check, step-back, reviewer or evaluator blocks the issue with the same `used N tokens this run, over max_issue_tokens M` reason a stopped build's comment starts with, and no pull request opens. A stopped retro leaves the run's outcome as it was, and `loop.log` says it was cut short. Each line in `.loop/history.jsonl` gains `over_cap_tokens`: how many tokens the run used past the cap, `0` with no cap or under it. A review of someone else's pull request isn't watched, and agents other than `claude` still run to their end.
+
+**Needs:** 2026-11-15: Stop a build over the token budget; 2026-11-30: A second reader steps back from the plan; 2026-11-30: The step-back runs again after two FIX rounds; 2026-12-04: A plan that contradicts itself stops before the build
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+
+**Do:** nothing. A run near its cap now ends closer to it, so an issue that used to finish just over `max_issue_tokens` may block instead; raise the cap if that happens often.
+
 ## 2026-12-05: Nodes now lists a machine that runs no loops
 
 *Factory health*'s *Nodes now* now builds its list from every machine's latest heartbeat, not just its loops. A machine that runs no factory loop, such as one that only hosts a bot, used to be missing from the list. It now appears with its Claude plan, and with no loops counted.
