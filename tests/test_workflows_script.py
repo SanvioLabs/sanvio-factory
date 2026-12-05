@@ -176,6 +176,83 @@ class TempWorkflows(unittest.TestCase):
         self.assertEqual(snapshot(self.dir.parent), before)
 
 
+GOOD_SOURCE = {"repo": "https://example.invalid/acme/wf.git", "ref": "main", "path": "workflows/new-quotes",
+               "commit": "0123456789abcdef0123456789abcdef01234567"}
+
+
+class Source(unittest.TestCase):
+    """A `source` block, where the workflow was installed from, is shown only when it's sound."""
+
+    setUp = TempWorkflows.setUp
+    add = TempWorkflows.add
+    show = TempWorkflows.show
+
+    def with_source(self, name="new-quotes", **changes):
+        source = dict(GOOD_SOURCE, **changes)
+        self.add(name, source=source)
+        return self.show(name)
+
+    def test_a_good_source_shows_with_it_unchanged(self):
+        done = self.with_source()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["source"], GOOD_SOURCE)
+
+    def test_no_source_shows_as_it_always_did(self):
+        self.add("new-quotes")
+        done = self.show("new-quotes")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("source", json.loads(done.stdout))
+
+    def test_each_bad_source_is_refused_with_its_reason(self):
+        bad = [
+            ({"repo": "http://example.invalid/acme/wf.git"}, "https://"),
+            ({"repo": "ssh://git@example.invalid/acme/wf.git"}, "https://"),
+            ({"repo": "git@example.invalid:acme/wf.git"}, "https://"),
+            ({"repo": "https://u:p" + "@example.invalid/acme/wf.git"}, "credentials"),
+            ({"repo": 7}, "https://"),
+            ({"repo": "https://"}, "https://"),
+            ({"repo": "https://example.invalid/acme/wf.git --upload-pack=x"}, "https://"),
+            ({"repo": "https://example.invalid/acme/\twf.git"}, "https://"),
+            ({"ref": ""}, "ref"),
+            ({"ref": 3}, "ref"),
+            ({"ref": "--upload-pack=x"}, "ref"),
+            ({"ref": "-main"}, "ref"),
+            ({"path": "/abs"}, "path"),
+            ({"path": ""}, "path"),
+            ({"path": "/"}, "path"),
+            ({"path": "a/../b"}, "path"),
+            ({"path": ".."}, "path"),
+            ({"path": "a/./b"}, "path"),
+            ({"path": "."}, "path"),
+            ({"path": "a//b"}, "path"),
+            ({"path": "a\\b"}, "path"),
+            ({"commit": "0123456789abcdef0123456789abcdef0123456"}, "commit"),
+            ({"commit": "0123456789ABCDEF0123456789ABCDEF01234567"}, "commit"),
+            ({"commit": "0123456789abcdef0123456789abcdef0123456g"}, "commit"),
+            ({"commit": "main"}, "commit"),
+        ]
+        for number, (changes, why) in enumerate(bad):
+            with self.subTest(changes=changes):
+                done = self.with_source("quotes-{}".format(number), **changes)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("source", done.stderr)
+                self.assertIn(why, done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_a_source_that_isnt_an_object_is_refused(self):
+        self.add("new-quotes", source="https://example.invalid/acme/wf.git")
+        done = self.show("new-quotes")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't an object", done.stderr)
+
+    def test_the_example_records_a_sound_source_and_still_shows(self):
+        manifest = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text())
+        self.assertEqual(manifest["source"]["path"], "examples/workflows/supplier-terms")
+        done = run("show", "supplier-terms", "--dir", EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["source"], manifest["source"])
+
+
 class TheSkill(unittest.TestCase):
     def test_it_runs_the_script_first_and_never_sends(self):
         text = " ".join(SKILL.read_text().split())
