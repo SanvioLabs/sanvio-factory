@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: A workflow's recurring corrections can be listed
+
+The second part of SPEC-010. `python3 scripts/workflow_runs.py patterns <name>` reads one workflow's run records and lists each correction the person confirmed in 3 or more runs, matching tags exactly, or says in one line that nothing recurs. A correction already drafted as a change isn't listed again. After the team votes a change down, its correction needs 3 newer runs to come back. With `--mark`, as the daily pass will run it, a workflow with no runs since the last pass reports nothing new, so nothing is drafted and no tokens are spent. Nothing calls it on its own yet: drafting the change is the spec's next phase.
+
+**Needs:** 2026-12-05: Each workflow run leaves a local record
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-05: Each workflow run leaves a local record
 
 The first part of SPEC-010, workflows that learn from their runs. `run-workflow` now ends each run by recording it with the new [`scripts/workflow_runs.py`](scripts/workflow_runs.py): the mode, whether the gate passed, the reviewer's findings by kind, whether the person approved the draft, and, if they changed it, a one-line summary of the kind of correction and a short tag, which they confirm in the chat. A record never holds a draft's or an input's text, and for a workflow whose `restricted_data` isn't `none` the summary is the tag alone. A workflow with no `restricted_data` counts as restricted. A loop or schedule run is recorded as waiting: `waiting` lists them, a loop run's merged pull request is its yes, and `approve` settles it. Records live in `local-data/workflow-runs/`, which git ignores, and go after 90 days (`SANVIO_KEEP_DAYS`), dropped whenever a run is recorded and at each Claude Code session start, none while `SANVIO_HOLD` is on. Nothing reads them yet: the pass that finds a recurring correction is the spec's next phase.
