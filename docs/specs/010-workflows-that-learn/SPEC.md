@@ -110,8 +110,8 @@ Affected:
 | AC-003 | REQ-003 | A pass over workflow A never opens a record or file of workflow B | A test with two workflows that fails if B is read |
 | AC-004 | REQ-007 | A drafted change that breaks the workflow's gate on its samples is not opened, and the pass says why | A test with a planted breaking change |
 | AC-005 | REQ-005 | No pull request opens before the vote is yes; after a yes, the pull request body names each source run and quotes the correction; nothing in the pass calls merge | A test with a no, a not-yet and a yes vote from `scripts/pulse.py summary`, a test over the body, and a search of the pass's code for a merge call |
-| AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
 | AC-006 | REQ-010 | After a no vote, 2 new runs with the correction propose nothing, and a third proposes it again | A test over made-up records and votes |
+| AC-007 | REQ-011 | A daily run with nobody watching proposes no pulse question and opens no pull request; the next `standup` lists each held change with a yes-or-no question, and only a yes proposes or opens it | A test of the daily run's held state and of `standup`'s question for it |
 
 ## Forbidden Shortcuts
 
