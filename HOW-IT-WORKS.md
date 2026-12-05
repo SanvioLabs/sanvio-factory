@@ -855,9 +855,10 @@ turns and 300 seconds. It's told the ticket and the tool names, and replies with
 `TERM: <term> | STATUS: <status> | SOURCE: <tool and name>` line for each term
 it found, then the definition as the tool gave it. The report goes to
 `.loop/issue-N/context.md`. The planner gets its `TERM` blocks alone (a
-`TERM` line and the lines right under it, up to a blank line, each at most
-2,000 characters) and its `NOT FOUND` lines, so any other prose, before,
-between or after them, never reaches a prompt (a report with neither isn't
+`TERM` line and the lines under it, blank ones included, up to the `END TERM`
+line the reader closes each with, or the next `TERM` or `NOT FOUND` line,
+each at most 2,000 characters) and its `NOT FOUND` lines, so any other prose,
+before the first, after an `END TERM` or after a miss, never reaches a prompt (a report with neither isn't
 used; one of misses alone is, so the planner knows the graph has no
 definition), under
 `## Definitions from the context connector`, quoted, capped at 8,000
@@ -895,8 +896,13 @@ Its folder is its `HOME` and `TMPDIR` too, so what it caches (an `npx` or
 (`sandbox_commands`, on by default on a Mac), the server runs in a strict
 sandbox whatever `sandbox_strict` says: it keeps the network, writes only in
 its own folder, and can't read `~/.ssh`, `~/.aws`, `~/.config/gh`, the
-Keychain or the rest of the credential folders, nor any project's clone or
-worktree, nor reach a unix socket, a launchd job or another app.
+Keychain or the rest of the credential folders. Under your home folder it
+reads only the factory and the usual toolchains (`~/.local`, `~/.nvm`,
+`~/.cargo`, `~/.pyenv` and the like), so not another factory's worktrees or
+another repo, and in the factory not its private folders, its `.git`, or any
+project's clone or worktree. It can't reach a unix socket, a launchd job or
+another app. A server installed somewhere else under your home folder won't
+start: install it with a toolchain, or keep it in the factory.
 `sandbox_allow` doesn't apply to it. On a Mac where the sandbox isn't there
 (`sandbox_commands` off, or its check failing), the lookup is skipped rather
 than run without it. A credential it needs goes in `env`, by

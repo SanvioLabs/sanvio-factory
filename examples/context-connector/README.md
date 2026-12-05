@@ -161,18 +161,19 @@ requests.
 [`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*What the ticket's words mean*) has the
 detail, and [SPEC-008](../../docs/specs/008-context-connector/SPEC.md) the spec.
 
-What it changed, on 2026-12-04, with this ticket in a private sandbox repo
-holding only [`schema.sql`](schema.sql). The run with the connector was made
-twice, before and after the reviews' fixes, with the same result; the run
-without it once:
+What it changed, on 2026-12-04 and 2026-12-05, with this ticket in a private
+sandbox repo holding only [`schema.sql`](schema.sql). The run with the
+connector was made four times as the reviews' fixes went in; the run without
+it once:
 
-- **With the connector**, the reader called all four tools both times, and
-  the pull request came back in one round. Its SQL counts shipped or delivered orders
-  over the 90 days up to the week's end, leaves out wholesale and internal
-  accounts, and its tests cover the 90-day edge. The plan still assumed
-  `ordered_at` was Los Angeles time when the table's description says UTC, both
-  times, and said so as a decision for the owner to confirm, which is what the pull
-  request's reviewer is there for.
+- **With the connector**, the reader called three or four of the tools each
+  time, and the pull request came back in one round every time. Its SQL counts
+  shipped or delivered orders over the 90 days up to the week's end and leaves
+  out wholesale and internal accounts. In the first three runs the plan assumed
+  `ordered_at` was Los Angeles time when the table's description says UTC, and
+  said so as a decision for the owner to confirm, which is what the pull
+  request's reviewer is there for; in the fourth it read the column as UTC and
+  shifted it to Los Angeles days.
 - **Without it**, the planner found no definition anywhere it could read,
   refused to invent one, and wrote four questions for the ticket's owner. The
   build changed nothing, and the issue was blocked for a person.

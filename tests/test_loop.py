@@ -20725,6 +20725,16 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn(os.path.realpath(str(home)), profile)
         self.assertIn(str(tree), profile)
         self.assertIn(".npmrc", profile)  # still denied: sandbox_allow is the test commands', not the server's
+        # Everything under home is denied before anything is allowed back, and every other denial comes after.
+        user = loop.sbpl(Path.home().resolve())
+        denied = profile.index('(deny file-read-data (subpath "{}"))'.format(user))
+        self.assertLess(denied, profile.index('(allow file-read-data (subpath "{}"))'.format(
+            loop.sbpl(Path(root).resolve()))))
+        self.assertLess(denied, profile.index(".ssh"))
+        self.assertIn(str(Path(root) / ".git"), profile)
+        # Each other project's clone is denied too (caller_denied()).
+        self.assertTrue(any(str(path) in profile for path in loop.caller_denied(root, made.repo)) or
+                        not loop.caller_denied(root, made.repo))
 
     def test_a_mac_with_no_sandbox_skips_the_lookup(self):
         self.on()
@@ -20733,6 +20743,14 @@ class TestContextConnector(unittest.TestCase):
             self.go()
         self.assertIn("#12 CONTEXT not used, the sandbox isn't available here, and on a Mac the context server runs "
                       "only in it; planning without it", self.context_lines())
+
+    def test_what_the_context_step_left_running_is_swept(self):
+        # The final requirement walk: nothing failed with "context" taken out of the sweep.
+        self.on()
+        swept = []
+        with mock.patch.object(loop, "end_session", side_effect=lambda pid, *a, **k: swept.append(pid) or True):
+            self.go()
+        self.assertTrue(swept, "end_session wasn't called for the context step")
 
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a

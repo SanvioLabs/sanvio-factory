@@ -132,6 +132,9 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T031 The final security pass: TERM lines read by `term_line()`, a split, not a regex that backtracks; body lines capped; the factory's own `.git` denied to the server; on a Mac with no sandbox the lookup is skipped
   - Requirements: SEC-001, SEC-003
   - Verification: `python3 -m unittest tests.test_loop -k test_a_long_line -k test_term_line -k test_a_mac_with_no_sandbox`
+- [x] T032 The final requirement walk: under the home folder the server reads only the factory and common toolchains, so not another factory's worktrees or another repo (N1); tests that fail on revert for the sweep and the denials (N2); the docs' END TERM and run descriptions (L1); the stale `tool_events()` names (R26)
+  - Requirements: SEC-003, SEC-004
+  - Verification: `python3 -m unittest tests.test_loop -k test_the_server_s_sandbox_is_strict -k test_what_the_context_step_left_running_is_swept`
 - [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
 
 ## Final Verification
@@ -312,7 +315,7 @@ python3 -m unittest tests.test_token_report tests.test_run_tests (without the li
 Independent reviews on 2026-12-04, a correctness review and a security review, before the fixes:
 
 - HIGH, fixed: a report was used when the reader called no tool, so a guess could reach the build as the company's
-  definition. Tool calls now come from the stream's own `tool_use` events (`tool_uses()`), and a report with no
+  definition. Tool calls now come from the stream's own `tool_use` events (`tool_events()`), and a report with no
   allowed call behind it isn't used. Test: `test_a_report_with_no_lookup_behind_it_is_not_used_whatever_it_says`.
 - MEDIUM, fixed: "Tools called" could be forged by text in the report. Same fix.
 - MEDIUM, fixed: a round on an open pull request never showed its lookup. It now comments on the pull request.
@@ -378,7 +381,7 @@ neither found any. Findings are open unless marked, most severe first. Fixing th
 | R23 | LOW | requirement walk | OBS-002 (usage under step `context`) has no test of the dashboard grouping, and T008 tests only the log. | traceability | OPEN |
 | R24 | INFO | requirement walk | Both live PRs missed the time-zone rule: `ordered_at` is UTC and the 90 days are Los Angeles days. | live evidence | OPEN |
 | R25 | INFO | requirement walk | The status column rests on the reader's word, since one answered call validates the whole report. | `context_terms()` | OPEN |
-| R26 | INFO | requirement walk | Stale names: this file's SEC-005 row and earlier findings cite `tool_uses()`, now `tool_events()`. | this file | OPEN |
+| R26 | INFO | requirement walk | Stale names: this file's SEC-005 row and earlier findings cite `tool_events()`, now `tool_events()`. | this file | FIXED |
 | R27 | INFO | code-review | The start check has two identical "log ERROR, return 1" blocks. | `run()` | OPEN |
 
 **R05, what's left.** The prompts now quote only each looked-up term's block, so prose outside a term is dropped,
@@ -432,7 +435,7 @@ unset: 485 regression tests passed, and `tests.test_loop` passed in full at 4153
 | SEC-002 | T001, T010 | | T001, T010 | PASS |
 | SEC-003 | T004 | | T004 | PASS |
 | SEC-004 | T001, T003 | `context.md` in the issue folder; caller refused | T001, T003 | PASS |
-| SEC-005 | T003, T007 | `tool_uses()`, `context_section()` | T003, T007 | PASS |
+| SEC-005 | T003, T007 | `tool_events()`, `context_section()` | T003, T007 | PASS |
 | PRIV-001 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
 | PRIV-002 | T009 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | T009 | PASS |
 | PRIV-003 | T009 | nothing tracked names a server | T009 | PASS |

@@ -2099,6 +2099,10 @@ CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-
 CONTEXT_STATUSES = ("certified", "draft", "deprecated")  # the statuses a pull request shows; any other is unknown
 CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists, and the most blocks context_digest() keeps
 CONTEXT_BLOCK_CAP = 2_000  # the most of one term's block context_digest() keeps
+# What the context server may read under home: the toolchains a server is commonly started from. Everything else
+# there, other factories' worktrees, other repos, a harness's client folders, is denied (final requirement walk N1).
+CONTEXT_HOME_READS = (".local", ".nvm", ".volta", ".cargo", ".rustup", ".pyenv", ".asdf", ".bun", ".deno", "go",
+                      ".npm-global", ".linuxbrew", "Library/Python", "Library/pnpm")
 CONTEXT_LINE_CAP = 600  # the most of a TERM line term_line() reads
 # One looked-up term in the context reader's report, as context_prompt() asks for it.
 
@@ -5617,17 +5621,25 @@ class Loop:
 
     def context_profile(self, home, tree=None):
         """sandbox_profile() for the context server, strict whatever sandbox_strict says: writing held to home, its
-        own folder; reading denied on the credential folders, the factory's private folders, every other project's
-        clone, state and worktrees (caller_denied()), and this project's clone and the issue's worktree, which it
-        has no need of; no unix socket, launchd job, open or Apple event that could hand work outside it; the
-        network open. sandbox_allow isn't applied: it's the test commands' (SEC-003, review-spec R06)."""
+        own folder; reading denied on everything under the user's home folder but the factory and the toolchains in
+        CONTEXT_HOME_READS, and within those, on the credential folders, the factory's private folders and own .git,
+        every project's clone, state and worktrees (caller_denied(), this project's clone and the issue's worktree);
+        no unix socket, launchd job, open or Apple event that could hand work outside it; the network open.
+        sandbox_allow isn't applied: it's the test commands' (SEC-003, review-spec R06). The home rules come first,
+        so every denial after them still wins: sandbox-exec takes the last rule that matches."""
         extra = list(caller_denied(self.root, self.repo)) + [str(Path(self.root) / ".git")]
         if os.path.realpath(str(self.repo)) != os.path.realpath(str(self.root)):
             extra.append(str(self.repo))
         if tree is not None:
             extra.append(str(tree))
-        return sandbox_profile(Path.home(), self.root, extra=extra, strict=True, writable=[str(home)],
-                               network="any")
+        profile = sandbox_profile(Path.home(), self.root, extra=extra, strict=True, writable=[str(home)],
+                                  network="any")
+        user = Path.home().resolve()
+        reads = [Path(self.root).resolve(), Path(home).resolve()] + [user / name for name in CONTEXT_HOME_READS]
+        rules = ['(deny file-read-data (subpath "{}"))'.format(sbpl(user))]
+        rules += ['(allow file-read-data (subpath "{}"))'.format(sbpl(path.resolve())) for path in reads]
+        head = "(version 1)(allow default)"
+        return head + " " + " ".join(rules) + profile[len(head):]
 
     def context_env(self):
         """({name: value} for context_connector's env, None) or (None, why one couldn't be read): each read from its
