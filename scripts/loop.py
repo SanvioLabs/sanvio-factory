@@ -295,6 +295,8 @@ VERDICT = re.compile(r"^\s*VERDICT:\s*(PASS|FIX)\s*$", re.I | re.M)
 REASONS = re.compile(r"^\s*REASONS:(.*)$", re.I | re.M)
 # The earlier findings a review from round 2 on says it contradicts, each "<earlier> -> <this one>" (#893).
 REVERSES = re.compile(r"^\s*REVERSES:(.*)$", re.I | re.M)
+# Two statements in the plan a review on any round says disagree, "<first>" | "<second>" (#899).
+CONFLICT = re.compile(r"^\s*CONFLICT:(.*)$", re.I | re.M)
 # The reasons a review may give for FIX, in the order the history records them.
 FIX_REASONS = ("tests-failed", "untested-requirement", "worked-around-tests", "real-cost")
 OUTPUT_CAP = 100_000
@@ -1436,6 +1438,18 @@ def parse_reverses(text, ran):
     if said.strip(" .*_`'\"").lower() in ("", "none"):
         return []
     return [entry.strip() for entry in said.split(";") if entry.strip()]
+
+
+def parse_conflict(text, ran):
+    """The two statements in the plan a review says disagree, from its last CONFLICT: line (#899), as [first, second]
+    split on the first " | ", with their outer quotes taken off. A line with no " | " gives [the whole line]. [] when
+    the review didn't run, has no CONFLICT line, or the line is blank or says none, matched as parse_reverses()
+    matches it."""
+    found = CONFLICT.findall(text or "") if ran else []
+    said = found[-1].strip() if found else ""
+    if said.strip(" .*_`'\"").lower() in ("", "none"):
+        return []
+    return [statement.strip().strip('"').strip() for statement in said.split(" | ", 1)]
 
 
 def findings(text, limit=3):
@@ -3430,7 +3444,8 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
     """fixed is the files a separate agent's tests are in, when one wrote them first. controls is
     controls_line()'s line, or "" for a checkout with no register, which leaves the prompt as it was. step_back
     is step_back_note()'s section (#833), or "" to add nothing. previous is this run's review of the round before
-    (#893), quoted after step_back with the REVERSES line it asks for, or "" to add nothing.
+    (#893), quoted after step_back with the REVERSES line it asks for, or "" to add nothing. Every round asks for a
+    CONFLICT line naming two statements in the plan that disagree (#899), which parse_conflict() reads.
     review_list()'s entries go in after the opening line; work() won't start without them."""
     held = (" A separate agent wrote these tests before the build: {}. Judge whether the build worked around "
             "them, for example with a skip or a mock that makes them meaningless, and say FIX if it "
@@ -3464,6 +3479,9 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
         "the code do that the plan's requirements don't ask for, such as an extra refusal, gets its own "
         "row. With no test in the diff it gets none in the Test column, for the person who merges, and "
         "doesn't make the verdict FIX.\n"
+        "On a line of its own just above the REASONS line, write CONFLICT: followed by any two statements in the "
+        "plan that disagree about what the build should do, quoted as \"<first statement>\" | \"<second "
+        "statement>\", or CONFLICT: none.\n"
         "On a line of its own just above the verdict line, write REASONS: followed by each reason for FIX "
         "that applies, separated by commas, from these four: tests-failed (the tests didn't exit 0), "
         "untested-requirement (a requirement in the plan has no test), worked-around-tests (the build got "
@@ -3491,7 +3509,7 @@ def previous_review(previous):
             "contradicts a finding in it, say so.\n\n~~~~\n" + tail(previous.strip()) + "\n~~~~\n\n"
             "On a line of its own just above the REASONS line, write REVERSES: followed by each earlier finding this "
             "review contradicts, as \"<the earlier finding> -> <this review's finding>\", separated by semicolons, "
-            "or REVERSES: none.\n")
+            "or REVERSES: none. Put it just below the CONFLICT line, so the order is CONFLICT, REVERSES, REASONS.\n")
 
 
 def retro_prompt(digest, plan, review, diff, rules=""):
@@ -4556,7 +4574,7 @@ def reversal_quotes(n, entries):
         more="\n\nAnd {} more in its review.".format(more) if more > 0 else "")
 
 
-def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, heading=None):
+def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None):
     """Why it stopped and how to put it back. The reason is the loop's own words, never agent output.
 
     said, when given, is the build agent's reply. Its tail follows the reason as a quote, apart from
@@ -4564,6 +4582,9 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
     usage, when given, is the issue's usage.json entries: one sentence says what the run used.
     reversal, when given, is (round, parse_reverses()'s entries) for a FIX that reversed an earlier finding
     (#893): reversal_quotes() quotes both findings and the comment asks a person which holds.
+    conflict, when given, is parse_conflict()'s statements for a review that found two in the plan that disagree
+    (#899): the reviewer wrote them, so each is quoted on one line with its mentions made harmless, and the comment
+    asks a person which holds.
     heading is the line above that quote: the build agent's last reply when it's None, and the loop's own words
     for any other agent's text, such as PLAN_CONFLICT_HEADING over a plan check's answer (#892).
     """
@@ -4588,6 +4609,13 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
         n, entries = reversal
         text += "\n\n{}\n\nWhich holds? Say so in the ticket, then take {} off and put {} back.".format(
             reversal_quotes(n, entries), cfg["blocked_label"], cfg["ready_label"])
+    if conflict:
+        first, second = (list(conflict) + [""])[:2]
+
+        def quote(statement):
+            return "> " + (one_line(safe_to_post(statement.strip()), SAID_CAP // 2) or "(no statement given)")
+        text += ("\n\nThe plan says:\n\n{}\n\nIt also says:\n\n{}\n\nWhich holds? Say so in the ticket, then take {} "
+                 "off and put {} back.").format(quote(first), quote(second), cfg["blocked_label"], cfg["ready_label"])
     return text
 
 
@@ -4978,7 +5006,7 @@ class Loop:
         number, started = row["number"], row["started"]
         rounds = self.rounds.pop(number, {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [],
                                           "round_ends": [], "validate_seconds": {}, "review_rules": [],
-                                          "step_back": [], "reversed": []})
+                                          "step_back": [], "reversed": [], "conflict": []})
         with self.write_lock:
             try:
                 tokens, cost = usage_totals([e for e in self.usage(number) if e.get("run_started") == started])
@@ -5001,6 +5029,8 @@ class Loop:
                         "fix_reasons": rounds.get("fix_reasons", []), "tests_changed": rounds.get("tests_changed", []),
                         # Whether each round's review said it reversed one of the round before's findings (#893).
                         "reversed": rounds.get("reversed", []),
+                        # Whether each round's review quoted two statements in the plan that disagree (#899).
+                        "conflict": rounds.get("conflict", []),
                         "tokens": tokens, "cost_usd": cost,
                         "agent": command_name(roles.get("agent")),
                         "reviewer": command_name(roles.get(self.reviewer())),
@@ -7505,12 +7535,13 @@ class Loop:
         self.log("SETUP", "done", number)
         return True
 
-    def block(self, number, why, rounds=None, said=None, reversal=None, heading=None):
+    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None):
         """Take the issue off the queue: drop the ready label first, then mark it blocked.
 
         said, the build agent's reply, goes on the issue's comment only, never the log or status; a comment that
         wasn't posted keeps it in the issue's block-comment.md, for retry_blocks() to post. So does reversal,
-        block_comment()'s (round, entries) for a review that reversed an earlier finding (#893).
+        block_comment()'s (round, entries) for a review that reversed an earlier finding (#893), and conflict, its
+        two statements from a plan that disagrees with itself (#899).
         heading, when said is another agent's, is block_comment()'s line above it (#892).
 
         Each step that GitHub didn't take is in the row's block_todo, and each label step it took in block_done,
@@ -7532,7 +7563,7 @@ class Loop:
         added, _ = self.gh("issue", "edit", str(number), "--add-label", self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
-                             heading=heading)
+                             conflict=conflict, heading=heading)
         commented = self.comment(number, text)
         kept = self.dir / "issue-{}".format(number) / BLOCK_COMMENT
         if commented:
@@ -7825,7 +7856,8 @@ class Loop:
         # started: when this run of the issue began, for the pane's clock. A relabelled issue starts again.
         # window: the tmux window following its agent.log, None outside tmux.
         self.rounds[number] = {"tests": [], "verdicts": [], "fix_reasons": [], "tests_changed": [], "round_ends": [],
-                               "validate_seconds": {}, "review_rules": [], "step_back": [], "reversed": []}
+                               "validate_seconds": {}, "review_rules": [], "step_back": [], "reversed": [],
+                               "conflict": []}
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
@@ -8088,6 +8120,8 @@ class Loop:
             # Only a review that was shown its last one, and ran, can reverse it: a REVERSES line it wasn't asked for
             # stops nothing.
             reversed_ = parse_reverses(review, rcode == 0) if previous.strip() else []
+            # Every round's review is asked for it, and only one that ran counts (#899).
+            conflict = parse_conflict(review, rcode == 0)
             # Whether the branch changed or deleted a test file its base already had: files it added don't
             # count, and a rename counts as a deletion. A git that fails, or test_paths that aren't a list of
             # strings (checked only with test_first on), prove nothing.
@@ -8108,11 +8142,17 @@ class Loop:
             self.rounds[number]["fix_reasons"].append(reasons)
             self.rounds[number]["tests_changed"].append(tests_changed)
             self.rounds[number].setdefault("reversed", []).append(bool(reversed_))
+            self.rounds[number].setdefault("conflict", []).append(bool(conflict))
             if reversed_:
                 self.rounds[number].setdefault("reversals", []).append((round_no, reversed_))
             self.rounds[number].setdefault("round_ends", []).append(now_stamp())
             self.outcomes[number][round_no] = {"tests": "passed" if tcode == 0 else "failed", "verdict": verdict}
             self.mark(number, tests="passed" if tcode == 0 else "failed ({})".format(tcode), review=verdict)
+            # A plan that disagrees with itself goes to a person, whatever the verdict (#899): another build would only
+            # pick one side, and a pull request would carry the pick. Before the reversal, which it would explain.
+            if conflict:
+                return self.block(number, "the reviewer found two statements in the plan that disagree, in round "
+                                  "{}".format(round_no), conflict=conflict)
             # A FIX that contradicts the reviewer's own last ruling goes to a person, not another build (#893): two of
             # its rulings disagree, and another round would only pick one. A PASS that does opens its pull request,
             # which says so.

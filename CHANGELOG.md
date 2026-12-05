@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-04: Reviewer flags a self-contradicting plan
+
+On every round, from the first, the loop's reviewer writes a `CONFLICT:` line quoting any two statements in the plan that disagree about what the build should do, as `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review that quotes two blocks the issue whatever its verdict, before the reversal check and before any pull request: the issue is labelled `loop:blocked`, and the comment quotes both statements and asks which holds. The history line gains `conflict`, true or false for each round. A `CONFLICT:` line on a review that didn't run counts for nothing.
+
+**Needs:** 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which statement holds: take `loop:blocked` off and put `loop-ready` back.
+
 ## 2026-12-04: Reviews block one user's data reaching another
 
 The review-pr skill now blocks a path where one user's records, files or messages could be returned to or acted on for another user, including where the code leaves keeping them apart to a service's matching, a caller's check or an id's format instead of checking ownership itself. The loop's review reads the same list, so it sends a build like that back. A new eval case, [`14-cross-user-prefix-read`](examples/ci/evals/14-cross-user-prefix-read/), loads a user's notes with a prefix query that also matches longer ids, and checks a review finds it.
