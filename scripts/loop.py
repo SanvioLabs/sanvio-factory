@@ -2099,10 +2099,26 @@ CONTEXT_TIMEOUT = 300  # its seconds, at most, whatever agent_timeout says (NFR-
 CONTEXT_STATUSES = ("certified", "draft", "deprecated")  # the statuses a pull request shows; any other is unknown
 CONTEXT_TERMS_CAP = 20  # the most terms a pull request lists, and the most blocks context_digest() keeps
 CONTEXT_BLOCK_CAP = 2_000  # the most of one term's block context_digest() keeps
-CONTEXT_LINE_CAP = 600  # the most of a line CONTEXT_TERM is matched against, which bounds its backtracking
+CONTEXT_LINE_CAP = 600  # the most of a TERM line term_line() reads
 # One looked-up term in the context reader's report, as context_prompt() asks for it.
-CONTEXT_TERM = re.compile(r"^[ \t]*TERM:[ \t]*(.+?)[ \t]*\|[ \t]*STATUS:[ \t]*(.+?)[ \t]*\|[ \t]*SOURCE:[ \t]*(.+?)[ \t]*$",
-                          re.M)
+
+
+def term_line(line):
+    """(term, status, source) from a line of the form TERM: <term> | STATUS: <status> | SOURCE: <source>, each part
+    stripped and none empty, or None. Split, not matched by a regex: a line a graph entry steered the reader into
+    writing can't make it backtrack (the final security review)."""
+    text = line.strip()[:CONTEXT_LINE_CAP]
+    if not text.startswith("TERM:"):
+        return None
+    parts = text[len("TERM:"):].split("|")
+    if len(parts) < 3:
+        return None
+    status, source = parts[1].strip(), "|".join(parts[2:]).strip()
+    if not (status.startswith("STATUS:") and source.startswith("SOURCE:")):
+        return None
+    found = (parts[0].strip(), status[len("STATUS:"):].strip(), source[len("SOURCE:"):].strip())
+    return found if all(found) else None
+
 
 
 def tool_words(name):
@@ -3289,7 +3305,7 @@ def step_back_prompt(issue, plan, rules=""):
 
 def context_prompt(issue, tools, rules=""):
     """What the context reader is told (SPEC-008): the issue and the tools it has, to look up the business terms the
-    code wouldn't settle and report each in the form CONTEXT_TERM reads. It edits nothing and plans nothing."""
+    code wouldn't settle and report each in the form term_line() reads. It edits nothing and plans nothing."""
     return rules + (
         "You are looking up what this ticket's business terms mean, before anyone plans it. Do not edit anything, "
         "and don't plan the change.\n"
@@ -3316,7 +3332,7 @@ def context_digest(report):
     neither."""
     blocks, missing, current = [], [], None
     for line in (report or "")[:CONTEXT_REPORT_CAP * 8].splitlines():
-        if CONTEXT_TERM.match(line[:CONTEXT_LINE_CAP]):
+        if term_line(line):
             current = [line.strip()[:CONTEXT_LINE_CAP]]
             blocks.append(current)
         elif re.match(r"[ \t]*NOT FOUND:", line):
@@ -3325,7 +3341,7 @@ def context_digest(report):
         elif re.fullmatch(r"[ \t]*END TERM[ \t]*", line):
             current = None
         elif current is not None:
-            current.append(line.rstrip())
+            current.append(line.rstrip()[:CONTEXT_BLOCK_CAP])
     kept = []
     for block in blocks[:CONTEXT_TERMS_CAP]:
         text = "\n".join(block).strip()
@@ -3338,8 +3354,9 @@ def context_digest(report):
 def context_terms(report):
     """[{"term", "status", "source"}] from a context reader's report, each a TERM line's in the part the prompts quote,
     at most CONTEXT_TERMS_CAP, each field cut to 120 characters."""
+    found = (term_line(line) for line in (report or "")[:CONTEXT_REPORT_CAP].splitlines())
     return [{"term": term[:120], "status": status[:120], "source": source[:120]}
-            for term, status, source in CONTEXT_TERM.findall((report or "")[:CONTEXT_REPORT_CAP])[:CONTEXT_TERMS_CAP]]
+            for term, status, source in (term for term in found if term)][:CONTEXT_TERMS_CAP]
 
 
 def tool_events(line):
@@ -5604,7 +5621,7 @@ class Loop:
         clone, state and worktrees (caller_denied()), and this project's clone and the issue's worktree, which it
         has no need of; no unix socket, launchd job, open or Apple event that could hand work outside it; the
         network open. sandbox_allow isn't applied: it's the test commands' (SEC-003, review-spec R06)."""
-        extra = list(caller_denied(self.root, self.repo))
+        extra = list(caller_denied(self.root, self.repo)) + [str(Path(self.root) / ".git")]
         if os.path.realpath(str(self.repo)) != os.path.realpath(str(self.root)):
             extra.append(str(self.repo))
         if tree is not None:
@@ -5659,6 +5676,9 @@ class Loop:
         why = self.over_budget(number)
         if why:
             return skip(why)
+        if sys.platform == "darwin" and not self.sandboxed():
+            # The server holds a credential and the network: on a Mac it runs only in the sandbox (SEC-003).
+            return skip("the sandbox isn't available here, and on a Mac the context server runs only in it")
         reader = command(self.role_cfg(), "reader_agent")[0]
         if confined(reader) is None or output_format(reader) not in (None, "stream-json"):
             # A model rule can name another reader for this issue; only claude can be held to the tools, and only

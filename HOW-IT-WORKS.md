@@ -897,7 +897,9 @@ sandbox whatever `sandbox_strict` says: it keeps the network, writes only in
 its own folder, and can't read `~/.ssh`, `~/.aws`, `~/.config/gh`, the
 Keychain or the rest of the credential folders, nor any project's clone or
 worktree, nor reach a unix socket, a launchd job or another app.
-`sandbox_allow` doesn't apply to it. A credential it needs goes in `env`, by
+`sandbox_allow` doesn't apply to it. On a Mac where the sandbox isn't there
+(`sandbox_commands` off, or its check failing), the lookup is skipped rather
+than run without it. A credential it needs goes in `env`, by
 the variable the server reads, named as a credential (ending `_TOKEN`,
 `_SECRET`, `_PASSWORD` or `_API_KEY`), and the login Keychain item that holds
 it:

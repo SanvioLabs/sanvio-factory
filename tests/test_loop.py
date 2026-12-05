@@ -20084,6 +20084,11 @@ class TestContextConnector(unittest.TestCase):
 
     def on(self, says=None, **connector):
         self.claude_agents()
+        # On a Mac the server runs only in the sandbox (SEC-003); the stand-in reader starts no server, so these
+        # runs count it as there. test_a_mac_with_no_sandbox_skips_the_lookup has it missing.
+        sandboxed = mock.patch.object(loop.Loop, "sandboxed", return_value=True)
+        sandboxed.start()
+        self.addCleanup(sandboxed.stop)
         self.cfg["context_connector"] = dict({"command": "python3 /opt/context/server.py", "tools": self.TOOLS},
                                              **connector)
         if says is not None:
@@ -20247,6 +20252,9 @@ class TestContextConnector(unittest.TestCase):
             i += 2
         for name in TestAPass.SECRETS:
             self.assertIn(name, unset)
+        if argv[i] == loop.SANDBOX_EXEC:  # on() counts the sandbox there, so the shell runs inside it
+            self.assertEqual(argv[i + 1], "-p")
+            i += 3
         self.assertEqual(argv[i:i + 2], ["/bin/sh", "-c"])
         self.assertEqual(argv[i + 2], 'cd -- "$SANVIO_CONTEXT_HOME" && python3 /opt/context/server.py')
         # Its own folder is its HOME and TMPDIR too, so its caches start empty and it writes nowhere else.
@@ -20454,7 +20462,8 @@ class TestContextConnector(unittest.TestCase):
         self.cfg["context_connector"] = {
             "command": 'PROBE_TOKEN=$(printf hi) python3 -c "{}" && echo after'.format(script),
             "tools": ["get_definition"]}
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test"}):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test"}), \
+                mock.patch.object(loop.Loop, "sandboxed", return_value=False):
             server = json.loads(loop.Loop(self.work, self.cfg).context_mcp(home))["mcpServers"]["context"]
             done = subprocess.run([server["command"]] + server["args"], env=dict(os.environ, **server["env"]),
                                   capture_output=True, text=True, timeout=30)
@@ -20674,10 +20683,21 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn("[credential]", self.prompt("plan"))
 
     def test_a_long_line_cannot_stall_the_digest(self):
-        line = "TERM: a" + " | STATUS: b" * 20_000
-        started = time.monotonic()
-        loop.context_digest(line + "\n" + line)
-        self.assertLess(time.monotonic() - started, 2)
+        # Both shapes the security reviews timed: repeated STATUS parts, and whitespace runs with no SOURCE.
+        lines = ["TERM: a" + " | STATUS: b" * 20_000, "TERM: a |STATUS:" + " " * 580 + "|STATUS:" + " " * 600 + "x",
+                 "TERM: a | STATUS: b | SOURCE: c\n" + ("|STATUS:" + " " * 300) * 6]
+        for line in lines:
+            started = time.monotonic()
+            loop.context_terms(loop.context_digest(line + "\n" + line))
+            self.assertLess(time.monotonic() - started, 1)
+
+    def test_term_line_reads_the_form_and_nothing_else(self):
+        self.assertEqual(loop.term_line("  TERM: active customer | STATUS: certified | SOURCE: get_definition x | y "),
+                         ("active customer", "certified", "get_definition x | y"))
+        for line in ("TERM: a | STATUS: b", "TERM: | STATUS: b | SOURCE: c", "NOTE: a | STATUS: b | SOURCE: c",
+                     "TERM: a | SOURCE: c | STATUS: b"):
+            with self.subTest(line=line):
+                self.assertIsNone(loop.term_line(line))
 
     def test_the_repo_gh_posts_to_must_be_origin_s(self):
         self.on()
@@ -20705,6 +20725,14 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn(os.path.realpath(str(home)), profile)
         self.assertIn(str(tree), profile)
         self.assertIn(".npmrc", profile)  # still denied: sandbox_allow is the test commands', not the server's
+
+    def test_a_mac_with_no_sandbox_skips_the_lookup(self):
+        self.on()
+        with mock.patch.object(loop.Loop, "sandboxed", return_value=False), \
+                mock.patch.object(loop.sys, "platform", "darwin"):
+            self.go()
+        self.assertIn("#12 CONTEXT not used, the sandbox isn't available here, and on a Mac the context server runs "
+                      "only in it; planning without it", self.context_lines())
 
     def test_a_connector_at_the_factory_top_level_reaches_no_project(self):
         # SPEC-008 SEC-004, review-spec R01: one company's connector, set at the top level, isn't inherited by a

@@ -129,6 +129,9 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T030 A credential the server echoes is masked in the log and the report; a long TERM line can't stall the digest; the privacy check reads the repo gh posts to and requires it to be origin's
   - Requirements: SEC-003, SEC-004
   - Verification: `python3 -m unittest tests.test_loop -k test_a_credential_a_server_echoes -k test_a_long_line -k test_the_repo_gh_posts_to`
+- [x] T031 The final security pass: TERM lines read by `term_line()`, a split, not a regex that backtracks; body lines capped; the factory's own `.git` denied to the server; on a Mac with no sandbox the lookup is skipped
+  - Requirements: SEC-001, SEC-003
+  - Verification: `python3 -m unittest tests.test_loop -k test_a_long_line -k test_term_line -k test_a_mac_with_no_sandbox`
 - [ ] T026 R11: the pure context helpers to `scripts/context_connector.py`. Deferred to a follow-up PR (Pat, 2026-12-04)
 
 ## Final Verification
