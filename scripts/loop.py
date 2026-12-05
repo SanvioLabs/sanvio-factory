@@ -2170,7 +2170,7 @@ def keychain_value(item):
     loop, outside any sandbox, for context_connector's env (SPEC-008 SEC-003), and never logged or written."""
     try:
         done = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", item, "-w"],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     value = done.stdout[:-1] if done.stdout.endswith("\n") else done.stdout
