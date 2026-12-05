@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: Update a workflow from the repo it was installed from
+
+New: the `workflow-updates` skill brings a workflow in [`workflows/`](workflows/) up to date with the repo it was installed from. A workflow records that in an optional `source` block in its `workflow.json`: an https `repo`, the `ref` it follows, its `path` in that repo and the full `commit` it was installed at. The skill fetches the repo into a scratch clone under `$TMPDIR`, and `python3 scripts/workflow_updates.py plan` sorts each changed file into take (unchanged here since install), merge, new, removed and never (the inputs and output folders, dotfiles, and local files the source never had). It shows the diff of each merge file, and on one yes per workflow `apply` copies only the take and new files, saving what they replace and the `workflow.json` under `.sanvio/workflow-updates/`, and moves `source.commit` to the tip. Then it runs [`scripts/check_workflow.py`](scripts/check_workflow.py). It refuses a clone whose origin isn't the recorded repo, follows no source but the one in the installed copy's `workflow.json`, never runs anything from the clone, never deletes a file and never asks for credentials. `scripts/workflows.py show` now refuses a workflow whose `source` block isn't sound, so a malformed one also stops `run-workflow`. The supplier-terms example records its source.
+
+**Needs:** 2026-11-18: Run a workflow by name; 2026-11-16: Build a workflow from a blueprint; 2026-11-16: How to build a workflow; 2026-11-29: A second worked workflow, event contacts
+
+**Controls:** AC-5
+
+Files: [`skills/workflow-updates/SKILL.md`](skills/workflow-updates/SKILL.md), [`scripts/workflow_updates.py`](scripts/workflow_updates.py), [`scripts/workflows.py`](scripts/workflows.py), [`tests/test_workflow_updates.py`](tests/test_workflow_updates.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflows/supplier-terms/workflow.json`](examples/workflows/supplier-terms/workflow.json), [`AGENTS.md`](AGENTS.md), [`STARTER-SKILLS.md`](STARTER-SKILLS.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing; add a `source` block to a workflow's `workflow.json` to make it updatable.
+
 ## 2026-12-04: Reviewer flags a self-contradicting plan
 
 On every round, from the first, the loop's reviewer writes a `CONFLICT:` line quoting any two statements in the plan that disagree about what the build should do, as `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review that quotes two blocks the issue whatever its verdict, before the reversal check and before any pull request: the issue is labelled `loop:blocked`, and the comment quotes both statements and asks which holds. The history line gains `conflict`, true or false for each round. A `CONFLICT:` line on a review that didn't run counts for nothing.

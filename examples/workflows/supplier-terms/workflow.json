@@ -16,5 +16,11 @@
   "receives": "Maya Okafor, who files the signed agreement and tells the supplier",
   "never": ["signs or accepts anything", "sends anything to a supplier", "changes the agreement or the price list"],
   "restricted_data": "none",
-  "blueprint": "../../blueprints/supplier-terms.md"
+  "blueprint": "../../blueprints/supplier-terms.md",
+  "source": {
+    "repo": "https://github.com/SanvioLabs/sanvio-factory",
+    "ref": "main",
+    "path": "examples/workflows/supplier-terms",
+    "commit": "9bf7660f4dd0e2918053809abe8b0a82c7331ddd"
+  }
 }
