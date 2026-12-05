@@ -156,7 +156,13 @@ you name. Every path is from the workflow's folder.
   "receives": "Purchasing",
   "never": ["sends anything", "changes an input"],
   "restricted_data": "none",
-  "blueprint": "../../blueprints/supplier-terms.md"
+  "blueprint": "../../blueprints/supplier-terms.md",
+  "source": {
+    "repo": "https://github.com/SanvioLabs/sanvio-factory",
+    "ref": "main",
+    "path": "examples/workflows/supplier-terms",
+    "commit": "9bf7660f4dd0e2918053809abe8b0a82c7331ddd"
+  }
 }
 ```
 
@@ -166,6 +172,7 @@ you name. Every path is from the workflow's folder.
 | `status` | `draft` until someone owns it and it has run for real, then `live`, and `retired` when it stops |
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
 | `never` | A list; the rest are strings |
+| `source` | Optional. Where the workflow was installed from: `repo`, an https Git URL with no credentials in it; `ref`, the branch it follows; `path`, its folder in that repo; and `commit`, the full 40-character sha it was installed at. `workflow-updates` reads it, and `scripts/workflows.py show` refuses a workflow whose `source` isn't sound |
 
 The other keys come from the blueprint. The path keys are `inputs`, `output`,
 `standard`, `skill`, `gate`, `reviewer`, `template` and `blueprint`, and every
