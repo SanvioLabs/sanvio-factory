@@ -144,7 +144,7 @@ returned are fixed below, or ruled by Pat (context_allow, env:<NAME>, R11 as a f
 - [x] T035 R07, R09, R10: one check of the reader (`reader_problem()`, `config_reader()`) for the evaluator and the context reader; guard exports `plain_read()`, which its own MCP rule and the loop both call, and the loop catches only a missing or older guard; `CONTEXT_REFUSED` no longer repeats guard's write verbs, keeping only insert and drop, which guard doesn't hold
   - Requirements: REQ-003, SEC-002
   - Verification: `python3 -m unittest tests.test_loop -k test_loop_json_refuses_names -k Evaluator tests.test_context_connector tests.test_agent_hooks`
-- [x] T026 R11: the pure context helpers to `scripts/context_connector.py`, in the follow-up PR Pat ruled for (2026-12-04): 32 names, 273 lines, no behaviour changed; the review workflows check the module out beside `loop.py`
+- [x] T026 R11: the pure context helpers to [`scripts/context_connector.py`](../../../scripts/context_connector.py), in the follow-up PR Pat ruled for (2026-12-04): 32 names, 273 lines, no behaviour changed; the review workflows check the module out beside `loop.py`
   - Requirements: NFR-001
   - Verification: `python3 -m unittest tests.test_loop -k ContextConnector tests.test_review_pr_reusable`
 

@@ -48,9 +48,9 @@ The context connector's pure parts moved out of [`scripts/loop.py`](scripts/loop
 
 **Needs:** 2026-12-05: A context connector looks business terms up, definitions only
 
-Files: [`scripts/context_connector.py`](scripts/context_connector.py), [`scripts/loop.py`](scripts/loop.py), [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/context_connector.py`](scripts/context_connector.py), [`scripts/loop.py`](scripts/loop.py), [`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml), [`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml), [`tests/test_review_pr_reusable.py`](tests/test_review_pr_reusable.py), [`examples/ci/README.md`](examples/ci/README.md), [`skills/factory-updates/capabilities.md`](skills/factory-updates/capabilities.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
-**Do:** a copy that takes files one by one takes `scripts/context_connector.py` with [`scripts/loop.py`](scripts/loop.py), or the loop won't start. A product repo that calls the review workflow by a pinned commit needs nothing until it moves the pin.
+**Do:** a copy that takes files one by one takes [`scripts/context_connector.py`](scripts/context_connector.py) with [`scripts/loop.py`](scripts/loop.py), or the loop won't start. A product repo that calls the review workflow by a pinned commit needs nothing until it moves the pin.
 
 ## 2026-12-05: A context connector looks business terms up, definitions only
 
