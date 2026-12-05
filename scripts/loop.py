@@ -337,8 +337,8 @@ LABEL_CHECK_TIMEOUT = 30  # seconds run's start waits for gh to list the repo's 
 UNTRUSTED_CLAUDE = ["--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 # What agent() returns when it won't start a reader it can't confine on someone else's files.
 REFUSED = 125
-# What stream() returns when it stopped a streaming claude agent of an issue (#871: planner, step-back, tester,
-# build, reviewer, evaluator or retro) because the issue went over max_issue_tokens.
+# What stream() returns when it stopped a streaming claude agent of an issue (#871: planner, plan check,
+# step-back, tester, build, reviewer, evaluator or retro) because the issue went over max_issue_tokens.
 # Past 255, so no exit status an agent gives itself is taken for it.
 OVER_BUDGET = 1000
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
@@ -6714,9 +6714,10 @@ class Loop:
         replaced by the reply's text, which goes to the log too and is all the return value holds, so
         everything built from it reads as plain text, and its usage is recorded for number.
 
-        Every streaming claude agent of an issue (#871: planner, step-back, tester, build, reviewer, evaluator and
-        retro) is watched against max_issue_tokens: the issue's run so far, plus each assistant event's tokens as
-        they come. Once that passes the budget it is killed, with everything it started, and nothing more is read.
+        Every streaming claude agent of an issue (#871: planner, plan check, step-back, tester, build, reviewer,
+        evaluator and retro) is watched against max_issue_tokens: the issue's run so far, plus each assistant
+        event's tokens as they come. Once that passes the budget it is killed, with everything it started, and
+        nothing more is read.
         What its events counted is recorded as its usage, with no cost, and the return is (OVER_BUDGET, what it had
         said). An agent other than claude, and a run with no number (a review of someone else's pull request, with
         no run to charge), always runs to its end.
@@ -7705,13 +7706,20 @@ class Loop:
         once more, with the answer as evidence, keeping the first plan as plan-1.md, then checks the new plan in
         plan-check-2.md. A second CONFLICT blocks the issue with reason plan-conflict, nothing built, and its
         comment quotes that answer. A non-zero exit, no PLAN line, or a run over max_issue_tokens before or after a
-        check is logged and goes on as CONSISTENT. A replan that fails blocks the issue, as Shape failing does.
+        check is logged and goes on as CONSISTENT. A replan that fails blocks the issue, as Shape failing does, and a
+        check or replan that stream() stopped over max_issue_tokens part way (#871) blocks it with that reason.
         Returns the plan to build, or None when it blocked the issue."""
         number = issue["number"]
         verdict, answer = self.check_plan(issue, tree, plan, folder, "plan", "plan-check.md")
+        if verdict == OVER_BUDGET:
+            self.block(number, self.budget_reason(number))
+            return None
         if verdict != "CONFLICT":
             return plan
         rcode, replan = self.plan(issue, tree, review, plan_check=(plan, answer))
+        if rcode == OVER_BUDGET:
+            self.budget_stop(number, "plan", 0)
+            return None
         if rcode != 0 or not replan.strip():
             self.block(number, "shape failed (agent exit {})".format(rcode))
             return None
@@ -7719,6 +7727,9 @@ class Loop:
         (folder / "plan.md").write_text(replan, encoding="utf-8")
         self.log("SHAPE", "replanned after the plan check", number)
         verdict, answer = self.check_plan(issue, tree, replan, folder, "replan", "plan-check-2.md")
+        if verdict == OVER_BUDGET:
+            self.block(number, self.budget_reason(number))
+            return None
         if verdict != "CONFLICT":
             return replan
         self.rounds[number]["reason"] = "plan-conflict"
@@ -7728,7 +7739,8 @@ class Loop:
 
     def check_plan(self, issue, tree, plan, folder, where, name):
         """One plan check for plan_check(): the reader's answer in name, and a PLANCHECK line naming where, plan or
-        replan. Returns (CONSISTENT, CONFLICT or None, the answer), None for one that goes on as CONSISTENT."""
+        replan. Returns (CONSISTENT, CONFLICT or None, the answer), None for one that goes on as CONSISTENT, or
+        (OVER_BUDGET, "") for a check stream() stopped over max_issue_tokens part way (#871)."""
         number = issue["number"]
         why = self.over_budget(number)
         if why:
@@ -7738,6 +7750,9 @@ class Loop:
                                   number=number, step="plan-check")
         self.discard_edits(tree, "PLANCHECK", "plan check", number)
         write_unfollowed(folder / name, answer or "")
+        if code == OVER_BUDGET:
+            self.log("PLANCHECK", "{}: stopped over max_issue_tokens".format(where), number)
+            return OVER_BUDGET, ""
         verdict = step_back_verdict(code, answer, PLAN_CHECK_VERDICT)
         why = ("exited {}".format(code) if code != 0 else "gave no PLAN line" if verdict is None
                else self.over_budget(number))

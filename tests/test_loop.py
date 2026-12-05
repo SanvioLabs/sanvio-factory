@@ -20826,6 +20826,53 @@ class TestPlanCheck(unittest.TestCase):
         self.assertEqual(reasons, {12: "plan-conflict", 13: None})
         self.assertFalse((self.work / ".loop" / "issue-13" / "plan-1.md").exists())
 
+    def stopped_at(self, step, nth):
+        """A Loop.agent that returns OVER_BUDGET, as stream() does when it stops an agent part way (#871), for the
+        nth call of step, and runs every other call as it would."""
+        real, seen = loop.Loop.agent, []
+
+        def agent(this, which, prompt, cwd, *args, **kwargs):
+            if kwargs.get("step") == step:
+                seen.append(step)
+                if len(seen) == nth:
+                    return loop.OVER_BUDGET, ""
+            return real(this, which, prompt, cwd, *args, **kwargs)
+        return agent
+
+    def test_a_plan_check_stopped_over_the_budget_blocks_the_issue_with_nothing_built(self):
+        # No usage is reported here, so the reason is the one for a stop whose usage couldn't be written (#871).
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", self.stopped_at("plan-check", 1)):
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan"])
+        self.assertEqual(self.checks(), ["#12 PLANCHECK plan: stopped over max_issue_tokens"])
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse(self.opened_pr())
+        self.assertEqual(git(self.tree(), "log", "--format=%s", "origin/main..HEAD").stdout, "")
+
+    def test_a_replan_or_second_check_stopped_over_the_budget_blocks_the_issue(self):
+        for step, nth, check, budget in (
+                ("plan", 2, ["#12 PLANCHECK plan: CONFLICT"], "#12 BUDGET plan round 0 stopped at "),
+                ("plan-check", 2, ["#12 PLANCHECK plan: CONFLICT", "#12 PLANCHECK replan: stopped over "
+                                   "max_issue_tokens"], None)):
+            with self.subTest(step=step):
+                self.tearDown()
+                self.setUp()
+                self.cfg["max_issue_tokens"] = 1_000_000
+                (self.state / "plan-check-says-1").write_text(CONFLICT_ANSWER)
+                with mock.patch.object(loop.Loop, "agent", self.stopped_at(step, nth)):
+                    self.go()
+                self.assertEqual(self.checks(), check)
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+                self.assertNotIn("shape failed", "\n".join(self.lines()))
+                if budget:
+                    self.assertTrue(any(l.startswith(budget) for l in
+                                        (l.split(" ", 1)[1] for l in self.lines())), self.lines())
+                self.assertFalse(self.opened_pr())
+                self.assertNotIn("build", self.started_steps())
+
     def test_a_consistent_runs_pull_request_is_the_same_as_with_no_check(self):
         def without_usage(body):
             return re.sub(r"## Usage\n.*?A subscription is billed differently\.\n\n", "", body, flags=re.S)

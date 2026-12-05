@@ -352,11 +352,12 @@ that commit: push it to the pull request's branch, or reset the branch to drop
 it, then relabel. A stopped tester's commit also blocks a relabel, because a
 new tester can't add to unfinished tests: finish them in that commit and
 reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. A
-stopped planner, step-back, reviewer or evaluator blocks the issue with the
-same reason, and its edits are thrown away, as a reader's always are. Nothing
-it said is used as a plan, a verdict or a report, and no pull request opens.
-A stopped planner, reviewer or evaluator also gets a `BUDGET` line, and a
-stopped step-back a `STEPBACK` line saying it was stopped. A stopped retro
+stopped planner, plan check, step-back, reviewer or evaluator blocks the issue
+with the same reason, and its edits are thrown away, as a reader's always are.
+Nothing it said is used as a plan, a verdict or a report, and no pull request
+opens. A stopped planner, reviewer or evaluator also gets a `BUDGET` line, a
+stopped plan check a `PLANCHECK` line saying it was stopped, and a stopped
+step-back a `STEPBACK` line. A stopped retro
 leaves the run's outcome as it was, and `loop.log` gets `RETRO unclassified:
 cut short over max_issue_tokens`. A review of someone else's pull request has
 no issue run to charge, so it isn't watched. Agents other than `claude` still
