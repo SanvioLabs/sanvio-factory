@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: A project can be marked confidential
+
+`confidential_data: true` in the factory's `loop.json` makes `run`, `review` and `review --pr` check, before taking anything, that every agent the loop could start runs on an account whose terms bar training on what it's sent, for whichever tool it is: Claude on a Team or Enterprise plan, an API key or a cloud provider; Codex with an API key; Kiro through IAM Identity Center; Ollama on a local model. A command whose account can't be told fails. The repo its pull requests go to must be private too. Anything else stops the loop with one `ERROR` line naming the role and the plan it found, never the account. Off by default.
+
+**Controls:** AC-5, SA-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless a project holds a customer's confidential information: then set `"confidential_data": true` for it in the factory's `loop.json` and start the loop where each agent's commercial login is, such as `CLAUDE_CONFIG_DIR=~/.claude-team`.
+
 ## 2026-12-05: The daily run can draft a workflow change and hold it for your yes
 
 The third part of SPEC-010. `factory-trends`' daily run now looks at every workflow that isn't retired (`python3 scripts/workflow_runs.py due`) and writes one line for each in a new `## Workflows` section of its report. Until `SANVIO_WORKFLOW_LEARNING` is `on`, and it stays off until the pass's eval passes every case, the run only lists each recurring correction's tag and count, and drafts nothing. With it on, for each recurring correction the agent drafts one change. The change goes on a dated local branch in a worktree, stays inside the workflow's folder, and is never pushed. `workflow_runs.py hold` keeps it waiting for your yes, pinned to the commit it checked. `hold` refuses a draft that:
