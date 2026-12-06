@@ -170,6 +170,10 @@ DEFAULTS = {
     # and the loop logs a WARN. For a project whose tests need one of those paths, the factory's loop.json
     # sets it false under "projects".
     "sandbox_commands": True,
+    # True for a project whose code or tickets are a customer's confidential information: every agent the loop runs
+    # must be on an account whose terms bar training on it (confidential_problem()), and the repo its pull requests
+    # go to must be private. Checked when run or review starts, so nothing is taken otherwise. A machine key.
+    "confidential_data": False,
     # Names from SANDBOX_HOME_DENIED or SANDBOX_ROOT_DENIED, exactly as written there, such as ".npmrc", that
     # those three commands may read and write anyway: a project whose npm ci needs a private registry's
     # ~/.npmrc sets [".npmrc"] under "projects", and every other path stays denied. A machine key: a project's
@@ -3129,6 +3133,106 @@ def dropped_provider_env(environ, keep=()):
     return sorted(name for name in environ if PROVIDER_ENV.match(name) and name not in passed)
 
 
+# The Claude plans and providers whose terms, not a setting, bar training on what an agent sends (confidential_data):
+# a Team or Enterprise seat, or a model reached through a cloud provider's or Anthropic's API terms.
+COMMERCIAL_CLAUDE_PLANS = ("team", "enterprise")
+COMMERCIAL_CLAUDE_PROVIDERS = ("bedrock", "vertex", "foundry")
+ACCOUNT_WORD = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def agent_commands(cfg):
+    """[(role, argv)] for every agent cfg can start: each of MODEL_ROLES and step_back_agent at the top level, in
+    each model rule and in each on_fail, where set. An argv command() can't make is left out: start_checks() refuses
+    that one by itself."""
+    sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
+    sets += [found.get("on_fail") for found in list(sets) if isinstance(found.get("on_fail"), dict)]
+    found = []
+    for roles in sets:
+        for which in MODEL_ROLES + ("step_back_agent",):
+            if isinstance(roles.get(which), str) and roles[which].strip():
+                try:
+                    argv, why = command(roles, which)
+                except ValueError:
+                    continue
+                if argv and not why:
+                    found.append((which, argv))
+    return found
+
+
+def account_problem(argv, env, run=None):
+    """Why the account the agent argv starts runs on isn't one whose terms bar training on what it's sent, or None.
+    claude: `claude auth status` names a Team or Enterprise plan, an API key, or Bedrock, Vertex or Foundry. codex:
+    `codex login status` says an API key. kiro: `kiro-cli whoami` says IAM Identity Center, an organization's
+    login. ollama: a local model on a loopback server, where no vendor sees anything. Any other command can't be
+    told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
+    word, ever reaches the message: never an account, an email or a key."""
+    run = run or subprocess.run
+    tool = Path(argv[0]).name
+
+    def ask(words):
+        try:
+            done = run(words, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                       stdin=subprocess.DEVNULL, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return (done.stdout or "") + (done.stderr or "") if done.returncode == 0 else None
+
+    if tool == "claude":
+        said = ask(["claude", "auth", "status"])
+        try:
+            status = json.loads(said) if said else None
+        except ValueError:
+            status = None
+        if not isinstance(status, dict) or status.get("loggedIn") is not True:
+            return "claude's login couldn't be read, or nobody is signed in"
+        provider, method, plan = (status.get(k) for k in ("apiProvider", "authMethod", "subscriptionType"))
+        if provider in COMMERCIAL_CLAUDE_PROVIDERS or plan in COMMERCIAL_CLAUDE_PLANS or \
+                (isinstance(method, str) and "api" in method.lower() and "key" in method.lower()):
+            return None
+        shown = plan if isinstance(plan, str) and ACCOUNT_WORD.fullmatch(plan) else "an unknown"
+        return "claude's login is on {} plan, not Team, Enterprise, an API key or a cloud provider".format(
+            "a " + shown if shown != "an unknown" else shown)
+    if tool == "codex":
+        said = ask(["codex", "login", "status"])
+        if said and re.search(r"\bAPI key\b", said):
+            return None
+        return "codex isn't signed in with an API key, and a ChatGPT login's plan can't be told from here"
+    if tool == "kiro-cli":
+        said = ask(["kiro-cli", "whoami"])
+        if said and re.search(r"IAM Identity Center", said, re.I):
+            return None
+        return "kiro isn't signed in through IAM Identity Center, an organization's login"
+    if tool == "ollama":
+        model = argv[2] if len(argv) > 2 else ""
+        host = (env.get("OLLAMA_HOST") or "").strip()
+        local = host in ("", "127.0.0.1", "localhost", "::1") or re.fullmatch(
+            r"(https?://)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/?", host) is not None
+        if local and model and not re.search(r"(^|[:-])cloud$", model):
+            return None
+        return "ollama runs a cloud model or a server that isn't on this machine"
+    return "{} is a command whose account can't be told".format(tool[:40])
+
+
+def confidential_problem(cfg, environ, run=None):
+    """Why confidential_data can't hold, as one ERROR's text, or None: off, or every agent cfg can start is on an
+    account account_problem() passes, each tool asked once, with the environment the agents get."""
+    on = cfg.get("confidential_data", DEFAULTS["confidential_data"])
+    if on is False:
+        return None
+    if on is not True:
+        return "confidential_data in loop.json: {} isn't true or false".format(repr(on)[:100])
+    env = env_for_agents(environ, cfg.get("agent_env") or ())
+    asked = {}
+    for which, argv in agent_commands(cfg):
+        tool = Path(argv[0]).name
+        key = (tool, tuple(argv[2:3])) if tool == "ollama" else tool
+        if key not in asked:
+            asked[key] = account_problem(argv, env, run)
+        if asked[key]:
+            return "confidential_data is true, and {} {}".format(which, asked[key])
+    return None
+
+
 def start_problem(cfg):
     """Why loop.json's sandbox_commands, agent_env, sandbox_allow, sandbox_strict, sandbox_write_allow or
     sandbox_network can't be acted on, as one ERROR's text, or None. A missing key is its default's value, as
@@ -5545,18 +5649,25 @@ class Loop:
         """("context_connector", why) unless the repo gh resolves here, the one its pull requests go to, is private
         and is origin's where origin is on GitHub, or None: a company's definitions go into plans and pull requests,
         which a public repo would publish (SPEC-008 SEC-004). A gh that fails is no answer, so it refuses too."""
+        why = self.private_repo_problem("the company's definitions")
+        return ("context_connector", why) if why else None
+
+    def private_repo_problem(self, what):
+        """Why the repo gh resolves here, the one this clone's pull requests go to, isn't known to be private and
+        origin's (where origin is on GitHub), completing "<key> ...", or None. what is what a public one would
+        publish. A gh that fails is no answer, so it fails too."""
         name = origin(self.repo)[0]
         code, out = self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
                             '.nameWithOwner + " " + (.isPrivate | tostring)')
         words = out.split() if code == 0 else []
         if len(words) != 2:
-            return "context_connector", "set, and gh couldn't say whether this repo is private"
+            return "set, and gh couldn't say whether this repo is private"
         if name and words[0].lower() != name.lower():
-            return "context_connector", ("set, and gh would send this clone's pull requests to {}, not its origin {}"
-                                         ).format(words[0], name)[:200]
+            return "set, and gh would send this clone's pull requests to {}, not its origin {}".format(
+                words[0], name)[:200]
         if words[1] != "true":
-            return "context_connector", ("set for a repo that isn't private, and the company's definitions would "
-                                         "be published in its plans and pull requests")
+            return "set for a repo that isn't private, and {} would be published in its plans and pull requests" \
+                .format(what)
         return None
 
     def context_mcp(self, home, tree=None):
@@ -9489,7 +9600,11 @@ class Loop:
         sandbox can't start, it's 1 with one ERROR line too (#703): a caller's profile is its own, and work()
         refuses a caller whose commands wouldn't run in the sandbox. Last, check_plugins() lists this machine's
         plugins for the agents' settings (#743)."""
-        found = start_problem(self.cfg)
+        found = start_problem(self.cfg) or confidential_problem(self.cfg, os.environ)
+        if not found and self.cfg.get("confidential_data") is True:
+            why = self.private_repo_problem("the customer's code")
+            found = "confidential_data in loop.json is true, but " + why[len("set, and "):] if why and \
+                why.startswith("set, and ") else ("confidential_data in loop.json is " + why if why else None)
         if found:
             self.log("ERROR", "{}, so nothing is taken".format(found))
             return 1

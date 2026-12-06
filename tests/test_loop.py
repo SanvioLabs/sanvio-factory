@@ -22536,3 +22536,115 @@ class TestContextConnector(unittest.TestCase):
         self.assertIn("isn't a claude command", loop_.rounds[12]["context"]["skipped"])
         self.assertFalse((self.state / "agents-started").exists())
 
+
+
+class TestConfidentialData(unittest.TestCase):
+    """confidential_data: every agent on an account whose terms bar training, and a private repo, or nothing taken."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def runner(self, answers):
+        """A subprocess.run stand-in: answers maps a tool's name to (exit code, what it prints)."""
+        asked = []
+
+        def run(argv, **kw):
+            asked.append((argv[0], kw.get("env")))
+            code, out = answers.get(argv[0], (1, ""))
+            return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
+        return asked, run
+
+    def claude(self, **status):
+        return json.dumps(dict({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                                "email": "someone@example.com", "orgName": "Someone's Organization"}, **status))
+
+    def test_off_by_default_and_nothing_is_asked(self):
+        asked, run = self.runner({})
+        self.assertIsNone(loop.confidential_problem(dict(loop.DEFAULTS), {}, run))
+        self.assertEqual(asked, [])
+
+    def test_claude_passes_on_team_enterprise_an_api_key_or_a_cloud_provider(self):
+        for status in ({"subscriptionType": "team"}, {"subscriptionType": "enterprise"},
+                       {"authMethod": "api_key", "subscriptionType": None},
+                       {"apiProvider": "bedrock", "subscriptionType": None},
+                       {"apiProvider": "vertex", "subscriptionType": None}):
+            with self.subTest(status=status):
+                _, run = self.runner({"claude": (0, self.claude(**status))})
+                self.assertIsNone(loop.account_problem(["claude", "-p"], {}, run))
+
+    def test_claude_on_a_consumer_plan_or_signed_out_fails_naming_the_plan_only(self):
+        for status, said in (({"subscriptionType": "max"}, "on a max plan"), ({"subscriptionType": "pro"}, "on a pro plan"),
+                             ({"loggedIn": False}, "nobody is signed in"),
+                             ({"subscriptionType": "x y\nERROR"}, "on an unknown plan")):
+            with self.subTest(status=status):
+                _, run = self.runner({"claude": (0, self.claude(**status))})
+                why = loop.account_problem(["claude", "-p"], {}, run)
+                self.assertIn(said, why)
+                self.assertNotIn("example.com", why)
+                self.assertNotIn("Organization", why)
+
+    def test_codex_needs_an_api_key_kiro_iam_identity_center_and_ollama_a_local_model(self):
+        cases = ((["codex", "exec"], {"codex": (0, "Logged in using an API key - sk-***abcde")}, None),
+                 (["codex", "exec"], {"codex": (0, "Logged in using ChatGPT")}, "isn't signed in with an API key"),
+                 (["kiro-cli", "chat"], {"kiro-cli": (0, "Logged in with IAM Identity Center\nStart URL: x")}, None),
+                 (["kiro-cli", "chat"], {"kiro-cli": (0, "Logged in with Google")}, "IAM Identity Center"),
+                 (["ollama", "run", "qwen3:8b"], {}, None),
+                 (["ollama", "run", "gpt-oss:120b-cloud"], {}, "cloud model"),
+                 (["/usr/local/bin/my-agent"], {}, "my-agent is a command whose account can't be told"))
+        for argv, answers, said in cases:
+            with self.subTest(argv=argv, answers=answers):
+                _, run = self.runner(answers)
+                why = loop.account_problem(argv, {}, run)
+                if said is None:
+                    self.assertIsNone(why)
+                else:
+                    self.assertIn(said, why)
+                    self.assertNotIn("abcde", why)
+        _, run = self.runner({})
+        self.assertIn("isn't on this machine", loop.account_problem(["ollama", "run", "qwen3:8b"],
+                                                                    {"OLLAMA_HOST": "0.0.0.0:11434"}, run))
+
+    def test_every_role_a_rule_or_an_on_fail_can_start_is_checked_each_tool_once(self):
+        cfg = dict(loop.DEFAULTS, confidential_data=True, review_agent="codex",
+                   model_rules=[{"labels": ["big"], "agent": "claude:claude-opus-5-5",
+                                 "on_fail": {"reader_agent": "ollama:gpt-oss:120b-cloud"}}])
+        asked, run = self.runner({"claude": (0, self.claude(subscriptionType="team")),
+                                  "codex": (0, "Logged in using an API key")})
+        why = loop.confidential_problem(cfg, {"CLAUDE_CONFIG_DIR": "/x/.claude-team", "GH_TOKEN": "t"}, run)
+        self.assertEqual(why, "confidential_data is true, and reader_agent ollama runs a cloud model or a server that isn't "
+                              "on this machine")
+        self.assertEqual(sorted(tool for tool, _ in asked), ["claude", "codex"])
+        for _, env in asked:  # the agents' environment: their login's folder, and no secret
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/x/.claude-team")
+            self.assertNotIn("GH_TOKEN", env)
+
+    def test_a_value_that_is_not_true_or_false_refuses(self):
+        self.assertIn("isn't true or false",
+                      loop.confidential_problem(dict(loop.DEFAULTS, confidential_data="yes"), {}))
+
+    def started(self, cfg, account=None, repo=None):
+        root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        lp = loop.Loop(root, cfg)
+        with mock.patch.object(loop, "confidential_problem", return_value=account), \
+                mock.patch.object(loop.Loop, "private_repo_problem", return_value=repo) as private:
+            code = lp.start_checks()
+        log = lp.dir / "loop.log"
+        return code, (log.read_text().splitlines() if log.exists() else []), private
+
+    def test_start_checks_takes_nothing_on_a_consumer_account_or_a_public_repo(self):
+        on = dict(loop.DEFAULTS, confidential_data=True)
+        code, lines, _ = self.started(on, account="confidential_data is true, and agent claude's login is on a max "
+                                                  "plan, not Team, Enterprise, an API key or a cloud provider")
+        self.assertEqual(code, 1)
+        self.assertTrue(any(" - ERROR confidential_data is true, and agent claude's login is on a max plan" in l
+                            for l in lines), lines)
+        code, lines, private = self.started(on, repo="set for a repo that isn't private, and the customer's code "
+                                                     "would be published in its plans and pull requests")
+        self.assertEqual(code, 1)
+        private.assert_called_once_with("the customer's code")
+        self.assertTrue(any(" - ERROR confidential_data in loop.json is set for a repo that isn't private" in l
+                            for l in lines), lines)
+        code, lines, private = self.started(dict(loop.DEFAULTS))
+        private.assert_not_called()
+        self.assertFalse([l for l in lines if "confidential_data" in l], lines)
