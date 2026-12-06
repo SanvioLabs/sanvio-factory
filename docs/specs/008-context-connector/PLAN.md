@@ -1,8 +1,8 @@
 ---
 spec: SPEC-008
-status: ready
+status: complete
 created: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # Implementation Plan: SPEC-008
