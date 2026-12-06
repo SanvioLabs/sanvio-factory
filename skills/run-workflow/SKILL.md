@@ -93,7 +93,9 @@ Do them in this order, and stop where a step says stop.
    - **Settling a waiting run, in a later chat:** list them with
      `python3 scripts/workflow_runs.py waiting <name>`. A loop run's merge is
      its approval: `gh pr view <link> --json state` saying `MERGED` is a yes
-     and `CLOSED` a no, and an `OPEN` one stays waiting. Any other run needs
+     and `CLOSED` a no, and an `OPEN` one stays waiting.
+     `python3 scripts/workflow_runs.py settle <name>` does that for every
+     waiting run with a pull request link. Any other run needs
      the yes or no of the person `approves` names, in the chat. Ask them about
      the summary and the tag as above, then:
 

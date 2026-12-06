@@ -42,6 +42,25 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
+
+The fourth part of SPEC-010. `standup` now lists the workflow changes the daily run holds and the workflow runs still waiting for an answer, one question each, reading only. The person runs the command the answer gives:
+
+- `python3 scripts/workflow_runs.py propose <name> "<tag>"` puts the change to the team's pulse on the first day the bank has free, through `pulse.py propose`. A vote that ended with too few answers, a tie or `Not yet` can be asked again.
+- `vote` reads the team's answers once the day is over: yes or no only with three or more answers and a clear most. Standup runs it only where the pulse folder is cleared.
+- After a yes, `open` checks three things: the branch is the change's own, it's still at the commit `hold` checked, and that commit still stays inside the workflow's folder. It then pushes that commit and opens one pull request into main, in the github.com repo origin names. If the pull request opened but wasn't recorded, running it again records it. Nothing in the script merges or forces.
+- The pull request body names each run by date and the correction. In a public repo the correction is named by its tag only, and the summaries stay on the machine. The body also says whether merging takes an installed workflow off `workflow-updates`.
+- `decline` records a no, and that correction then needs 3 new runs to come back.
+- `settle <name>` settles each waiting loop run whose pull request merged (yes) or closed (no).
+
+`factory-trends`' rule against figures and project names in a drafted question covers the trend question it drafts, not a held workflow change's question (ruled by Pat, 2026-12-05).
+
+**Needs:** 2026-12-05: The daily run can draft a workflow change and hold it for your yes
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/standup/SKILL.md`](skills/standup/SKILL.md), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-05: A project can be marked confidential
 
 `confidential_data: true` in the factory's `loop.json` makes `run`, `review` and `review --pr` check, before taking anything, that every agent the loop could start runs on an account whose terms bar training on what it's sent, for whichever tool it is: Claude on a Team or Enterprise plan, an API key or a cloud provider; Codex with an API key; Kiro through IAM Identity Center; Ollama on a local model. A command whose account can't be told fails. The repo its pull requests go to must be private too. Anything else stops the loop with one `ERROR` line naming the role and the plan it found, never the account. Off by default.

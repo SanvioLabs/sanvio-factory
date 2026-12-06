@@ -281,7 +281,11 @@ one you don't, tell its author why.
 - Never commit a report, force-add it, or send it anywhere. It's gitignored,
   and the author sends it.
 - A drafted question never holds a figure, a title, a project or issue name, a
-  prompt, a file path, a command or code.
+  prompt, a file path, a command or code. This covers the daily trend question
+  you draft. A held workflow change's question is the one
+  `python3 scripts/workflow_runs.py note` prints, and it names the workflow,
+  its run count and the runs' dates, so the team can see where the change came
+  from. Ruled by Pat, 2026-12-05.
 - A daily report holds no prompt, file path, command or code.
 - Never run `propose` without a yes given in this session, and never write to
   the shared folder any other way.
