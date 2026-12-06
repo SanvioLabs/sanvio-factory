@@ -6,6 +6,7 @@ records folder of their own, never the real local-data/.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -915,6 +916,270 @@ class Held(Drafted):
         self.assertEqual(bank.read_bytes(), before_bank)
         self.assertEqual(sorted(p.name for p in pulse.iterdir()), ["questions.md"])
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
+
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+folder = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(folder, "gh.log"), "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+args = sys.argv[1:]
+if args[:2] == ["pr", "view"]:
+    states = json.load(open(os.path.join(folder, "states.json")))
+    print(states.get(args[2], "OPEN"))
+elif args[:2] == ["pr", "create"]:
+    print("https://github.com/example/factory/pull/77")
+else:
+    sys.exit(1)
+"""
+
+
+class Voted(Drafted):
+    """A held change put to the pulse, with a pulse folder whose answers the test writes, and a fake gh."""
+
+    def setUp(self):
+        super().setUp()
+        self.pulse = self.tmp / "pulse"
+        (self.pulse / "answers").mkdir(parents=True)
+        (self.pulse / "questions.md").write_text("## mood\nChip: Mood\nQuestion: How is the week going?\n"
+                                                 "- Good: Going well\n- Hard: Going badly\n")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "gh").write_text(FAKE_GH)
+        (self.bin / "gh").chmod(0o755)
+        (self.bin / "states.json").write_text("{}")
+        self.env = {"SANVIO_PULSE_FOLDER": str(self.pulse), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
+        self.tomorrow = (date.today() + timedelta(days=1)).isoformat()
+
+    def held_now(self):
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def act(self, *args):
+        return self.run_it(*args, "--repo", str(self.repo), env=self.env)
+
+    def proposed(self):
+        self.held_now()
+        done = self.act("propose", self.NAME, TAG, "--date", self.tomorrow)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [q for q in (self.pulse / "questions.md").read_text().split("\n## ") if q.startswith("workflow-")][0]
+
+    def answer(self, *labels, day=None):
+        question = "workflow-supplier-terms-missing-payment-terms-" + date.today().isoformat()
+        for n, label in enumerate(labels):
+            with open(self.pulse / "answers" / "person{}.jsonl".format(n), "a") as out:
+                out.write(json.dumps({"date": day or self.tomorrow, "id": question, "answer": label}) + "\n")
+
+    def gh_calls(self):
+        path = self.bin / "gh.log"
+        return [json.loads(line)["argv"] for line in path.read_text().splitlines()] if path.exists() else []
+
+
+class Vote(Voted):
+    """T017: a held change goes to the pulse only through propose, and its vote reads yes, no or still waiting
+    (REQ-005, AC-005)."""
+
+    def test_propose_puts_the_note_in_the_bank_for_that_date_and_marks_it_voting(self):
+        question = self.proposed()
+        self.assertIn("Date: " + self.tomorrow, question)
+        self.assertIn("Chip: Workflow", question)
+        [entry] = self.held_lines()
+        self.assertEqual((entry["state"], entry["asked"]), ("voting", self.tomorrow))
+
+    def test_propose_refused_by_pulse_changes_nothing(self):
+        self.held_now()
+        before = (self.records / "_held.jsonl").read_bytes()
+        done = self.act("propose", self.NAME, TAG, "--date", date.today().isoformat())
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--date must be after today", done.stderr)
+        self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
+        self.assertNotIn("workflow-", (self.pulse / "questions.md").read_text())
+
+    def test_vote_reads_yes_no_and_waiting(self):
+        self.proposed()
+        for labels, said in ((("Yes", "Yes"), "waiting: fewer than three answered"),
+                             (("Yes", "Yes", "No"), "yes"),
+                             (("No", "No", "Yes", "Not yet"), "no"),
+                             (("Yes", "No", "Not yet"), "waiting: no answer has the most"),
+                             (("Not yet", "Not yet", "Yes"), "waiting: not yet")):
+            with self.subTest(labels=labels):
+                shutil.rmtree(self.pulse / "answers")
+                (self.pulse / "answers").mkdir()
+                self.answer(*labels)
+                done = self.act("vote", self.NAME, TAG)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, said), done.stderr)
+        self.assertEqual(self.held_lines()[0]["state"], "voting")  # vote reads, it never moves a change
+
+    def test_vote_counts_only_answers_on_the_day_it_was_asked_and_each_persons_last(self):
+        self.proposed()
+        self.answer("Yes", "Yes", "Yes", day=date.today().isoformat())
+        self.answer("No", "No", "No")
+        self.answer("Yes", "Yes", "Yes")
+        self.assertEqual(self.act("vote", self.NAME, TAG).stdout.strip(), "yes")
+
+    def test_vote_before_the_change_is_proposed_says_so(self):
+        self.held_now()
+        done = self.act("vote", self.NAME, TAG)
+        self.assertEqual(done.stdout.strip(), "waiting: not put to the pulse yet")
+
+    def test_decline_settles_a_change_so_it_needs_3_new_runs(self):
+        self.proposed()
+        done = self.act("decline", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        [entry] = self.held_lines()
+        self.assertEqual((entry["state"], entry["voted"]), ("declined", date.today().isoformat()))
+        self.assertEqual(self.run_it("held", "--json").stdout.strip(), "[]")
+
+
+class PullRequest(Voted):
+    """T018: after a yes vote, open pushes the branch it held and opens one pull request whose body names each
+    run and quotes the correction; nothing merges (REQ-005, FS-003, AC-005, AC-011)."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.tmp / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True, capture_output=True)
+        self.git("remote", "add", "origin", str(self.remote))
+
+    def test_pr_body_names_each_run_quotes_the_correction_and_warns_of_the_source(self):
+        self.pattern(summary="Added the payment terms clause the draft left out @someone")
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        done = self.act("pr-body", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        body = done.stdout
+        for run in self.held_lines()[0]["runs"]:
+            self.assertIn(run, body)
+        self.assertIn(date.today().isoformat(), body)
+        self.assertIn("```text\nAdded the payment terms clause the draft left out @someone\n```", body)
+        self.assertIn("workflow-updates", body)
+        self.assertIn(self.held_lines()[0]["commit"], body)
+        self.assertIn("never merges", body)
+
+    def test_pr_body_says_nothing_of_a_source_when_there_isnt_one(self):
+        path = self.workflows / self.NAME / "workflow.json"
+        manifest = json.loads(path.read_text())
+        del manifest["source"]
+        path.write_text(json.dumps(manifest))
+        self.held_now()
+        self.assertNotIn("workflow-updates", self.act("pr-body", self.NAME, TAG).stdout)
+
+    def test_open_refuses_before_the_vote_is_yes(self):
+        self.proposed()
+        for labels in ((), ("No", "No", "No"), ("Not yet", "Not yet", "Yes")):
+            with self.subTest(labels=labels):
+                shutil.rmtree(self.pulse / "answers")
+                (self.pulse / "answers").mkdir()
+                self.answer(*labels)
+                done = self.act("open", self.NAME, TAG)
+                self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(subprocess.run(["git", "-C", str(self.remote), "branch"], capture_output=True,
+                                        text=True).stdout, "")
+
+    def test_open_after_a_yes_pushes_the_held_commit_and_opens_one_pull_request(self):
+        self.proposed()
+        self.answer("Yes", "Yes", "Yes")
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("https://github.com/example/factory/pull/77", done.stdout)
+        pushed = subprocess.run(["git", "-C", str(self.remote), "rev-parse", "refs/heads/" + BRANCH],
+                                capture_output=True, text=True).stdout.strip()
+        [entry] = self.held_lines()
+        self.assertEqual(pushed, entry["commit"])
+        self.assertEqual((entry["state"], entry["pr"]), ("opened", "https://github.com/example/factory/pull/77"))
+        [create] = self.gh_calls()
+        self.assertEqual(create[:2], ["pr", "create"])
+        self.assertEqual(create[create.index("--head") + 1], BRANCH)
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertEqual(subprocess.run(["git", "-C", str(self.remote), "rev-parse", "--verify", "-q",
+                                         "refs/heads/main"], capture_output=True).returncode, 1)  # main untouched
+
+    def test_open_refuses_a_branch_that_moved_since_it_was_held(self):
+        self.proposed()
+        self.answer("Yes", "Yes", "Yes")
+        self.draft(self.inside("README.md"))
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("moved", done.stderr)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_pr_body_merges_nothing_anywhere_in_the_script(self):
+        source = SCRIPT.read_text()
+        self.assertIsNone(re.search(r"""["']merge["']""", source))
+        self.assertNotIn("--auto", source)
+        self.assertNotIn("--force", source)
+
+
+class Settle(Voted):
+    """T023: a waiting loop run is settled once its pull request has merged (yes) or closed (no), and left
+    waiting while it's open (REQ-013, AC-009)."""
+
+    def test_settles_merged_closed_and_leaves_open_waiting(self):
+        prs = {"MERGED": "https://github.com/example/factory/pull/1",
+               "CLOSED": "https://github.com/example/factory/pull/2",
+               "OPEN": "https://github.com/example/factory/pull/3"}
+        (self.bin / "states.json").write_text(json.dumps({url: state for state, url in prs.items()}))
+        for url in prs.values():
+            self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
+        self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
+        done = self.run_it("settle", "supplier-terms", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        by_pr = {line["pr"]: line["approved"] for line in self.lines()}
+        self.assertEqual(by_pr, {prs["MERGED"]: "yes", prs["CLOSED"]: "no", prs["OPEN"]: "waiting",
+                                 None: "waiting"})
+
+    def test_settles_merged_never_asks_gh_about_a_link_that_isnt_a_pull_request(self):
+        self.assertEqual(self.record("--pr=--repo=evil", mode="loop", approved="waiting").returncode, 0)
+        done = self.run_it("settle", "supplier-terms", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+
+
+class NoteRuling(unittest.TestCase):
+    """Pat ruled on 2026-12-05 that factory-trends' rule against figures and project names covers the trend
+    question it drafts, not a held workflow change's question, which names its workflow and runs' dates."""
+
+    def test_note_ruling_is_written_where_the_rule_is(self):
+        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text().split())
+        rules = text[text.index("## Rules"):text.index("## Output")]
+        self.assertIn("This covers the daily trend question you draft.", rules)
+        self.assertIn("python3 scripts/workflow_runs.py note", rules)
+        self.assertIn("Ruled by Pat, 2026-12-05.", rules)
+
+
+class Standup(unittest.TestCase):
+    """T019: standup gathers held changes and waiting runs and asks one question each, giving the command for a
+    yes and running none of them (REQ-005, REQ-011, US-001, US-002, US-003)."""
+
+    def text(self):
+        return " ".join((ROOT / "skills" / "standup" / "SKILL.md").read_text().split())
+
+    def test_standup_gathers_held_changes_and_waiting_runs(self):
+        text = self.text()
+        step = text[text.index("**Gather from the workflows.**"):text.index("**Name what was skipped.**")]
+        for words in ("python3 scripts/workflow_runs.py held --json", "python3 scripts/workflow_runs.py vote",
+                      "python3 scripts/workflow_runs.py due", "python3 scripts/workflow_runs.py waiting",
+                      "Pulse folder"):
+            self.assertIn(words, step)
+
+    def test_standup_asks_for_each_yes_and_gives_the_command(self):
+        text = self.text()
+        walk = text[text.index("**Walk the items"):text.index("**Suggest the order.**")]
+        for words in ('python3 scripts/workflow_runs.py propose <name> "<tag>" --date <tomorrow>',
+                      'python3 scripts/workflow_runs.py open <name> "<tag>"',
+                      'python3 scripts/workflow_runs.py decline <name> "<tag>"',
+                      "python3 scripts/workflow_runs.py settle <name>", "run-workflow"):
+            self.assertIn(words, walk)
+        self.assertNotIn("gh pr merge", text)
+
+    def test_standup_still_runs_nothing_itself(self):
+        rules = self.text()[self.text().index("## Rules"):]
+        self.assertIn("give the command or the one line to do it and leave running it to them", rules)
+        self.assertIn("Never ask \"shall I?\" and then do it.", rules)
 
 
 class DailyStep(unittest.TestCase):
