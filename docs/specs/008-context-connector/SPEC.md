@@ -1,8 +1,8 @@
 ---
 id: SPEC-008
-status: in-progress
+status: complete
 created: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
 owner: Pat
 ---
 
