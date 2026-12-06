@@ -924,18 +924,28 @@ folder = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(folder, "gh.log"), "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
 args = sys.argv[1:]
+said = json.load(open(os.path.join(folder, "said.json")))
 if args[:2] == ["pr", "view"]:
-    states = json.load(open(os.path.join(folder, "states.json")))
-    print(states.get(args[2], "OPEN"))
+    print(said.get("states", {}).get(args[2], "OPEN"))
+elif args[:2] == ["repo", "view"]:
+    print(said.get("visibility", "PUBLIC"))
+elif args[:2] == ["pr", "list"]:
+    print(said.get("listed", ""))
 elif args[:2] == ["pr", "create"]:
+    if said.get("create_fails"):
+        sys.stderr.write("could not create\\n")
+        sys.exit(1)
     print("https://github.com/example/factory/pull/77")
 else:
     sys.exit(1)
 """
+URL = "https://github.com/example/factory/pull/77"
+YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
 
 
 class Voted(Drafted):
-    """A held change put to the pulse, with a pulse folder whose answers the test writes, and a fake gh."""
+    """A held change put to the pulse, with a pulse folder whose answers the test writes, a fake gh, and an
+    origin on github.com that git pushes to a bare repo on disk."""
 
     def setUp(self):
         super().setUp()
@@ -947,9 +957,16 @@ class Voted(Drafted):
         self.bin.mkdir()
         (self.bin / "gh").write_text(FAKE_GH)
         (self.bin / "gh").chmod(0o755)
-        (self.bin / "states.json").write_text("{}")
+        self.said({})
         self.env = {"SANVIO_PULSE_FOLDER": str(self.pulse), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
         self.tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        self.remote = self.tmp / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True, capture_output=True)
+        self.git("remote", "add", "origin", "https://github.com/example/factory.git")
+        self.git("config", "url.{}.insteadOf".format(self.remote), "https://github.com/example/factory.git")
+
+    def said(self, value):
+        (self.bin / "said.json").write_text(json.dumps(value))
 
     def held_now(self):
         self.pattern()
@@ -962,33 +979,56 @@ class Voted(Drafted):
 
     def proposed(self):
         self.held_now()
-        done = self.act("propose", self.NAME, TAG, "--date", self.tomorrow)
+        done = self.act("propose", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
         return [q for q in (self.pulse / "questions.md").read_text().split("\n## ") if q.startswith("workflow-")][0]
 
-    def answer(self, *labels, day=None):
-        question = "workflow-supplier-terms-missing-payment-terms-" + date.today().isoformat()
+    def asked(self, day):
+        """Move the change's ask to day, as if it had been asked then."""
+        path = self.records / "_held.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[-1]["asked"] = day
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def closed(self):
+        """Proposed, and its day is over."""
+        self.proposed()
+        self.asked(YESTERDAY)
+
+    def answer(self, *labels, day=YESTERDAY, asked=YESTERDAY):
+        question = "workflow-supplier-terms-missing-payment-terms-" + asked
         for n, label in enumerate(labels):
             with open(self.pulse / "answers" / "person{}.jsonl".format(n), "a") as out:
-                out.write(json.dumps({"date": day or self.tomorrow, "id": question, "answer": label}) + "\n")
+                out.write(json.dumps({"date": day, "id": question, "answer": label}) + "\n")
+
+    def fresh_answers(self):
+        shutil.rmtree(self.pulse / "answers")
+        (self.pulse / "answers").mkdir()
 
     def gh_calls(self):
         path = self.bin / "gh.log"
         return [json.loads(line)["argv"] for line in path.read_text().splitlines()] if path.exists() else []
 
+    def remote_branches(self):
+        return subprocess.run(["git", "-C", str(self.remote), "branch"], capture_output=True, text=True).stdout
+
 
 class Vote(Voted):
-    """T017: a held change goes to the pulse only through propose, and its vote reads yes, no or still waiting
-    (REQ-005, AC-005)."""
+    """T017: a held change goes to the pulse only through propose, and its vote reads yes, no or still waiting,
+    once its day is over (REQ-005, AC-005)."""
 
-    def test_propose_puts_the_note_in_the_bank_for_that_date_and_marks_it_voting(self):
+    def test_vote_propose_puts_the_note_in_the_bank_on_the_first_free_day_and_marks_it_voting(self):
+        bank = self.pulse / "questions.md"
+        bank.write_text(bank.read_text() + "\n## trend-x\nDate: {}\nChip: Factory\nQuestion: Q?\n- Yes: y\n"
+                        "- No: n\n".format(self.tomorrow))
         question = self.proposed()
-        self.assertIn("Date: " + self.tomorrow, question)
-        self.assertIn("Chip: Workflow", question)
+        day = (date.today() + timedelta(days=2)).isoformat()
+        self.assertIn("Date: " + day, question)
+        self.assertTrue(question.startswith("workflow-supplier-terms-missing-payment-terms-" + day))
         [entry] = self.held_lines()
-        self.assertEqual((entry["state"], entry["asked"]), ("voting", self.tomorrow))
+        self.assertEqual((entry["state"], entry["asked"]), ("voting", day))
 
-    def test_propose_refused_by_pulse_changes_nothing(self):
+    def test_vote_propose_refused_by_pulse_changes_nothing(self):
         self.held_now()
         before = (self.records / "_held.jsonl").read_bytes()
         done = self.act("propose", self.NAME, TAG, "--date", date.today().isoformat())
@@ -997,34 +1037,58 @@ class Vote(Voted):
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
         self.assertNotIn("workflow-", (self.pulse / "questions.md").read_text())
 
-    def test_vote_reads_yes_no_and_waiting(self):
-        self.proposed()
+    def test_vote_reads_yes_no_and_waiting_once_the_day_is_over(self):
+        self.closed()
         for labels, said in ((("Yes", "Yes"), "waiting: fewer than three answered"),
                              (("Yes", "Yes", "No"), "yes"),
                              (("No", "No", "Yes", "Not yet"), "no"),
                              (("Yes", "No", "Not yet"), "waiting: no answer has the most"),
                              (("Not yet", "Not yet", "Yes"), "waiting: not yet")):
             with self.subTest(labels=labels):
-                shutil.rmtree(self.pulse / "answers")
-                (self.pulse / "answers").mkdir()
+                self.fresh_answers()
                 self.answer(*labels)
                 done = self.act("vote", self.NAME, TAG)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, said), done.stderr)
         self.assertEqual(self.held_lines()[0]["state"], "voting")  # vote reads, it never moves a change
 
-    def test_vote_counts_only_answers_on_the_day_it_was_asked_and_each_persons_last(self):
+    def test_vote_is_still_open_on_the_day_it_is_asked(self):
         self.proposed()
-        self.answer("Yes", "Yes", "Yes", day=date.today().isoformat())
-        self.answer("No", "No", "No")
+        self.asked(date.today().isoformat())
+        self.answer("Yes", "Yes", "Yes", day=date.today().isoformat(), asked=date.today().isoformat())
+        self.assertEqual(self.act("vote", self.NAME, TAG).stdout.strip(), "waiting: the vote is still open")
+
+    def test_vote_counts_only_answers_on_its_day_and_each_persons_last_that_day(self):
+        self.closed()
         self.answer("Yes", "Yes", "Yes")
-        self.assertEqual(self.act("vote", self.NAME, TAG).stdout.strip(), "yes")
+        self.answer("No", "No", "No")
+        self.answer("Yes", "Yes", "Yes", day=(date.today() - timedelta(days=2)).isoformat())
+        self.assertEqual(self.act("vote", self.NAME, TAG).stdout.strip(), "no")
 
     def test_vote_before_the_change_is_proposed_says_so(self):
         self.held_now()
-        done = self.act("vote", self.NAME, TAG)
-        self.assertEqual(done.stdout.strip(), "waiting: not put to the pulse yet")
+        self.assertEqual(self.act("vote", self.NAME, TAG).stdout.strip(), "waiting: not put to the pulse yet")
 
-    def test_decline_settles_a_change_so_it_needs_3_new_runs(self):
+    def test_vote_that_settled_nothing_is_asked_again_under_a_new_id(self):
+        self.closed()
+        self.answer("Yes", "Not yet")
+        done = self.act("propose", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        later = (date.today() + timedelta(days=2)).isoformat()  # tomorrow holds the first ask
+        [entry] = self.held_lines()
+        self.assertEqual((entry["state"], entry["asked"]), ("voting", later))
+        ids = [line for line in (self.pulse / "questions.md").read_text().splitlines()
+               if line.startswith("## workflow-")]
+        self.assertEqual(ids, ["## workflow-supplier-terms-missing-payment-terms-" + day
+                               for day in (self.tomorrow, later)])
+
+    def test_vote_still_open_or_decided_is_not_asked_again(self):
+        self.proposed()
+        self.assertEqual(self.act("propose", self.NAME, TAG).returncode, 1)
+        self.asked(YESTERDAY)
+        self.answer("Yes", "Yes", "Yes")
+        self.assertEqual(self.act("propose", self.NAME, TAG).returncode, 1)
+
+    def test_vote_decline_settles_a_change_so_it_needs_3_new_runs(self):
         self.proposed()
         done = self.act("decline", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -1032,85 +1096,148 @@ class Vote(Voted):
         self.assertEqual((entry["state"], entry["voted"]), ("declined", date.today().isoformat()))
         self.assertEqual(self.run_it("held", "--json").stdout.strip(), "[]")
 
+    def test_vote_held_reads_without_pruning(self):
+        old = (date.today() - timedelta(days=200)).isoformat()
+        self.records.mkdir(parents=True, exist_ok=True)
+        (self.records / "_held.jsonl").write_text(json.dumps({"workflow": self.NAME, "tag": "a", "state":
+                                                              "declined", "since": old, "voted": old}) + "\n")
+        before = (self.records / "_held.jsonl").read_bytes()
+        self.assertEqual(self.run_it("held", "--json").returncode, 0)
+        self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
+
 
 class PullRequest(Voted):
-    """T018: after a yes vote, open pushes the branch it held and opens one pull request whose body names each
-    run and quotes the correction; nothing merges (REQ-005, FS-003, AC-005, AC-011)."""
+    """T018: after a yes vote, open pushes the commit it held to its own branch and opens one pull request in
+    origin's repo, whose body names each run and the correction; nothing merges (REQ-005, FS-003, AC-005,
+    AC-011)."""
 
-    def setUp(self):
-        super().setUp()
-        self.remote = self.tmp / "remote.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True, capture_output=True)
-        self.git("remote", "add", "origin", str(self.remote))
-
-    def test_pr_body_names_each_run_quotes_the_correction_and_warns_of_the_source(self):
-        self.pattern(summary="Added the payment terms clause the draft left out @someone")
-        self.draft()
-        self.assertEqual(self.hold().returncode, 0)
+    def body(self):
         done = self.act("pr-body", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
-        body = done.stdout
+        return done.stdout
+
+    def test_pr_body_names_each_run_and_the_tag_in_a_public_repo(self):
+        self.pattern(summary="Added the clause the draft left out @someone")
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        self.act("propose", self.NAME, TAG)
+        body = self.body()
         for run in self.held_lines()[0]["runs"]:
             self.assertIn(run, body)
         self.assertIn(date.today().isoformat(), body)
-        self.assertIn("```text\nAdded the payment terms clause the draft left out @someone\n```", body)
+        self.assertIn("```text\n{}\n```".format(TAG), body)
+        self.assertNotIn("@someone", body)
         self.assertIn("workflow-updates", body)
         self.assertIn(self.held_lines()[0]["commit"], body)
         self.assertIn("never merges", body)
+        self.assertIn(["repo", "view", "example/factory", "--json", "visibility", "-q", ".visibility"],
+                      self.gh_calls())
+
+    def test_pr_body_quotes_the_summary_only_in_a_private_repo(self):
+        self.said({"visibility": "PRIVATE"})
+        self.pattern(summary="Added the clause the draft `left` out")
+        self.draft()
+        self.assertEqual(self.hold().returncode, 0)
+        self.act("propose", self.NAME, TAG)
+        self.assertIn("```text\nAdded the clause the draft 'left' out\n```", self.body())
 
     def test_pr_body_says_nothing_of_a_source_when_there_isnt_one(self):
         path = self.workflows / self.NAME / "workflow.json"
         manifest = json.loads(path.read_text())
         del manifest["source"]
         path.write_text(json.dumps(manifest))
-        self.held_now()
-        self.assertNotIn("workflow-updates", self.act("pr-body", self.NAME, TAG).stdout)
+        self.proposed()
+        self.assertNotIn("workflow-updates", self.body())
 
     def test_open_refuses_before_the_vote_is_yes(self):
-        self.proposed()
+        self.closed()
         for labels in ((), ("No", "No", "No"), ("Not yet", "Not yet", "Yes")):
             with self.subTest(labels=labels):
-                shutil.rmtree(self.pulse / "answers")
-                (self.pulse / "answers").mkdir()
+                self.fresh_answers()
                 self.answer(*labels)
                 done = self.act("open", self.NAME, TAG)
                 self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertEqual(self.gh_calls(), [])
-        self.assertEqual(subprocess.run(["git", "-C", str(self.remote), "branch"], capture_output=True,
-                                        text=True).stdout, "")
+                self.assertTrue(done.stderr.startswith("not opened: the team's vote isn't yes"), done.stderr)
+        self.assertEqual([c for c in self.gh_calls() if c[:2] == ["pr", "create"]], [])
+        self.assertEqual(self.remote_branches(), "")
 
     def test_open_after_a_yes_pushes_the_held_commit_and_opens_one_pull_request(self):
-        self.proposed()
+        self.closed()
         self.answer("Yes", "Yes", "Yes")
         done = self.act("open", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("https://github.com/example/factory/pull/77", done.stdout)
+        self.assertIn(URL, done.stdout)
         pushed = subprocess.run(["git", "-C", str(self.remote), "rev-parse", "refs/heads/" + BRANCH],
                                 capture_output=True, text=True).stdout.strip()
         [entry] = self.held_lines()
         self.assertEqual(pushed, entry["commit"])
-        self.assertEqual((entry["state"], entry["pr"]), ("opened", "https://github.com/example/factory/pull/77"))
-        [create] = self.gh_calls()
-        self.assertEqual(create[:2], ["pr", "create"])
+        self.assertEqual((entry["state"], entry["pr"]), ("opened", URL))
+        [create] = [c for c in self.gh_calls() if c[:2] == ["pr", "create"]]
         self.assertEqual(create[create.index("--head") + 1], BRANCH)
         self.assertEqual(create[create.index("--base") + 1], "main")
-        self.assertEqual(subprocess.run(["git", "-C", str(self.remote), "rev-parse", "--verify", "-q",
-                                         "refs/heads/main"], capture_output=True).returncode, 1)  # main untouched
+        self.assertEqual(create[create.index("--repo") + 1], "example/factory")
+        self.assertNotIn("main", self.remote_branches())  # only the change's branch was pushed
 
     def test_open_refuses_a_branch_that_moved_since_it_was_held(self):
-        self.proposed()
+        self.closed()
         self.answer("Yes", "Yes", "Yes")
         self.draft(self.inside("README.md"))
         done = self.act("open", self.NAME, TAG)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("moved", done.stderr)
-        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(self.remote_branches(), "")
 
-    def test_pr_body_merges_nothing_anywhere_in_the_script(self):
+    def test_open_refuses_a_held_entry_naming_another_branch(self):
+        self.closed()
+        self.answer("Yes", "Yes", "Yes")
+        path = self.records / "_held.jsonl"
+        row = json.loads(path.read_text())
+        row["branch"] = "main"
+        row["commit"] = self.git("rev-parse", "main").strip()
+        path.write_text(json.dumps(row) + "\n")
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("doesn't name its own branch", done.stderr)
+        self.assertEqual(self.remote_branches(), "")
+
+    def test_open_refuses_an_origin_that_isnt_github(self):
+        self.closed()
+        self.answer("Yes", "Yes", "Yes")
+        self.git("remote", "set-url", "origin", str(self.remote))
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("origin isn't a github.com repo", done.stderr)
+        self.assertEqual(self.remote_branches(), "")
+
+    def test_open_after_a_failed_create_finds_the_pull_request_or_says_to_run_again(self):
+        self.closed()
+        self.answer("Yes", "Yes", "Yes")
+        self.said({"create_fails": True})
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("Run open again", done.stderr)
+        self.assertEqual(self.held_lines()[0]["state"], "voting")
+        self.said({"create_fails": True, "listed": URL})
+        done = self.act("open", self.NAME, TAG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.held_lines()[0]["state"], self.held_lines()[0]["pr"]), ("opened", URL))
+
+    def test_open_without_gh_says_so_instead_of_a_traceback(self):
+        self.closed()
+        self.answer("Yes", "Yes", "Yes")
+        (self.bin / "gh").unlink()
+        env = dict(self.env, PATH=str(self.bin) + os.pathsep + "/usr/bin:/bin")
+        done = self.run_it("open", self.NAME, TAG, "--repo", str(self.repo), env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("not opened", done.stderr)
+
+    def test_open_merges_nothing_anywhere_in_the_script(self):
         source = SCRIPT.read_text()
         self.assertIsNone(re.search(r"""["']merge["']""", source))
         self.assertNotIn("--auto", source)
         self.assertNotIn("--force", source)
+        self.assertIsNone(re.search(r"""["']\+""", source))  # no forced refspec
 
 
 class Settle(Voted):
@@ -1121,7 +1248,7 @@ class Settle(Voted):
         prs = {"MERGED": "https://github.com/example/factory/pull/1",
                "CLOSED": "https://github.com/example/factory/pull/2",
                "OPEN": "https://github.com/example/factory/pull/3"}
-        (self.bin / "states.json").write_text(json.dumps({url: state for state, url in prs.items()}))
+        self.said({"states": {url: state for state, url in prs.items()}})
         for url in prs.values():
             self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
         self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
@@ -1136,6 +1263,14 @@ class Settle(Voted):
         done = self.run_it("settle", "supplier-terms", env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+
+    def test_settles_merged_leaves_a_run_waiting_when_gh_fails(self):
+        url = "https://github.com/example/factory/pull/1"
+        self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
+        (self.bin / "gh").write_text("#!/bin/sh\nexit 1\n")
+        done = self.run_it("settle", "supplier-terms", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.lines()[0]["approved"], "waiting")
 
 
@@ -1169,12 +1304,19 @@ class Standup(unittest.TestCase):
     def test_standup_asks_for_each_yes_and_gives_the_command(self):
         text = self.text()
         walk = text[text.index("**Walk the items"):text.index("**Suggest the order.**")]
-        for words in ('python3 scripts/workflow_runs.py propose <name> "<tag>" --date <tomorrow>',
+        for words in ('python3 scripts/workflow_runs.py propose <name> "<tag>"', "the first day the bank has free",
                       'python3 scripts/workflow_runs.py open <name> "<tag>"',
                       'python3 scripts/workflow_runs.py decline <name> "<tag>"',
                       "python3 scripts/workflow_runs.py settle <name>", "run-workflow"):
             self.assertIn(words, walk)
         self.assertNotIn("gh pr merge", text)
+
+    def test_standup_votes_only_with_the_pulse_cleared_and_can_always_drop_a_change(self):
+        text = self.text()
+        step = text[text.index("**Gather from the workflows.**"):text.index("**Name what was skipped.**")]
+        self.assertLess(step.index("is cleared"), step.index("workflow_runs.py vote"))
+        self.assertIn("With the pulse not cleared, the only question is whether to drop it.", step)
+        self.assertIn("ask it again, or drop it", step)
 
     def test_standup_still_runs_nothing_itself(self):
         rules = self.text()[self.text().index("## Rules"):]

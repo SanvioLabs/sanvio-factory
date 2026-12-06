@@ -623,9 +623,8 @@ def waiting_changes(records):
 
 
 def run_held(args):
-    """Each held change waiting for someone, one tab-separated line: workflow, tag, state, since. It proposes and
-    opens nothing (REQ-011); the only thing it writes is the pruning every command here does."""
-    prune_all(args.records)
+    """Each held change waiting for someone, one tab-separated line: workflow, tag, state, since. It reads only:
+    it proposes, opens and prunes nothing (REQ-011)."""
     found = waiting_changes(args.records)
     if args.json:
         print(json.dumps(found, sort_keys=True))
@@ -639,11 +638,11 @@ def run_note(args):
     """The held change's question in the pulse bank's format, with no Date: line, for pulse.py propose. It
     names the workflow, the confirmed tag and the runs' dates, never a record's summary (PRIV-003); for a
     restricted workflow the tag is the summary, which record already keeps to a kind with no figure in it. It
-    says where merging takes the workflow off workflow-updates (REQ-009). The id carries the day it was held, so
-    a correction that comes back after a no is a new question."""
+    says where merging takes the workflow off workflow-updates (REQ-009). Its id carries the day it's asked, or
+    the day it was held before then, so asking again, or after a no, is a new question."""
     manifest = manifest_of(args.dir, args.name)
     entry = held_change(args.records, args.name, args.tag, ("propose", "voting"))
-    sys.stdout.write(note_text(manifest, args.name, entry))
+    sys.stdout.write(note_text(manifest, args.name, entry, entry.get("asked") or entry.get("since")))
     return 0
 
 
@@ -680,15 +679,19 @@ def move(records, name, tag, frm, **fields):
     raise Refused("the change for {} isn't {} any more".format(tag, " or ".join(frm)))
 
 
-def note_text(manifest, name, entry):
-    """A held change's pulse question, as note prints it."""
+def question_id(name, tag, day):
+    return "workflow-{}-{}-{}".format(slug(name), slug(tag), slug(day))
+
+
+def note_text(manifest, name, entry, day):
+    """A held change's pulse question, its id carrying day."""
     runs = entry.get("runs") or []
-    dates = sorted({str(day) for day in entry.get("dates") or []})
+    dates = sorted({str(d) for d in entry.get("dates") or []})
     yes = "Open the drafted change as a pull request for review"
     if manifest.get("source"):
         yes += ", after which {} differs from its source and workflow-updates leaves it alone".format(name)
     return "\n".join([
-        "## " + question_id(name, entry),
+        "## " + question_id(name, entry.get("tag"), day),
         "Chip: Workflow",
         "Question: Change the {} workflow so its runs stop needing the \"{}\" correction, made in {} runs on {}?"
         .format(name, entry.get("tag"), len(runs), ", ".join(dates)),
@@ -697,41 +700,71 @@ def note_text(manifest, name, entry):
         "- No: Leave the workflow as it is"]) + "\n"
 
 
-def question_id(name, entry):
-    return "workflow-{}-{}-{}".format(slug(name), slug(entry.get("tag")), slug(entry.get("since")))
+def tool(argv, cwd=None):
+    """(exit status, stdout, stderr) of a command, with a missing program or a timeout as a failure rather than
+    a traceback."""
+    import subprocess
+    try:
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return 1, "", "{} didn't run: {}".format(argv[0], err)
+    return done.returncode, done.stdout, done.stderr
+
+
+def free_day(folder):
+    """The first day after today with no question dated for it in the pulse bank, which takes one a day."""
+    import pulse
+    questions, _ = pulse.read_bank(folder)
+    taken = {q["date"] for q in questions if q.get("has_date")}
+    day = date.today() + timedelta(days=1)
+    while day.isoformat() in taken:
+        day += timedelta(days=1)
+    return day.isoformat()
 
 
 def run_propose(args):
-    """Put a held change to the pulse for --date: its note goes to pulse.py propose, which checks the bank and
-    the date, and only once that succeeds is the change marked as voting. Run by the person, on their yes at
-    standup (REQ-011)."""
-    import subprocess
+    """Put a held change to the pulse, on --date or the first free day after today: its note goes to pulse.py
+    propose, which checks the bank and the date, and only once that succeeds is the change marked as voting. A
+    change already put to the pulse whose day has passed with no yes or no is asked again under a new id. Run by
+    the person, on their yes at standup (REQ-011)."""
+    import pulse
     import tempfile
     manifest = manifest_of(args.dir, args.name)
-    entry = held_change(args.records, args.name, args.tag, ("propose",))
+    entry = held_change(args.records, args.name, args.tag, ("propose", "voting"))
+    if entry.get("state") == "voting":
+        said, why = tally_vote(entry, args.name)
+        if said != "waiting" or why == "the vote is still open":
+            raise Refused("the team's vote is {}: it isn't asked again".format(why or said))
+    try:
+        day = args.date or free_day(pulse.pulse_folder())
+    except pulse.Refused as why:
+        raise Refused(str(why))
     with tempfile.TemporaryDirectory() as tmp:
         note = Path(tmp) / "proposal.md"
-        note.write_text(note_text(manifest, args.name, entry), encoding="utf-8")
-        done = subprocess.run([sys.executable, str(ROOT / "scripts" / "pulse.py"), "propose", "--file", str(note),
-                               "--date", args.date], capture_output=True, text=True, timeout=120)
-    if done.returncode != 0:
-        raise Refused((done.stderr or done.stdout).strip() or "pulse.py propose failed")
-    move(args.records, args.name, args.tag, ("propose",), state="voting", asked=args.date)
-    print(done.stdout.strip())
+        note.write_text(note_text(manifest, args.name, entry, day), encoding="utf-8")
+        code, out, err = tool([sys.executable, str(ROOT / "scripts" / "pulse.py"), "propose", "--file", str(note),
+                               "--date", day])
+    if code != 0:
+        raise Refused((err or out).strip() or "pulse.py propose failed")
+    move(args.records, args.name, args.tag, ("propose", "voting"), state="voting", asked=day)
+    print(out.strip())
     return 0
 
 
 def tally_vote(entry, name):
     """("yes" | "no" | "waiting", why) for a change put to the pulse: each person's last answer on the day it
-    was asked. Yes or No wins only with more answers than every other label, and only with three or more."""
+    was asked, read once that day is over. Yes or No wins only with more answers than every other label, and
+    only with three or more."""
     if entry.get("state") != "voting" or not entry.get("asked"):
         return "waiting", "not put to the pulse yet"
+    if str(entry["asked"]) >= date.today().isoformat():
+        return "waiting", "the vote is still open"
     import pulse
     try:
         folder = pulse.pulse_folder()
     except pulse.Refused as why:
         return "waiting", str(why)
-    labels = pulse.tally(folder, entry["asked"])[0].get(question_id(name, entry), [])
+    labels = pulse.tally(folder, entry["asked"])[0].get(question_id(name, entry.get("tag"), entry["asked"]), [])
     if len(labels) < pulse.MIN_TO_SHOW:
         return "waiting", "fewer than three answered"
     counts = sorted(((labels.count(label), label) for label in set(labels)), reverse=True)
@@ -759,68 +792,113 @@ def run_decline(args):
     return 0
 
 
-def pr_body(manifest, name, entry, records):
-    """The pull request's body: why it exists, the correction quoted from the newest run it came from, each run
-    by date, the source warning, and that a person merges it."""
+def plain(text):
+    """text on one line, with nothing that breaks out of a code span or a fenced block."""
+    return " ".join(str(text).replace("`", "'").split())
+
+
+def github_repo(repo):
+    """owner/repo of the checkout's origin, or Refused: a pull request only opens on github.com, in the repo the
+    branch is pushed to."""
+    code, out, err = tool(["git", "-C", str(repo), "config", "--get", "remote.origin.url"])
+    match = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", out.strip()) if code == 0 else None
+    if not match:
+        raise Refused("not opened: origin isn't a github.com repo")
+    return match.group(1)
+
+
+def private(slug_):
+    """Whether gh says the repo is private. Anything else, an error included, counts as not private."""
+    code, out, _ = tool(["gh", "repo", "view", slug_, "--json", "visibility", "-q", ".visibility"])
+    return code == 0 and out.strip() == "PRIVATE"
+
+
+def pr_body(manifest, name, entry, records, is_private):
+    """The pull request's body: why it exists, the correction, each run by date, the source warning, and that a
+    person merges it. The correction is the newest run's confirmed summary only in a private repo; in any
+    other the tag stands for it, and the summary stays on the machine (PRIV-003)."""
     by_run = {e.get("run"): e for e in read_records(records, name)}
     runs = entry.get("runs") or []
-    summary = next((by_run[run].get("summary") for run in reversed(runs) if by_run.get(run, {}).get("summary")),
-                   entry.get("tag"))
-    summary = " ".join(str(summary).replace("`", "'").split())
+    summary = entry.get("tag")
+    if is_private:
+        summary = next((by_run[run].get("summary") for run in reversed(runs)
+                        if by_run.get(run, {}).get("summary")), summary)
     lines = ["This changes the `{}` workflow. The factory's daily run drafted it from a correction people made "
              "in {} of its runs, and the team voted yes on the pulse question asked {}.".format(
                  name, len(runs), entry.get("asked")),
-             "", "The correction, as the person who confirmed it last described it:", "", "```text", summary, "```",
-             "", "The runs it came from:", ""]
+             "", "The correction{}:".format(", as the person who confirmed it last described it" if is_private
+                                            else ", by its tag; the summaries stay on the machine"),
+             "", "```text", plain(summary), "```", "", "The runs it came from:", ""]
     dates = entry.get("dates") or []
     for place, run in enumerate(runs):
-        lines.append("- {}: `{}`".format(dates[place] if place < len(dates) else "unknown date", run))
-    source = manifest.get("source")
-    if source:
-        lines += ["", "Merging it makes `workflows/{}/` differ from its source, {}, so `workflow-updates` leaves "
-                  "this workflow alone from then on.".format(name, source.get("repo") if isinstance(source, dict)
-                                                             else source)]
+        lines.append("- {}: `{}`".format(plain(dates[place]) if place < len(dates) else "unknown date", plain(run)))
+    if manifest.get("source"):
+        lines += ["", "Merging it makes `workflows/{}/` differ from the source it was installed from, so "
+                  "`workflow-updates` leaves this workflow alone from then on.".format(name)]
     lines += ["", "It changes only files in `workflows/{}/`, and `check_workflow.py` printed PASS on commit "
               "`{}`. The factory never merges it: a person reviews it and merges it, or closes it.".format(
-                  name, entry.get("commit"))]
+                  name, plain(entry.get("commit")))]
     return "\n".join(lines) + "\n"
 
 
 def run_pr_body(args):
     manifest = manifest_of(args.dir, args.name)
-    entry = held_change(args.records, args.name, args.tag, ("propose", "voting"))
-    sys.stdout.write(pr_body(manifest, args.name, entry, args.records))
+    entry = held_change(args.records, args.name, args.tag, ("voting",))
+    sys.stdout.write(pr_body(manifest, args.name, entry, args.records, private(github_repo(args.repo))))
     return 0
 
 
+def opened_already(slug_, branch):
+    """The link of the open pull request from branch, if gh finds one."""
+    code, out, _ = tool(["gh", "pr", "list", "--repo", slug_, "--head", branch, "--state", "open", "--json",
+                         "url", "-q", ".[0].url"])
+    url = out.strip() if code == 0 else ""
+    return url if PULL.match(url) else None
+
+
 def run_open(args):
-    """After the team's yes, push the held commit to its branch and open one pull request into main. Run by the
-    person, on their yes at standup. Refused before the vote is yes, or if the branch has moved since it was
-    checked. It never pushes anywhere but that branch and never merges."""
-    import subprocess
+    """After the team's yes, push the held commit to its own branch and open one pull request into main, in the
+    repo origin names. Run by the person, on their yes at standup. Refused before the vote is yes, for a branch
+    that isn't the one branch_for() names, if the branch has moved since it was checked, or if the commit
+    changes anything judged() refuses. It never pushes anywhere but that branch, never forces, and never
+    merges (FS-003)."""
     import tempfile
     manifest = manifest_of(args.dir, args.name)
     entry = held_change(args.records, args.name, args.tag, ("voting",))
     said, why = tally_vote(entry, args.name)
     if said != "yes":
-        raise Refused("the team's vote isn't yes: {}".format(why or said))
-    branch, commit = entry.get("branch"), entry.get("commit")
-    if git(args.repo, "rev-parse", "--verify", "-q", "refs/heads/{}^{{commit}}".format(branch)).strip() != commit:
-        raise Refused("{} has moved since it was held at {}: hold it again".format(branch, commit))
-    git(args.repo, "push", "origin", "{}:refs/heads/{}".format(commit, branch))
-    with tempfile.TemporaryDirectory() as tmp:
-        body = Path(tmp) / "body.md"
-        body.write_text(pr_body(manifest, args.name, entry, args.records), encoding="utf-8")
-        done = subprocess.run(["gh", "pr", "create", "--base", MAIN, "--head", branch, "--title",
-                               "Workflow {}: {}".format(args.name, args.tag), "--body-file", str(body)],
-                              cwd=str(args.repo), capture_output=True, text=True, timeout=120)
-    url = done.stdout.strip().splitlines()[-1:] if done.returncode == 0 else []
-    if not url or not PULL.match(url[0]):
-        raise Refused("{} was pushed, but gh pr create failed: {}".format(branch, (done.stderr or done.stdout)
-                                                                         .strip()))
-    move(args.records, args.name, args.tag, ("voting",), state="opened", pr=url[0],
-         voted=date.today().isoformat())
-    print("Opened {}".format(url[0]))
+        raise Refused("not opened: the team's vote isn't yes: {}".format(why or said))
+    branch, commit = entry.get("branch"), str(entry.get("commit"))
+    try:
+        since = date.fromisoformat(str(entry.get("since")))
+    except ValueError:
+        raise Refused("not opened: the held change has no date it can read")
+    if branch != branch_for(args.name, args.tag, since) or not re.match(r"^[0-9a-f]{40}$", commit):
+        raise Refused("not opened: the held change doesn't name its own branch and commit")
+    slug_ = github_repo(args.repo)
+    try:
+        if git(args.repo, "rev-parse", "--verify", "-q", "refs/heads/{}^{{commit}}".format(branch)).strip() != commit:
+            raise Refused("not opened: {} has moved since it was held at {}: hold it again".format(branch, commit))
+        judged(args.name, changes(args.repo, git(args.repo, "merge-base", BASE, commit).strip(), commit))
+        git(args.repo, "push", "origin", "{}:refs/heads/{}".format(commit, branch))
+    except NotHeld as why:
+        raise Refused("not opened: " + str(why)[len("not held: "):])
+    url = opened_already(slug_, branch)
+    if not url:
+        with tempfile.TemporaryDirectory() as tmp:
+            body = Path(tmp) / "body.md"
+            body.write_text(pr_body(manifest, args.name, entry, args.records, private(slug_)), encoding="utf-8")
+            code, out, err = tool(["gh", "pr", "create", "--repo", slug_, "--base", MAIN, "--head", branch,
+                                   "--title", "Workflow {}: {}".format(args.name, args.tag), "--body-file",
+                                   str(body)], cwd=str(args.repo))
+        last = out.strip().splitlines()[-1:] if code == 0 else []
+        url = last[0] if last and PULL.match(last[0]) else opened_already(slug_, branch)
+    if not url:
+        raise Refused("not opened: {} was pushed, but no pull request opened: {}. Run open again".format(
+            branch, (err or out).strip() or "gh said nothing"))
+    move(args.records, args.name, args.tag, ("voting",), state="opened", pr=url, voted=date.today().isoformat())
+    print("Opened {}".format(url))
     return 0
 
 
@@ -828,18 +906,16 @@ def run_settle(args):
     """Settle each waiting run whose pull request has merged (yes) or closed (no), asking gh for its state. A
     run with no pull request, or one still open, stays waiting; a link that isn't a GitHub pull request is never
     passed to gh (REQ-013, AC-009)."""
-    import subprocess
     manifest_of(args.dir, args.name)
     for entry in read_records(args.records, args.name):
         pr = entry.get("pr")
         if entry.get("approved") != "waiting" or not pr:
             continue
         if not PULL.match(str(pr)):
-            print("{}: {} isn't a pull request link, left waiting".format(entry.get("run"), pr))
+            print("{}: not a pull request link, left waiting".format(entry.get("run")))
             continue
-        done = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], capture_output=True,
-                              text=True, timeout=120)
-        state = done.stdout.strip() if done.returncode == 0 else ""
+        code, out, _ = tool(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"])
+        state = out.strip() if code == 0 else ""
         answer = {"MERGED": "yes", "CLOSED": "no"}.get(state)
         if not answer:
             print("{}: {}, left waiting".format(entry.get("run"), state.lower() or "gh couldn't say"))
@@ -889,7 +965,7 @@ def build_parser():
     note.add_argument("name")
     note.add_argument("tag")
     propose = commands.add_parser("propose", help="put a held change to the pulse for a date, on a person's yes")
-    propose.add_argument("--date", required=True)
+    propose.add_argument("--date")
     vote = commands.add_parser("vote", help="how the team voted on a held change")
     decline = commands.add_parser("decline", help="settle a held change as a no")
     body = commands.add_parser("pr-body", help="the pull request body a held change would open with")

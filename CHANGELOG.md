@@ -44,11 +44,12 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
 
-The fourth part of SPEC-010. `standup` now lists the workflow changes the daily run holds and the workflow runs still waiting for an answer, one question each. The person runs the command the answer gives:
+The fourth part of SPEC-010. `standup` now lists the workflow changes the daily run holds and the workflow runs still waiting for an answer, one question each, reading only. The person runs the command the answer gives:
 
-- `python3 scripts/workflow_runs.py propose <name> "<tag>" --date <tomorrow>` puts the change to the team's pulse, through `pulse.py propose`.
-- `vote` reads the team's answers on that day: yes or no only with three or more answers and a clear most.
-- After a yes, `open` checks the branch is still at the commit `hold` checked, pushes it, and opens one pull request into main. The body names each run by date, quotes the correction, and says whether merging takes an installed workflow off `workflow-updates`. Nothing in the script merges.
+- `python3 scripts/workflow_runs.py propose <name> "<tag>"` puts the change to the team's pulse on the first day the bank has free, through `pulse.py propose`. A vote that ended with too few answers, a tie or `Not yet` can be asked again.
+- `vote` reads the team's answers once the day is over: yes or no only with three or more answers and a clear most. Standup runs it only where the pulse folder is cleared.
+- After a yes, `open` checks three things: the branch is the change's own, it's still at the commit `hold` checked, and that commit still stays inside the workflow's folder. It then pushes that commit and opens one pull request into main, in the github.com repo origin names. If the pull request opened but wasn't recorded, running it again records it. Nothing in the script merges or forces.
+- The pull request body names each run by date and the correction. In a public repo the correction is named by its tag only, and the summaries stay on the machine. The body also says whether merging takes an installed workflow off `workflow-updates`.
 - `decline` records a no, and that correction then needs 3 new runs to come back.
 - `settle <name>` settles each waiting loop run whose pull request merged (yes) or closed (no).
 

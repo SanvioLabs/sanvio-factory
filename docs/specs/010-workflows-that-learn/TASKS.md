@@ -94,11 +94,11 @@ a test the task writes, in [`tests/test_workflow_runs.py`](../../../tests/test_w
 - [x] T017 Read a held change's vote from the pulse summary: yes, no or still waiting
   - Requirements: REQ-005, AC-005
   - Depends on: T015
-  - Verification: `python3 -m unittest tests.test_workflow_runs -k vote`
+  - Verification: `python3 -m unittest tests.test_workflow_runs -k Vote`
 - [x] T018 Write the pull request body naming each run and quoting the correction, with no merge anywhere in the script
   - Requirements: REQ-005, FS-003, AC-005
   - Depends on: T017
-  - Verification: `python3 -m unittest tests.test_workflow_runs -k pr_body`
+  - Verification: `python3 -m unittest tests.test_workflow_runs -k PullRequest`
 - [x] T019 Add the standup step: one question per held change and per waiting approval, the pulse proposal and the pull request only on a yes
   - Requirements: REQ-005, REQ-011, US-001, US-002, US-003
   - Depends on: T014, T017, T018
@@ -405,13 +405,13 @@ OK
 Command:
 
 ```
-python3 -m unittest tests.test_workflow_runs -k vote
+python3 -m unittest tests.test_workflow_runs -k Vote
 ```
 
 Result:
 
 ```
-Ran 4 tests in 12.980s
+Ran 10 tests in 28.477s
 
 OK
 ```
@@ -421,13 +421,13 @@ OK
 Command:
 
 ```
-python3 -m unittest tests.test_workflow_runs -k pr_body
+python3 -m unittest tests.test_workflow_runs -k PullRequest
 ```
 
 Result:
 
 ```
-Ran 3 tests in 6.487s
+Ran 11 tests in 32.973s
 
 OK
 ```
@@ -443,7 +443,7 @@ python3 -m unittest tests.test_workflow_runs -k standup
 Result:
 
 ```
-Ran 3 tests in 0.001s
+Ran 4 tests in 0.001s
 
 OK
 ```
@@ -459,7 +459,7 @@ python3 -m unittest tests.test_workflow_runs -k settles_merged
 Result:
 
 ```
-Ran 2 tests in 0.881s
+Ran 3 tests in 1.264s
 
 OK
 ```
@@ -472,13 +472,13 @@ the plan has silently dropped.
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
 | US-001 | T019, T021 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | IN PROGRESS |
-| US-002 | T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup` | PASS |
+| US-002 | T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k PullRequest` | PASS |
 | US-003 | T019, T021 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k standup`; `python3 -m unittest tests.test_workflow_runs -k docs_say` | IN PROGRESS |
 | REQ-001 | T001, T006 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k record_writes`; `python3 -m unittest tests.test_workflow_runs -k skill_records_the_run` | PASS |
 | REQ-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | PASS |
 | REQ-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | IN PROGRESS |
 | REQ-004 | T008, T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three`; `python3 -m unittest tests.test_workflow_runs -k hold_refuses_a_tag` | IN PROGRESS |
-| REQ-005 | T017, T018, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body`; `python3 -m unittest tests.test_workflow_runs -k standup` | PASS |
+| REQ-005 | T017, T018, T019 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k Vote`; `python3 -m unittest tests.test_workflow_runs -k PullRequest`; `python3 -m unittest tests.test_workflow_runs -k standup` | PASS |
 | REQ-006 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | PASS |
 | REQ-007 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | PASS |
 | REQ-008 | T012, T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k due`; `python3 -m unittest tests.test_workflow_runs -k daily_step` | PASS |
@@ -491,7 +491,7 @@ the plan has silently dropped.
 | AC-002 | T008, T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three`; `python3 -m unittest tests.test_workflow_runs -k hold_refuses_a_tag` | IN PROGRESS |
 | AC-003 | T009 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k only_its_own` | IN PROGRESS |
 | AC-004 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | PASS |
-| AC-005 | T017, T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k vote`; `python3 -m unittest tests.test_workflow_runs -k pr_body` | PASS |
+| AC-005 | T017, T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k Vote`; `python3 -m unittest tests.test_workflow_runs -k PullRequest` | PASS |
 | AC-006 | T010 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k declined` | PASS |
 | AC-007 | T015 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k held` | PASS |
 | AC-008 | T002, T003 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary`; `python3 -m unittest tests.test_workflow_runs -k unconfirmed` | PASS |
@@ -500,7 +500,7 @@ the plan has silently dropped.
 | AC-011 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | PASS |
 | FS-001 | T008 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pattern_at_three` | PASS |
 | FS-002 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | IN PROGRESS |
-| FS-003 | T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k pr_body` | PASS |
+| FS-003 | T018 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k PullRequest` | PASS |
 | SEC-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | IN PROGRESS |
 | SEC-002 | T013 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k hold_refuses` | IN PROGRESS |
 | PRIV-001 | T005, T007 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
@@ -527,3 +527,5 @@ Verification Evidence above.
 | HIGH | Phase 3's review found: `hold`'s refusal carried paths and tool output into a report the skill's Rules keep them out of; the flag-off path read summaries as JSON; `--base` was free and the entry named only a branch; a draft could edit its own manifest, evals and tests, or add a link; the check ran on the working tree with the whole environment; a change voted down or merged could never come back; `_held.jsonl` was kept forever; and three tests couldn't fail. Fixed in the same pull request, each with a test that fails on the code before the fix (the race test was checked by removing the check under the lock) | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | reviewer agent, phase 3 | FIXED |
 | MEDIUM | Held open for Pat. `note`'s pulse question carries figures ("3 runs", the run dates) and the workflow's name. `factory-trends`' Rules say a drafted question never holds a figure or a project name, but T014 asks for the runs by date in the note, and REQ-005 asks for the daily recommendation's shape. Nothing calls `note` until phase 4's `standup`, so it needs ruling before phase 4: either the Rules cover only the trend question, or the dates move to the pull request body and the question names only the change | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md) | reviewer agent, phase 3 | RULED: Pat, 2026-12-05, the rule covers the trend question; written into factory-trends' Rules |
 | INFO | Phase 4 leaves these IN PROGRESS for the eval (T020) or the docs (T021). They rest on how the drafting agent follows the daily step, which `hold` can't see: REQ-003, AC-003, REQ-004, AC-002, AC-010's report line, FS-002, SEC-001, SEC-002, PRIV-002, PRIV-003 and OBS-001. US-001 and US-003 also wait on the docs. Nothing proposes or opens a change unless a person runs `propose` or `open`. `open` refuses unless the vote is yes and the branch is still at the commit `hold` checked, and nothing in the script merges | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/standup/SKILL.md`](../../../skills/standup/SKILL.md) | implement-spec, phase 4 | OPEN |
+| HIGH | Phase 4's review found: a vote that settled nothing was stuck for good; the vote was counted while its day was still open; `gh pr create` didn't name the repo; `open` trusted the branch and commit in `_held.jsonl` and could have pushed to main; a push followed by a failed create left the record saying not opened; `propose` took tomorrow even when the trend question had it; `held` pruned while standup called it read-only; and the vote tests used answers pulse can't record. Fixed in the same pull request, each with a test that fails on the code before it (checked by removing each guard). AC-005 names `pulse.py summary`; `vote` uses the same counts through `pulse.tally`, each person's last answer on the day | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/standup/SKILL.md`](../../../skills/standup/SKILL.md) | reviewer agent, phase 4 | FIXED |
+| MEDIUM | For Pat to confirm. REQ-005 asks the pull request body to quote the correction, and a run's summary is free text that PRIV-002 keeps clean only by instruction. `open` quotes the newest summary only when `gh` says the repo is private; in any other repo, or when `gh` can't say, the body names the correction by its tag and the summaries stay on the machine. The safer reading was taken; Pat may rule the other way before the first real `open` | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | reviewer agent, phase 4 | OPEN |
