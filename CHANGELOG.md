@@ -42,6 +42,24 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
+
+The fourth part of SPEC-010. `standup` now lists the workflow changes the daily run holds and the workflow runs still waiting for an answer, one question each. The person runs the command the answer gives:
+
+- `python3 scripts/workflow_runs.py propose <name> "<tag>" --date <tomorrow>` puts the change to the team's pulse, through `pulse.py propose`.
+- `vote` reads the team's answers on that day: yes or no only with three or more answers and a clear most.
+- After a yes, `open` checks the branch is still at the commit `hold` checked, pushes it, and opens one pull request into main. The body names each run by date, quotes the correction, and says whether merging takes an installed workflow off `workflow-updates`. Nothing in the script merges.
+- `decline` records a no, and that correction then needs 3 new runs to come back.
+- `settle <name>` settles each waiting loop run whose pull request merged (yes) or closed (no).
+
+`factory-trends`' rule against figures and project names in a drafted question covers the trend question it drafts, not a held workflow change's question (ruled by Pat, 2026-12-05).
+
+**Needs:** 2026-12-05: The daily run can draft a workflow change and hold it for your yes
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/standup/SKILL.md`](skills/standup/SKILL.md), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-05: The daily run can draft a workflow change and hold it for your yes
 
 The third part of SPEC-010. `factory-trends`' daily run now looks at every workflow that isn't retired (`python3 scripts/workflow_runs.py due`) and writes one line for each in a new `## Workflows` section of its report. Until `SANVIO_WORKFLOW_LEARNING` is `on`, and it stays off until the pass's eval passes every case, the run only lists each recurring correction's tag and count, and drafts nothing. With it on, for each recurring correction the agent drafts one change. The change goes on a dated local branch in a worktree, stays inside the workflow's folder, and is never pushed. `workflow_runs.py hold` keeps it waiting for your yes, pinned to the commit it checked. `hold` refuses a draft that:
