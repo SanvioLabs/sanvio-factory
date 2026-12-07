@@ -133,7 +133,7 @@ Evidence, never "probably passes". The `verify-done` skill does exactly this.
 - [ ] Acceptance criteria pass
 - [ ] Unit tests pass (`python3 -m unittest discover -s tests`)
 - [ ] Security requirements verified
-- [ ] AI evaluation suite passes: every case in `examples/workflow-learning/evals/` (Q6)
+- [ ] AI evaluation suite passes: every case in [`examples/workflow-learning/evals/`](../../../examples/workflow-learning/evals/) (Q6)
 - [ ] Documentation updated
 - [ ] Independent review completed (`review-spec`)
 
@@ -554,7 +554,7 @@ the plan has silently dropped.
 | PRIV-003 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | IN PROGRESS |
 | PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | PASS |
 | OBS-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | IN PROGRESS |
-| EVAL-REQ-001 | T020 | `examples/workflow-learning/evals/` | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | IN PROGRESS |
+| EVAL-REQ-001 | T020 | [`examples/workflow-learning/evals/`](../../../examples/workflow-learning/evals/) | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | IN PROGRESS |
 | NFR-001 | T011 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | PASS |
 
 Status values, and only these: `NOT STARTED`, `IN PROGRESS`, `PASS`, `FAIL`,

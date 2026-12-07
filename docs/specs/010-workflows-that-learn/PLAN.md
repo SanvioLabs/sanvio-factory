@@ -68,7 +68,7 @@ Three new flows, all local:
 |---|---|
 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | `record`, `approve`, `patterns`, `hold`, `held`, `vote`, `prune` |
 | [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py) | Its tests |
-| `examples/workflow-learning/evals/` | EVAL-REQ-001's cases |
+| [`examples/workflow-learning/evals/`](../../../examples/workflow-learning/evals/) | EVAL-REQ-001's cases |
 
 ## Data Model Changes
 
