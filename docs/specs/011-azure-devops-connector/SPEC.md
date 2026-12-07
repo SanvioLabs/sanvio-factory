@@ -208,8 +208,7 @@ Deferred to a later spec:
 - `auto_merge` for Azure Repos.
 - The github-status mod, factory-floor's pull request links and the
   factory-dashboard's wait times for Azure DevOps.
-- Azure DevOps Server (on-premises), unless Q4 says the first customer needs
-  it.
+- Azure DevOps Server (on-premises) (Q4).
 - `dispatch` to or from a factory on Azure DevOps.
 
 ## Open Questions
@@ -217,9 +216,9 @@ Deferred to a later spec:
 - [x] Q1. How does a work item become ready, and how is it marked blocked? **Tags: `loop-ready` and `loop:blocked`, mirroring the GitHub labels, so any process template works and the team keeps its own board columns.** (Pat, 2026-12-07)
 - [x] Q2. Which transport? **Scripts call Azure DevOps' REST API from Python's standard library; sessions use Microsoft's Azure DevOps MCP server with its lookup tools only.** (Pat, 2026-12-07)
 - [x] Q3. Which sign-in? **Entra ID through `az login`: the scripts take a short-lived token from `az` when they need one, and no long-lived secret is kept. Which permissions each command needs is still to be named with the customer's admin, in planning.** (Pat, 2026-12-07)
-- [ ] Q4. Azure DevOps Services (dev.azure.com) only, or Azure DevOps Server on-premises too? (ask: the customer, through Pat)
-- [ ] Q5. Which session connector, and which of its tools count as lookups? Where is the customer's approval of it and of Azure DevOps recorded, so `check_setup.py` and the loop can check it? (ask: Pat)
+- [x] Q4. Azure DevOps Services or Server? **Services, dev.azure.com. Server stays out of scope.** (Pat, 2026-12-07)
+- [x] Q5. Where is the customer's approval recorded? **A row in `company/DATA.md` for the Azure DevOps source: its organisation and projects, `Cleared: yes`, and where the written approval is. `check_setup.py` and the loop refuse an Azure DevOps project without it.** Which of the MCP server's tools count as lookups is settled in planning, against the server's actual tool list. (Pat, 2026-12-07)
 - [x] Q6. Which goal ships first? **Goal 4, the read-only session connector. Then the loop, reviews, standup and work-report.** (Pat, 2026-12-07)
-- [ ] Q7. Is the backend chosen per project, so one factory holds a GitHub project and an Azure DevOps project at once, or per factory? (ask: Pat)
-- [ ] Q8. What counts as a pull request's checks passing on Azure Repos (build validation policies, status checks) for the review grade, and what request rate must the loop stay under? (ask: Pat)
-- [ ] Q9. Do the customer's branch policies require anything of a pull request the loop opens (a minimum number of reviewers, a linked work item, a comment resolution policy)? (ask: the customer, through Pat)
+- [x] Q7. Per project or per factory? **Per project, from its `origin`: github.com or dev.azure.com. One factory holds both.** (Pat, 2026-12-07)
+- [x] Q8. What counts as checks passing? **Every required branch policy evaluation on the pull request has succeeded, as Azure Repos itself gates completion.** The request rate is settled in planning against Azure DevOps' published limits. (Pat, 2026-12-07)
+- [x] Q9. What do the customer's branch policies require? **Design for any policy: the loop links the work item, never completes the pull request, and reports a policy that blocks completion without trying to satisfy it. A person completes it.** (Pat, 2026-12-07)
