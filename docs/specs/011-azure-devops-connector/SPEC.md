@@ -182,7 +182,7 @@ changes.
 | ID | Requirement |
 |---|---|
 | NFR-001 | The loop stays within Azure DevOps' request limits for the organisation (Q8 names the number). |
-| NFR-002 | The scripts stay on Python 3.9's standard library, as the rest of [`scripts/`](../../../scripts/) does, unless Q2 picks a tool that has to be installed, in which case `check_setup.py` checks for it. |
+| NFR-002 | The scripts stay on Python 3.9's standard library, as the rest of [`scripts/`](../../../scripts/) does, (Q2). `az` is needed for the sign-in only (Q3), and `check_setup.py` checks it's there and signed in. |
 
 ## Constraints
 
@@ -198,8 +198,8 @@ changes.
   confirmation).
 - An Azure DevOps organisation and project to test against, with a sign-in
   whose permissions the customer's admin grants.
-- The choice of transport in Q2, which decides whether `az` or an MCP server
-  has to be installed.
+- `az` on each machine, for the Entra ID sign-in (Q3), and Microsoft's Azure
+  DevOps MCP server for sessions (Q2).
 
 ## Out of Scope
 
@@ -214,12 +214,12 @@ Deferred to a later spec:
 
 ## Open Questions
 
-- [ ] Q1. How does a work item become ready for the loop, and how is it marked blocked: a tag (`loop-ready`, `loop:blocked`), a board column or state, or both? (ask: Pat, with the customer's team)
-- [ ] Q2. Which transport: the `az` CLI with its `azure-devops` extension, Azure DevOps' REST API called from Python's standard library, or Microsoft's Azure DevOps MCP server? It decides what gets installed and how the sign-in reaches the scripts. (ask: Pat)
-- [ ] Q3. Which sign-in, and with which permissions: a personal access token kept in the keychain, an Entra ID sign-in through `az login`, or a service principal? Which scopes does each command need (work items read and write, code read and write, pull request threads)? (ask: Pat, with the customer's Azure DevOps admin)
+- [x] Q1. How does a work item become ready, and how is it marked blocked? **Tags: `loop-ready` and `loop:blocked`, mirroring the GitHub labels, so any process template works and the team keeps its own board columns.** (Pat, 2026-12-07)
+- [x] Q2. Which transport? **Scripts call Azure DevOps' REST API from Python's standard library; sessions use Microsoft's Azure DevOps MCP server with its lookup tools only.** (Pat, 2026-12-07)
+- [x] Q3. Which sign-in? **Entra ID through `az login`: the scripts take a short-lived token from `az` when they need one, and no long-lived secret is kept. Which permissions each command needs is still to be named with the customer's admin, in planning.** (Pat, 2026-12-07)
 - [ ] Q4. Azure DevOps Services (dev.azure.com) only, or Azure DevOps Server on-premises too? (ask: the customer, through Pat)
 - [ ] Q5. Which session connector, and which of its tools count as lookups? Where is the customer's approval of it and of Azure DevOps recorded, so `check_setup.py` and the loop can check it? (ask: Pat)
-- [ ] Q6. Which goal ships first? Goal 4, the read-only connector, is the smallest and needs nothing in `loop.py`; Goal 1 is the largest. (ask: Pat)
+- [x] Q6. Which goal ships first? **Goal 4, the read-only session connector. Then the loop, reviews, standup and work-report.** (Pat, 2026-12-07)
 - [ ] Q7. Is the backend chosen per project, so one factory holds a GitHub project and an Azure DevOps project at once, or per factory? (ask: Pat)
 - [ ] Q8. What counts as a pull request's checks passing on Azure Repos (build validation policies, status checks) for the review grade, and what request rate must the loop stay under? (ask: Pat)
 - [ ] Q9. Do the customer's branch policies require anything of a pull request the loop opens (a minimum number of reviewers, a linked work item, a comment resolution policy)? (ask: the customer, through Pat)
