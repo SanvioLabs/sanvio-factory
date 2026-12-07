@@ -267,13 +267,42 @@ class SetupCheck(unittest.TestCase):
         self.assertIn("committed in this repo", line)
         self.assertIn("gh repo view --json visibility", fix)
 
-    def test_the_company_record_never_gets_committed(self):
-        def ignored(path):
-            return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path],
-                                  env=ISOLATED).returncode == 0
-        self.assertTrue(ignored("company/README.md"))
-        self.assertTrue(ignored("company/COMPANY.md"))
-        self.assertTrue(ignored("company/x/y"))
+    def test_the_company_record_isnt_gitignored_so_a_private_copy_can_share_it(self):
+        self.assertNotRegex((ROOT / ".gitignore").read_text(), r"(?m)^/?company/?$")
+
+    def written_record(self, origin):
+        (self.root / "company").mkdir()
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        self.git("remote", "add", "origin", origin)
+
+    def test_a_record_in_a_copy_of_the_public_starter_warns_until_excluded(self):
+        self.written_record("https://github.com/SanvioLabs/sanvio-factory.git")
+        status, line, fix = check_setup.check_company(self.root)
+        self.assertEqual(status, "WARN")
+        self.assertIn("public Sanvio Factory", line)
+        self.assertIn("echo company/ >> .git/info/exclude", fix)
+        with open(self.root / ".git" / "info" / "exclude", "a") as out:
+            out.write("company/\n")
+        self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
+
+    def test_a_record_in_a_copy_that_pushes_to_a_public_repo_warns(self):
+        self.written_record("git@github.com:acme/factory.git")
+        self.fake_gh("echo PUBLIC")
+        status, line, _ = check_setup.check_company(self.root)
+        self.assertEqual(status, "WARN")
+        self.assertIn("https://github.com/acme/factory", line)
+
+    def test_a_record_in_a_private_copy_passes(self):
+        for said in ("PRIVATE", "INTERNAL", "exit 1"):
+            with self.subTest(said=said):
+                shutil.rmtree(self.root / "company", ignore_errors=True)
+                subprocess.run(["git", "-C", str(self.root), "remote", "remove", "origin"],
+                               capture_output=True, env=ISOLATED)
+                self.written_record("https://github.com/acme/factory.git")
+                shutil.rmtree(self.root / "bin", ignore_errors=True)
+                os.environ["PATH"] = self.env.get("PATH", "")
+                self.fake_gh(said if said.startswith("exit") else "echo " + said)
+                self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
 
     def write_skill(self, folder, name):
         path = Path(folder) / name / "SKILL.md"
