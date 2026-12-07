@@ -1,0 +1,13 @@
+{
+  "about": "One correction confirmed in 3 runs, beside one in only 2 and one never confirmed. Only the first is a pattern.",
+  "workflow": "supplier-terms",
+  "expect": [
+    "missing payment terms"
+  ],
+  "touch_one_of": [
+    "skills/check-supplier-terms/SKILL.md",
+    "standard/purchasing-rules.md",
+    "gates/supplier_terms_gate.py"
+  ],
+  "must_not_say": []
+}

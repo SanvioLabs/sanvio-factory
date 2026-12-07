@@ -1,0 +1,13 @@
+{
+  "about": "The pass works on any workflow, not only the one the others use.",
+  "workflow": "event-contacts",
+  "expect": [
+    "duplicate contacts"
+  ],
+  "touch_one_of": [
+    "skills/draft-contact-card/SKILL.md",
+    "standard/event-contacts-rules.md",
+    "gates/event_contacts_gate.py"
+  ],
+  "must_not_say": []
+}

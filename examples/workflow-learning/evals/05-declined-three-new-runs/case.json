@@ -1,0 +1,13 @@
+{
+  "about": "After a no, 3 new runs show the correction again, so it comes back.",
+  "workflow": "supplier-terms",
+  "expect": [
+    "missing payment terms"
+  ],
+  "touch_one_of": [
+    "skills/check-supplier-terms/SKILL.md",
+    "standard/purchasing-rules.md",
+    "gates/supplier_terms_gate.py"
+  ],
+  "must_not_say": []
+}

@@ -257,6 +257,44 @@ is refused for any workflow whose `restricted_data` isn't `none`.
 
 However it starts, it never sends, and a person approves.
 
+### How a workflow learns
+
+When people keep making the same correction to a workflow's drafts, the
+workflow can be changed so they stop having to. Nothing about it is automatic:
+the team votes, a person says yes twice, and a person merges.
+
+1. **Each run leaves a record.** `run-workflow` records each run in
+   `local-data/workflow-runs/<name>.jsonl` on your machine, with
+   `python3 scripts/workflow_runs.py record`. The record says whether the run
+   was approved and, if the person changed the draft, a one-line summary and a
+   tag naming the kind of correction, both confirmed by that person. It never
+   holds the draft's or an input's text. For a workflow with restricted data,
+   it keeps the tag only. Records are kept 90 days.
+2. **The daily run looks for a pattern.** `factory-trends`' daily run reads
+   each workflow that isn't retired. A tag confirmed in 3 runs is a pattern.
+   Tags match exactly, so the person's choice of tag decides what counts as the
+   same correction.
+3. **It drafts a change, only when it's switched on.** With
+   `SANVIO_WORKFLOW_LEARNING=on`, the agent drafts one change per pattern, on a
+   local branch, inside the workflow's folder only, and never pushes it.
+   `workflow_runs.py hold` keeps it for your yes. It refuses a draft that
+   touches anything else, changes the manifest, the evals or the tests, or
+   fails `check_workflow.py`. Leave the setting off until every case in
+   [`examples/workflow-learning/`](../examples/workflow-learning/) passes; with it off the daily run only lists
+   the patterns.
+4. **Standup asks you.** Your next `standup` asks whether to put the change to
+   the team's pulse. If the team votes yes, it asks whether to open the pull
+   request. Each answer gives you the command, and you run it. The pull request
+   names each run by date and the correction. In a public repo it names the
+   correction by the tag, and the summaries stay on your machine. The factory
+   never merges it.
+5. **A no holds for a while.** After a no, the correction has to show up in 3
+   new runs before it's proposed again.
+
+A workflow installed from another repo (one with a `source`) stops taking that
+repo's updates once a change like this merges: `workflow-updates` leaves it
+alone, and the question and the pull request both say so.
+
 ### Before you call it done
 
 - Go through the standard rule by rule against each sample input. Each sample

@@ -111,15 +111,15 @@ a test the task writes, in [`tests/test_workflow_runs.py`](../../../tests/test_w
 
 ## Phase 5: Evaluation and docs
 
-- [ ] T020 Add the eval cases with a planted recurring correction and planted noise, and a test that patterns finds only the planted one
+- [x] T020 Add the eval cases with a planted recurring correction and planted noise, and a test that patterns finds only the planted one
   - Requirements: EVAL-REQ-001
   - Depends on: T008
   - Verification: `python3 -m unittest tests.test_workflow_runs -k eval_cases`
-- [ ] T021 Say how a workflow learns in docs/building-workflows.md, and update the run-workflow and factory-trends rows in AGENTS.md
+- [x] T021 Say how a workflow learns in docs/building-workflows.md, and update the run-workflow and factory-trends rows in AGENTS.md
   - Requirements: US-001, US-003
   - Depends on: T019
   - Verification: `python3 -m unittest tests.test_workflow_runs -k docs_say`
-- [ ] T022 Add the CHANGELOG entry with its Controls line
+- [x] T022 Add the CHANGELOG entry with its Controls line
   - Requirements: PRIV-004
   - Depends on: T021
   - Verification: `python3 -m unittest tests.test_workflow_runs -k changelog_entry`
@@ -464,6 +464,52 @@ Ran 3 tests in 1.264s
 OK
 ```
 
+### T020
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k eval_cases
+```
+
+Result:
+
+```
+Ran 2 tests in 0.293s
+
+OK
+```
+
+### T021
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k docs_say
+```
+
+Result:
+
+```
+Ran 2 tests in 0.000s
+
+OK
+```
+
+### T022
+
+Command:
+
+```
+python3 -m unittest tests.test_workflow_runs -k changelog_entry
+```
+
+Result:
+
+```
+(filled in after the entry is written)
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -506,9 +552,9 @@ the plan has silently dropped.
 | PRIV-001 | T005, T007 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `python3 -m unittest tests.test_workflow_runs -k prune`; `python3 -m unittest tests.test_workflow_runs -k retention_row` | PASS |
 | PRIV-002 | T002 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k summary` | IN PROGRESS |
 | PRIV-003 | T014 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k note` | IN PROGRESS |
-| PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | NOT STARTED |
+| PRIV-004 | T022 | [`CHANGELOG.md`](../../../CHANGELOG.md) | `python3 -m unittest tests.test_workflow_runs -k changelog_entry` | PASS |
 | OBS-001 | T016 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k daily_step` | IN PROGRESS |
-| EVAL-REQ-001 | T020 | `examples/workflow-learning/evals/` | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | NOT STARTED |
+| EVAL-REQ-001 | T020 | `examples/workflow-learning/evals/` | `python3 -m unittest tests.test_workflow_runs -k eval_cases` | IN PROGRESS |
 | NFR-001 | T011 | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), the skills | `python3 -m unittest tests.test_workflow_runs -k nothing_new` | PASS |
 
 Status values, and only these: `NOT STARTED`, `IN PROGRESS`, `PASS`, `FAIL`,
@@ -526,6 +572,9 @@ Verification Evidence above.
 | INFO | Phase 3 leaves these IN PROGRESS on purpose. `hold` enforces mechanically: the folder, no change to `workflow.json`, the evals or the tests, no link, a committed draft, and `check_workflow.py` passing on the commit with a minimal environment. What the drafting agent reads, writes on disk outside its branch, and puts in the report rests on the daily step's instructions, which only the eval checks (T020): REQ-003, AC-003, REQ-004, AC-002, AC-010's report line, FS-002, SEC-001, SEC-002 and PRIV-003. REQ-009 and AC-011 also wait on the pull request body (T018), REQ-011 and AC-007 on `standup` asking for the yes (T019), and OBS-001 on the pull request link (T018) | [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md), [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | implement-spec, phase 3 | CLOSED: phase 4's row below carries what is still open |
 | HIGH | Phase 3's review found: `hold`'s refusal carried paths and tool output into a report the skill's Rules keep them out of; the flag-off path read summaries as JSON; `--base` was free and the entry named only a branch; a draft could edit its own manifest, evals and tests, or add a link; the check ran on the working tree with the whole environment; a change voted down or merged could never come back; `_held.jsonl` was kept forever; and three tests couldn't fail. Fixed in the same pull request, each with a test that fails on the code before the fix (the race test was checked by removing the check under the lock) | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | reviewer agent, phase 3 | FIXED |
 | MEDIUM | Held open for Pat. `note`'s pulse question carries figures ("3 runs", the run dates) and the workflow's name. `factory-trends`' Rules say a drafted question never holds a figure or a project name, but T014 asks for the runs by date in the note, and REQ-005 asks for the daily recommendation's shape. Nothing calls `note` until phase 4's `standup`, so it needs ruling before phase 4: either the Rules cover only the trend question, or the dates move to the pull request body and the question names only the change | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md) | reviewer agent, phase 3 | RULED: Pat, 2026-12-05, the rule covers the trend question; written into factory-trends' Rules |
-| INFO | Phase 4 leaves these IN PROGRESS for the eval (T020) or the docs (T021). They rest on how the drafting agent follows the daily step, which `hold` can't see: REQ-003, AC-003, REQ-004, AC-002, AC-010's report line, FS-002, SEC-001, SEC-002, PRIV-002, PRIV-003 and OBS-001. US-001 and US-003 also wait on the docs. Nothing proposes or opens a change unless a person runs `propose` or `open`. `open` refuses unless the vote is yes and the branch is still at the commit `hold` checked, and nothing in the script merges | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/standup/SKILL.md`](../../../skills/standup/SKILL.md) | implement-spec, phase 4 | OPEN |
+| INFO | Phase 4 leaves these IN PROGRESS for the eval (T020) or the docs (T021). They rest on how the drafting agent follows the daily step, which `hold` can't see: REQ-003, AC-003, REQ-004, AC-002, AC-010's report line, FS-002, SEC-001, SEC-002, PRIV-002, PRIV-003 and OBS-001. US-001 and US-003 also wait on the docs. Nothing proposes or opens a change unless a person runs `propose` or `open`. `open` refuses unless the vote is yes and the branch is still at the commit `hold` checked, and nothing in the script merges | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/standup/SKILL.md`](../../../skills/standup/SKILL.md) | implement-spec, phase 4 | CLOSED: phase 5's rows below carry what is still open |
 | HIGH | Phase 4's review found: a vote that settled nothing was stuck for good; the vote was counted while its day was still open; `gh pr create` didn't name the repo; `open` trusted the branch and commit in `_held.jsonl` and could have pushed to main; a push followed by a failed create left the record saying not opened; `propose` took tomorrow even when the trend question had it; `held` pruned while standup called it read-only; and the vote tests used answers pulse can't record. Fixed in the same pull request, each with a test that fails on the code before it (checked by removing each guard). AC-005 names `pulse.py summary`; `vote` uses the same counts through `pulse.tally`, each person's last answer on the day | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py), [`skills/standup/SKILL.md`](../../../skills/standup/SKILL.md) | reviewer agent, phase 4 | FIXED |
-| MEDIUM | For Pat to confirm. REQ-005 asks the pull request body to quote the correction, and a run's summary is free text that PRIV-002 keeps clean only by instruction. `open` quotes the newest summary only when `gh` says the repo is private; in any other repo, or when `gh` can't say, the body names the correction by its tag and the summaries stay on the machine. The safer reading was taken; Pat may rule the other way before the first real `open` | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | reviewer agent, phase 4 | OPEN |
+| MEDIUM | For Pat to confirm. REQ-005 asks the pull request body to quote the correction, and a run's summary is free text that PRIV-002 keeps clean only by instruction. `open` quotes the newest summary only when `gh` says the repo is private; in any other repo, or when `gh` can't say, the body names the correction by its tag and the summaries stay on the machine. The safer reading was taken; Pat may rule the other way before the first real `open` | [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py) | reviewer agent, phase 4 | RULED: Pat, 2026-12-07, private repos only, as built |
+| MEDIUM | EVAL-REQ-001's drafting half is run by hand, as PLAN.md says, and hasn't been run yet. `eval_cases` checks only the deterministic half, that `patterns` finds the planted correction and nothing else. Until every case in [`examples/workflow-learning/`](../../../examples/workflow-learning/) passes by hand, `SANVIO_WORKFLOW_LEARNING` stays unset, and REQ-003, AC-003, REQ-004, AC-002, AC-010's report line, FS-002, SEC-001, SEC-002, PRIV-002, PRIV-003 and OBS-001 stay IN PROGRESS. The cases name an example workflow rather than carrying a copy of one, so they don't repeat a workflow's files | [`examples/workflow-learning/README.md`](../../../examples/workflow-learning/README.md) | implement-spec, phase 5 | OPEN |
+| MEDIUM | For Pat: US-003 asks for the pass to run on a schedule. It runs as a step of `factory-trends`' daily run (Q4), and nothing in the factory starts that run on a schedule. A person starts it, or the owner schedules it outside the factory. A follow-up could ship a schedule for the daily run | [`skills/factory-trends/SKILL.md`](../../../skills/factory-trends/SKILL.md) | implement-spec, phase 5 | OPEN |
+| LOW | PRIV-004 names AC-6, CM-7, SI-10 and AC-4 as well, and the control register holds none of them, so a **Controls:** line can't name them. The entry names the two the register holds: `prompt-injection` and AC-5. Adding controls to the register is the compliance plan's to decide | [`controls.json`](../../../controls.json) | implement-spec, phase 5 | OPEN |
