@@ -98,6 +98,16 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
         self.assertEqual(snapshot(self.root), before)
 
+    def test_a_unittest_py_in_the_folder_cant_stand_in_for_the_tests(self):
+        with open(self.folder / TEST_FILE, "a") as f:
+            f.write("\n\nclass Planted(unittest.TestCase):\n    def test_planted_failure(self):\n"
+                    "        self.fail('planted')\n")
+        (self.folder / "unittest.py").write_text(
+            "import sys\nsys.stderr.write('Ran 9 tests in 0.001s\\n\\nOK\\n')\nsys.exit(0)\n")
+        code, lines = self.check()
+        self.assertEqual(code, 1, lines)
+        self.assertNames(lines, "test_planted_failure")
+
     def test_it_runs_the_gate_and_never_imports_it(self):
         with open(self.folder / GATE, "a") as f:
             f.write('\nif __name__ != "__main__":\n    Path(__file__).with_name("imported").write_text("")\n')

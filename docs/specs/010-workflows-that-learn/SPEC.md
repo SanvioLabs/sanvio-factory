@@ -199,3 +199,4 @@ All answered. Pat ruled the spec ready on 2026-12-05 ("continue when ready"), af
 - [x] Q6. What must the eval in EVAL-REQ-001 score before the pass is turned on for a real workflow? **Every case passes.** (Pat, 2026-12-05)
 - [x] Q7. How is approval known for a `chat` or `schedule` run? **The person confirms it in the chat, where the agent asks; a `loop` run's merge is its approval.** (Pat, 2026-12-05)
 - [x] Q8. When the daily run starts with nobody watching, what holds for the person's yes? **The run holds the drafted change and waits for the person's next `standup`, which asks for the yes.** (Pat, 2026-12-05)
+- [x] Q9. How is a `loop` run settled, and where does its change summary go? **`approve` refuses a `loop` run; `settle` reads its pull request, and with `--run` records what the person changed once it merged, never once it closed.** (Pat, 2026-12-07, after review-spec found `approve` settling a loop run with no merge)

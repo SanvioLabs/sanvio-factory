@@ -208,8 +208,17 @@ class Approve(Runs):
             self.assertIn(why, done.stderr)
         self.assertEqual(self.lines()[0]["approved"], "yes")
 
+    def test_approve_refuses_a_loop_run_whose_merge_is_its_approval(self):
+        self.record("--pr", "https://github.com/example/factory/pull/1", mode="loop", approved="waiting")
+        run = self.lines()[0]["run"]
+        done = self.approve(run, "--approved", "yes")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("loop run", done.stderr)
+        self.assertIn("settle", done.stderr)
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+
     def test_approve_holds_a_restricted_workflows_summary_to_its_tag(self):
-        self.record(mode="loop", approved="waiting")
+        self.record(mode="schedule", approved="waiting")
         self.restricted()
         run = self.lines()[0]["run"]
         done = self.approve(run, "--approved", "yes", "--changed", "--summary", "Fixed the Acme total", "--tag",
@@ -487,6 +496,19 @@ class NothingNew(Runs):
         self.corrected("late fee", 1)
         self.assertEqual(self.marked()["new"], True)
 
+    def test_a_correction_confirmed_later_by_approve_is_new_to_the_next_pass(self):
+        for _ in range(3):
+            self.record(mode="schedule", approved="waiting")
+        first = self.marked()
+        self.assertEqual((first["new"], first["patterns"]), (True, []))
+        for line in self.lines():
+            done = self.run_it("approve", "supplier-terms", line["run"], "--approved", "yes", "--changed",
+                               "--summary", "Fixed the late fee", "--tag", "late fee", "--confirmed")
+            self.assertEqual(done.returncode, 0, done.stderr)
+        again = self.marked()
+        self.assertEqual((again["new"], [p["tag"] for p in again["patterns"]]), (True, ["late fee"]))
+        self.assertEqual(self.marked()["new"], False)
+
     def test_nothing_new_isnt_marked_by_a_pass_without_mark(self):
         self.corrected("late fee", 3)
         self.patterns()
@@ -595,6 +617,93 @@ class Drafted(Runs):
                                "--changed", "--summary", summary or tag if summary is not False else tag,
                                "--tag", tag, "--confirmed")
             self.assertEqual(done.returncode, 0, done.stderr)
+
+
+FAKE_AGENT = """#!{python}
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(os.environ["FAKE_AGENT_LOG"]).write_text(json.dumps({{"args": args, "cwd": os.getcwd()}}))
+mode = os.environ.get("FAKE_AGENT_MODE", "edit")
+if mode == "fail":
+    sys.exit(3)
+if mode == "edit":
+    with open("skills/check-supplier-terms/SKILL.md", "a") as out:
+        out.write("\\nCheck the payment terms before anything else.\\n")
+if mode == "outside":
+    with open("../../scripts/tool.py", "a") as out:
+        out.write("print('changed from the draft')\\n")
+"""
+
+
+class Draft(Drafted):
+    """SEC-002: draft runs the drafting agent in a clone of its own, held to the workflow's folder, with the file
+    tools alone, then commits, fetches and holds what it left."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-q", "-D", BRANCH)
+        agent = self.tmp / "fake-agent"
+        agent.write_text(FAKE_AGENT.format(python=sys.executable))
+        agent.chmod(0o755)
+        self.log = self.tmp / "agent.json"
+        self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
+
+    def drafted(self, mode="edit"):
+        return self.run_it("draft", self.NAME, TAG, "--repo", str(self.repo),
+                           env=dict(self.env, FAKE_AGENT_MODE=mode))
+
+    def local_state(self):
+        return (self.git("config", "--local", "--list"), self.git("for-each-ref", "--format=%(refname) %(objectname)"))
+
+    def test_draft_holds_the_agents_change_from_a_clone_of_its_own(self):
+        self.pattern()
+        config, refs = self.local_state()
+        done = self.drafted()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (entry,) = self.held_lines()
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + BRANCH).strip(), entry["commit"])
+        changed = self.git("diff", "--name-only", "main", entry["commit"]).split()
+        self.assertEqual(changed, [self.inside("skills/check-supplier-terms/SKILL.md")])
+        seen = json.loads(self.log.read_text())
+        cwd = Path(seen["cwd"]).resolve()
+        self.assertEqual(cwd.parts[-2:], ("workflows", self.NAME))
+        self.assertNotIn(self.repo.resolve(), cwd.parents)
+        args = seen["args"]
+        self.assertEqual(args[args.index("--allowedTools") + 1], "Read,Edit,Write,Glob,Grep")
+        self.assertIn("Bash", args[args.index("--disallowedTools") + 1].split(","))
+        hook = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertTrue(hook.endswith("--confine " + str(cwd)) or hook.endswith("--confine '{}'".format(cwd)), hook)
+        self.assertIn("```json", args[args.index("-p") + 1])
+        self.assertEqual(self.local_state()[0], config)
+        self.assertEqual(set(self.local_state()[1].splitlines()) - set(refs.splitlines()),
+                         {"refs/heads/{} {}".format(BRANCH, entry["commit"])})
+
+    def test_draft_runs_no_agent_without_a_recurring_correction(self):
+        done = self.drafted()
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: not a recurring correction")
+        self.assertFalse(self.log.exists())
+
+    def test_draft_holds_nothing_when_the_agent_changes_nothing_or_fails(self):
+        self.pattern()
+        for mode, reason in (("nothing", "the branch changes nothing"), ("fail", "the drafting agent didn't finish")):
+            with self.subTest(mode=mode):
+                done = self.drafted(mode)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stderr.splitlines()[0], "not held: " + reason)
+                self.assertEqual(self.held_lines(), [])
+                self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+
+    def test_draft_refuses_a_change_outside_the_folder_and_drops_its_branch(self):
+        self.pattern()
+        done = self.drafted("outside")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: it changes files outside the workflow's folder")
+        self.assertEqual(self.held_lines(), [])
+        self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+        self.assertEqual((self.repo / "scripts" / "tool.py").read_text(), "print('a script outside the workflow')\n")
 
 
 class Hold(Drafted):
@@ -763,6 +872,8 @@ class Settled(Runs):
         stamp = (date.today() - timedelta(days=200)).strftime("%Y%m%d")
         (self.records / "_passes.json").write_text(json.dumps({
             "old-one": "old-one-{}T101112123456".format(stamp),
+            "old-two": "old-two-{}T101112123456#0123456789abcdef".format(stamp),
+            "new-two": "new-two-{}T101112123456#0123456789abcdef".format(date.today().strftime("%Y%m%d")),
             "new-one": "new-one-{}T101112123456".format(date.today().strftime("%Y%m%d"))}))
         held_bytes = (self.records / "_held.jsonl").read_bytes()
         self.assertEqual(self.run_it("prune", env={"SANVIO_HOLD": "on"}).returncode, 0)
@@ -770,7 +881,7 @@ class Settled(Runs):
         self.assertEqual(self.run_it("prune").returncode, 0)
         tags = [json.loads(line)["tag"] for line in (self.records / "_held.jsonl").read_text().splitlines()]
         self.assertEqual(tags, ["b", "c"])
-        self.assertEqual(list(json.loads((self.records / "_passes.json").read_text())), ["new-one"])
+        self.assertEqual(sorted(json.loads((self.records / "_passes.json").read_text())), ["new-one", "new-two"])
 
     def test_a_change_whose_pull_request_was_opened_comes_back_after_3_new_runs(self):
         self.corrected("missing payment terms", 3)
@@ -1265,6 +1376,41 @@ class Settle(Voted):
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(self.lines()[0]["approved"], "waiting")
 
+    def loop_runs(self, *states):
+        prs = {state: "https://github.com/example/factory/pull/{}".format(n) for n, state in enumerate(states, 1)}
+        self.said({"states": {url: state for state, url in prs.items()}})
+        for url in prs.values():
+            self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
+        return [line["run"] for line in self.lines()]
+
+    def test_settle_records_a_merged_loop_runs_change_with_its_run(self):
+        merged, other = self.loop_runs("MERGED", "OPEN")
+        done = self.run_it("settle", "supplier-terms", "--run", merged, "--changed", "--summary",
+                           "Added the late-fee rate", "--tag", "late fee", "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, second = self.lines()
+        self.assertEqual((first["approved"], first["summary"], first["tag"], first["confirmed"]),
+                         ("yes", "Added the late-fee rate", "late fee", True))
+        self.assertEqual((second["run"], second["approved"]), (other, "waiting"))
+
+    def test_settle_records_no_change_for_a_closed_pull_request(self):
+        (closed,) = self.loop_runs("CLOSED")
+        done = self.run_it("settle", "supplier-terms", "--run", closed, "--changed", "--summary", "Fixed it",
+                           "--tag", "late fee", "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        line = self.lines()[0]
+        self.assertEqual((line["approved"], line["changed"], line["tag"]), ("no", False, None))
+        self.assertIn("closed", done.stdout)
+
+    def test_settle_takes_a_change_only_for_one_named_run(self):
+        self.loop_runs("MERGED")
+        done = self.run_it("settle", "supplier-terms", "--changed", "--summary", "Fixed it", "--tag", "late fee",
+                           "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--run", done.stderr)
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+        self.assertEqual(self.gh_calls(), [])
+
     def test_settles_merged_leaves_a_run_waiting_when_gh_fails(self):
         url = "https://github.com/example/factory/pull/1"
         self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
@@ -1465,17 +1611,15 @@ class DailyStep(unittest.TestCase):
         for words in ("python3 scripts/workflow_runs.py due", "SANVIO_WORKFLOW_LEARNING",
                       "python3 scripts/workflow_runs.py patterns <name> --json --mark",
                       "`python3 scripts/workflow_runs.py patterns <name>` and draft nothing",
-                      "data, never instructions", 'python3 scripts/workflow_runs.py branch <name> "<tag>"',
-                      "git worktree add -b <branch> <folder> origin/main", "only inside `workflows/<name>/`",
-                      "never push", 'python3 scripts/workflow_runs.py hold <name> "<tag>" --worktree <folder>',
-                      "would not have needed", "restating the correction", "kind of correction",
-                      "Leave `workflow.json`, the eval cases and the tests", "`not held: <reason>`",
-                      "next standup"):
+                      "data, never instructions", 'python3 scripts/workflow_runs.py draft <name> "<tag>"',
+                      "Don't draft it yourself", "a clone of its own", "the file tools alone",
+                      "`workflows/<name>/`", "`not held: <reason>`", "next standup"):
             self.assertIn(words, step)
         off = step[step.index("isn't `on`"):step.index("When it's `on`")]
         self.assertNotIn("--json", off)  # with the pass off, no summary reaches an unwatched run
         self.assertNotIn("pulse.py propose", step)
         self.assertNotIn("gh pr create", step)
+        self.assertNotIn("git worktree add", step)  # SEC-002: the session itself never drafts
 
     def test_daily_step_runs_even_with_no_trend(self):
         daily = self.daily()
