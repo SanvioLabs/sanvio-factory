@@ -1,6 +1,6 @@
 ---
 id: SPEC-011
-status: draft
+status: ready
 created: 2026-12-07
 updated: 2026-12-07
 owner: Pat
@@ -212,6 +212,8 @@ Deferred to a later spec:
 - `dispatch` to or from a factory on Azure DevOps.
 
 ## Open Questions
+
+All answered. Pat ruled the spec ready on 2026-12-07, after the last answer, with Goal 4 planned first (Q6).
 
 - [x] Q1. How does a work item become ready, and how is it marked blocked? **Tags: `loop-ready` and `loop:blocked`, mirroring the GitHub labels, so any process template works and the team keeps its own board columns.** (Pat, 2026-12-07)
 - [x] Q2. Which transport? **Scripts call Azure DevOps' REST API from Python's standard library; sessions use Microsoft's Azure DevOps MCP server with its lookup tools only.** (Pat, 2026-12-07)
