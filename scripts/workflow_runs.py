@@ -30,6 +30,7 @@ then. It never holds a draft's text or an input's. Standard library only, Python
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -222,6 +223,9 @@ def prune_held(folder):
             os.replace(temporary, path)
 
 
+RUN_DATE = re.compile(r"-(\d{8})T\d{12}(#[0-9a-f]{16})?$")  # a pass mark's run id, and its digest if it has one
+
+
 def prune_passes(folder):
     """Drop a workflow's last-pass mark once the run it names is past keeping, none while names.held(). Its
     records are gone by then, so the next pass reads nothing new either way."""
@@ -236,9 +240,8 @@ def prune_passes(folder):
             return
         if not isinstance(passes, dict):
             return
-        kept = {name: run for name, run in passes.items()
-                if isinstance(run, str) and re.search(r"-(\d{8})T\d{12}$", run)
-                and re.search(r"-(\d{8})T\d{12}$", run).group(1) >= oldest}
+        kept = {name: mark for name, mark in passes.items()
+                if isinstance(mark, str) and RUN_DATE.search(mark) and RUN_DATE.search(mark).group(1) >= oldest}
         if kept != passes:
             temporary = path.with_name(path.name + ".tmp")
             temporary.write_text(json.dumps(kept, sort_keys=True) + "\n", encoding="utf-8")
@@ -346,8 +349,20 @@ def countable(entries, held):
             and str(entry.get("run", "")) > after.get(entry.get("tag"), "")]
 
 
+def pass_mark(records, name, entries):
+    """What a marked pass over name records: the newest run id, then # and a digest of the records file, so a
+    run settled later through approve or settle is new to the next pass as much as a run recorded later is
+    (REQ-004). A mark written before the digest names only the run, and reads as new once."""
+    newest = max([str(entry.get("run", "")) for entry in entries] + [""])
+    try:
+        text = records_path(records, name).read_bytes()
+    except OSError:
+        text = b""
+    return "{}#{}".format(newest, hashlib.sha256(text).hexdigest()[:16])
+
+
 def last_pass(records, name):
-    """The newest run id the last marked pass over name read, or "" when there was none."""
+    """The mark the last marked pass over name wrote (pass_mark()), or "" when there was none."""
     try:
         passes = json.loads((Path(records) / PASSES).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -375,15 +390,15 @@ def mark_pass(records, name, newest):
 
 def run_patterns(args):
     """The corrections that recur in one workflow's records, read from its own file alone (REQ-003). With
-    --mark, a workflow with no run newer than the last marked pass reports nothing new and no patterns, so the
+    --mark, a workflow whose records haven't changed since the last marked pass reports nothing new and no patterns, so the
     pass drafts nothing and spends no tokens on it (NFR-001), and the newest run read is marked."""
     manifest_of(args.dir, args.name)
     entries = read_records(args.records, args.name)
-    newest = max([str(entry.get("run", "")) for entry in entries] + [""])
-    new = newest > last_pass(args.records, args.name)
+    mark = pass_mark(args.records, args.name, entries)
+    new = mark != last_pass(args.records, args.name)
     found = recurring(countable(entries, read_held(args.records, args.name))) if new or not args.mark else []
     if args.mark and new:
-        mark_pass(args.records, args.name, newest)
+        mark_pass(args.records, args.name, mark)
     if args.json:
         print(json.dumps({"workflow": args.name, "runs": len(entries), "new": new or not args.mark,
                           "patterns": found}, sort_keys=True))

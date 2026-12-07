@@ -487,6 +487,19 @@ class NothingNew(Runs):
         self.corrected("late fee", 1)
         self.assertEqual(self.marked()["new"], True)
 
+    def test_a_correction_confirmed_later_by_approve_is_new_to_the_next_pass(self):
+        for _ in range(3):
+            self.record(mode="schedule", approved="waiting")
+        first = self.marked()
+        self.assertEqual((first["new"], first["patterns"]), (True, []))
+        for line in self.lines():
+            done = self.run_it("approve", "supplier-terms", line["run"], "--approved", "yes", "--changed",
+                               "--summary", "Fixed the late fee", "--tag", "late fee", "--confirmed")
+            self.assertEqual(done.returncode, 0, done.stderr)
+        again = self.marked()
+        self.assertEqual((again["new"], [p["tag"] for p in again["patterns"]]), (True, ["late fee"]))
+        self.assertEqual(self.marked()["new"], False)
+
     def test_nothing_new_isnt_marked_by_a_pass_without_mark(self):
         self.corrected("late fee", 3)
         self.patterns()
@@ -763,6 +776,8 @@ class Settled(Runs):
         stamp = (date.today() - timedelta(days=200)).strftime("%Y%m%d")
         (self.records / "_passes.json").write_text(json.dumps({
             "old-one": "old-one-{}T101112123456".format(stamp),
+            "old-two": "old-two-{}T101112123456#0123456789abcdef".format(stamp),
+            "new-two": "new-two-{}T101112123456#0123456789abcdef".format(date.today().strftime("%Y%m%d")),
             "new-one": "new-one-{}T101112123456".format(date.today().strftime("%Y%m%d"))}))
         held_bytes = (self.records / "_held.jsonl").read_bytes()
         self.assertEqual(self.run_it("prune", env={"SANVIO_HOLD": "on"}).returncode, 0)
@@ -770,7 +785,7 @@ class Settled(Runs):
         self.assertEqual(self.run_it("prune").returncode, 0)
         tags = [json.loads(line)["tag"] for line in (self.records / "_held.jsonl").read_text().splitlines()]
         self.assertEqual(tags, ["b", "c"])
-        self.assertEqual(list(json.loads((self.records / "_passes.json").read_text())), ["new-one"])
+        self.assertEqual(sorted(json.loads((self.records / "_passes.json").read_text())), ["new-one", "new-two"])
 
     def test_a_change_whose_pull_request_was_opened_comes_back_after_3_new_runs(self):
         self.corrected("missing payment terms", 3)
