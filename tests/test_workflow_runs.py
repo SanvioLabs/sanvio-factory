@@ -208,8 +208,17 @@ class Approve(Runs):
             self.assertIn(why, done.stderr)
         self.assertEqual(self.lines()[0]["approved"], "yes")
 
+    def test_approve_refuses_a_loop_run_whose_merge_is_its_approval(self):
+        self.record("--pr", "https://github.com/example/factory/pull/1", mode="loop", approved="waiting")
+        run = self.lines()[0]["run"]
+        done = self.approve(run, "--approved", "yes")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("loop run", done.stderr)
+        self.assertIn("settle", done.stderr)
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+
     def test_approve_holds_a_restricted_workflows_summary_to_its_tag(self):
-        self.record(mode="loop", approved="waiting")
+        self.record(mode="schedule", approved="waiting")
         self.restricted()
         run = self.lines()[0]["run"]
         done = self.approve(run, "--approved", "yes", "--changed", "--summary", "Fixed the Acme total", "--tag",
@@ -1279,6 +1288,41 @@ class Settle(Voted):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(self.lines()[0]["approved"], "waiting")
+
+    def loop_runs(self, *states):
+        prs = {state: "https://github.com/example/factory/pull/{}".format(n) for n, state in enumerate(states, 1)}
+        self.said({"states": {url: state for state, url in prs.items()}})
+        for url in prs.values():
+            self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
+        return [line["run"] for line in self.lines()]
+
+    def test_settle_records_a_merged_loop_runs_change_with_its_run(self):
+        merged, other = self.loop_runs("MERGED", "OPEN")
+        done = self.run_it("settle", "supplier-terms", "--run", merged, "--changed", "--summary",
+                           "Added the late-fee rate", "--tag", "late fee", "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, second = self.lines()
+        self.assertEqual((first["approved"], first["summary"], first["tag"], first["confirmed"]),
+                         ("yes", "Added the late-fee rate", "late fee", True))
+        self.assertEqual((second["run"], second["approved"]), (other, "waiting"))
+
+    def test_settle_records_no_change_for_a_closed_pull_request(self):
+        (closed,) = self.loop_runs("CLOSED")
+        done = self.run_it("settle", "supplier-terms", "--run", closed, "--changed", "--summary", "Fixed it",
+                           "--tag", "late fee", "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        line = self.lines()[0]
+        self.assertEqual((line["approved"], line["changed"], line["tag"]), ("no", False, None))
+        self.assertIn("closed", done.stdout)
+
+    def test_settle_takes_a_change_only_for_one_named_run(self):
+        self.loop_runs("MERGED")
+        done = self.run_it("settle", "supplier-terms", "--changed", "--summary", "Fixed it", "--tag", "late fee",
+                           "--confirmed", env=self.env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--run", done.stderr)
+        self.assertEqual(self.lines()[0]["approved"], "waiting")
+        self.assertEqual(self.gh_calls(), [])
 
     def test_settles_merged_leaves_a_run_waiting_when_gh_fails(self):
         url = "https://github.com/example/factory/pull/1"

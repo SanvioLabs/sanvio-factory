@@ -421,14 +421,16 @@ def run_approve(args):
     if args.approved not in ("yes", "no"):
         raise Refused("--approved is yes or no, the person's answer, not {}".format(args.approved))
     changed, summary, tag, confirmed = change_fields(args, manifest)
-    settle_run(args.records, args.name, args.run, args.approved, changed=changed, summary=summary, tag=tag,
-               confirmed=confirmed)
+    # A loop run's merge is its approval (AC-009): settle reads it from its pull request. Ruled 2026-12-07.
+    settle_run(args.records, args.name, args.run, args.approved, modes=("chat", "schedule"), changed=changed,
+               summary=summary, tag=tag, confirmed=confirmed)
     print("Settled {}: {}.".format(args.run, args.approved))
     return 0
 
 
-def settle_run(records, name, run, approved, **fields):
-    """Set a waiting run's answer, and any change fields, in one step under its file's lock."""
+def settle_run(records, name, run, approved, modes=None, **fields):
+    """Set a waiting run's answer, and any change fields, in one step under its file's lock. With modes, a run
+    recorded in any other mode is refused."""
     path = records_path(records, name)
     if not path.is_file():
         raise Refused("no run {} in {}'s records".format(run, name))
@@ -440,6 +442,9 @@ def settle_run(records, name, run, approved, **fields):
         entry = lines[places[0]][1]
         if entry.get("approved") != "waiting":
             raise Refused("run {} isn't waiting: it was recorded {}".format(run, entry.get("approved")))
+        if modes and entry.get("mode") not in modes:
+            raise Refused("run {} is a {} run, and its pull request's merge is its approval: "
+                          "settle {} --run {}".format(run, entry.get("mode"), name, run))
         entry.update(approved=approved, **fields)
         raws = [raw for raw, _ in lines]
         raws[places[0]] = json.dumps(entry, sort_keys=True)
@@ -921,11 +926,15 @@ def run_open(args):
 def run_settle(args):
     """Settle each waiting run whose pull request has merged (yes) or closed (no), asking gh for its state. A
     run with no pull request, or one still open, stays waiting; a link that isn't a GitHub pull request is never
-    passed to gh (REQ-013, AC-009)."""
-    manifest_of(args.dir, args.name)
+    passed to gh (REQ-013, AC-009). With --run, only that run, and --changed and its fields say what the person
+    changed in it (REQ-002), recorded only when its pull request merged."""
+    manifest = manifest_of(args.dir, args.name)
+    if args.changed and not args.run:
+        raise Refused("--changed says what changed in one run's pull request, so it needs --run")
+    changed, summary, tag, confirmed = change_fields(args, manifest)
     for entry in read_records(args.records, args.name):
         pr = entry.get("pr")
-        if entry.get("approved") != "waiting" or not pr:
+        if entry.get("approved") != "waiting" or not pr or (args.run and entry.get("run") != args.run):
             continue
         if not PULL.match(str(pr)):
             print("{}: not a pull request link, left waiting".format(entry.get("run")))
@@ -936,8 +945,13 @@ def run_settle(args):
         if not answer:
             print("{}: {}, left waiting".format(entry.get("run"), state.lower() or "gh couldn't say"))
             continue
-        settle_run(args.records, args.name, entry.get("run"), answer)
-        print("{}: {}, settled {}".format(entry.get("run"), state.lower(), answer))
+        if answer == "yes" and args.run:
+            settle_run(args.records, args.name, entry.get("run"), answer, changed=changed, summary=summary,
+                       tag=tag, confirmed=confirmed)
+        else:
+            settle_run(args.records, args.name, entry.get("run"), answer)
+        unrecorded = ", and the change isn't recorded: it never merged" if answer == "no" and changed else ""
+        print("{}: {}, settled {}{}".format(entry.get("run"), state.lower(), answer, unrecorded))
     return 0
 
 
@@ -961,7 +975,10 @@ def build_parser():
     approve.add_argument("name")
     approve.add_argument("run")
     approve.add_argument("--approved", required=True)
-    for sub in (record, approve):
+    settle = commands.add_parser("settle", help="settle waiting runs whose pull request merged or closed")
+    settle.add_argument("name")
+    settle.add_argument("--run")
+    for sub in (record, approve, settle):
         sub.add_argument("--changed", action="store_true")
         sub.add_argument("--summary")
         sub.add_argument("--tag")
@@ -990,8 +1007,6 @@ def build_parser():
         sub.add_argument("name")
         sub.add_argument("tag")
         sub.add_argument("--repo", default=str(ROOT))
-    settle = commands.add_parser("settle", help="settle waiting runs whose pull request merged or closed")
-    settle.add_argument("name")
     for sub in (record, approve, pruning, waiting, patterns, due, hold, held, note, branch, propose, vote, decline,
                 body, opening, settle):
         sub.add_argument("--dir", default=str(ROOT / "workflows"))

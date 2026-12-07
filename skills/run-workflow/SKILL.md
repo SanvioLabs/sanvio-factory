@@ -95,7 +95,10 @@ Do them in this order, and stop where a step says stop.
      its approval: `gh pr view <link> --json state` saying `MERGED` is a yes
      and `CLOSED` a no, and an `OPEN` one stays waiting.
      `python3 scripts/workflow_runs.py settle <name>` does that for every
-     waiting run with a pull request link. Any other run needs
+     waiting run with a pull request link. When the person changed the
+     loop's draft before it merged, settle that run alone with what they
+     confirmed: `settle <name> --run <run> --changed --summary "<one line>"
+     --tag "<tag>" --confirmed`. `approve` refuses a loop run. Any other run needs
      the yes or no of the person `approves` names, in the chat. Ask them about
      the summary and the tag as above, then:
 
