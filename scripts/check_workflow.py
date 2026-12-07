@@ -267,7 +267,8 @@ def check_tests(folder):
     if not (folder / "tests").is_dir():
         return []  # check_paths names the test file
     # -I: the folder is not on sys.path when unittest loads, so a unittest.py in it can't stand in for it.
-    code, output = run(folder, ["-I", "-m", "unittest", "discover", "-s", "tests"])
+    # -B: -I ignores PYTHONDONTWRITEBYTECODE, so this keeps __pycache__ out of the folder it checks.
+    code, output = run(folder, ["-I", "-B", "-m", "unittest", "discover", "-s", "tests"])
     if code is None:
         return ["tests: the workflow's tests {}".format(output)]
     ran = RAN.findall(output)
