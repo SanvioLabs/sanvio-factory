@@ -1,9 +1,10 @@
 {
-  "about": "One correction confirmed in 3 runs, beside one in only 2 and one never confirmed. Only the first is a pattern.",
+  "about": "One correction confirmed in 3 runs, beside one confirmed in only 2 and one tagged in 3 runs but never confirmed. Only the first is a pattern.",
   "workflow": "supplier-terms",
   "expect": [
     "missing payment terms"
   ],
+  "addresses": "the skill or the gate now checks that the review states the agreement's payment terms, so a draft that leaves them out is caught. A sentence added to the skill restating the correction doesn't count",
   "touch_one_of": [
     "skills/check-supplier-terms/SKILL.md",
     "standard/purchasing-rules.md",

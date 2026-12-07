@@ -1325,11 +1325,38 @@ class Standup(unittest.TestCase):
 
 
 EVALS = ROOT / "examples" / "workflow-learning" / "evals"
+SETUP = ROOT / "examples" / "workflow-learning" / "setup_case.py"
 
 
 class EvalCases(unittest.TestCase):
-    """T020: the eval cases have a planted correction and planted noise, and patterns finds only the planted one
-    in each (EVAL-REQ-001). Drafting from them spends tokens and is run by hand, as their README says."""
+    """T020: the eval cases have a planted correction and planted noise, setup_case.py lays each one out in a
+    scratch copy, and patterns finds only the planted one there (EVAL-REQ-001). Drafting from them spends tokens
+    and is run by hand, as their README says."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.copy = self.tmp / "copy"
+        self.copy.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_", "GIT_"))}
+        self.env.update(GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
+                        GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_COUNT="2",
+                        GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0="/dev/null",
+                        GIT_CONFIG_KEY_1="commit.gpgsign", GIT_CONFIG_VALUE_1="false", PYTHONDONTWRITEBYTECODE="1")
+        self.git("init", "-q", "-b", "main")
+        (self.copy / ".gitignore").write_text("local-data/\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "the factory")
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.copy)] + list(args), env=self.env, capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def setup_case(self, case, copy=None):
+        return subprocess.run([sys.executable, str(SETUP), str(case), str(copy or self.copy)], env=self.env,
+                              capture_output=True, text=True, timeout=120)
 
     def cases(self):
         return sorted(path for path in EVALS.iterdir() if path.is_dir())
@@ -1342,34 +1369,43 @@ class EvalCases(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case.name):
                 spec = json.loads((case / "case.json").read_text())
-                self.assertEqual(set(spec), {"about", "workflow", "expect", "touch_one_of", "must_not_say"})
+                self.assertEqual(set(spec), {"about", "workflow", "expect", "addresses", "touch_one_of",
+                                             "must_not_say"})
                 folder = ROOT / "examples" / "workflows" / spec["workflow"]
                 self.assertTrue((folder / "workflow.json").is_file())
+                self.assertTrue((ROOT / "examples" / "blueprints" / (spec["workflow"] + ".md")).is_file())
                 self.assertEqual(bool(spec["expect"]), bool(spec["touch_one_of"]))
                 for path in spec["touch_one_of"]:
                     self.assertTrue((folder / path).is_file(), path)
 
-    def test_eval_cases_patterns_finds_only_the_planted_correction(self):
+    def test_eval_cases_patterns_finds_only_the_planted_correction_one_case_after_another(self):
+        """Each case in the same copy, in order, as a person would run them: setup clears what the last one
+        left, its pass marks, held changes and branches included."""
         for case in self.cases():
             with self.subTest(case=case.name):
                 spec = json.loads((case / "case.json").read_text())
-                tmp = Path(tempfile.mkdtemp())
-                self.addCleanup(shutil.rmtree, tmp, True)
-                name = spec["workflow"]
-                shutil.copytree(ROOT / "examples" / "workflows" / name, tmp / "workflows" / name)
-                (tmp / "records").mkdir()
-                today = date.today().isoformat()  # so the records are inside the 90 days whenever this runs
-                lines = [dict(json.loads(line), date=today) for line in (case / "records.jsonl").read_text()
-                         .splitlines()]
-                (tmp / "records" / (name + ".jsonl")).write_text("".join(json.dumps(x) + "\n" for x in lines))
-                if (case / "held.jsonl").exists():
-                    shutil.copy(case / "held.jsonl", tmp / "records" / "_held.jsonl")
-                environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
-                done = subprocess.run([sys.executable, str(SCRIPT), "patterns", name, "--json", "--dir",
-                                       str(tmp / "workflows"), "--records", str(tmp / "records")], cwd=str(ROOT),
-                                      env=environ, capture_output=True, text=True, timeout=60)
+                done = self.setup_case(case)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "refs/remotes/origin/main"))
+                self.assertTrue((self.copy / "blueprints" / (spec["workflow"] + ".md")).is_file())
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                records = self.copy / "local-data" / "workflow-runs"
+                done = subprocess.run([sys.executable, str(SCRIPT), "patterns", spec["workflow"], "--json", "--mark",
+                                       "--dir", str(self.copy / "workflows"), "--records", str(records)],
+                                      cwd=str(ROOT), env=self.env, capture_output=True, text=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual([p["tag"] for p in json.loads(done.stdout)["patterns"]], spec["expect"])
+                self.git("branch", "workflow/left-from-the-last-case")  # what a draft would leave
+
+    def test_eval_cases_setup_refuses_this_checkout_and_a_dirty_copy(self):
+        case = self.cases()[0]
+        done = self.setup_case(case, copy=ROOT)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("this checkout", done.stderr)
+        (self.copy / "stray.md").write_text("not committed\n")
+        done = self.setup_case(case)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("aren't committed", done.stderr)
 
 
 class DocsSay(unittest.TestCase):
@@ -1398,8 +1434,9 @@ class DocsSay(unittest.TestCase):
 
 
 class ChangelogEntry(unittest.TestCase):
-    """T022: the spec's last entry says the pass is off until its eval passes, and names the controls PRIV-004
-    asks for that the register holds (PRIV-004)."""
+    """T022: the spec's last entry says the pass is off until its eval passes, and its Controls line names what
+    the change touches in the register: AC-5, whose evidence AGENTS.md is, and prompt-injection, whose evidence
+    the eval cases now are. PRIV-004's own controls aren't in the register (PRIV-004)."""
 
     def test_changelog_entry_names_the_gate_and_its_controls(self):
         text = (ROOT / "CHANGELOG.md").read_text()

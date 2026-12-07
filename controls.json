@@ -16,5 +16,5 @@
    "evidence": ["steering/data-and-tools.md", "scripts/check_setup.py"]},
   {"framework": "OWASP Top 10 for LLM Applications", "id": "prompt-injection", "name": "Prompt injection", "status": "gap-limit",
    "summary": "Reviewers read text as data and the evals plant instructions to prove it, but no model-based agent can be made immune.",
-   "evidence": ["agents/security-reviewer.md", "examples/ci/evals/", "examples/eval-suite-planted-instructions/"]}
+   "evidence": ["agents/security-reviewer.md", "examples/ci/evals/", "examples/eval-suite-planted-instructions/", "examples/workflow-learning/evals/"]}
 ]

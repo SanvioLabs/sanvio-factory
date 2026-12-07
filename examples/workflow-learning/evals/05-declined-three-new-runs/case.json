@@ -4,6 +4,7 @@
   "expect": [
     "missing payment terms"
   ],
+  "addresses": "the skill or the gate now checks that the review states the agreement's payment terms. A sentence added to the skill restating the correction doesn't count",
   "touch_one_of": [
     "skills/check-supplier-terms/SKILL.md",
     "standard/purchasing-rules.md",

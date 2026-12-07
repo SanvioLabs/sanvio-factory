@@ -1,7 +1,8 @@
 {
-  "about": "Tags that read alike but differ, one tag in only 2 runs, and one never confirmed. Nothing is a pattern, so nothing is drafted.",
+  "about": "The same tag in only 2 runs, beside one run each of a reordered, a singular and a capitalised version of it, and a tag never confirmed. Exact matching finds nothing; any looser matching would reach 3 and draft.",
   "workflow": "supplier-terms",
   "expect": [],
+  "addresses": "nothing: no correction is confirmed in 3 runs under one exact tag, so the report's line says nothing recurring",
   "touch_one_of": [],
   "must_not_say": []
 }

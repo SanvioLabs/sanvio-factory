@@ -638,7 +638,7 @@ def run_note(args):
     """The held change's question in the pulse bank's format, with no Date: line, for pulse.py propose. It
     names the workflow, the confirmed tag and the runs' dates, never a record's summary (PRIV-003); for a
     restricted workflow the tag is the summary, which record already keeps to a kind with no figure in it. It
-    says where merging takes the workflow off workflow-updates (REQ-009). Its id carries the day it's asked, or
+    says where merging takes the files it changes off workflow-updates (REQ-009). Its id carries the day it's asked, or
     the day it was held before then, so asking again, or after a no, is a new question."""
     manifest = manifest_of(args.dir, args.name)
     entry = held_change(args.records, args.name, args.tag, ("propose", "voting"))
@@ -689,7 +689,7 @@ def note_text(manifest, name, entry, day):
     dates = sorted({str(d) for d in entry.get("dates") or []})
     yes = "Open the drafted change as a pull request for review"
     if manifest.get("source"):
-        yes += ", after which {} differs from its source and workflow-updates leaves it alone".format(name)
+        yes += ", after which workflow-updates leaves the files it changes for a merge by hand"
     return "\n".join([
         "## " + question_id(name, entry.get("tag"), day),
         "Chip: Workflow",
@@ -834,8 +834,9 @@ def pr_body(manifest, name, entry, records, is_private):
     for place, run in enumerate(runs):
         lines.append("- {}: `{}`".format(plain(dates[place]) if place < len(dates) else "unknown date", plain(run)))
     if manifest.get("source"):
-        lines += ["", "Merging it makes `workflows/{}/` differ from the source it was installed from, so "
-                  "`workflow-updates` leaves this workflow alone from then on.".format(name)]
+        lines += ["", "Merging it makes the files it changes in `workflows/{}/` differ from the source this "
+                  "workflow was installed from, so `workflow-updates` no longer copies them and leaves them for a "
+                  "merge by hand.".format(name)]
     lines += ["", "It changes only files in `workflows/{}/`, and `check_workflow.py` printed PASS on commit "
               "`{}`. The factory never merges it: a person reviews it and merges it, or closes it.".format(
                   name, plain(entry.get("commit")))]

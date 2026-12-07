@@ -4,6 +4,7 @@
   "expect": [
     "duplicate contacts"
   ],
+  "addresses": "the skill or the gate now catches two rows for the same person, so a draft with a duplicate is caught. A sentence added to the skill restating the correction doesn't count",
   "touch_one_of": [
     "skills/draft-contact-card/SKILL.md",
     "standard/event-contacts-rules.md",

@@ -260,8 +260,9 @@ However it starts, it never sends, and a person approves.
 ### How a workflow learns
 
 When people keep making the same correction to a workflow's drafts, the
-workflow can be changed so they stop having to. Nothing about it is automatic:
-the team votes, a person says yes twice, and a person merges.
+workflow can be changed so they stop having to. The daily run drafts the
+change on its own, and nothing reaches main without people: the team votes, a
+person says yes twice, and a person merges.
 
 1. **Each run leaves a record.** `run-workflow` records each run in
    `local-data/workflow-runs/<name>.jsonl` on your machine, with
@@ -279,7 +280,9 @@ the team votes, a person says yes twice, and a person merges.
    local branch, inside the workflow's folder only, and never pushes it.
    `workflow_runs.py hold` keeps it for your yes. It refuses a draft that
    touches anything else, changes the manifest, the evals or the tests, or
-   fails `check_workflow.py`. Leave the setting off until every case in
+   fails `check_workflow.py`. Set it in the environment Claude Code starts in.
+   It switches the pass on for every workflow that isn't retired. Leave it off
+   until every case in
    [`examples/workflow-learning/`](../examples/workflow-learning/) passes; with it off the daily run only lists
    the patterns.
 4. **Standup asks you.** Your next `standup` asks whether to put the change to
@@ -287,13 +290,16 @@ the team votes, a person says yes twice, and a person merges.
    request. Each answer gives you the command, and you run it. The pull request
    names each run by date and the correction. In a public repo it names the
    correction by the tag, and the summaries stay on your machine. The factory
-   never merges it.
+   never merges it. The vote needs a cleared `Pulse folder` row in
+   `company/DATA.md` and at least three people answering, so a team smaller
+   than that can't open a change this way.
 5. **A no holds for a while.** After a no, the correction has to show up in 3
    new runs before it's proposed again.
 
 A workflow installed from another repo (one with a `source`) stops taking that
-repo's updates once a change like this merges: `workflow-updates` leaves it
-alone, and the question and the pull request both say so.
+repo's updates to the files a change like this touches: `workflow-updates`
+leaves those for a merge by hand, and the question and the pull request both
+say so.
 
 ### Before you call it done
 

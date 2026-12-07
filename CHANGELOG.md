@@ -52,13 +52,13 @@ The last part of SPEC-010, from a trial user's ask for workflows that improve th
 4. Standup asks you to put it to the team's pulse, and after a yes vote to open its pull request.
 5. A person merges it.
 
-[`examples/workflow-learning/`](examples/workflow-learning/) holds six eval cases: a planted correction, planted noise, an instruction hidden in a summary, a correction voted down, and a second workflow. The tests check that the pass finds only the planted correction. Drafting from the cases spends tokens and is run by hand, as their README says. Leave `SANVIO_WORKFLOW_LEARNING` unset until every case passes. Until then the daily run only lists what recurs. Nothing in the factory schedules the daily run yet: a person starts it.
+[`examples/workflow-learning/`](examples/workflow-learning/) holds six eval cases: a planted correction, planted noise, an instruction hidden in a summary, a correction voted down, and a second workflow. The tests check that the pass finds only the planted correction. Drafting from the cases spends tokens and is run by hand: `setup_case.py` lays one case out in a scratch clone, and the README says how to judge the draft. The vote needs a cleared pulse folder and at least three people answering. Leave `SANVIO_WORKFLOW_LEARNING` unset until every case passes. Until then the daily run only lists what recurs. Nothing in the factory schedules the daily run yet: a person starts it.
 
 **Needs:** 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
 
 **Controls:** AC-5, prompt-injection
 
-Files: [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md), [`AGENTS.md`](AGENTS.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+Files: [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md), [`examples/workflow-learning/setup_case.py`](examples/workflow-learning/setup_case.py), `examples/workflow-learning/evals/`, [`controls.json`](controls.json), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`AGENTS.md`](AGENTS.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
 
 **Do:** nothing, unless you want a workflow to learn: run the eval cases by hand first, as [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md) says.
 
