@@ -42,8 +42,8 @@ Before any company work, read `company/COMPANY.md` and `company/DATA.md` if
 they exist. The first says who the company is and what it won't do. The second
 says where its data lives and how you reach it. Never invent a fact about the
 company: if a section is empty or a file is missing, ask, or suggest
-`/orientation`. Both files are gitignored, so never quote them into a tracked
-file.
+`/orientation`. Never quote them into another tracked file: only a private
+copy commits them, and a public one never holds them.
 
 ## Where you start
 

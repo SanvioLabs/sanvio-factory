@@ -42,6 +42,46 @@ if [ -n "$proposals" ]; then
   python3 examples/proposal/gates/proposal_gate.py $proposals || status=1
 fi
 
+# 3. The company record is committed only into a private repo. company/ isn't
+# gitignored, so a team can share it in a private copy; a public one never takes
+# it. GitHub is asked about origin, where a push goes (not gh's default repo,
+# which can be an upstream), and a repo it can't confirm private is refused. For
+# a private repo gh can't reach, `git config sanvio.private true` says so; gh
+# saying PUBLIC refuses whatever that says. A company/ that is a clone of its
+# own is refused anywhere: staged, it's a link no other clone can follow.
+company=$(printf '%s\n' "$staged" | grep -E '^company(/|$)')
+if [ -n "$company" ]; then
+  if git ls-files -s -- company | grep -q '^160000'; then
+    echo "BLOCKED: company/ is a repo of its own, staged inside this one. Unstage it: git reset -- company"
+    echo "  To keep it out of git here for good: echo company/ >> .git/info/exclude"
+    status=1
+  fi
+  origin=$(git config --get remote.origin.url | sed \
+    -e 's#^[A-Za-z0-9._-]*@\([^/:]*\):#https://\1/#' \
+    -e 's#^ssh://\([^@/]*@\)\{0,1\}#https://#' \
+    -e 's#^\(https\{0,1\}://\)[^@/]*@#\1#' \
+    -e 's#\.git/\{0,1\}$##')
+  visibility=""
+  case "$origin" in
+    https://*) visibility=$(GH_PROMPT_DISABLED=1 gh repo view "$origin" --json visibility -q .visibility 2>/dev/null) ;;
+  esac
+  case "$visibility" in
+    PRIVATE|INTERNAL) ;;
+    PUBLIC)
+      echo "BLOCKED: company/ is staged, and this repo is public. Unstage it: git reset -- company"
+      echo "  To keep it out of git here for good: echo company/ >> .git/info/exclude"
+      status=1
+      ;;
+    *)
+      if [ "$(git config --bool sanvio.private)" != "true" ]; then
+        echo "BLOCKED: company/ is staged, and gh couldn't confirm this repo is private. Unstage it: git reset -- company"
+        echo "  If it is private and gh can't reach it: git config sanvio.private true"
+        status=1
+      fi
+      ;;
+  esac
+fi
+
 # Your own gates go here, one block each, in the same shape as block 2.
 
 if [ "$status" -ne 0 ]; then

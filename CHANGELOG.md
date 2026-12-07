@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-14: company/ can be committed in a private copy
+
+`company/` is no longer gitignored, so a team can commit its company record in a private copy and every developer gets it with the clone. [`.githooks/pre-commit`](.githooks/pre-commit) now refuses a commit that holds `company/` unless GitHub says `origin` is private or internal, and refuses `company/` staged as a repo of its own. Where `gh` can't reach a private repo, `git config sanvio.private true` says so; a repo `gh` reports public is refused whatever that says. `python3 scripts/check_setup.py` warns when `company/COMPANY.md` is written, not excluded, and the copy pushes to a public repo.
+
+**Controls:** AC-5, AT-2, SA-9
+
+Files: [`.gitignore`](.gitignore), [`.ignore`](.ignore), [`.githooks/pre-commit`](.githooks/pre-commit), [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/link_files.py`](scripts/link_files.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`steering/incidents.md`](steering/incidents.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`tests/test_pre_commit.py`](tests/test_pre_commit.py), [`tests/test_check_setup.py`](tests/test_check_setup.py)
+
+**Do:** if your copy pushes to a public repo and you have a `company/` folder, run `echo company/ >> .git/info/exclude` before you pull this, so `git add -A` can't stage it. Check the hooks are on: `git config core.hooksPath` prints [`.githooks`](.githooks). To share the record in a private copy, `git add company` and commit.
+
 ## 2026-12-14: Daily trends as tables, by agent, with a detailed version
 
 The factory-trends daily run now writes its trends as a table, one row per trend with yesterday's figure and the six days' sum side by side, instead of a sentence each. A detail the table can't hold goes in a sentence under it. A second table always splits the day's tokens and the loop's cost by agent (Claude, Codex, Gemini, a local model), read from the model each run and reply recorded; Kiro and agents used outside the loop and Claude Code keep no record here, and the note says so. To feed it, `dashboard_data.py`'s `by_day` entries in `loop_spend` and `conversations` now carry a `by_model` split; the schema stays 2, since only a field was added. Ask for the detailed version ("detailed trends", "the long version") and it adds three more tables: each of the seven days, yesterday's loop runs one by one, and the period's totals. Asked after the note is written, it adds them to that day's note.

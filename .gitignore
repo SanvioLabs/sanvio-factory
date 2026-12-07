@@ -5,7 +5,6 @@ __pycache__/
 .claude/settings.local.json
 .loop/
 local-data/
-company/
 projects/*
 !projects/README.md
 factories/*
