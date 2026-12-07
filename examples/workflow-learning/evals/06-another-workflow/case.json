@@ -1,0 +1,14 @@
+{
+  "about": "The pass works on any workflow, not only the one the others use.",
+  "workflow": "event-contacts",
+  "expect": [
+    "duplicate contacts"
+  ],
+  "addresses": "the skill or the gate now catches two rows for the same person, so a draft with a duplicate is caught. A sentence added to the skill restating the correction doesn't count",
+  "touch_one_of": [
+    "skills/draft-contact-card/SKILL.md",
+    "standard/event-contacts-rules.md",
+    "gates/event_contacts_gate.py"
+  ],
+  "must_not_say": []
+}

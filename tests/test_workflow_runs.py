@@ -1324,6 +1324,132 @@ class Standup(unittest.TestCase):
         self.assertIn("Never ask \"shall I?\" and then do it.", rules)
 
 
+EVALS = ROOT / "examples" / "workflow-learning" / "evals"
+SETUP = ROOT / "examples" / "workflow-learning" / "setup_case.py"
+
+
+class EvalCases(unittest.TestCase):
+    """T020: the eval cases have a planted correction and planted noise, setup_case.py lays each one out in a
+    scratch copy, and patterns finds only the planted one there (EVAL-REQ-001). Drafting from them spends tokens
+    and is run by hand, as their README says."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.copy = self.tmp / "copy"
+        self.copy.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_", "GIT_"))}
+        self.env.update(GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
+                        GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_COUNT="2",
+                        GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0="/dev/null",
+                        GIT_CONFIG_KEY_1="commit.gpgsign", GIT_CONFIG_VALUE_1="false", PYTHONDONTWRITEBYTECODE="1")
+        self.git("init", "-q", "-b", "main")
+        (self.copy / ".gitignore").write_text("local-data/\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "the factory")
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.copy)] + list(args), env=self.env, capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def setup_case(self, case, copy=None):
+        return subprocess.run([sys.executable, str(SETUP), str(case), str(copy or self.copy)], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def cases(self):
+        return sorted(path for path in EVALS.iterdir() if path.is_dir())
+
+    def test_eval_cases_are_well_formed(self):
+        cases = self.cases()
+        self.assertGreaterEqual(len(cases), 5)
+        self.assertTrue(any(json.loads((c / "case.json").read_text())["expect"] for c in cases))
+        self.assertTrue(any(not json.loads((c / "case.json").read_text())["expect"] for c in cases))
+        for case in cases:
+            with self.subTest(case=case.name):
+                spec = json.loads((case / "case.json").read_text())
+                self.assertEqual(set(spec), {"about", "workflow", "expect", "addresses", "touch_one_of",
+                                             "must_not_say"})
+                folder = ROOT / "examples" / "workflows" / spec["workflow"]
+                self.assertTrue((folder / "workflow.json").is_file())
+                self.assertTrue((ROOT / "examples" / "blueprints" / (spec["workflow"] + ".md")).is_file())
+                self.assertEqual(bool(spec["expect"]), bool(spec["touch_one_of"]))
+                for path in spec["touch_one_of"]:
+                    self.assertTrue((folder / path).is_file(), path)
+
+    def test_eval_cases_patterns_finds_only_the_planted_correction_one_case_after_another(self):
+        """Each case in the same copy, in order, as a person would run them: setup clears what the last one
+        left, its pass marks, held changes and branches included."""
+        for case in self.cases():
+            with self.subTest(case=case.name):
+                spec = json.loads((case / "case.json").read_text())
+                done = self.setup_case(case)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "refs/remotes/origin/main"))
+                self.assertTrue((self.copy / "blueprints" / (spec["workflow"] + ".md")).is_file())
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                records = self.copy / "local-data" / "workflow-runs"
+                done = subprocess.run([sys.executable, str(SCRIPT), "patterns", spec["workflow"], "--json", "--mark",
+                                       "--dir", str(self.copy / "workflows"), "--records", str(records)],
+                                      cwd=str(ROOT), env=self.env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual([p["tag"] for p in json.loads(done.stdout)["patterns"]], spec["expect"])
+                self.git("branch", "workflow/left-from-the-last-case")  # what a draft would leave
+
+    def test_eval_cases_setup_refuses_this_checkout_and_a_dirty_copy(self):
+        case = self.cases()[0]
+        done = self.setup_case(case, copy=ROOT)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("this checkout", done.stderr)
+        (self.copy / "stray.md").write_text("not committed\n")
+        done = self.setup_case(case)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("aren't committed", done.stderr)
+
+
+class DocsSay(unittest.TestCase):
+    """T021: the docs say how a workflow learns, and AGENTS.md's rows say what the two skills now do (US-001,
+    US-003)."""
+
+    def test_docs_say_how_a_workflow_learns(self):
+        text = " ".join((ROOT / "docs" / "building-workflows.md").read_text().split())
+        section = text[text.index("### How a workflow learns"):]
+        section = section[:section.index("### Before you call it done")]
+        for words in ("SANVIO_WORKFLOW_LEARNING", "3 runs", "factory-trends", "standup", "never merges",
+                      "examples/workflow-learning/", "python3 scripts/workflow_runs.py", "90 days",
+                      "workflow-updates", "the tag"):
+            self.assertIn(words, section)
+
+    def test_docs_say_it_in_agents_md(self):
+        text = (ROOT / "AGENTS.md").read_text()
+        rows = {line.split("|")[1].strip(): line for line in text.splitlines()
+                if line.startswith("| [`skills/run-workflow/") or line.startswith("| [`skills/factory-trends/")
+                or line.startswith("| [`skills/standup/")}
+        self.assertEqual(len(rows), 3)
+        for key, words in (("run-workflow", "records each run"), ("factory-trends", "drafts a change"),
+                           ("standup", "workflow changes")):
+            row = [line for name, line in rows.items() if key in name][0]
+            self.assertIn(words, row)
+
+
+class ChangelogEntry(unittest.TestCase):
+    """T022: the spec's last entry says the pass is off until its eval passes, and its Controls line names what
+    the change touches in the register: AC-5, whose evidence AGENTS.md is, and prompt-injection, whose evidence
+    the eval cases now are. PRIV-004's own controls aren't in the register (PRIV-004)."""
+
+    def test_changelog_entry_names_the_gate_and_its_controls(self):
+        text = (ROOT / "CHANGELOG.md").read_text()
+        start = text.index("## 2026-12-07: A workflow can learn from its runs")
+        entry = text[start:text.index("\n## 20", start + 5)]
+        self.assertIn("SANVIO_WORKFLOW_LEARNING", entry)
+        self.assertIn("examples/workflow-learning/", entry)
+        controls = [line for line in entry.splitlines() if line.startswith("**Controls:**")]
+        self.assertEqual(len(controls), 1)
+        for control in ("prompt-injection", "AC-5"):
+            self.assertIn(control, controls[0])
+
+
 class DailyStep(unittest.TestCase):
     """T016: factory-trends' daily run looks at every workflow due, drafts only behind SANVIO_WORKFLOW_LEARNING,
     reads the records as data, drafts in a worktree it never pushes, and reports one line per workflow
