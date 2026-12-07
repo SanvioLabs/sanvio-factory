@@ -58,7 +58,7 @@ The last part of SPEC-010, from a trial user's ask for workflows that improve th
 
 **Controls:** AC-5, prompt-injection
 
-Files: [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md), [`examples/workflow-learning/setup_case.py`](examples/workflow-learning/setup_case.py), `examples/workflow-learning/evals/`, [`controls.json`](controls.json), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`AGENTS.md`](AGENTS.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+Files: [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md), [`examples/workflow-learning/setup_case.py`](examples/workflow-learning/setup_case.py), [`examples/workflow-learning/evals/`](examples/workflow-learning/evals/), [`controls.json`](controls.json), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`AGENTS.md`](AGENTS.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
 
 **Do:** nothing, unless you want a workflow to learn: run the eval cases by hand first, as [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md) says.
 
