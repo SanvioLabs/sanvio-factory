@@ -2983,6 +2983,30 @@ SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc",
                      "~/.docker", "~/.gnupg", "~/.config/gcloud", "~/.azure"]
 
 
+def guard_hook_settings(root, held=None):
+    """--settings for a claude build agent in a project's checkout, which holds none of the harness's
+    hooks: the harness's guard.py before each tool call, by its absolute path, with the matcher
+    .claude/settings.json gives it. Another agent, such as codex, has nowhere to put it. held, a caller's
+    folders from held_to(), goes on the hook's command line, each after a --confine; without it the
+    command is as it always was."""
+    matcher = ""  # matches every tool, should settings.json not say
+    try:
+        settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        for entry in settings["hooks"]["PreToolUse"]:
+            if any("guard.py" in hook.get("command", "") for hook in entry.get("hooks", [])):
+                matcher = entry.get("matcher", "")
+                break
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    guard = root.absolute() / ".claude" / "hooks" / "guard.py"
+    # The Python running the loop, not python3: Windows' installer puts python on PATH, not python3.
+    command = shlex.quote(sys.executable) + " " + shlex.quote(str(guard))
+    for folder in held or ():
+        command += " --confine " + shlex.quote(folder)
+    hook = {"type": "command", "command": command, "timeout": 10}
+    return json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}})
+
+
 def sandbox_settings(domains):
     """Claude Code's sandbox block for a build agent's --settings. It fails closed: failIfUnavailable asks Claude
     Code to exit where the sandbox can't start, though with sandbox-exec blocked it started and each command
@@ -7173,27 +7197,8 @@ class Loop:
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
 
     def guard_settings(self, held=None):
-        """--settings for a claude build agent in a project's checkout, which holds none of the harness's
-        hooks: the harness's guard.py before each tool call, by its absolute path, with the matcher
-        .claude/settings.json gives it. Another agent, such as codex, has nowhere to put it. held, a caller's
-        folders from held_to(), goes on the hook's command line, each after a --confine; without it the
-        command is as it always was."""
-        matcher = ""  # matches every tool, should settings.json not say
-        try:
-            settings = json.loads((self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-            for entry in settings["hooks"]["PreToolUse"]:
-                if any("guard.py" in hook.get("command", "") for hook in entry.get("hooks", [])):
-                    matcher = entry.get("matcher", "")
-                    break
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
-        guard = self.root.absolute() / ".claude" / "hooks" / "guard.py"
-        # The Python running the loop, not python3: Windows' installer puts python on PATH, not python3.
-        command = shlex.quote(sys.executable) + " " + shlex.quote(str(guard))
-        for folder in held or ():
-            command += " --confine " + shlex.quote(folder)
-        hook = {"type": "command", "command": command, "timeout": 10}
-        return json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}})
+        """guard_hook_settings() for this factory's root."""
+        return guard_hook_settings(self.root, held)
 
     def plugin_settings(self, checkout=None):
         """The plugin keys for a claude agent's --settings (#743): no plugins or skills synced from claude.ai, and,

@@ -276,9 +276,11 @@ person says yes twice, and a person merges.
    Tags match exactly, so the person's choice of tag decides what counts as the
    same correction.
 3. **It drafts a change, only when it's switched on.** With
-   `SANVIO_WORKFLOW_LEARNING=on`, the agent drafts one change per pattern, on a
-   local branch, inside the workflow's folder only, and never pushes it.
-   `workflow_runs.py hold` keeps it for your yes. It refuses a draft that
+   `SANVIO_WORKFLOW_LEARNING=on`, `workflow_runs.py draft` drafts one change
+   per pattern. A drafting agent works in a clone of its own, outside your
+   checkout, with the file tools only, and `guard.py` holds it to the
+   workflow's folder. The script commits what it left on a local branch, never
+   pushes it, and holds it for your yes. It refuses a draft that
    touches anything else, changes the manifest, the evals or the tests, or
    fails `check_workflow.py`. Set it in the environment Claude Code starts in.
    It switches the pass on for every workflow that isn't retired. Leave it off

@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-07: A drafted workflow change comes from an agent held to the workflow's folder
+
+The fixes for SPEC-010's review findings. The daily run no longer drafts a workflow change itself: [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `draft <name> "<tag>"` starts a drafting agent in a clone of its own, outside your checkout, with the file tools only and `guard.py` holding it to the workflow's folder. The script commits what the agent left, brings it in as a local branch, and holds it. `check_workflow.py` runs a workflow's tests with `python3 -I`, so a `unittest.py` in the folder can't stand in for them. A marked pass now notices a correction confirmed later through `approve`. `approve` refuses a loop run, whose merge is its approval, and `settle --run` records what the person changed in a loop run once its pull request merged. The drafted gate and tests still run as you when `hold` checks them: leave `SANVIO_WORKFLOW_LEARNING` unset.
+
+**Needs:** 2026-12-07: A workflow can learn from its runs, once its eval passes
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`scripts/check_workflow.py`](scripts/check_workflow.py), [`scripts/loop.py`](scripts/loop.py), [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`docs/specs/010-workflows-that-learn/`](docs/specs/010-workflows-that-learn/), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py)
+
+**Do:** nothing. Keep `SANVIO_WORKFLOW_LEARNING` unset.
+
 ## 2026-12-07: A workflow can learn from its runs, once its eval passes
 
 The last part of SPEC-010, from a trial user's ask for workflows that improve themselves from how people use them. [`docs/building-workflows.md`](docs/building-workflows.md) (*How a workflow learns*) now says the whole path:

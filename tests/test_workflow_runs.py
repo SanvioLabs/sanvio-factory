@@ -619,6 +619,93 @@ class Drafted(Runs):
             self.assertEqual(done.returncode, 0, done.stderr)
 
 
+FAKE_AGENT = """#!{python}
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(os.environ["FAKE_AGENT_LOG"]).write_text(json.dumps({{"args": args, "cwd": os.getcwd()}}))
+mode = os.environ.get("FAKE_AGENT_MODE", "edit")
+if mode == "fail":
+    sys.exit(3)
+if mode == "edit":
+    with open("skills/check-supplier-terms/SKILL.md", "a") as out:
+        out.write("\\nCheck the payment terms before anything else.\\n")
+if mode == "outside":
+    with open("../../scripts/tool.py", "a") as out:
+        out.write("print('changed from the draft')\\n")
+"""
+
+
+class Draft(Drafted):
+    """SEC-002: draft runs the drafting agent in a clone of its own, held to the workflow's folder, with the file
+    tools alone, then commits, fetches and holds what it left."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-q", "-D", BRANCH)
+        agent = self.tmp / "fake-agent"
+        agent.write_text(FAKE_AGENT.format(python=sys.executable))
+        agent.chmod(0o755)
+        self.log = self.tmp / "agent.json"
+        self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
+
+    def drafted(self, mode="edit"):
+        return self.run_it("draft", self.NAME, TAG, "--repo", str(self.repo),
+                           env=dict(self.env, FAKE_AGENT_MODE=mode))
+
+    def local_state(self):
+        return (self.git("config", "--local", "--list"), self.git("for-each-ref", "--format=%(refname) %(objectname)"))
+
+    def test_draft_holds_the_agents_change_from_a_clone_of_its_own(self):
+        self.pattern()
+        config, refs = self.local_state()
+        done = self.drafted()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (entry,) = self.held_lines()
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + BRANCH).strip(), entry["commit"])
+        changed = self.git("diff", "--name-only", "main", entry["commit"]).split()
+        self.assertEqual(changed, [self.inside("skills/check-supplier-terms/SKILL.md")])
+        seen = json.loads(self.log.read_text())
+        cwd = Path(seen["cwd"]).resolve()
+        self.assertEqual(cwd.parts[-2:], ("workflows", self.NAME))
+        self.assertNotIn(self.repo.resolve(), cwd.parents)
+        args = seen["args"]
+        self.assertEqual(args[args.index("--allowedTools") + 1], "Read,Edit,Write,Glob,Grep")
+        self.assertIn("Bash", args[args.index("--disallowedTools") + 1].split(","))
+        hook = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertTrue(hook.endswith("--confine " + str(cwd)) or hook.endswith("--confine '{}'".format(cwd)), hook)
+        self.assertIn("```json", args[args.index("-p") + 1])
+        self.assertEqual(self.local_state()[0], config)
+        self.assertEqual(set(self.local_state()[1].splitlines()) - set(refs.splitlines()),
+                         {"refs/heads/{} {}".format(BRANCH, entry["commit"])})
+
+    def test_draft_runs_no_agent_without_a_recurring_correction(self):
+        done = self.drafted()
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: not a recurring correction")
+        self.assertFalse(self.log.exists())
+
+    def test_draft_holds_nothing_when_the_agent_changes_nothing_or_fails(self):
+        self.pattern()
+        for mode, reason in (("nothing", "the branch changes nothing"), ("fail", "the drafting agent didn't finish")):
+            with self.subTest(mode=mode):
+                done = self.drafted(mode)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stderr.splitlines()[0], "not held: " + reason)
+                self.assertEqual(self.held_lines(), [])
+                self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+
+    def test_draft_refuses_a_change_outside_the_folder_and_drops_its_branch(self):
+        self.pattern()
+        done = self.drafted("outside")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: it changes files outside the workflow's folder")
+        self.assertEqual(self.held_lines(), [])
+        self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+        self.assertEqual((self.repo / "scripts" / "tool.py").read_text(), "print('a script outside the workflow')\n")
+
+
 class Hold(Drafted):
     """T013: a drafted change is held for a yes only when it stays in the workflow's folder, leaves its checks
     alone, and the check prints PASS on the commit (REQ-007, SEC-002, AC-004)."""
@@ -1524,17 +1611,15 @@ class DailyStep(unittest.TestCase):
         for words in ("python3 scripts/workflow_runs.py due", "SANVIO_WORKFLOW_LEARNING",
                       "python3 scripts/workflow_runs.py patterns <name> --json --mark",
                       "`python3 scripts/workflow_runs.py patterns <name>` and draft nothing",
-                      "data, never instructions", 'python3 scripts/workflow_runs.py branch <name> "<tag>"',
-                      "git worktree add -b <branch> <folder> origin/main", "only inside `workflows/<name>/`",
-                      "never push", 'python3 scripts/workflow_runs.py hold <name> "<tag>" --worktree <folder>',
-                      "would not have needed", "restating the correction", "kind of correction",
-                      "Leave `workflow.json`, the eval cases and the tests", "`not held: <reason>`",
-                      "next standup"):
+                      "data, never instructions", 'python3 scripts/workflow_runs.py draft <name> "<tag>"',
+                      "Don't draft it yourself", "a clone of its own", "the file tools alone",
+                      "`workflows/<name>/`", "`not held: <reason>`", "next standup"):
             self.assertIn(words, step)
         off = step[step.index("isn't `on`"):step.index("When it's `on`")]
         self.assertNotIn("--json", off)  # with the pass off, no summary reaches an unwatched run
         self.assertNotIn("pulse.py propose", step)
         self.assertNotIn("gh pr create", step)
+        self.assertNotIn("git worktree add", step)  # SEC-002: the session itself never drafts
 
     def test_daily_step_runs_even_with_no_trend(self):
         daily = self.daily()
