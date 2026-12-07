@@ -135,9 +135,11 @@ token, whatever the command (Rules has the commands).
 
 Say these out loud when they show up:
 
-- **Remote WARN on the public Sanvio Factory.** Everything in `company/` is
-  gitignored, so the company record and the data map stay on their machine
-  either way. Their own job's files (the five layers, and any `blueprints/` or
+- **Remote WARN on the public Sanvio Factory.** The pre-commit hook refuses
+  to commit `company/` into a public repo, so the company record and the data
+  map stay on their machine. If the company line warns that `company/` isn't
+  excluded here, offer `echo company/ >> .git/info/exclude`, and run it on a
+  yes. Their own job's files (the five layers, and any `blueprints/` or
   [`workflows/`](../../workflows/) folder step 6 starts) are tracked, though, and before they push
   those anywhere they need their own private copy. Step 5 of
   [`INSTALL.md`](../../INSTALL.md) makes one on GitHub. If `gh` is
@@ -249,7 +251,7 @@ Draft `company/DATA.md`:
 Fill it from the person's answers, not the example rows. Last checked is the
 day orientation writes the row, in `YYYY-MM-DD` form. Write on a yes.
 
-Say once that `company/` is gitignored, so this stays on their machine, and that
+Say once that `company/` stays on their machine until a private copy commits it, and that
 every session reads it: the next agent that opens the repo knows where to look
 without asking. The README's [Where things live](../../README.md#where-things-live) says how to share it with a
 team once their copy is private.

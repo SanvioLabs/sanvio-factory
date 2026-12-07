@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-07: company/ can be committed in a private copy
+
+`company/` is no longer gitignored, so a team can commit its company record in a private copy and every developer gets it with the clone. [`.githooks/pre-commit`](.githooks/pre-commit) now refuses a commit that holds `company/` unless GitHub says `origin` is private or internal, and refuses `company/` staged as a repo of its own. Where `gh` can't reach a private repo, `git config sanvio.private true` says so; a repo `gh` reports public is refused whatever that says. `python3 scripts/check_setup.py` warns when `company/COMPANY.md` is written, not excluded, and the copy pushes to a public repo.
+
+Files: [`.gitignore`](.gitignore), [`.ignore`](.ignore), [`.githooks/pre-commit`](.githooks/pre-commit), [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/link_files.py`](scripts/link_files.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`steering/incidents.md`](steering/incidents.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`tests/test_pre_commit.py`](tests/test_pre_commit.py), [`tests/test_check_setup.py`](tests/test_check_setup.py)
+
+**Do:** if your copy pushes to a public repo and you have a `company/` folder, run `echo company/ >> .git/info/exclude` before you pull this, so `git add -A` can't stage it. Check the hooks are on: `git config core.hooksPath` prints [`.githooks`](.githooks). To share the record in a private copy, `git add company` and commit.
+
 ## 2026-12-07: A workflow can learn from its runs, once its eval passes
 
 The last part of SPEC-010, from a trial user's ask for workflows that improve themselves from how people use them. [`docs/building-workflows.md`](docs/building-workflows.md) (*How a workflow learns*) now says the whole path:

@@ -8,7 +8,7 @@ A name in backticks becomes a link when it resolves to something git tracks, fro
 the file's own folder first and then the repo root. Code blocks, headings,
 frontmatter, existing links and symlinked files are left alone, and so is a
 generic mention like "a project's own `AGENTS.md`", which means some other
-project's file. A gitignored file, such as `company/COMPANY.md`, stays plain
+project's file. An untracked file, such as an uncommitted `company/COMPANY.md`, stays plain
 because the link would be broken for everyone else. So does an eval suite's
 issue, a Markdown file in an `issues/` folder beside a `suite.json`: it's posted
 as an issue in the run's own repo, where a link into this one would break. Safe

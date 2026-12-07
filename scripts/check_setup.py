@@ -114,8 +114,8 @@ def check_remote(root):
     shown = marked(safe_url(url))
     if STARTER.search(url):
         return ("WARN", "remote: origin is the public Sanvio Factory ({})".format(shown),
-                "company/ stays on your machine either way. Make your own private copy "
-                "before you push your own work: anything pushed to a public repo is public.")
+                "Make your own private copy before you push your own work: anything pushed to "
+                "a public repo is public, and the pre-commit hook refuses company/ there.")
     return ("WARN", "remote: origin is {}".format(shown),
             "If that repo is public, keep company material out of it. "
             "Check: gh repo view --json visibility")
@@ -141,6 +141,18 @@ def check_gate(root):
 GH_TIMEOUT = 15
 
 
+def repo_visibility(ref):
+    """PUBLIC, PRIVATE or INTERNAL as gh reports it for ref, or "" when gh can't say."""
+    if not shutil.which("gh"):
+        return ""
+    try:
+        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
+                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip().upper() if result.returncode == 0 else ""
+
+
 def check_company_repo(company):
     """company/ is its own clone: ask GitHub whether the repo it pushes to is private."""
     origin = git(company, "remote", "get-url", "origin")
@@ -157,12 +169,7 @@ def check_company_repo(company):
     if not shutil.which("gh"):
         return ("WARN", "company: company/ is a clone of {}, and without gh its visibility can't be "
                 "checked".format(shown), "Install gh, or check by hand: " + command)
-    try:
-        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
-        visibility = result.stdout.strip().upper() if result.returncode == 0 else ""
-    except (OSError, subprocess.TimeoutExpired):
-        visibility = ""
+    visibility = repo_visibility(ref)
     if visibility == "PUBLIC":
         return ("FAIL", "company: company/ is a clone of {}, which is public".format(shown),
                 "Make that repo private now: anyone can read what's in it.")
@@ -170,6 +177,27 @@ def check_company_repo(company):
         return ("PASS", "company: company/ is a clone of {}, which is {}".format(shown, visibility.lower()), None)
     return ("WARN", "company: couldn't check whether {} is private".format(shown),
             "Check by hand: " + command)
+
+
+def check_company_unshared(root):
+    """company/ isn't gitignored, so a team can commit it into a private copy. A WARN when it's written,
+    not committed, not excluded here, and this copy pushes to a public repo, where `git add -A` would
+    stage it. The pre-commit hook refuses the commit; this says so before anyone tries."""
+    if git(root, "check-ignore", "-q", "company/COMPANY.md") is not None:
+        return None
+    url = git(root, "config", "--get", "remote.origin.url")
+    if not url:
+        return None
+    if STARTER.search(url):
+        where = "the public Sanvio Factory"
+    else:
+        ref = repo_ref(url)
+        if not PLAIN_REF.fullmatch(ref) or len(ref) > 200 or repo_visibility(ref) != "PUBLIC":
+            return None
+        where = "public ({})".format(marked(ref))
+    return ("WARN", "company: company/COMPANY.md isn't excluded from git here, and origin is {}".format(where),
+            "The pre-commit hook refuses it, but keep it out of git altogether: "
+            "echo company/ >> .git/info/exclude")
 
 
 def check_company(root):
@@ -180,7 +208,7 @@ def check_company(root):
                 "the repo is pushed", "Keep this repo private. Check: gh repo view --json visibility")
     record = root / "company" / "COMPANY.md"
     if record.is_file():
-        return ("PASS", "company: company/COMPANY.md is written", None)
+        return check_company_unshared(root) or ("PASS", "company: company/COMPANY.md is written", None)
     return ("WARN", "company: no company record yet, so the agent doesn't know who it works for",
             "Run /orientation, or say \"get me started\", and it interviews you for it.")
 
