@@ -182,7 +182,7 @@ changes.
 | ID | Requirement |
 |---|---|
 | NFR-001 | The loop stays within Azure DevOps' request limits for the organisation (Q8 names the number). |
-| NFR-002 | The scripts stay on Python 3.9's standard library, as the rest of [`scripts/`](../../../scripts/) does, (Q2). `az` is needed for the sign-in only (Q3), and `check_setup.py` checks it's there and signed in. |
+| NFR-002 | The scripts stay on Python 3.9's standard library,, as the rest of [`scripts/`](../../../scripts/) does (Q2). `az` is needed for the sign-in only (Q3), and `check_setup.py` checks it's there and signed in. |
 
 ## Constraints
 
