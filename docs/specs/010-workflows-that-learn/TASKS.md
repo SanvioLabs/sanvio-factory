@@ -507,7 +507,9 @@ python3 -m unittest tests.test_workflow_runs -k changelog_entry
 Result:
 
 ```
-(filled in after the entry is written)
+Ran 1 test in 0.000s
+
+OK
 ```
 
 ## Requirement Traceability

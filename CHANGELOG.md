@@ -42,6 +42,26 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-07: A workflow can learn from its runs, once its eval passes
+
+The last part of SPEC-010, from a trial user's ask for workflows that improve themselves from how people use them. [`docs/building-workflows.md`](docs/building-workflows.md) (*How a workflow learns*) now says the whole path:
+
+1. Each run leaves a local record.
+2. The daily run finds a correction confirmed in 3 runs.
+3. With `SANVIO_WORKFLOW_LEARNING=on`, it drafts a change and holds it.
+4. Standup asks you to put it to the team's pulse, and after a yes vote to open its pull request.
+5. A person merges it.
+
+[`examples/workflow-learning/`](examples/workflow-learning/) holds six eval cases: a planted correction, planted noise, an instruction hidden in a summary, a correction voted down, and a second workflow. The tests check that the pass finds only the planted correction. Drafting from the cases spends tokens and is run by hand, as their README says. Leave `SANVIO_WORKFLOW_LEARNING` unset until every case passes. Until then the daily run only lists what recurs. Nothing in the factory schedules the daily run yet: a person starts it.
+
+**Needs:** 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`docs/building-workflows.md`](docs/building-workflows.md), [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md), [`AGENTS.md`](AGENTS.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`docs/specs/010-workflows-that-learn/TASKS.md`](docs/specs/010-workflows-that-learn/TASKS.md)
+
+**Do:** nothing, unless you want a workflow to learn: run the eval cases by hand first, as [`examples/workflow-learning/README.md`](examples/workflow-learning/README.md) says.
+
 ## 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it
 
 The fourth part of SPEC-010. `standup` now lists the workflow changes the daily run holds and the workflow runs still waiting for an answer, one question each, reading only. The person runs the command the answer gives:
