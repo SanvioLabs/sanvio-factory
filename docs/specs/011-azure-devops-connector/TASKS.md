@@ -58,10 +58,11 @@ later pass of plan-spec.
   - Depends on: T006
   - Verification: `python3 -m unittest tests.test_steering -k azure_devops`
   - Evidence: `python3 -m unittest tests.test_steering -k azure_devops` ran 3 tests, OK; they failed before the change. The paragraph sits under *Approved tools*, names the server `azure-devops`, `ADO_LOOKUPS`, the refusals (any other tool, no project, an uncleared project), the Approved tools row and the `company/DATA.md` row per project, and an identity that sees only those projects. *Restricted data* now names issues, work items, wiki pages and pull requests a connector reads. Four mutations, one per claim, each fail the tests (2026-12-10)
-- [ ] T008 The example's row in [`AGENTS.md`](../../../AGENTS.md) and the [`CHANGELOG.md`](../../../CHANGELOG.md) entry, and the full suite passes with no GitHub test's expected result changed
+- [x] T008 The example's row in [`AGENTS.md`](../../../AGENTS.md) and the [`CHANGELOG.md`](../../../CHANGELOG.md) entry, and the full suite passes with no GitHub test's expected result changed
   - Requirements: REQ-011, AC-009
   - Depends on: T007
   - Verification: `python3 -m unittest tests.test_azure_devops_example -k listed && python3 -m unittest discover -s tests`
+  - Evidence: `-k listed` failed before the [`AGENTS.md`](../../../AGENTS.md) row and passes after. `python3 -m unittest discover -s tests` on this branch, stacked on T009: 4254 tests in 1716 s, OK (skipped=31). Since the commit before T001, [`tests/`](../../../tests/) gained 586 lines and lost 3, each of the 3 a list T009 extended with every entry kept, so no existing test's expected result changed. The example's CHANGELOG entry went in with T006, as the repo's rule asks (2026-12-10)
 - [x] T009 The gaps the example's review found: the guard refuses `~/.azure/`, where `az` keeps its tokens, as it refuses `~/.aws/`; a wiki url's project is read as Azure DevOps writes it, `%20` for a space; and `check_setup.py` warns when `npx` is missing
   - Requirements: SEC-001, PRIV-002, NFR-002
   - Depends on: T005, T006
@@ -74,14 +75,23 @@ Run each applicable check fresh, read the exit code and the full output, and
 record passing-with-evidence or failing-with-evidence under Verification
 Evidence, never "probably passes". The `verify-done` skill does exactly this.
 
-- [ ] Acceptance criteria pass (AC-006, AC-008's sign-in part, AC-009)
-- [ ] Unit tests pass: `python3 -m unittest discover -s tests`
-- [ ] Security requirements verified (SEC-001, SEC-004, SEC-005)
-- [ ] Linting passes: `uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
-- [ ] Documentation updated
+- [x] Acceptance criteria pass (AC-006, AC-008's sign-in part, AC-009)
+- [x] Unit tests pass: `python3 -m unittest discover -s tests`
+- [x] Security requirements verified (SEC-001, SEC-004, SEC-005)
+- [x] Linting passes: `uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
+- [x] Documentation updated
 - [ ] Independent review completed (`review-spec`)
 
 ## Verification Evidence
+
+2026-12-10, on the T008 branch (Goal 4, T001 to T009):
+
+- `python3 -m unittest discover -s tests`: Ran 4254 tests in 1715.730s, OK (skipped=31).
+- `uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`: exit 0, no findings.
+- AC-006: `-k AzureDevOpsTools` and the example's refusal test. AC-008's sign-in part: `-k AzureDevOpsSignIn`. AC-009: the full suite above, with no existing test's expected result changed.
+- SEC-001: `-k AzureToken`, `-k AzureCredentials`, the settings deny-list tests, and `-k AzureDevOpsConfig` (`-a azcli`). SEC-004: `-k AzureDevOpsConfig` (`-d`). SEC-005: `-k AzureDevOpsScope`, plus the README's ask for a scoped identity, tested by the example.
+- Documentation: [`examples/azure-devops/`](../../../examples/azure-devops/), [`steering/data-and-tools.md`](../../../steering/data-and-tools.md), the [`AGENTS.md`](../../../AGENTS.md) row, a CHANGELOG entry per part.
+- Not yet: the independent `review-spec`, which needs a session that didn't build this.
 
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
@@ -145,7 +155,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
 | REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
-| REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
+| REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | PASS |
 | AC-001 | later pass | | | DEFERRED |
 | AC-002 | later pass | | | DEFERRED |
 | AC-003 | later pass | | | DEFERRED |
@@ -154,7 +164,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | AC-007 | later pass | | | DEFERRED |
 | AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
-| AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
+| AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | PASS |
 | FS-001 | later pass | | | DEFERRED |
 | FS-002 | later pass | | | DEFERRED |
 | FS-003 | later pass | | | DEFERRED |

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: AGENTS.md points an agent at the Azure DevOps example
+
+The last part of SPEC-011's read-only connector. The Examples table in [`AGENTS.md`](AGENTS.md) lists [`examples/azure-devops/`](examples/azure-devops/), and says to read it when someone works in Azure DevOps and wants the agent to read it, or before adding an Azure DevOps MCP server. The full test suite passes with the connector in place.
+
+**Needs:** 2026-12-10: An example connects a session to Azure DevOps, read-only
+
+**Controls:** AC-5
+
+Files: [`AGENTS.md`](AGENTS.md), [`tests/test_azure_devops_example.py`](tests/test_azure_devops_example.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-10: The guard refuses az's token files, and the setup check looks for npx
 
 The ninth part of SPEC-011, from a review of the Azure DevOps example. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refuses the files under `~/.azure/`, where `az login` keeps its tokens, to every tool, and the folder to a search, as it does `~/.aws/`, and [`.claude/settings.json`](.claude/settings.json)'s deny list refuses them to Read and Edit a second time. It reads a wiki url's project as Azure DevOps writes it, so a cleared project with a space in its name is read. [`scripts/check_setup.py`](scripts/check_setup.py)'s `azure-devops:` line warns when `npx` is missing, and the example's README says both.
