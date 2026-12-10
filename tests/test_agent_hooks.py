@@ -255,6 +255,25 @@ class AzureDevOpsScope(AzureDevOpsFixture):
         self.assertRefused(call(tool, action="get", id=7, project="Website"), "organisation")
 
 
+class AzureToken(unittest.TestCase):
+    """SPEC-011 T003: the az commands that print an access token are refused, as gh's is (SEC-001). Checking the
+    sign-in is there, and using it, are not."""
+
+    def test_azure_token_printing_commands_are_refused(self):
+        for command in ("az account get-access-token", "az account get-access-token --resource 499b84ac --query accessToken -o tsv",
+                        "AZ ACCOUNT GET-ACCESS-TOKEN", "TOKEN=$(az account get-access-token -o tsv) && echo ok",
+                        "azd auth token", "azd auth token --scope https://x/.default"):
+            verdict = call("Bash", command=command)
+            self.assertIsNotNone(verdict, command)
+            self.assertEqual(verdict[0], "deny", command)
+
+    def test_azure_sign_in_checks_and_reads_run(self):
+        for command in ("az account show", "az account show >/dev/null && echo signed-in", "az login",
+                        "az devops project list --organization https://dev.azure.com/fabrikam-example",
+                        "az version"):
+            self.assertIsNone(call("Bash", command=command), command)
+
+
 class Unattended(unittest.TestCase):
     """A loop agent's session: SANVIO_UNATTENDED=1. Nobody is there to read a warning, so a call the guard
     can't check is refused, and nothing else changes."""

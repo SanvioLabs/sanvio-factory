@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The guard refuses the Azure commands that print an access token
+
+The third part of SPEC-011. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refuses the Azure CLI's and the Azure Developer CLI's token commands, as it refuses `gh`'s, so a session signed in with `az login` can't print the token the Azure DevOps connector uses.
+
+**Controls:** AU-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-10: The Azure DevOps connector reads only the projects company/DATA.md clears
 
 The second part of SPEC-011. A lookup on the `azure-devops` MCP server runs only when it names its project, and only for a project a `company/DATA.md` row clears for the organisation the server is started for: Source `Azure DevOps: <organisation>/<project>`, Cleared `yes`. A call naming no project is refused, since the server would otherwise reach a work item, pull request or file by its ID alone, or search the whole organisation. `core_list_projects`, `core_get_identity_ids` and `repo_pull_request_org` are no longer lookups the guard allows: they take no project.
