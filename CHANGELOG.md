@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: An example connects a session to Azure DevOps, read-only
+
+The sixth part of SPEC-011. [`examples/azure-devops/`](examples/azure-devops/) sets up Microsoft's Azure DevOps MCP server, `@azure-devops/mcp` pinned to 2.11.1, so the agent in a session reads work items, pull requests, repository files, commits, wiki pages and search for itself. It covers signing in with `az login` as an identity that sees only the cleared projects, the server's block for `.mcp.json`, the `company/DATA.md` row a project needs, the 13 tools it can use and what it can't do. The loop doesn't work Azure DevOps yet.
+
+**Needs:** 2026-12-10: The setup check says whether an Azure DevOps server can sign in and read anything
+
+Files: [`examples/azure-devops/`](examples/azure-devops/), [`tests/test_azure_devops_example.py`](tests/test_azure_devops_example.py), [`docs/specs/011-azure-devops-connector/`](docs/specs/011-azure-devops-connector/)
+
+**Do:** nothing, unless your company works in Azure DevOps: follow [`examples/azure-devops/README.md`](examples/azure-devops/README.md).
+
 ## 2026-12-10: The setup check says whether an Azure DevOps server can sign in and read anything
 
 The fifth part of SPEC-011. With a server named `azure-devops` configured, the `azure-devops:` line of [`scripts/check_setup.py`](scripts/check_setup.py) also warns when its config names no organisation, when no `company/DATA.md` row clears a project of that organisation (the guard would refuse every call), when `az` isn't installed, and when `az account show` says it isn't signed in. Only that command's exit code is kept: what it prints goes nowhere. The guard's `ado_organisation()` and `ado_cleared()` now take a root, so the check reads them rather than a copy.
