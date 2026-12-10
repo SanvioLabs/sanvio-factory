@@ -130,19 +130,50 @@ def interactive_env():
             if k not in ("SANVIO_HEADLESS", "HARNESS_HEADLESS", "SANVIO_UNATTENDED")}
 
 
-ADO_LOOKUP_NAMES = ("core_list_projects", "core_list_project_teams", "core_get_identity_ids", "wit_work_item",
-                    "wit_query", "repo_repository", "repo_pull_request", "repo_pull_request_org",
+ADO_LOOKUP_NAMES = ("core_list_project_teams", "wit_work_item", "wit_query", "repo_repository", "repo_pull_request",
                     "repo_pull_request_thread", "repo_branch", "repo_file", "repo_search_commits", "wiki",
                     "search_code", "search_wiki", "search_workitem")
 
 
-class AzureDevOpsTools(unittest.TestCase):
+ADO_DATA = """# Where company data lives
+
+| Source | What's there | How you reach it | Cleared for this tool | Owner | Quality | Last checked |
+|---|---|---|---|---|---|---|
+| Azure DevOps: fabrikam-example/Website | Work items, repos, wiki | azure-devops MCP server, read-only | yes | Lead | source of record | 2026-12-10 |
+| Azure DevOps: fabrikam-example/Payroll | Payroll code | azure-devops MCP server | no | Finance | source of record | 2026-12-10 |
+| Azure DevOps: other-org/Website | Another organisation's | azure-devops MCP server | yes | Lead | source of record | 2026-12-10 |
+"""
+
+
+class AzureDevOpsFixture(unittest.TestCase):
+    """A factory root whose .mcp.json starts the azure-devops server for fabrikam-example, and whose
+    company/DATA.md clears that organisation's Website project and not its Payroll one."""
+
+    ORG = "fabrikam-example"
+
+    def setUp(self):
+        root = tempfile.mkdtemp(prefix="guard-ado-")
+        self.addCleanup(shutil.rmtree, root, True)
+        self.root = Path(root)
+        self.servers({"azure-devops": {"command": "npx", "args": [
+            "-y", "@azure-devops/mcp@2.2.0", self.ORG, "-a", "azcli", "-d", "core", "work-items"]}})
+        (self.root / "company").mkdir()
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA)
+        patch = mock.patch.object(guard, "ROOT", os.path.realpath(root))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def servers(self, servers):
+        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+
+
+class AzureDevOpsTools(AzureDevOpsFixture):
     """SPEC-011 T001: the azure-devops server is held to its lookups by name. Its tools are named by noun, so the
     verb test can't tell a read from a write: a listed tool runs, and any other is refused, never asked."""
 
     def test_azure_devops_tools_each_lookup_runs(self):
         for name in ADO_LOOKUP_NAMES:
-            self.assertIsNone(call("mcp__azure-devops__" + name), name)
+            self.assertIsNone(call("mcp__azure-devops__" + name, project="Website"), name)
         self.assertEqual(sorted(guard.ADO_LOOKUPS), sorted(ADO_LOOKUP_NAMES))
 
     def test_azure_devops_tools_anything_else_is_refused_not_asked(self):
@@ -152,6 +183,8 @@ class AzureDevOpsTools(unittest.TestCase):
                      "wit_work_item_attachment_upload", "wit_work_item_attachment_link",
                      # reads that write under the same name, or save files, or a domain Goal 4 leaves out
                      "wit_backlog", "wit_work_item_attachment", "work", "pipelines_get_builds",
+                     # reads that take no project, so they'd reach the whole organisation (T002)
+                     "core_list_projects", "core_get_identity_ids", "repo_pull_request_org",
                      # a name the server might add later, and case or extra parts that aren't a listed name
                      "repo_pull_request_list_and_vote", "WIKI", "wiki__x", ""):
             verdict = call("mcp__azure-devops__" + name)
@@ -163,6 +196,63 @@ class AzureDevOpsTools(unittest.TestCase):
         self.assertEqual(call("mcp__other__wit_work_item_write")[0], "ask")
         self.assertEqual(call("mcp__azure-devops-mirror__wiki")[0], "ask")
         self.assertIsNone(call("mcp__other__search_code"))
+
+
+class AzureDevOpsScope(AzureDevOpsFixture):
+    """SPEC-011 T002: a lookup runs only while a cleared company/DATA.md row names the organisation .mcp.json gives
+    the server, and only for a cleared project it names. A call naming no project is refused, since the server
+    reaches data by an ID alone or searches the whole organisation without one (SEC-005, PRIV-002)."""
+
+    def assertRefused(self, verdict, *words):
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict[0], "deny", verdict)
+        for word in words:
+            self.assertIn(word, verdict[1])
+
+    def test_azure_devops_scope_a_cleared_project_runs_in_any_case(self):
+        self.assertIsNone(call("mcp__azure-devops__wit_work_item", action="get", id=7, project="Website"))
+        self.assertIsNone(call("mcp__azure-devops__repo_file", action="get_content", project="website"))
+        self.assertIsNone(call("mcp__azure-devops__search_code", searchText="x", project=["Website"]))
+
+    def test_azure_devops_scope_a_call_naming_no_project_is_refused(self):
+        for tool, given in (("wit_work_item", {"action": "get", "id": 7}),
+                            ("repo_pull_request", {"action": "get", "repositoryId": "0" * 32, "pullRequestId": 1}),
+                            ("search_code", {"searchText": "x"}), ("search_workitem", {"searchText": "x", "project": []}),
+                            ("wit_work_item", {"action": "get", "id": 7, "project": ""}),
+                            ("wit_work_item", {"action": "get", "id": 7, "project": 7})):
+            self.assertRefused(call("mcp__azure-devops__" + tool, **given), "project")
+
+    def test_azure_devops_scope_a_project_no_cleared_row_names_is_refused(self):
+        for project in ("Payroll", "Secret", ["Website", "Payroll"]):
+            self.assertRefused(call("mcp__azure-devops__wit_query", action="wiql", project=project), "company/DATA.md")
+
+    def test_azure_devops_scope_a_wiki_url_must_be_in_a_cleared_project_of_the_organisation(self):
+        wiki = "mcp__azure-devops__wiki"
+        good = "https://dev.azure.com/fabrikam-example/Website/_wiki/wikis/Website.wiki/1/Home"
+        self.assertIsNone(call(wiki, action="get_page_content", url=good, project="Website"))
+        for url in ("https://dev.azure.com/fabrikam-example/Payroll/_wiki/wikis/P.wiki/1/Home",
+                    "https://dev.azure.com/other-org/Website/_wiki/wikis/W.wiki/1/Home", "not a url"):
+            self.assertRefused(call(wiki, action="get_page_content", url=url, project="Website"), "url")
+
+    def test_azure_devops_scope_everything_is_refused_without_a_cleared_organisation(self):
+        tool = "mcp__azure-devops__wit_work_item"
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("Website | Work items, repos, wiki | "
+                                                                          "azure-devops MCP server, read-only | yes",
+                                                                          "Website | x | y | unconfirmed"))
+        self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
+        (self.root / "company" / "DATA.md").unlink()
+        self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
+
+    def test_azure_devops_scope_the_organisation_comes_from_the_servers_own_config(self):
+        tool = "mcp__azure-devops__wit_work_item"
+        self.servers({"azure-devops": {"command": "npx", "args": ["-y", "@azure-devops/mcp", "other-org"]}})
+        self.assertIsNone(call(tool, action="get", id=7, project="Website"))
+        self.assertRefused(call(tool, action="get", id=7, project="Payroll"), "company/DATA.md")
+        for args in ([], ["-y", "@azure-devops/mcp"], ["-y", "@azure-devops/mcp", "-a", "azcli"]):
+            self.servers({"azure-devops": {"command": "npx", "args": args}})
+            self.assertRefused(call(tool, action="get", id=7, project="Website"), "organisation")
+        (self.root / ".mcp.json").unlink()
+        self.assertRefused(call(tool, action="get", id=7, project="Website"), "organisation")
 
 
 class Unattended(unittest.TestCase):

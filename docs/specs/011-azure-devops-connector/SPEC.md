@@ -2,7 +2,7 @@
 id: SPEC-011
 status: ready
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-10
 owner: Pat
 ---
 
@@ -145,7 +145,7 @@ Affected:
 | SEC-002 | The loop's agents never hold the Azure DevOps credential: the script pushes, opens the pull request and comments, as it does on GitHub. |
 | SEC-003 | A work item's title, description and comments are input from whoever can edit the work item, quoted to the agents as data, as an issue body is today. |
 | SEC-004 | The credential carries the narrowest permissions the commands need, and `check_setup.py` warns about one that carries more (Q3). |
-| SEC-005 | The session connector reaches only the organisation and projects `company/DATA.md` names. |
+| SEC-005 | The session connector reaches only the organisation and projects `company/DATA.md` names. The sign-in's own Azure DevOps permissions are the hard boundary: the identity it signs in as can see only the cleared projects, which the customer's admin grants, and the example's README asks for it. The guard's check of each call's project is a second layer, since the server reaches some data by an ID alone (ruled by Pat, 2026-12-10). |
 
 ## Privacy and Compliance Requirements
 

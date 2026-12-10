@@ -42,9 +42,23 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The Azure DevOps connector reads only the projects company/DATA.md clears
+
+The second part of SPEC-011. A lookup on the `azure-devops` MCP server runs only when it names its project, and only for a project a `company/DATA.md` row clears for the organisation the server is started for: Source `Azure DevOps: <organisation>/<project>`, Cleared `yes`. A call naming no project is refused, since the server would otherwise reach a work item, pull request or file by its ID alone, or search the whole organisation. `core_list_projects`, `core_get_identity_ids` and `repo_pull_request_org` are no longer lookups the guard allows: they take no project.
+
+**Needs:** 2026-12-10: The guard holds an Azure DevOps connector to its lookups
+
+**Controls:** AU-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`docs/specs/011-azure-devops-connector/`](docs/specs/011-azure-devops-connector/)
+
+**Do:** nothing yet. Once the example lands, each project you connect needs its row in `company/DATA.md`.
+
 ## 2026-12-10: The guard holds an Azure DevOps connector to its lookups
 
 The first part of SPEC-011. A session's MCP server named `azure-devops`, Microsoft's Azure DevOps server, runs only the lookup tools [`.claude/hooks/guard.py`](.claude/hooks/guard.py) lists in `ADO_LOOKUPS`: work items, queries, repositories, pull requests and their threads, branches, files, commits, wiki pages and search. Any other tool of that server is refused, never asked. Its tools are named by noun, so the guard's usual read-by-verb test can't tell its reads from its writes. Every other server keeps that test.
+
+**Controls:** AU-9
 
 Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
 
