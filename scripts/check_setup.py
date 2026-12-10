@@ -403,10 +403,11 @@ def azure_devops_servers(root):
     return found
 
 
-def check_azure_devops(root):
+def check_azure_devops(root, which=shutil.which):
     """An Azure DevOps server is set up as SPEC-011 plans: named so the guard holds it to its lookups, at an
-    exact version, signed in through az, and loading only the domains those lookups need. It never prints
-    an argument's value."""
+    exact version, signed in through az, and loading only the domains those lookups need. Then, for the server
+    the guard reads, its organisation has a cleared company/DATA.md row and az is signed in. It never prints
+    an argument's value, and keeps nothing az prints."""
     servers = azure_devops_servers(root)
     if not servers:
         return ("PASS", "azure-devops: no Azure DevOps server is configured", None)
@@ -441,11 +442,43 @@ def check_azure_devops(root):
         elif not domains or any(domain not in ADO_DOMAINS for domain in domains):
             problem("{} -d names a domain beyond core, work-items, repositories, wiki and search".format(where),
                     "Set -d core work-items repositories wiki search.")
+    if any(name == guard.ADO_SERVER for _, name, _ in servers):
+        signed_in(root, which, problem)
     if not said:
         return ("PASS", "azure-devops: " + ", ".join(
             "{} ({})".format(marked(name), source) for source, name, _ in servers) +
-            " is pinned, signs in with az and loads only the lookups' domains", None)
+            " is pinned, loads only the lookups' domains, its organisation has a cleared row, and az is signed "
+            "in", None)
     return ("WARN", "azure-devops: " + "; ".join(said), " ".join(fixes))
+
+
+def signed_in(root, which, problem):
+    """The guard's half of the setup (SPEC-011 PRIV-002, REQ-010): a cleared company/DATA.md row for the
+    organisation the guard reads, and az signed in. az account show's exit code is all that's kept: its output
+    goes to DEVNULL, since it names the account."""
+    organisation = guard.ado_organisation(str(root))
+    if not organisation:
+        problem("{} names no organisation after @azure-devops/mcp, so the guard refuses every call".format(
+            guard.ADO_SERVER),
+            "Put the organisation right after the package: @azure-devops/mcp@<version> <organisation>.")
+    elif not guard.ado_cleared(organisation, str(root)):
+        problem("no row in company/DATA.md clears a project of its organisation, so the guard refuses every call",
+                "Once the company clears a project, add its row to company/DATA.md: Source "
+                "`Azure DevOps: <organisation>/<project>`, Cleared `yes`.")
+    az = which("az")
+    if not az:
+        problem("az isn't installed, so the server can't sign in",
+                "Install the Azure CLI, then run az login.")
+        return
+    try:
+        answer = subprocess.run([az, "account", "show"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        problem("az account show didn't answer", "Run az login, then run this check again.")
+        return
+    if answer.returncode != 0:
+        problem("az isn't signed in, so the server can't sign in",
+                "Run az login as an identity that sees only the cleared projects.")
 
 
 def check_old_names(root, environ=None):

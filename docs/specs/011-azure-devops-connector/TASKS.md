@@ -43,10 +43,11 @@ later pass of plan-spec.
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsConfig`
   - Evidence: `check_azure_devops()` finds a server by its name or by `@azure-devops/mcp` in its args, from the three files `check_mcp` reads, and reads only the name and args. `AzureDevOpsConfig` ran 12 tests and the run-with-the-others test 1, OK; they failed before the change. A server under another name, an unpinned version (`latest`, `^2.2.0`, `2`, `2.x`, none), a sign-in other than `azcli` (`pat`, `envvar`, `interactive`, none), no `-d`, and a domain beyond the five each warn with their fix, and no `env`, header or argument value is printed. Ten mutations, one per check, each fail the tests. `guard.py`'s `ADO_SERVER` and `ADO_PACKAGE` are imported, not copied (2026-12-10)
-- [ ] T005 `check_setup.py` warns when no cleared `company/DATA.md` row names the server's organisation, and when `az` is missing or not signed in, read from `az account show`'s exit code alone, its output never kept
+- [x] T005 `check_setup.py` warns when no cleared `company/DATA.md` row names the server's organisation, and when `az` is missing or not signed in, read from `az account show`'s exit code alone, its output never kept
   - Requirements: PRIV-002, REQ-010, AC-008, NFR-002
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsSignIn`
+  - Evidence: `AzureDevOpsSignIn` ran 12 tests, OK; they failed before the change. For a server named `azure-devops` only, the check reads its organisation and cleared projects through `guard.py`'s own `ado_organisation()` and `ado_cleared()`, which now take a root, so it sees what the guard sees. It warns on no organisation, an organisation no `yes` row clears (or no `company/DATA.md`), no `az`, `az account show` exiting non-zero, and `az` not answering in 30 seconds. `az` runs once, with stdout and stderr to DEVNULL, and with no server it doesn't run. Ten mutations, one per check, each fail the tests (2026-12-10)
 - [ ] T006 `examples/azure-devops/`: a README covering `az login` as an identity that sees only the cleared projects (SEC-005), the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
   - Requirements: US-004, REQ-008, PRIV-001
   - Depends on: T002, T004
@@ -136,7 +137,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | REQ-007 | later pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | IN PROGRESS |
 | REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
-| REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
+| REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
 | REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
 | AC-001 | later pass | | | DEFERRED |
 | AC-002 | later pass | | | DEFERRED |
@@ -145,7 +146,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | AC-005 | later pass | | | DEFERRED |
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | AC-007 | later pass | | | DEFERRED |
-| AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
+| AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
 | AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
 | FS-001 | later pass | | | DEFERRED |
 | FS-002 | later pass | | | DEFERRED |
@@ -162,7 +163,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | OBS-001 | later pass | | | DEFERRED |
 | OBS-002 | later pass | | | DEFERRED |
 | NFR-001 | later pass | | | DEFERRED |
-| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | IN PROGRESS |
+| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | PASS |
 | US-001 | later pass | | | DEFERRED |
 | US-002 | later pass | | | DEFERRED |
 | US-003 | later pass | | | DEFERRED |

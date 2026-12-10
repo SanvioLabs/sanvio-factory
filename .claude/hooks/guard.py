@@ -245,12 +245,13 @@ ADO_WIKI_URL = re.compile(r"^https://dev\.azure\.com/([^/]+)/([^/]+)/_wiki/")
 ADO_CONFIGS = (".mcp.json", os.path.join(".claude", "settings.json"), os.path.join(".claude", "settings.local.json"))
 
 
-def ado_organisation():
+def ado_organisation(root=None):
     """The organisation the azure-devops server is started for: the argument after @azure-devops/mcp in its
-    config, the first of .mcp.json and the two settings files to name the server. None when none can be read."""
+    config, the first of .mcp.json and the two settings files to name the server. None when none can be read.
+    root is the factory's, unless check_setup.py names another."""
     for name in ADO_CONFIGS:
         try:
-            with open(os.path.join(ROOT, name), encoding="utf-8") as handle:
+            with open(os.path.join(root or ROOT, name), encoding="utf-8") as handle:
                 server = json.load(handle).get("mcpServers", {}).get(ADO_SERVER)
         except (OSError, ValueError, AttributeError):
             continue
@@ -267,11 +268,11 @@ def ado_organisation():
     return None
 
 
-def ado_cleared(organisation):
+def ado_cleared(organisation, root=None):
     """The casefolded projects of organisation that company/DATA.md clears: a row whose Source is
-    `Azure DevOps: <organisation>/<project>` and whose Cleared for this tool cell is yes."""
+    `Azure DevOps: <organisation>/<project>` and whose Cleared for this tool cell is yes. root as above."""
     try:
-        with open(os.path.join(ROOT, "company", "DATA.md"), encoding="utf-8") as handle:
+        with open(os.path.join(root or ROOT, "company", "DATA.md"), encoding="utf-8") as handle:
             lines = handle.read().splitlines()
     except (OSError, UnicodeDecodeError):
         return set()
