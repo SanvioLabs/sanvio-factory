@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 360" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How the Azure DevOps connector fits</title>
+  <desc id="d">A Claude Code session calls the azure-devops MCP server. Each call passes the factory's guard first, which allows only the lookup tools and only for a project a company/DATA.md row clears; anything else is refused. The server, Microsoft's @azure-devops/mcp at a pinned version, loads five domains and signs in with your az login. The identity it signs in as sees only the cleared projects in your Azure DevOps organisation: that is the hard boundary, and the guard is a second layer.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="980" height="360" fill="#ffffff"/>
+
+  <!-- Session -->
+  <rect x="20" y="110" width="170" height="110" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="105" y="140" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Claude Code</text>
+  <text x="105" y="162" text-anchor="middle" font-size="13" fill="#334155">a session started</text>
+  <text x="105" y="180" text-anchor="middle" font-size="13" fill="#334155">at the factory's root</text>
+
+  <!-- Guard -->
+  <rect x="240" y="70" width="220" height="190" rx="10" fill="#ecfdf5" stroke="#059669"/>
+  <text x="350" y="98" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">The guard</text>
+  <text x="350" y="122" text-anchor="middle" font-size="13" fill="#334155">.claude/hooks/guard.py</text>
+  <text x="350" y="150" text-anchor="middle" font-size="13" fill="#334155">only the 13 lookup tools</text>
+  <text x="350" y="170" text-anchor="middle" font-size="13" fill="#334155">only a project that a</text>
+  <text x="350" y="188" text-anchor="middle" font-size="13" fill="#334155">company/DATA.md row</text>
+  <text x="350" y="206" text-anchor="middle" font-size="13" fill="#334155">clears with yes</text>
+  <text x="350" y="240" text-anchor="middle" font-size="13" font-weight="600" fill="#b91c1c">anything else: refused</text>
+
+  <!-- Server -->
+  <rect x="510" y="70" width="210" height="190" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="615" y="98" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">azure-devops server</text>
+  <text x="615" y="122" text-anchor="middle" font-size="13" fill="#334155">@azure-devops/mcp</text>
+  <text x="615" y="140" text-anchor="middle" font-size="13" fill="#334155">through npx, pinned</text>
+  <text x="615" y="168" text-anchor="middle" font-size="13" fill="#334155">-d core work-items</text>
+  <text x="615" y="186" text-anchor="middle" font-size="13" fill="#334155">repositories wiki search</text>
+  <text x="615" y="214" text-anchor="middle" font-size="13" fill="#334155">-a azcli: signs in</text>
+  <text x="615" y="232" text-anchor="middle" font-size="13" fill="#334155">with your az login</text>
+
+  <!-- Organisation -->
+  <rect x="770" y="70" width="190" height="190" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="865" y="98" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Azure DevOps</text>
+  <text x="865" y="122" text-anchor="middle" font-size="13" fill="#334155">your organisation</text>
+  <text x="865" y="156" text-anchor="middle" font-size="13" fill="#334155">your identity sees</text>
+  <text x="865" y="174" text-anchor="middle" font-size="13" fill="#334155">only the cleared</text>
+  <text x="865" y="192" text-anchor="middle" font-size="13" fill="#334155">projects</text>
+  <text x="865" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">the hard boundary</text>
+
+  <!-- Arrows -->
+  <line x1="190" y1="165" x2="236" y2="165" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="460" y1="165" x2="506" y2="165" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="720" y1="150" x2="766" y2="150" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="766" y1="185" x2="720" y2="185" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+
+  <text x="490" y="310" text-anchor="middle" font-size="13" fill="#64748b">Reads only: work items, queries, repositories, branches, files, commits, pull requests and their threads, wiki pages, search.</text>
+  <text x="490" y="330" text-anchor="middle" font-size="13" fill="#64748b">Nothing that creates, changes or deletes runs.</text>
+</svg>

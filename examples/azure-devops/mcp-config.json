@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "azure-devops": {
+      "command": "npx",
+      "args": [
+        "-y", "@azure-devops/mcp@2.11.1", "fabrikam-example",
+        "-a", "azcli",
+        "-d", "core", "work-items", "repositories", "wiki", "search"
+      ]
+    }
+  }
+}

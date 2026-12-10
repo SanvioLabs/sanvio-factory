@@ -48,10 +48,11 @@ later pass of plan-spec.
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsSignIn`
   - Evidence: `AzureDevOpsSignIn` ran 12 tests, OK; they failed before the change. For a server named `azure-devops` only, the check reads its organisation and cleared projects through `guard.py`'s own `ado_organisation()` and `ado_cleared()`, which now take a root, so it sees what the guard sees. It warns on no organisation, an organisation no `yes` row clears (or no `company/DATA.md`), no `az`, `az account show` exiting non-zero, and `az` not answering in 30 seconds. `az` runs once, with stdout and stderr to DEVNULL, and with no server it doesn't run. Ten mutations, one per check, each fail the tests (2026-12-10)
-- [ ] T006 `examples/azure-devops/`: a README covering `az login` as an identity that sees only the cleared projects (SEC-005), the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
+- [x] T006 [`examples/azure-devops/`](../../../examples/azure-devops/): a README covering `az login` as an identity that sees only the cleared projects (SEC-005), the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
   - Requirements: US-004, REQ-008, PRIV-001
   - Depends on: T002, T004
   - Verification: `python3 -m unittest tests.test_azure_devops_example`
+  - Evidence: `python3 -m unittest tests.test_azure_devops_example` ran 9 tests, OK. The config, copied to a root's `.mcp.json` with the README's `company/DATA.md` row and a signed-in `az`, passes `check_azure_devops()`; the row clears `Website` through `guard.ado_cleared()`; the tools *What it can read* lists are exactly `ADO_LOOKUPS`; each tool *What it can't do* names gets the guard's not-a-lookup refusal; any other tool name in the README fails the test. Pinned to 2.11.1, the latest on npm on 2026-12-10: its `TOOLSET.md` and the sources of the five domains were read, and every lookup only reads, in every action, and takes `project`. Eight mutations to the config, the README and `ADO_LOOKUPS` each fail the tests. The example's CHANGELOG entry is in this change, as the repo's rule asks; T008 keeps the [`AGENTS.md`](../../../AGENTS.md) row (2026-12-10)
 - [ ] T007 [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says what the Azure DevOps connector may do: lookups only, held to `ADO_LOOKUPS` and the cleared projects, with a row in Approved tools and one in `company/DATA.md` per project. Its restricted-data rule names work items, wiki pages and pull requests
   - Requirements: PRIV-003, REQ-008, PRIV-002
   - Depends on: T006
@@ -157,7 +158,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | SEC-003 | later pass | | | DEFERRED |
 | SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | PASS |
 | SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | IN PROGRESS |
-| PRIV-001 | T006 | `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
+| PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
 | PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | NOT STARTED |
 | OBS-001 | later pass | | | DEFERRED |
@@ -167,7 +168,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | US-001 | later pass | | | DEFERRED |
 | US-002 | later pass | | | DEFERRED |
 | US-003 | later pass | | | DEFERRED |
-| US-004 | T001, T006 | `guard.py`, `examples/azure-devops/` | `tests.test_azure_devops_example` | IN PROGRESS |
+| US-004 | T001, T006 | `guard.py`, [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
 | US-005 | later pass | | | DEFERRED |
 
 ## Review Findings

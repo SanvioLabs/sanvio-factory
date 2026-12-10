@@ -93,9 +93,9 @@ Left out on purpose:
 
 | File | Why |
 |---|---|
-| `examples/azure-devops/README.md` | How to set it up: `az login`, the pinned config, the domains, the `company/DATA.md` rows, and what it can't do |
-| `examples/azure-devops/mcp-config.json` | One session's config for an invented organisation, which `check_azure_devops()` passes |
-| `tests/test_azure_devops_example.py` | The example's config passes the check and names no tool outside `ADO_LOOKUPS` |
+| [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md) | How to set it up: `az login`, the pinned config, the domains, the `company/DATA.md` rows, and what it can't do |
+| [`examples/azure-devops/mcp-config.json`](../../../examples/azure-devops/mcp-config.json) | One session's config for an invented organisation, which `check_azure_devops()` passes |
+| [`tests/test_azure_devops_example.py`](../../../tests/test_azure_devops_example.py) | The example's config passes the check and names no tool outside `ADO_LOOKUPS` |
 
 ## Data Model Changes
 
@@ -197,6 +197,7 @@ Revert the change. A factory with no `azure-devops` server sees no difference.
   recommends it and it's in preview. It needs no install, but its sign-in runs
   through the client, and the guard still holds it by tool name. This plan uses
   the local server. Pat decides whether a later change offers the hosted one.
-- **The pinned version** is the latest `@azure-devops/mcp` release on the day
-  T006 is built, read from npm, and its `TOOLSET.md` is read again against
-  `ADO_LOOKUPS` then.
+- **The pinned version** is 2.11.1, the latest `@azure-devops/mcp` release on
+  npm on 2026-12-10, when T006 was built. Its `TOOLSET.md` and tool sources
+  were read again against `ADO_LOOKUPS` then: each lookup only reads and takes a
+  `project`.
