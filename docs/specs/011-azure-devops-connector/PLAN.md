@@ -62,9 +62,9 @@ The lookups, by tool name, all read-only in every action `TOOLSET.md` lists:
 
 | Domain | Tools in `ADO_LOOKUPS` |
 |---|---|
-| core | `core_list_projects`, `core_list_project_teams`, `core_get_identity_ids` |
+| core | `core_list_project_teams` |
 | work-items | `wit_work_item`, `wit_query` |
-| repositories | `repo_repository`, `repo_pull_request`, `repo_pull_request_org`, `repo_pull_request_thread`, `repo_branch`, `repo_file`, `repo_search_commits` |
+| repositories | `repo_repository`, `repo_pull_request`, `repo_pull_request_thread`, `repo_branch`, `repo_file`, `repo_search_commits` |
 | wiki | `wiki` |
 | search | `search_code`, `search_wiki`, `search_workitem` |
 
@@ -72,6 +72,9 @@ Left out on purpose:
 
 - `wit_backlog`: its `reorder` action writes under the same name as its reads.
 - `wit_work_item_attachment`: it saves files to a path the call names.
+- `core_list_projects`, `core_get_identity_ids` and `repo_pull_request_org`:
+  they take no project, so they'd reach the whole organisation (T002, from the
+  server's `src/tools/` source, read 2026-12-10).
 - The whole `work` domain: iterations and capacity, which Goal 4 doesn't need.
 - Every `pipelines`, `test-plans` and `advanced-security` tool: those domains
   aren't loaded.
@@ -119,8 +122,11 @@ None identified.
 - **SEC-004:** `-d` loads only core, work-items, repositories, wiki and search.
   The check warns when `-d` is missing, which loads everything, or when it
   names another domain.
-- **SEC-005:** the guard refuses a call naming a project that no cleared
-  `company/DATA.md` row names, and a search that names no project.
+- **SEC-005:** every call names its projects, and each one must be cleared by a
+  `company/DATA.md` row for the organisation the server runs for. A call naming
+  no project is refused, since the server otherwise reaches a work item, a pull
+  request, a branch or a file by an ID alone, and searches the whole
+  organisation. A wiki `url` must point into a cleared project too.
 - **PRIV-001:** the example uses an invented organisation, and the starter
   tracks no `.mcp.json`.
 - **PRIV-002:** with no cleared row for the organisation, the guard refuses
@@ -189,6 +195,13 @@ Revert the change. A factory with no `azure-devops` server sees no difference.
   recommends it and it's in preview. It needs no install, but its sign-in runs
   through the client, and the guard still holds it by tool name. This plan uses
   the local server. Pat decides whether a later change offers the hosted one.
+- **Whether Azure DevOps holds a project-scoped call to that project.**
+  `wit_work_item` with an `id`, and the `repo_*` tools with a repository GUID,
+  pass the named project through to Azure DevOps' API, and the server's source
+  doesn't show whether the API refuses an ID from another project. Where it
+  doesn't, the sign-in's own permissions are the only hard boundary. Pat
+  decides whether SEC-005 says so and the README asks the customer for an
+  identity scoped to the cleared projects.
 - **The pinned version** is the latest `@azure-devops/mcp` release on the day
   T006 is built, read from npm, and its `TOOLSET.md` is read again against
   `ADO_LOOKUPS` then.

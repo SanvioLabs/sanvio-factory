@@ -29,7 +29,7 @@ later pass of plan-spec.
   - Requirements: REQ-008, AC-006, US-004
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsTools`
-- [ ] T002 The guard refuses every `azure-devops` call while no cleared `company/DATA.md` row names the organisation `.mcp.json` gives the server, refuses a call naming a project no cleared row names, and refuses a search naming no project
+- [x] T002 The guard refuses every `azure-devops` call while no cleared `company/DATA.md` row names the organisation `.mcp.json` gives the server, refuses a call naming a project no cleared row names, and refuses any call naming no project, a search included
   - Requirements: SEC-005, PRIV-002
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsScope`
@@ -97,6 +97,27 @@ Each guard was removed in turn and a test failed: the lookups' pass, the refusal
 the exact tool name. The real hook, fed `mcp__azure-devops__wit_work_item` and `..._write` on stdin, allowed
 the first and printed a deny for the second.
 
+### T002
+
+Command:
+
+```
+python3 -m unittest tests.test_agent_hooks -k AzureDevOps
+```
+
+Result, 2026-12-10, after the change (before it: 5 of the 6 new tests failing):
+
+```
+Ran 9 tests in 0.008s
+
+OK
+```
+
+Each guard was removed in turn and a test failed: no project, an uncleared project, the wiki url, the
+organisation match, the Cleared cell, the no-cleared-row message and the organisation read from the server's
+arguments. `core_list_projects`, `core_get_identity_ids` and `repo_pull_request_org` left `ADO_LOOKUPS`: they take
+no project. The real hook, with no `.mcp.json`, refused a lookup naming the organisation it couldn't read.
+
 ## Requirement Traceability
 
 `DEFERRED` means planned in the next pass of plan-spec, after Goal 4 ships
@@ -132,9 +153,9 @@ the first and printed a deny for the second.
 | SEC-002 | later pass | | | DEFERRED |
 | SEC-003 | later pass | | | DEFERRED |
 | SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | NOT STARTED |
-| SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | NOT STARTED |
+| SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | IN PROGRESS |
 | PRIV-001 | T006 | `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
-| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | NOT STARTED |
+| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | NOT STARTED |
 | OBS-001 | later pass | | | DEFERRED |
 | OBS-002 | later pass | | | DEFERRED |

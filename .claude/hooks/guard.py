@@ -224,27 +224,109 @@ def plain_read(tool):
 # lookups instead, each read-only in every action its docs/TOOLSET.md lists, read 2026-12-07: anything else of
 # that server is refused, never asked (SPEC-011 REQ-008). Left out on purpose: wit_backlog, whose reorder writes
 # under the same name; wit_work_item_attachment, which saves files; and the work, pipelines, test-plans and
-# advanced-security domains. Raising the server's pinned version means reading TOOLSET.md against this again.
+# advanced-security domains; and core_list_projects, core_get_identity_ids and repo_pull_request_org, which
+# take no project, so they'd reach the whole organisation. Raising the server's pinned version means reading
+# TOOLSET.md, and the tools' project parameters, against this again.
 ADO_SERVER = "azure-devops"
 ADO_LOOKUPS = frozenset({
-    "core_list_projects", "core_list_project_teams", "core_get_identity_ids",
+    "core_list_project_teams",
     "wit_work_item", "wit_query",
-    "repo_repository", "repo_pull_request", "repo_pull_request_org", "repo_pull_request_thread", "repo_branch",
+    "repo_repository", "repo_pull_request", "repo_pull_request_thread", "repo_branch",
     "repo_file", "repo_search_commits",
     "wiki",
     "search_code", "search_wiki", "search_workitem",
 })
 
 
-def ado_refusal(tool):
-    """Why an azure-devops server's tool is refused, None for a listed lookup, or False for another server's."""
+ADO_PACKAGE = re.compile(r"^@azure-devops/mcp(@[^\s]+)?$")
+ADO_SOURCE = re.compile(r"^Azure DevOps:\s*([^/\s]+)/(.+)$")
+ADO_WIKI_URL = re.compile(r"^https://dev\.azure\.com/([^/]+)/([^/]+)/_wiki/")
+ADO_CONFIGS = (".mcp.json", os.path.join(".claude", "settings.json"), os.path.join(".claude", "settings.local.json"))
+
+
+def ado_organisation():
+    """The organisation the azure-devops server is started for: the argument after @azure-devops/mcp in its
+    config, the first of .mcp.json and the two settings files to name the server. None when none can be read."""
+    for name in ADO_CONFIGS:
+        try:
+            with open(os.path.join(ROOT, name), encoding="utf-8") as handle:
+                server = json.load(handle).get("mcpServers", {}).get(ADO_SERVER)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(server, dict):
+            continue
+        args = server.get("args")
+        args = [arg for arg in args if isinstance(arg, str)] if isinstance(args, list) else []
+        for place, arg in enumerate(args):
+            if ADO_PACKAGE.match(arg):
+                following = args[place + 1:place + 2]
+                if following and following[0] and not following[0].startswith("-"):
+                    return following[0]
+        return None
+    return None
+
+
+def ado_cleared(organisation):
+    """The casefolded projects of organisation that company/DATA.md clears: a row whose Source is
+    `Azure DevOps: <organisation>/<project>` and whose Cleared for this tool cell is yes."""
+    try:
+        with open(os.path.join(ROOT, "company", "DATA.md"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return set()
+    cleared, column = set(), None
+    for line in lines:
+        cells = [cell.strip().strip("`").strip() for cell in line.strip().strip("|").split("|")]
+        if not line.strip().startswith("|"):
+            column = None
+            continue
+        if column is None:
+            column = next((n for n, cell in enumerate(cells) if cell.lower().startswith("cleared")), None)
+            continue
+        found = ADO_SOURCE.match(cells[0]) if cells else None
+        if (found and column < len(cells) and cells[column].lower() == "yes"
+                and found.group(1).casefold() == organisation.casefold()):
+            cleared.add(found.group(2).strip().casefold())
+    return cleared
+
+
+def ado_refusal(tool, data=None):
+    """Why an azure-devops server's call is refused, None for a listed lookup in a cleared project, or False for
+    another server's. Every call names its projects: the server reaches data by an ID alone, or searches the
+    whole organisation, when it's given none (SPEC-011 SEC-005)."""
     server, _, name = tool[len("mcp__"):].partition("__")
     if server != ADO_SERVER:
         return False
-    if name in ADO_LOOKUPS:
-        return None
-    return ("{} isn't one of the azure-devops server's lookups, and this factory reads Azure DevOps only. "
-            "Ask a person to make the change in Azure DevOps.".format(tool))
+    if name not in ADO_LOOKUPS:
+        return ("{} isn't one of the azure-devops server's lookups this factory allows: it changes something, or "
+                "reaches past the projects company/DATA.md clears. Ask a person to do it in Azure DevOps."
+                .format(tool))
+    organisation = ado_organisation()
+    if not organisation:
+        return ("the azure-devops server's organisation can't be read from its config: it's the argument after "
+                "@azure-devops/mcp in .mcp.json")
+    cleared = ado_cleared(organisation)
+    if not cleared:
+        return ("no row in company/DATA.md clears an Azure DevOps project of {}: add one per project, Source "
+                "`Azure DevOps: {}/<project>`, Cleared yes, once the customer has approved it".format(
+                    organisation, organisation))
+    data = data if isinstance(data, dict) else {}
+    projects = data.get("project")
+    projects = [projects] if isinstance(projects, str) else projects
+    if (not isinstance(projects, list) or not projects
+            or not all(isinstance(each, str) and each.strip() for each in projects)):
+        return ("{} names no project. Name one with project, since without it the server reaches data by an ID "
+                "alone or searches all of {}".format(tool, organisation))
+    outside = [each for each in projects if each.strip().casefold() not in cleared]
+    if outside:
+        return ("{} isn't a project company/DATA.md clears for {}".format(", ".join(outside), organisation))
+    url = data.get("url")
+    if url is not None:
+        found = ADO_WIKI_URL.match(url) if isinstance(url, str) else None
+        if (not found or found.group(1).casefold() != organisation.casefold()
+                or found.group(2).casefold() not in cleared):
+            return "the url isn't a wiki page in a project company/DATA.md clears for {}".format(organisation)
+    return None
 
 # The agent whose shell is held to AUDITS, by its name in .claude/agents/.
 AUDITOR = "security-reviewer"
@@ -1032,7 +1114,7 @@ def decide(event, held=None):
     if tool.startswith("mcp__"):
         if headless:
             return ("deny", HEADLESS_CONNECTOR)
-        why = ado_refusal(tool)
+        why = ado_refusal(tool, event.get("tool_input"))
         if why:
             return ("deny", why)
         if why is None:
