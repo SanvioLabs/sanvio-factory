@@ -1,0 +1,145 @@
+---
+spec: SPEC-011
+status: ready
+created: 2026-12-07
+updated: 2026-12-07
+---
+
+# Tasks: SPEC-011
+
+Execution state for this spec. A fresh session resumes work by reading this
+file's checkbox state and the Requirement Traceability table below, nothing
+else. Task IDs (`T001`, `T002`, ...) are sequential across the whole spec, not
+reset per phase, so a task is never ambiguous when cited elsewhere.
+
+Every task carries the same three lines: the spec IDs it serves (any prefix),
+the task IDs it depends on, and the command that proves it.
+
+On Python 3.9 a `-k` that matches no test prints `Ran 0 tests` and exits 0, so every `-k`
+command below passes today. A task is proved only when its command runs the tests it
+names: read the count, and check the test fails before the change.
+
+This list covers Goal 4, the read-only session connector, which ships first
+(Q6). The loop, review and report goals get their tasks, from T009 on, in a
+later pass of plan-spec.
+
+## Phase 1: The read-only session connector (Goal 4)
+
+- [ ] T001 The guard holds a server named `azure-devops` to `ADO_LOOKUPS`: a listed tool runs, and any other tool of that server is refused, never asked
+  - Requirements: REQ-008, AC-006, US-004
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsTools`
+- [ ] T002 The guard refuses every `azure-devops` call while no cleared `company/DATA.md` row names the organisation `.mcp.json` gives the server, refuses a call naming a project no cleared row names, and refuses a search naming no project
+  - Requirements: SEC-005, PRIV-002
+  - Depends on: T001
+  - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsScope`
+- [ ] T003 The guard refuses the `az` commands that print an access token or a personal access token, as it refuses `gh`'s
+  - Requirements: SEC-001
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureToken`
+- [ ] T004 `check_setup.py` checks an `@azure-devops/mcp` server's config without reading its `env`: named `azure-devops`, an exact version, `-a azcli`, and `-d` naming only core, work-items, repositories, wiki and search. It warns with the fix for each one that isn't
+  - Requirements: SEC-001, SEC-004, NFR-002
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsConfig`
+- [ ] T005 `check_setup.py` warns when no cleared `company/DATA.md` row names the server's organisation, and when `az` is missing or not signed in, read from `az account show`'s exit code alone, its output never kept
+  - Requirements: PRIV-002, REQ-010, AC-008, NFR-002
+  - Depends on: T004
+  - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsSignIn`
+- [ ] T006 `examples/azure-devops/`: a README covering `az login`, the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
+  - Requirements: US-004, REQ-008, PRIV-001
+  - Depends on: T002, T004
+  - Verification: `python3 -m unittest tests.test_azure_devops_example`
+- [ ] T007 [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says what the Azure DevOps connector may do: lookups only, held to `ADO_LOOKUPS` and the cleared projects, with a row in Approved tools and one in `company/DATA.md` per project. Its restricted-data rule names work items, wiki pages and pull requests
+  - Requirements: PRIV-003, REQ-008, PRIV-002
+  - Depends on: T006
+  - Verification: `python3 -m unittest tests.test_steering -k azure_devops`
+- [ ] T008 The example's row in [`AGENTS.md`](../../../AGENTS.md) and the [`CHANGELOG.md`](../../../CHANGELOG.md) entry, and the full suite passes with no GitHub test's expected result changed
+  - Requirements: REQ-011, AC-009
+  - Depends on: T007
+  - Verification: `python3 -m unittest tests.test_azure_devops_example -k listed && python3 -m unittest discover -s tests`
+
+## Final Verification
+
+Run each applicable check fresh, read the exit code and the full output, and
+record passing-with-evidence or failing-with-evidence under Verification
+Evidence, never "probably passes". The `verify-done` skill does exactly this.
+
+- [ ] Acceptance criteria pass (AC-006, AC-008's sign-in part, AC-009)
+- [ ] Unit tests pass: `python3 -m unittest discover -s tests`
+- [ ] Security requirements verified (SEC-001, SEC-004, SEC-005)
+- [ ] Linting passes: `uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
+- [ ] Documentation updated
+- [ ] Independent review completed (`review-spec`)
+
+## Verification Evidence
+
+Never fabricate a result. A check with no fresh output behind it is not
+checked.
+
+### [T001 or check name]
+
+Command:
+
+```
+[actual command]
+```
+
+Result:
+
+```
+[actual output, or a PASS/FAIL summary with the count, e.g. "PASS, 12/12"]
+```
+
+## Requirement Traceability
+
+`DEFERRED` means planned in the next pass of plan-spec, after Goal 4 ships
+(Q6), not dropped.
+
+| Requirement | Task | Implementation | Verification | Status |
+|---|---|---|---|---|
+| REQ-001 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-001 | DEFERRED |
+| REQ-002 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-002 | DEFERRED |
+| REQ-003 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-002 | DEFERRED |
+| REQ-004 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-003 | DEFERRED |
+| REQ-005 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
+| REQ-006 | later pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
+| REQ-007 | later pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
+| REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | NOT STARTED |
+| REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
+| REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
+| REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
+| AC-001 | later pass | | | DEFERRED |
+| AC-002 | later pass | | | DEFERRED |
+| AC-003 | later pass | | | DEFERRED |
+| AC-004 | later pass | | | DEFERRED |
+| AC-005 | later pass | | | DEFERRED |
+| AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | NOT STARTED |
+| AC-007 | later pass | | | DEFERRED |
+| AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
+| AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
+| FS-001 | later pass | | | DEFERRED |
+| FS-002 | later pass | | | DEFERRED |
+| FS-003 | later pass | | | DEFERRED |
+| FS-004 | later pass | | | DEFERRED |
+| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | NOT STARTED |
+| SEC-002 | later pass | | | DEFERRED |
+| SEC-003 | later pass | | | DEFERRED |
+| SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | NOT STARTED |
+| SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | NOT STARTED |
+| PRIV-001 | T006 | `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
+| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | NOT STARTED |
+| PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | NOT STARTED |
+| OBS-001 | later pass | | | DEFERRED |
+| OBS-002 | later pass | | | DEFERRED |
+| NFR-001 | later pass | | | DEFERRED |
+| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | NOT STARTED |
+| US-001 | later pass | | | DEFERRED |
+| US-002 | later pass | | | DEFERRED |
+| US-003 | later pass | | | DEFERRED |
+| US-004 | T001, T006 | `guard.py`, `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
+| US-005 | later pass | | | DEFERRED |
+
+## Review Findings
+
+| Severity | Finding | File | Source | Status |
+|---|---|---|---|---|
