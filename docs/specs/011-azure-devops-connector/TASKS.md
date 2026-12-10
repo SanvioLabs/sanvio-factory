@@ -45,7 +45,7 @@ later pass of plan-spec.
   - Requirements: PRIV-002, REQ-010, AC-008, NFR-002
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsSignIn`
-- [ ] T006 `examples/azure-devops/`: a README covering `az login`, the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
+- [ ] T006 `examples/azure-devops/`: a README covering `az login` as an identity that sees only the cleared projects (SEC-005), the pinned config, the domains, the `company/DATA.md` rows, what it can't do and the hosted server; and an `mcp-config.json` for an invented organisation, pinned to the latest release with `TOOLSET.md` re-read against `ADO_LOOKUPS`. A test checks the config passes `check_azure_devops()`, and that every tool the README names is in `ADO_LOOKUPS`
   - Requirements: US-004, REQ-008, PRIV-001
   - Depends on: T002, T004
   - Verification: `python3 -m unittest tests.test_azure_devops_example`

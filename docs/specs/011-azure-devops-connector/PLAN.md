@@ -126,7 +126,9 @@ None identified.
   `company/DATA.md` row for the organisation the server runs for. A call naming
   no project is refused, since the server otherwise reaches a work item, a pull
   request, a branch or a file by an ID alone, and searches the whole
-  organisation. A wiki `url` must point into a cleared project too.
+  organisation. A wiki `url` must point into a cleared project too. The hard
+  boundary is the sign-in's own permissions: an identity that sees only the
+  cleared projects (SEC-005, ruled by Pat 2026-12-10), asked for in T006's README.
 - **PRIV-001:** the example uses an invented organisation, and the starter
   tracks no `.mcp.json`.
 - **PRIV-002:** with no cleared row for the organisation, the guard refuses
@@ -195,13 +197,6 @@ Revert the change. A factory with no `azure-devops` server sees no difference.
   recommends it and it's in preview. It needs no install, but its sign-in runs
   through the client, and the guard still holds it by tool name. This plan uses
   the local server. Pat decides whether a later change offers the hosted one.
-- **Whether Azure DevOps holds a project-scoped call to that project.**
-  `wit_work_item` with an `id`, and the `repo_*` tools with a repository GUID,
-  pass the named project through to Azure DevOps' API, and the server's source
-  doesn't show whether the API refuses an ID from another project. Where it
-  doesn't, the sign-in's own permissions are the only hard boundary. Pat
-  decides whether SEC-005 says so and the README asks the customer for an
-  identity scoped to the cleared projects.
 - **The pinned version** is the latest `@azure-devops/mcp` release on the day
   T006 is built, read from npm, and its `TOOLSET.md` is read again against
   `ADO_LOOKUPS` then.
