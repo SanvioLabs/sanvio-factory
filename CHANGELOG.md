@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The guard refuses az's token files, and the setup check looks for npx
+
+The ninth part of SPEC-011, from a review of the Azure DevOps example. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refuses the files under `~/.azure/`, where `az login` keeps its tokens, to every tool, and the folder to a search, as it does `~/.aws/`, and [`.claude/settings.json`](.claude/settings.json)'s deny list refuses them to Read and Edit a second time. It reads a wiki url's project as Azure DevOps writes it, so a cleared project with a space in its name is read. [`scripts/check_setup.py`](scripts/check_setup.py)'s `azure-devops:` line warns when `npx` is missing, and the example's README says both.
+
+**Needs:** 2026-12-10: The Azure DevOps connector reads only the projects company/DATA.md clears; 2026-12-10: The setup check says whether an Azure DevOps server can sign in and read anything; 2026-12-10: An example connects a session to Azure DevOps, read-only
+
+**Controls:** AU-9, SA-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`.claude/settings.json`](.claude/settings.json), [`scripts/check_setup.py`](scripts/check_setup.py), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-10: The data rules say what the Azure DevOps connector may read
 
 The seventh part of SPEC-011. [`steering/data-and-tools.md`](steering/data-and-tools.md) says what the Azure DevOps connector may do: run the lookups the guard lists, only for the projects `company/DATA.md` clears, with a row in Approved tools and one per project in `company/DATA.md`, signed in as an identity that sees only those projects. Its restricted-data rule now covers what a connector reads too: an issue, a work item, a wiki page or a pull request.

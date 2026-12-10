@@ -55,7 +55,8 @@ Run each step from the factory's root.
    organisation's directory.
 
    The server asks `az` for a token as it needs one, so no token sits in a
-   config file, and the guard refuses the commands that print one.
+   config file. The guard refuses the commands that print one, and the files
+   under `~/.azure/` where `az` keeps them.
 
 2. **Clear each project in `company/DATA.md`,** one row a project, in the table
    `/orientation` writes there:
@@ -116,8 +117,8 @@ Run each step from the factory's root.
    Two lines matter. `mcp:` passes once Approved tools lists the server.
    `azure-devops:` passes when the server is named `azure-devops`, pinned,
    signed in with `azcli`, and loads none but the five domains, a
-   `company/DATA.md` row clears a project of its organisation, and
-   `az account show` says you're signed in. Each warns, with the fix, on
+   `company/DATA.md` row clears a project of its organisation, `npx` is
+   installed, and `az account show` says you're signed in. Each warns, with the fix, on
    anything that isn't.
 
    The check can't see which projects the account reaches. Run
@@ -153,8 +154,8 @@ separate tools. Read against `TOOLSET.md` at v2.11.1 on 2026-12-10.
 | `search_wiki` | Wiki pages by keywords |
 
 A wiki page asked for by its url is read only when the url is on
-`dev.azure.com` and its project segment is a cleared project, written as the
-row writes it. An older `*.visualstudio.com` url is refused.
+`dev.azure.com` and its project segment is a cleared project. An older
+`*.visualstudio.com` url is refused.
 
 ## What it can't do
 
