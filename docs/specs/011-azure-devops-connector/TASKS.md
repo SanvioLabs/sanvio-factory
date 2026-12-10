@@ -53,10 +53,11 @@ later pass of plan-spec.
   - Depends on: T002, T004
   - Verification: `python3 -m unittest tests.test_azure_devops_example`
   - Evidence: `python3 -m unittest tests.test_azure_devops_example` ran 9 tests, OK. The config, copied to a root's `.mcp.json` with the README's `company/DATA.md` row and a signed-in `az`, passes `check_azure_devops()`; the row clears `Website` through `guard.ado_cleared()`; the tools *What it can read* lists are exactly `ADO_LOOKUPS`; each tool *What it can't do* names gets the guard's not-a-lookup refusal; any other tool name in the README fails the test. Pinned to 2.11.1, the latest on npm on 2026-12-10: its `TOOLSET.md` and the sources of the five domains were read, and every lookup only reads, in every action, and takes `project`. Eight mutations to the config, the README and `ADO_LOOKUPS` each fail the tests. The example's CHANGELOG entry is in this change, as the repo's rule asks; T008 keeps the [`AGENTS.md`](../../../AGENTS.md) row (2026-12-10)
-- [ ] T007 [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says what the Azure DevOps connector may do: lookups only, held to `ADO_LOOKUPS` and the cleared projects, with a row in Approved tools and one in `company/DATA.md` per project. Its restricted-data rule names work items, wiki pages and pull requests
+- [x] T007 [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) says what the Azure DevOps connector may do: lookups only, held to `ADO_LOOKUPS` and the cleared projects, with a row in Approved tools and one in `company/DATA.md` per project. Its restricted-data rule names work items, wiki pages and pull requests
   - Requirements: PRIV-003, REQ-008, PRIV-002
   - Depends on: T006
   - Verification: `python3 -m unittest tests.test_steering -k azure_devops`
+  - Evidence: `python3 -m unittest tests.test_steering -k azure_devops` ran 3 tests, OK; they failed before the change. The paragraph sits under *Approved tools*, names the server `azure-devops`, `ADO_LOOKUPS`, the refusals (any other tool, no project, an uncleared project), the Approved tools row and the `company/DATA.md` row per project, and an identity that sees only those projects. *Restricted data* now names issues, work items, wiki pages and pull requests a connector reads. Four mutations, one per claim, each fail the tests (2026-12-10)
 - [ ] T008 The example's row in [`AGENTS.md`](../../../AGENTS.md) and the [`CHANGELOG.md`](../../../CHANGELOG.md) entry, and the full suite passes with no GitHub test's expected result changed
   - Requirements: REQ-011, AC-009
   - Depends on: T007
@@ -136,7 +137,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | REQ-005 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
 | REQ-006 | later pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
 | REQ-007 | later pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
-| REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | IN PROGRESS |
+| REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
 | REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
 | REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
@@ -159,8 +160,8 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | PASS |
 | SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | IN PROGRESS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
-| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | IN PROGRESS |
-| PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | NOT STARTED |
+| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | PASS |
+| PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
 | OBS-001 | later pass | | | DEFERRED |
 | OBS-002 | later pass | | | DEFERRED |
 | NFR-001 | later pass | | | DEFERRED |

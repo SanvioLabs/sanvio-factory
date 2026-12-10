@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The data rules say what the Azure DevOps connector may read
+
+The seventh part of SPEC-011. [`steering/data-and-tools.md`](steering/data-and-tools.md) says what the Azure DevOps connector may do: run the lookups the guard lists, only for the projects `company/DATA.md` clears, with a row in Approved tools and one per project in `company/DATA.md`, signed in as an identity that sees only those projects. Its restricted-data rule now covers what a connector reads too: an issue, a work item, a wiki page or a pull request.
+
+**Needs:** 2026-12-10: An example connects a session to Azure DevOps, read-only
+
+**Controls:** SA-9
+
+Files: [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_steering.py`](tests/test_steering.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing.
+
 ## 2026-12-10: An example connects a session to Azure DevOps, read-only
 
 The sixth part of SPEC-011. [`examples/azure-devops/`](examples/azure-devops/) sets up Microsoft's Azure DevOps MCP server, `@azure-devops/mcp` pinned to 2.11.1, so the agent in a session reads work items, pull requests, repository files, commits, wiki pages and search for itself. It covers signing in with `az login` as an identity that sees only the cleared projects, the server's block for `.mcp.json`, the `company/DATA.md` row a project needs, the 13 tools it can use and what it can't do. The loop doesn't work Azure DevOps yet.
