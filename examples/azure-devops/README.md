@@ -71,13 +71,19 @@ Run each step from the factory's root.
    is in *What's there*. A customer's project needs that customer's agreement
    in writing before its row says `yes`, the same as any other tool
    ([`steering/data-and-tools.md`](../../steering/data-and-tools.md)).
+   This file and `.mcp.json` set what the connector may read, so the guard
+   asks you before an agent changes either one, and the loop can't change
+   them at all.
 
 3. **Add the server to `.mcp.json`** at the factory's root. Copy the block in
    [`mcp-config.json`](mcp-config.json) and put your organisation where it says
    `fabrikam-example`. The guard reads the organisation from there. A server
    passed with `--mcp-config`, or added with `claude mcp add` without
    `--scope project` (which writes to your home folder), leaves the guard
-   unable to read it, and it refuses every call.
+   unable to read it, and it refuses every call. Configure it in `.mcp.json`
+   and nowhere else: if your home folder's config also has a server named
+   `azure-devops`, Claude Code may start that one, for an organisation the
+   guard never checked.
 
    `.mcp.json` now names your organisation, so keep it out of git:
 

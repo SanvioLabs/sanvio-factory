@@ -85,7 +85,7 @@ CREDENTIAL = re.compile(
     r"\.env(\.(?!example\b|sample\b|template\b)[\w.-]+)?"  # .env, .env.local, not .env.example
     # A .key named with one character counts only in a path: in a command, s.key is code's property access
     r"|[\w.-]*\.pem|(?:[\w.-]{2,})?\.key|(?<=[/:])[\w.-]\.key|id_(rsa|ed25519|ecdsa)[\w.-]*"
-    r"|\.aws/credentials|\.azure/[\w.-]+|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
+    r"|\.aws/credentials|\.azure/[^\s'\";|&>)]*|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
     r"|[\w.-]*\.(p12|pfx|jks|keystore)|\.kube/config|service-account[\w.-]*\.json"
     r"|\.htpasswd|\.docker/config\.json|\.gnupg/[\w.-]+"
     r")(?=$|[\s'\";|&>)])"
@@ -109,6 +109,18 @@ MACHINES_ARE_THE_PERSONS = ("{} holds factory-floor's list of other machines, wh
                             "connects to over ssh with your keys. Say yes only if you asked for this change.")
 MACHINES_UNATTENDED = ("{} holds factory-floor's list of other machines, which chooses the hosts this machine "
                        "connects to over ssh. Nobody is here to approve a change to it, so it's refused.")
+# What the azure-devops connector may read: company/DATA.md clears its projects and .mcp.json names its
+# organisation. An agent that changed either could widen its own reach, so the person says yes to each change
+# (SPEC-011 review, Pat 2026-12-10). /orientation still drafts company/DATA.md, one yes per write.
+SCOPE_NAME = r"(?:company/DATA\.md|\.mcp\.json)(?=$|[\s'\";|&>)])"
+SCOPE_FILE = re.compile(r"(?:^|(?<=[/\s'\"=<:]))" + SCOPE_NAME, re.I)
+SCOPE_REDIRECT = re.compile(r">>?\|?\s*['\"]?(?:[^\s'\";|&>]*/)?" + SCOPE_NAME, re.I)
+# A command that names company and DATA.md apart (cd company && ... >> DATA.md) and writes something.
+SCOPE_SPLIT = re.compile(r"\bcompany\b.*\bDATA\.md\b", re.I | re.S)
+SCOPE_IS_THE_PERSONS = ("{} sets what the azure-devops connector may read: company/DATA.md clears its projects and "
+                        ".mcp.json names its organisation. Say yes only if you asked for this change.")
+SCOPE_UNATTENDED = ("{} sets what the azure-devops connector may read, and nobody is here to approve a change "
+                    "to it, so it's refused.")
 # Where this machine's usage is sent, and which projects' numbers go with it (SPEC-004). Gitignored, and the
 # person's to change: a changed store would send the team's numbers somewhere else.
 EXPORT_NAME = r"\.sanvio/export\.json(?=$|[\s'\";|&>)])"
@@ -146,6 +158,17 @@ def log_write(command):
 def machines_write(command):
     """The path under .sanvio/factory-floor/ a shell command writes to, moves or deletes, or None."""
     return file_write(command, MACHINES_FILE, MACHINES_REDIRECT)
+
+
+def scope_write(command):
+    """company/DATA.md or .mcp.json, if a shell command writes to, moves or deletes it, else None. A command
+    that names company and DATA.md apart and writes anything counts too."""
+    found = file_write(command, SCOPE_FILE, SCOPE_REDIRECT)
+    if found:
+        return found
+    if SCOPE_SPLIT.search(command) and WRITES_SOMETHING.search(command):
+        return "company/DATA.md"
+    return None
 
 
 def export_write(command):
@@ -196,7 +219,9 @@ def file_write(command, file_pattern, redirect_pattern):
 SECRET_COMMANDS = re.compile(
     r"\bsecretsmanager\s+get-secret-value\b|\bssm\s+get-parameters?\b.*--with-decryption"
     r"|\bgh\s+auth\s+token\b|\bprintenv\b|^\s*env\s*($|[|>])"
-    r"|\baz\s+account\s+get-access-token\b|\bazd\s+auth\s+token\b",  # Azure's, as gh's (SPEC-011 SEC-001)
+    # Azure's, as gh's (SPEC-011 SEC-001). az and azd take global options before the command as well as
+    # after, so anything may sit between the words, within one command of the line.
+    r"|\baz\b[^;&|\n]*\bget-access-token\b|\bazd\b[^;&|\n]*\bauth\b[^;&|\n]*\btoken\b",
     re.I,  # the Mac's disk finds an upper-case name as the lower-case command
 )
 # `test -e .env`, `[ -f .env ]`: whether a file exists, which is the check the
@@ -243,6 +268,11 @@ ADO_LOOKUPS = frozenset({
 ADO_PACKAGE = re.compile(r"^@azure-devops/mcp(@[^\s]+)?$")
 ADO_SOURCE = re.compile(r"^Azure DevOps:\s*([^/\s]+)/(.+)$")
 ADO_WIKI_URL = re.compile(r"^https://dev\.azure\.com/([^/]+)/([^/]+)/_wiki/")
+# What a browser's url parser, which the server uses, changes before it reads a path: a space, tab, newline
+# or other control character (dropped or trimmed), a backslash (read as /), and an encoded dot, slash or
+# backslash (resolved). A url carrying any of them is refused, so the project the guard checks is the
+# project the server reads.
+ADO_URL_REWRITTEN = re.compile(r"[\x00-\x20\x7f\\]|%(?:2e|2f|5c)", re.I)
 ADO_CONFIGS = (".mcp.json", os.path.join(".claude", "settings.json"), os.path.join(".claude", "settings.local.json"))
 
 
@@ -325,11 +355,22 @@ def ado_refusal(tool, data=None):
         return ("{} isn't a project company/DATA.md clears for {}".format(", ".join(outside), organisation))
     url = data.get("url")
     if url is not None:
-        found = ADO_WIKI_URL.match(url) if isinstance(url, str) else None
+        found = ado_wiki_url(url)
         if (not found or found.group(1).casefold() != organisation.casefold()
                 or unquote(found.group(2)).casefold() not in cleared):
             return "the url isn't a wiki page in a project company/DATA.md clears for {}".format(organisation)
     return None
+
+
+def ado_wiki_url(url):
+    """The ADO_WIKI_URL match of a wiki page url the server would read as written, or None: a url a browser's
+    parser would rewrite (ADO_URL_REWRITTEN), or whose path holds a . or .. segment, isn't read as written."""
+    if not isinstance(url, str) or ADO_URL_REWRITTEN.search(url):
+        return None
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    if any(segment in (".", "..") for segment in path.split("/")[3:]):
+        return None
+    return ADO_WIKI_URL.match(url)
 
 # The agent whose shell is held to AUDITS, by its name in .claude/agents/.
 AUDITOR = "security-reviewer"
@@ -1054,6 +1095,9 @@ def decide(event, held=None):
             return ("deny", LOGS_ARE_READ_ONLY.format(path))
         if path and MACHINES_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
             return machines_verdict(path, headless, event.get("cwd"))
+        if path and SCOPE_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
+            return persons_verdict(headless, event.get("cwd"), SCOPE_IS_THE_PERSONS.format(path),
+                                   SCOPE_UNATTENDED.format(path))
         if path and EXPORT_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
             return ("deny", EXPORT_REFUSED.format(path))
         if path and MARKER_NAME.search(os.path.basename(os.path.normpath(path))):
@@ -1097,6 +1141,10 @@ def decide(event, held=None):
         changed = machines_write(command)
         if changed:
             return machines_verdict(changed, headless, event.get("cwd"))
+        changed = scope_write(command)
+        if changed:
+            return persons_verdict(headless, event.get("cwd"), SCOPE_IS_THE_PERSONS.format(changed),
+                                   SCOPE_UNATTENDED.format(changed))
         changed = export_write(command)
         if changed:
             return ("deny", EXPORT_REFUSED.format(changed))

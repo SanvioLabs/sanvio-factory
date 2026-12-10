@@ -72,7 +72,9 @@ Approved tools, and a `company/DATA.md` row per project, Cleared `yes`, each
 with the customer's written agreement when the project is a customer's. Sign
 it in with `az login` as an identity that sees only those projects: the server
 can reach a work item or a file by its ID alone, so that identity's
-permissions are the boundary, and the guard is a second layer.
+permissions are the boundary, and the guard is a second layer. The guard asks
+the person before an agent changes `company/DATA.md` or `.mcp.json`, since
+either one widens what the connector reads, and refuses the loop.
 
 ## On by default
 
