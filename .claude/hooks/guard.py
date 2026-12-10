@@ -194,7 +194,8 @@ def file_write(command, file_pattern, redirect_pattern):
 
 SECRET_COMMANDS = re.compile(
     r"\bsecretsmanager\s+get-secret-value\b|\bssm\s+get-parameters?\b.*--with-decryption"
-    r"|\bgh\s+auth\s+token\b|\bprintenv\b|^\s*env\s*($|[|>])",
+    r"|\bgh\s+auth\s+token\b|\bprintenv\b|^\s*env\s*($|[|>])"
+    r"|\baz\s+account\s+get-access-token\b|\bazd\s+auth\s+token\b",  # Azure's, as gh's (SPEC-011 SEC-001)
     re.I,  # the Mac's disk finds an upper-case name as the lower-case command
 )
 # `test -e .env`, `[ -f .env ]`: whether a file exists, which is the check the

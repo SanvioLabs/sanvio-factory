@@ -33,10 +33,11 @@ later pass of plan-spec.
   - Requirements: SEC-005, PRIV-002
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsScope`
-- [ ] T003 The guard refuses the `az` commands that print an access token or a personal access token, as it refuses `gh`'s
+- [x] T003 The guard refuses the `az` commands that print an access token or a personal access token, as it refuses `gh`'s
   - Requirements: SEC-001
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureToken`
+  - Evidence: `-k AzureToken` ran 2 tests, OK; before the change it failed (failures=1). Azure CLI's token command (any case, inside `$()` too) and `azd`'s are refused; `az account show`, `az login`, `az devops project list` and `az version` run. Taking either new alternative out of `SECRET_COMMANDS` fails the test. The `az devops` extension keeps a personal access token in the keyring and has no command that prints it, so nothing else is listed (2026-12-10)
 - [ ] T004 `check_setup.py` checks an `@azure-devops/mcp` server's config without reading its `env`: named `azure-devops`, an exact version, `-a azcli`, and `-d` naming only core, work-items, repositories, wiki and search. It warns with the fix for each one that isn't
   - Requirements: SEC-001, SEC-004, NFR-002
   - Depends on: None
@@ -149,7 +150,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | FS-002 | later pass | | | DEFERRED |
 | FS-003 | later pass | | | DEFERRED |
 | FS-004 | later pass | | | DEFERRED |
-| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | NOT STARTED |
+| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | IN PROGRESS |
 | SEC-002 | later pass | | | DEFERRED |
 | SEC-003 | later pass | | | DEFERRED |
 | SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | NOT STARTED |
