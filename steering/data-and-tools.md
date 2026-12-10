@@ -61,6 +61,19 @@ and build: the loop quotes only each looked-up term's block, marked as another
 system's text, but a definition is still read. Connect a catalog only where its
 editors are people you'd let write a ticket.
 
+The Azure DevOps connector, Microsoft's MCP server set up as
+[`examples/azure-devops/`](../examples/azure-devops/) says, reads and nothing else. Name the server
+`azure-devops`. [`.claude/hooks/guard.py`](../.claude/hooks/guard.py) then lets it run only the lookups
+`ADO_LOOKUPS` lists: work items, queries, repositories, branches, files,
+commits, pull requests and their threads, wiki pages and search. Every other
+tool of the server is refused, never asked, and so is a call that names no
+project or a project no `company/DATA.md` row clears. It needs a row in
+Approved tools, and a `company/DATA.md` row per project, Cleared `yes`, each
+with the customer's written agreement when the project is a customer's. Sign
+it in with `az login` as an identity that sees only those projects: the server
+can reach a work item or a file by its ID alone, so that identity's
+permissions are the boundary, and the guard is a second layer.
+
 ## On by default
 
 Five plugins come switched on in [`.claude/settings.json`](../.claude/settings.json). NIST SP 800-53 CM-7
@@ -106,7 +119,8 @@ financial account data, tax data, government IDs, research participant data,
 and production user data need explicit written permission before you touch
 them, whatever the plan. Check before analysing anything a customer sends. If
 it's outside what's been agreed, stop and say so. Don't analyse it and mention
-the problem afterwards.
+the problem afterwards. This holds wherever it turns up: in an issue, a work
+item, a wiki page or a pull request a connector reads, the same as in a file.
 
 ## Standing rules
 

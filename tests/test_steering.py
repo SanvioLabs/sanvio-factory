@@ -305,6 +305,35 @@ class OnByDefault(unittest.TestCase):
             self.assertIn(name, rows, "{} is on by default with no row in steering/data-and-tools.md".format(name))
 
 
+class AzureDevOpsConnector(unittest.TestCase):
+    """SPEC-011 T007: data-and-tools.md says what the Azure DevOps connector may do (PRIV-002, PRIV-003)."""
+    TEXT = (ROOT / "steering" / "data-and-tools.md").read_text()
+
+    def connector(self):
+        """The paragraph, its line breaks read as spaces."""
+        return " ".join(section(self.TEXT, "The Azure DevOps connector", "\n").split())
+
+    def test_azure_devops_connector_is_held_to_its_lookups_and_the_cleared_projects(self):
+        import sys
+        sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
+        import guard
+        text = self.connector()
+        self.assertTrue(text, "data-and-tools.md has no paragraph starting 'The Azure DevOps connector'")
+        for words in ("`{}`".format(guard.ADO_SERVER), "`ADO_LOOKUPS`", "refused", "no project",
+                      "`company/DATA.md`", "Approved tools", "per project", "sees only",
+                      "examples/azure-devops/"):
+            self.assertIn(words, text)
+
+    def test_azure_devops_connector_section_is_under_approved_tools(self):
+        approved = section(self.TEXT, "## Approved tools", "## ")
+        self.assertIn("The Azure DevOps connector", approved)
+
+    def test_azure_devops_sources_are_named_in_the_restricted_data_rule(self):
+        rule = " ".join(section(self.TEXT, "## Restricted data", "## ").split())
+        for source in ("work item", "wiki page", "pull request"):
+            self.assertIn(source, rule)
+
+
 class Incidents(unittest.TestCase):
     PATH = ROOT / "steering" / "incidents.md"
     HEADINGS = ["## Stop the agent and the loop", "## Who to tell, and how soon",
