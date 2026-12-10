@@ -442,8 +442,18 @@ class SetupCheck(unittest.TestCase):
         self.assertIn("!/company/", searchable)
 
 
-class AzureDevOpsConfig(unittest.TestCase):
-    """SPEC-011 T004: an @azure-devops/mcp server's config, read from its name and args, never its env."""
+ADO_DATA = """# Where company data lives
+
+| Source | What's there | How you reach it | Cleared for this tool | Owner | Quality | Last checked |
+|---|---|---|---|---|---|---|
+| Azure DevOps: fabrikam-example/Website | Work items, repos, wiki | azure-devops MCP server, read-only | yes | Lead | source of record | 2026-12-10 |
+| Azure DevOps: fabrikam-example/Payroll | Payroll code | azure-devops MCP server | no | Finance | source of record | 2026-12-10 |
+| Azure DevOps: other-org/Website | Another organisation's | azure-devops MCP server | yes | Lead | source of record | 2026-12-10 |
+"""
+
+
+class AzureDevOpsFixture(unittest.TestCase):
+    """A root with company/DATA.md clearing fabrikam-example/Website, and a fake az signed in."""
     GOOD = ["-y", "@azure-devops/mcp@2.2.0", "fabrikam-example", "-a", "azcli",
             "-d", "core", "work-items", "repositories", "wiki", "search"]
 
@@ -451,6 +461,17 @@ class AzureDevOpsConfig(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        (self.root / "company").mkdir()
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA)
+        self.fake_az("exit 0")
+
+    def fake_az(self, script):
+        """An az that records its arguments in az.args and then runs script."""
+        self.az = self.root / "bin" / "az"
+        self.az.parent.mkdir(exist_ok=True)
+        self.az.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
+        self.az.chmod(0o755)
+        self.which = lambda name: str(self.az) if name == "az" and self.az.exists() else None
 
     def write(self, args, name="azure-devops", source=".mcp.json", **extra):
         path = self.root / source
@@ -458,7 +479,11 @@ class AzureDevOpsConfig(unittest.TestCase):
         path.write_text(json.dumps({"mcpServers": {name: dict({"command": "npx", "args": args}, **extra)}}))
 
     def check(self):
-        return check_setup.check_azure_devops(self.root)
+        return check_setup.check_azure_devops(self.root, which=self.which)
+
+
+class AzureDevOpsConfig(AzureDevOpsFixture):
+    """SPEC-011 T004: an @azure-devops/mcp server's config, read from its name and args, never its env."""
 
     def with_args(self, old, new):
         args = list(self.GOOD)
@@ -555,6 +580,93 @@ class AzureDevOpsConfig(unittest.TestCase):
         (self.root / ".claude" / "settings.local.json").write_text(json.dumps(
             {"mcpServers": {"azure-devops": "npx", "other": {"args": "not a list"}}}))
         self.assertEqual(self.check(), ("PASS", "azure-devops: no Azure DevOps server is configured", None))
+
+
+class AzureDevOpsSignIn(AzureDevOpsFixture):
+    """SPEC-011 T005: the server's organisation has a cleared row, and az is there and signed in, read from
+    az account show's exit code alone."""
+
+    def assert_warns(self, said, fix):
+        status, line, note = self.check()
+        self.assertEqual(status, "WARN", line)
+        self.assertTrue(line.startswith("azure-devops: "), line)
+        self.assertIn(said, line)
+        self.assertIn(fix, note)
+
+    def test_a_cleared_organisation_and_a_signed_in_az_pass_and_ask_az_once(self):
+        self.write(self.GOOD)
+        self.assertEqual(self.check()[0], "PASS")
+        self.assertEqual((self.root / "az.args").read_text(), "account show\n")
+
+    def test_an_organisation_no_row_clears_warns(self):
+        for organisation in ("contoso-example", "other-org-2"):
+            with self.subTest(organisation=organisation):
+                self.write(self.with_organisation(organisation))
+                self.assert_warns("no row in company/DATA.md clears a project of its organisation",
+                                  "Azure DevOps: <organisation>/<project>")
+
+    def test_a_row_that_isn_t_cleared_yes_doesn_t_count(self):
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("| yes | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll", "| no | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll"))
+        self.write(self.GOOD)
+        self.assert_warns("no row in company/DATA.md clears", "Cleared `yes`")
+
+    def test_no_data_file_warns(self):
+        (self.root / "company" / "DATA.md").unlink()
+        self.write(self.GOOD)
+        self.assert_warns("no row in company/DATA.md clears", "Azure DevOps: <organisation>/<project>")
+
+    def test_an_organisation_in_another_letter_case_is_cleared(self):
+        self.write(self.with_organisation("Fabrikam-Example"))
+        self.assertEqual(self.check()[0], "PASS")
+
+    def test_no_organisation_after_the_package_warns(self):
+        self.write(["-y", "@azure-devops/mcp@2.2.0", "-a", "azcli", "-d", "core"])
+        self.assert_warns("names no organisation after @azure-devops/mcp",
+                          "@azure-devops/mcp@<version> <organisation>")
+
+    def test_no_az_warns(self):
+        self.az.unlink()
+        self.write(self.GOOD)
+        self.assert_warns("az isn't installed", "Install the Azure CLI")
+
+    def test_az_not_signed_in_warns_and_its_output_is_never_kept(self):
+        self.fake_az("echo out-s3cret; echo err-s3cret >&2; exit 1")
+        self.write(self.GOOD)
+        self.assert_warns("az isn't signed in", "az login")
+        _, line, fix = self.check()
+        self.assertNotIn("s3cret", line + fix)
+
+    def test_az_s_output_goes_nowhere(self):
+        self.write(self.GOOD)
+        with mock.patch.object(check_setup.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.check()
+        args, kwargs = run.call_args
+        self.assertEqual(args[0][1:], ["account", "show"])
+        self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
+        self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
+        self.assertNotIn("capture_output", kwargs)
+
+    def test_az_that_doesn_t_answer_warns(self):
+        self.write(self.GOOD)
+        with mock.patch.object(check_setup.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired(["az"], 20)):
+            self.assert_warns("az account show didn't answer", "az login")
+
+    def test_no_server_never_runs_az(self):
+        self.assertEqual(self.check()[0], "PASS")
+        self.assertFalse((self.root / "az.args").exists())
+
+    def test_a_misnamed_server_isn_t_signed_in_for(self):
+        self.write(self.GOOD, name="ado")
+        status, line, _ = self.check()
+        self.assertIn("isn't named azure-devops", line)
+        self.assertNotIn("organisation", line)
+
+    def with_organisation(self, organisation):
+        args = list(self.GOOD)
+        args[args.index("fabrikam-example")] = organisation
+        return args
 
 
 class Mods(unittest.TestCase):

@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The setup check says whether an Azure DevOps server can sign in and read anything
+
+The fifth part of SPEC-011. With a server named `azure-devops` configured, the `azure-devops:` line of [`scripts/check_setup.py`](scripts/check_setup.py) also warns when its config names no organisation, when no `company/DATA.md` row clears a project of that organisation (the guard would refuse every call), when `az` isn't installed, and when `az account show` says it isn't signed in. Only that command's exit code is kept: what it prints goes nowhere. The guard's `ado_organisation()` and `ado_cleared()` now take a root, so the check reads them rather than a copy.
+
+**Needs:** 2026-12-10: The setup check reads an Azure DevOps server's config
+
+**Controls:** AU-9, SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing, unless you've configured an Azure DevOps server: run `python3 scripts/check_setup.py` and fix what its `azure-devops:` line names.
+
 ## 2026-12-10: The setup check reads an Azure DevOps server's config
 
 The fourth part of SPEC-011. [`scripts/check_setup.py`](scripts/check_setup.py) gains an `azure-devops:` line. It warns, with the fix, when an `@azure-devops/mcp` server isn't named `azure-devops` (so the guard wouldn't hold it to its lookups), isn't pinned to an exact version, doesn't sign in with `-a azcli`, or loads a domain beyond core, work-items, repositories, wiki and search, or every domain with no `-d`. It reads the server's name and arguments, never its `env`, and prints no argument's value.
