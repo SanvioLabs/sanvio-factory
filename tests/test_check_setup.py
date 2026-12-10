@@ -427,6 +427,10 @@ class SetupCheck(unittest.TestCase):
         self.fake_gh()
         self.assertTrue(any(line.startswith("mcp:") for _, line, _ in check_setup.run(self.root)))
 
+    def test_azure_devops_config_check_runs_with_the_others(self):
+        self.fake_gh()
+        self.assertTrue(any(line.startswith("azure-devops:") for _, line, _ in check_setup.run(self.root)))
+
     def test_projects_are_never_committed_but_stay_searchable(self):
         def ignored(path):
             return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path],
@@ -436,6 +440,121 @@ class SetupCheck(unittest.TestCase):
         searchable = (ROOT / ".ignore").read_text()
         self.assertIn("!/projects/", searchable)
         self.assertIn("!/company/", searchable)
+
+
+class AzureDevOpsConfig(unittest.TestCase):
+    """SPEC-011 T004: an @azure-devops/mcp server's config, read from its name and args, never its env."""
+    GOOD = ["-y", "@azure-devops/mcp@2.2.0", "fabrikam-example", "-a", "azcli",
+            "-d", "core", "work-items", "repositories", "wiki", "search"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def write(self, args, name="azure-devops", source=".mcp.json", **extra):
+        path = self.root / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {name: dict({"command": "npx", "args": args}, **extra)}}))
+
+    def check(self):
+        return check_setup.check_azure_devops(self.root)
+
+    def with_args(self, old, new):
+        args = list(self.GOOD)
+        place = args.index(old)
+        return args[:place] + new + args[place + 1:]
+
+    def assert_warns(self, said, fix):
+        status, line, note = self.check()
+        self.assertEqual(status, "WARN", line)
+        self.assertTrue(line.startswith("azure-devops: "), line)
+        self.assertIn(said, line)
+        self.assertIn(fix, note)
+
+    def test_no_server_passes(self):
+        status, line, fix = self.check()
+        self.assertEqual(status, "PASS")
+        self.assertEqual(line, "azure-devops: no Azure DevOps server is configured")
+        self.assertIsNone(fix)
+
+    def test_a_server_set_up_as_the_plan_says_passes(self):
+        for source in check_setup.MCP_SOURCES:
+            with self.subTest(source=source):
+                for name in check_setup.MCP_SOURCES:
+                    if (self.root / name).exists():
+                        (self.root / name).unlink()
+                self.write(self.GOOD, source=source)
+                status, line, fix = self.check()
+                self.assertEqual(status, "PASS", line)
+                self.assertIn("azure-devops ({})".format(source), line)
+                self.assertIsNone(fix)
+
+    def test_the_long_options_pass(self):
+        args = ["-y", "@azure-devops/mcp@2.2.0", "fabrikam-example", "--authentication=azcli",
+                "--domains", "core", "search"]
+        self.write(args)
+        self.assertEqual(self.check()[0], "PASS")
+
+    def test_the_package_under_another_name_warns(self):
+        self.write(self.GOOD, name="ado")
+        self.assert_warns("ado (.mcp.json) isn't named azure-devops", "Rename the server azure-devops")
+
+    def test_a_server_named_azure_devops_that_isn_t_the_package_warns(self):
+        self.write(["-y", "some-other-mcp"])
+        self.assert_warns("doesn't run @azure-devops/mcp", "@azure-devops/mcp@<version>")
+
+    def test_a_version_that_isn_t_exact_warns(self):
+        for package in ("@azure-devops/mcp", "@azure-devops/mcp@latest", "@azure-devops/mcp@^2.2.0",
+                        "@azure-devops/mcp@2", "@azure-devops/mcp@2.x"):
+            with self.subTest(package=package):
+                self.write(self.with_args("@azure-devops/mcp@2.2.0", [package]))
+                self.assert_warns("isn't pinned to an exact version", "@azure-devops/mcp@<version>")
+
+    def test_a_sign_in_other_than_azcli_warns(self):
+        for auth in (["-a", "pat"], ["-a", "envvar"], ["--authentication", "interactive"], ["-a"],
+                     ["-a", "azcli", "pat"], []):
+            with self.subTest(auth=auth):
+                self.write([a for a in self.GOOD if a not in ("-a", "azcli")] + auth)
+                self.assert_warns("doesn't sign in with -a azcli", "-a azcli")
+
+    def test_no_domains_warns_that_every_domain_loads(self):
+        self.write([a for a in self.GOOD if a not in ("-d", "core", "work-items", "repositories", "wiki", "search")])
+        self.assert_warns("has no -d, so every domain loads, writes included",
+                          "-d core work-items repositories wiki search")
+
+    def test_a_domain_beyond_the_five_warns(self):
+        for extra in (["pipelines"], ["work"], ["test-plans"], ["advanced-security"], ["all"], ["core,work-items"]):
+            with self.subTest(extra=extra):
+                self.write(["-y", "@azure-devops/mcp@2.2.0", "fabrikam-example", "-a", "azcli", "-d", "core"] + extra)
+                self.assert_warns("-d names a domain beyond core, work-items, repositories, wiki and search",
+                                  "-d core work-items repositories wiki search")
+
+    def test_every_problem_is_named_with_its_fix(self):
+        self.write(["-y", "@azure-devops/mcp", "fabrikam-example", "-a", "pat"], name="ado")
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        for said in ("isn't named azure-devops", "isn't pinned", "doesn't sign in with -a azcli", "has no -d"):
+            self.assertIn(said, line)
+        for note in ("Rename the server azure-devops", "@azure-devops/mcp@<version>", "-a azcli",
+                     "-d core work-items repositories wiki search"):
+            self.assertIn(note, fix)
+
+    def test_its_env_headers_and_arg_values_are_never_printed(self):
+        args = ["-y", "@azure-devops/mcp", "org-s3cret", "-a", "pat-s3cret", "-d", "core", "dom-s3cret"]
+        self.write(args, env={"AZURE_TOKEN": "env-s3cret"}, headers={"Authorization": "hdr-s3cret"})
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        for value in ("s3cret", "AZURE_TOKEN", "Authorization"):
+            self.assertNotIn(value, line + fix)
+
+    def test_a_config_that_can_t_be_read_is_left_to_the_mcp_check(self):
+        (self.root / ".mcp.json").write_text("{not json")
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": ["azure-devops"]}))
+        (self.root / ".claude" / "settings.local.json").write_text(json.dumps(
+            {"mcpServers": {"azure-devops": "npx", "other": {"args": "not a list"}}}))
+        self.assertEqual(self.check(), ("PASS", "azure-devops: no Azure DevOps server is configured", None))
 
 
 class Mods(unittest.TestCase):

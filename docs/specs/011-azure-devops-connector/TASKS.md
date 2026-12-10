@@ -38,10 +38,11 @@ later pass of plan-spec.
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureToken`
   - Evidence: `-k AzureToken` ran 2 tests, OK; before the change it failed (failures=1). Azure CLI's token command (any case, inside `$()` too) and `azd`'s are refused; `az account show`, `az login`, `az devops project list` and `az version` run. Taking either new alternative out of `SECRET_COMMANDS` fails the test. The `az devops` extension keeps a personal access token in the keyring and has no command that prints it, so nothing else is listed (2026-12-10)
-- [ ] T004 `check_setup.py` checks an `@azure-devops/mcp` server's config without reading its `env`: named `azure-devops`, an exact version, `-a azcli`, and `-d` naming only core, work-items, repositories, wiki and search. It warns with the fix for each one that isn't
+- [x] T004 `check_setup.py` checks an `@azure-devops/mcp` server's config without reading its `env`: named `azure-devops`, an exact version, `-a azcli`, and `-d` naming only core, work-items, repositories, wiki and search. It warns with the fix for each one that isn't
   - Requirements: SEC-001, SEC-004, NFR-002
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsConfig`
+  - Evidence: `check_azure_devops()` finds a server by its name or by `@azure-devops/mcp` in its args, from the three files `check_mcp` reads, and reads only the name and args. `AzureDevOpsConfig` ran 12 tests and the run-with-the-others test 1, OK; they failed before the change. A server under another name, an unpinned version (`latest`, `^2.2.0`, `2`, `2.x`, none), a sign-in other than `azcli` (`pat`, `envvar`, `interactive`, none), no `-d`, and a domain beyond the five each warn with their fix, and no `env`, header or argument value is printed. Ten mutations, one per check, each fail the tests. `guard.py`'s `ADO_SERVER` and `ADO_PACKAGE` are imported, not copied (2026-12-10)
 - [ ] T005 `check_setup.py` warns when no cleared `company/DATA.md` row names the server's organisation, and when `az` is missing or not signed in, read from `az account show`'s exit code alone, its output never kept
   - Requirements: PRIV-002, REQ-010, AC-008, NFR-002
   - Depends on: T004
@@ -150,10 +151,10 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | FS-002 | later pass | | | DEFERRED |
 | FS-003 | later pass | | | DEFERRED |
 | FS-004 | later pass | | | DEFERRED |
-| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | IN PROGRESS |
+| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | PASS |
 | SEC-002 | later pass | | | DEFERRED |
 | SEC-003 | later pass | | | DEFERRED |
-| SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | NOT STARTED |
+| SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | PASS |
 | SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | IN PROGRESS |
 | PRIV-001 | T006 | `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
 | PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | IN PROGRESS |
@@ -161,7 +162,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | OBS-001 | later pass | | | DEFERRED |
 | OBS-002 | later pass | | | DEFERRED |
 | NFR-001 | later pass | | | DEFERRED |
-| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | NOT STARTED |
+| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | IN PROGRESS |
 | US-001 | later pass | | | DEFERRED |
 | US-002 | later pass | | | DEFERRED |
 | US-003 | later pass | | | DEFERRED |

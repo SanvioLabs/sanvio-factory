@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The setup check reads an Azure DevOps server's config
+
+The fourth part of SPEC-011. [`scripts/check_setup.py`](scripts/check_setup.py) gains an `azure-devops:` line. It warns, with the fix, when an `@azure-devops/mcp` server isn't named `azure-devops` (so the guard wouldn't hold it to its lookups), isn't pinned to an exact version, doesn't sign in with `-a azcli`, or loads a domain beyond core, work-items, repositories, wiki and search, or every domain with no `-d`. It reads the server's name and arguments, never its `env`, and prints no argument's value.
+
+**Controls:** SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing, unless you've configured an Azure DevOps server: run `python3 scripts/check_setup.py` and fix what its `azure-devops:` line names.
+
 ## 2026-12-10: The guard refuses the Azure commands that print an access token
 
 The third part of SPEC-011. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refuses the Azure CLI's and the Azure Developer CLI's token commands, as it refuses `gh`'s, so a session signed in with `az login` can't print the token the Azure DevOps connector uses.
