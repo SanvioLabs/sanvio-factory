@@ -1,76 +1,111 @@
 # Example: an Azure DevOps connector
 
-Ask the agent what work item 412 says, or what changed in a pull request, and
-it reads the answer from your Azure DevOps instead of waiting for you to paste
-it in. It reads work items, queries, repositories, pull requests and their
-comment threads, branches, files, commits, wiki pages and search, and nothing
-else: no tool that creates, changes or deletes anything runs, and only the
-projects your `company/DATA.md` clears can be read.
+Ask the agent what work item 412 in the Website project says, or what changed
+in a pull request there, and it reads the answer from your Azure DevOps instead
+of waiting for you to paste it in. It reads work items, queries, repositories,
+pull requests and their comment threads, branches, files, commits, wiki pages
+and search. No tool that creates, changes or deletes anything runs.
+
+Two things keep it to the projects you mean. Every call has to name a project
+your `company/DATA.md` clears, or the factory's guard refuses it. And the
+account it signs in as can see only those projects, which keeps out anything a
+call reaches some other way, such as a work item fetched by its ID alone.
 
 The connector is Microsoft's own MCP server, `@azure-devops/mcp`, run on your
-machine through `npx` at a pinned version and signed in with your `az login`.
+machine through `npx` at a pinned version and signed in through the Azure CLI.
 This folder holds its config for an invented organisation,
 `fabrikam-example`. It works in a Claude Code session. The loop doesn't work
-Azure DevOps issues or open pull requests there yet: that comes in a later part
-of [SPEC-011](../../docs/specs/011-azure-devops-connector/SPEC.md).
+Azure DevOps work items or open pull requests there yet: that comes in a later
+part of [SPEC-011](../../docs/specs/011-azure-devops-connector/SPEC.md).
 
-![How the Azure DevOps connector fits. On the left, a Claude Code session started at the factory's root. Each call it makes to the azure-devops MCP server passes the factory's guard first, which allows only the lookup tools and only for a project a company/DATA.md row clears with yes. Anything else is refused, never asked. In the middle, Microsoft's @azure-devops/mcp server, run through npx at a pinned version, loading only the core, work-items, repositories, wiki and search domains. It signs in with your az login. On the right, your Azure DevOps organisation. The identity you sign in as sees only the cleared projects, which is the hard boundary; the guard's check of each call's project is a second layer.](how-it-fits.svg)
+![How the Azure DevOps connector fits. On the left, a Claude Code session started at the factory's root. Each call it makes to the azure-devops MCP server passes the factory's guard first, which allows only the 13 lookup tools and only for a project a company/DATA.md row clears with yes. Anything else is refused, never asked. In the middle, Microsoft's @azure-devops/mcp server, run through npx at a pinned version, loading only the core, work-items, repositories, wiki and search domains. It signs in with your az login. On the right, your Azure DevOps organisation. The identity you sign in as sees only the cleared projects, which is the hard boundary; the guard's check of each call's project is a second layer. Underneath: it reads only work items, queries, repositories, branches, files, commits, pull requests and their threads, wiki pages and search, and nothing that creates, changes or deletes runs.](how-it-fits.svg)
+
+## You need
+
+- The Azure CLI, `az`.
+- Node.js, for `npx`.
+- On Windows itself, rather than WSL, Claude Code starts an `npx` server
+  through `cmd /c`: make the command `"cmd"` and put `"/c", "npx"` before the
+  other args.
 
 ## Set it up
 
 Run each step from the factory's root.
 
-1. **Sign in as an identity that sees only the projects you'll clear.**
+1. **Get an account that sees only the projects you'll clear.** Ask your
+   organisation's admin for one with the Basic access level, added as a Reader
+   to those projects and no others. Stakeholder access can't read the code in
+   a private project, so `repo_file` and the pull request tools would come
+   back empty.
+
+   This account is the hard boundary. The server can fetch a work item, a pull
+   request or a file by its ID alone, and a WIQL query in `wit_query` can name
+   another project in its text, so whatever the account can see, the agent
+   could reach. The guard's check of each call's project is a second layer.
+
+   Sign in as it:
 
    ```sh
-   az login
+   az login --allow-no-subscriptions
    ```
 
-   That identity's own permissions are the hard boundary. The server can reach
-   a work item, a pull request or a file by its ID alone, so a project the
-   identity can see is a project the agent could reach. The guard's check of
-   each call's project is a second layer, not the first. Ask your
-   organisation's admin for an account added to those projects only, with read
-   access. The server signs in through `az` and keeps no token in a file, and
-   the guard refuses the commands that would print one.
+   `--allow-no-subscriptions` is there because an account made for Azure
+   DevOps usually has no Azure subscription, and without it the sign-in stops
+   there. Add `--tenant <tenant-id>` if the account is a guest in your
+   organisation's directory.
+
+   The server asks `az` for a token as it needs one, so no token sits in a
+   config file, and the guard refuses the commands that print one.
 
 2. **Clear each project in `company/DATA.md`,** one row a project, in the table
-   `/orientation` writes there. The Source cell is
-   `Azure DevOps: <organisation>/<project>` and the Cleared cell is `yes`:
+   `/orientation` writes there:
 
    | Source | What's there | How you reach it | Cleared for this tool | Owner | Quality | Last checked |
    |---|---|---|---|---|---|---|
-   | Azure DevOps: fabrikam-example/Website | Work items, repos, wiki | azure-devops MCP server, read-only | yes | Delivery lead | source of record | 2026-12-10 |
+   | Azure DevOps: fabrikam-example/Website | Work items, repos, wiki; approved in the SOW, section 7.5 | azure-devops MCP server, read-only | yes | Delivery lead | source of record | 2026-12-10 |
 
-   A customer's project needs that customer's agreement in writing before its
-   row says `yes`, the same as any other tool
+   The guard reads two cells exactly. Source is
+   `Azure DevOps: <organisation>/<project>`, first in the row. Cleared is `yes`
+   and nothing else: "yes, per the SOW" doesn't count. Say where the approval
+   is in *What's there*. A customer's project needs that customer's agreement
+   in writing before its row says `yes`, the same as any other tool
    ([`steering/data-and-tools.md`](../../steering/data-and-tools.md)).
 
 3. **Add the server to `.mcp.json`** at the factory's root. Copy the block in
    [`mcp-config.json`](mcp-config.json) and put your organisation where it says
-   `fabrikam-example`. The guard reads the organisation from there, so a
-   config passed with `--mcp-config` alone leaves it refusing every call.
+   `fabrikam-example`. The guard reads the organisation from there. A server
+   passed with `--mcp-config`, or added with `claude mcp add` without
+   `--scope project` (which writes to your home folder), leaves the guard
+   unable to read it, and it refuses every call.
+
    `.mcp.json` now names your organisation, so keep it out of git:
 
    ```sh
    echo .mcp.json >> .git/info/exclude
    ```
 
+   In PowerShell, use `Add-Content .git/info/exclude .mcp.json`, since `>>`
+   there can write a file git won't read.
+
    Each argument is there for a reason:
 
    | Argument | Why |
    |---|---|
+   | `-y` | Lets `npx` fetch the package without asking |
    | `@azure-devops/mcp@2.11.1` | An exact version, so the code that runs is the code someone read. See *Raising the version* |
    | `fabrikam-example` | Your organisation, right after the package |
-   | `-a azcli` | Sign in with your `az login`, so no token sits in a config file |
+   | `-a azcli` | Sign in through `az`, so no token sits in a config file |
    | `-d core work-items repositories wiki search` | Load only the domains its lookups live in. With no `-d` the server loads every domain, pipelines and test plans included |
 
-   The server's name has to be `azure-devops`: that's the name the guard holds
-   to its lookups.
+   **Name the server `azure-devops`.** That name is what the guard holds to its
+   lookups and its cleared projects. Under any other name the guard treats it
+   like any other server: it checks no project, lets the searches through, and
+   asks you before a write instead of refusing it.
 
 4. **Add `azure-devops` to Approved tools** in
-   [`steering/data-and-tools.md`](../../steering/data-and-tools.md), with the plan
-   behind your sign-in and the date you checked it.
+   [`steering/data-and-tools.md`](../../steering/data-and-tools.md). The Tool cell
+   is exactly `azure-devops`. In Plan, put the account's access level, such as
+   Basic, and in Checked, the date you confirmed what it can see.
 
 5. **Check it:**
 
@@ -78,10 +113,17 @@ Run each step from the factory's root.
    python3 scripts/check_setup.py
    ```
 
-   Its `azure-devops:` line passes when the server is named, pinned, signed in
-   with `azcli` and held to the five domains, a `company/DATA.md` row clears a
-   project of its organisation, and `az account show` says you're signed in. It
-   warns, with the fix, on each one that isn't.
+   Two lines matter. `mcp:` passes once Approved tools lists the server.
+   `azure-devops:` passes when the server is named `azure-devops`, pinned,
+   signed in with `azcli`, and loads none but the five domains, a
+   `company/DATA.md` row clears a project of its organisation, and
+   `az account show` says you're signed in. Each warns, with the fix, on
+   anything that isn't.
+
+   The check can't see which projects the account reaches. Run
+   `az account show` yourself and confirm it's the restricted account. After
+   any `az login` as someone else, for other work, sign back in as it before
+   your next session: the agent reaches whatever the current sign-in can.
 
 6. **Start a new session at the root.** Claude Code asks before it starts a
    server `.mcp.json` names, and before each tool's first run. Name the project
@@ -110,16 +152,20 @@ separate tools. Read against `TOOLSET.md` at v2.11.1 on 2026-12-10.
 | `wiki` | Wikis, their pages, and a page's content |
 | `search_wiki` | Wiki pages by keywords |
 
+A wiki page asked for by its url is read only when the url is on
+`dev.azure.com` and its project segment is a cleared project, written as the
+row writes it. An older `*.visualstudio.com` url is refused.
+
 ## What it can't do
 
-Every other tool of the server is refused, never asked, whatever the session's
-permissions say. Among them:
+Every other tool of the `azure-devops` server is refused, never asked,
+whatever the session's permissions say. Among them:
 
 - **Anything that writes:** `wit_work_item_write`, `wit_work_item_comment_write`
   and `wit_work_item_link_write` (work items, comments and links),
   `repo_pull_request_write` and `repo_pull_request_thread_write` (pull
   requests, reviewers, votes and comments), `repo_file_write` (a commit),
-  `repo_create_branch`, `wiki_upsert_page`, and `work_iteration_write`.
+  `repo_create_branch` and `wiki_upsert_page`.
 - **Tools whose names read but which change or save something:** `wit_backlog`
   can reorder a backlog, `wit_work_item_attachment` saves a file to disk, and
   `wit_work_item_attachment_upload` uploads one.
@@ -148,8 +194,10 @@ by name. So before you raise the pin:
 Microsoft also runs the server for you at
 `https://mcp.dev.azure.com/<organisation>`, in preview. It needs no install,
 but it signs in through Claude Code rather than `az`, and the guard reads the
-organisation from the local server's arguments. With the hosted server, the
-guard refuses every call it makes. This example uses the local one.
+organisation from the local server's arguments. Named `azure-devops`, the
+hosted server has every call refused; under another name, the guard doesn't
+hold it at all, and the setup check doesn't see it. This example uses the
+local one.
 
 ## Files
 
