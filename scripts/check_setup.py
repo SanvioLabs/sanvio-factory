@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / ".claude" / "hooks"))
+import guard  # noqa: E402 (the azure-devops server's name and package, so there's one copy)
 import names  # noqa: E402 (beside this file: the new names)
 import old_names  # noqa: E402 (beside it: the names from before Sanvio Factory)
 
@@ -357,6 +359,95 @@ def check_mcp(root):
     return ("WARN", "mcp: " + "; ".join(said), " ".join(fixes))
 
 
+# The Azure DevOps domains a session's server may load: the ones holding ADO_LOOKUPS (SPEC-011 SEC-004).
+ADO_DOMAINS = ("core", "work-items", "repositories", "wiki", "search")
+ADO_PINNED = re.compile(r"^@azure-devops/mcp@\d+\.\d+\.\d+$")
+
+
+def option_values(args, short, long):
+    """The values after an option, up to the next one, or None when the option isn't there. Takes
+    -x a b, --long a b and --long=a."""
+    for place, arg in enumerate(args):
+        if arg.startswith(long + "="):
+            return [arg[len(long) + 1:]]
+        if arg in (short, long):
+            values = []
+            for value in args[place + 1:]:
+                if value.startswith("-"):
+                    break
+                values.append(value)
+            return values
+    return None
+
+
+def azure_devops_servers(root):
+    """(source, name, args) for each MCP server that runs @azure-devops/mcp or is named azure-devops, from
+    the same files check_mcp reads. Only the name and args are read, never env or headers. A file or entry
+    that can't be read is skipped: check_mcp names it."""
+    found = []
+    for source in MCP_SOURCES:
+        try:
+            data = json.loads((Path(root) / source).read_text())
+        except (OSError, ValueError):
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            continue
+        for name, server in servers.items():
+            if not isinstance(server, dict):
+                continue
+            args = server.get("args")
+            args = [arg for arg in args if isinstance(arg, str)] if isinstance(args, list) else []
+            if name == guard.ADO_SERVER or any(guard.ADO_PACKAGE.match(arg) for arg in args):
+                found.append((source, str(name), args))
+    return found
+
+
+def check_azure_devops(root):
+    """An Azure DevOps server is set up as SPEC-011 plans: named so the guard holds it to its lookups, at an
+    exact version, signed in through az, and loading only the domains those lookups need. It never prints
+    an argument's value."""
+    servers = azure_devops_servers(root)
+    if not servers:
+        return ("PASS", "azure-devops: no Azure DevOps server is configured", None)
+    said, fixes = [], []
+
+    def problem(text, fix):
+        said.append(text)
+        if fix not in fixes:
+            fixes.append(fix)
+
+    for source, name, args in servers:
+        where = "{} ({})".format(marked(name), source)
+        if name != guard.ADO_SERVER:
+            problem("{} isn't named {}, so the guard doesn't hold it to its lookups".format(where, guard.ADO_SERVER),
+                    "Rename the server {}.".format(guard.ADO_SERVER))
+        package = [arg for arg in args if guard.ADO_PACKAGE.match(arg)]
+        if not package:
+            problem("{} doesn't run @azure-devops/mcp".format(where),
+                    "Run @azure-devops/mcp@<version>, an exact version, as docs/specs/011-azure-devops-connector/ "
+                    "says.")
+        elif not ADO_PINNED.match(package[0]):
+            problem("{} isn't pinned to an exact version".format(where),
+                    "Name an exact version, as @azure-devops/mcp@<version>, so the code it runs is the code "
+                    "you reviewed.")
+        if option_values(args, "-a", "--authentication") != ["azcli"]:
+            problem("{} doesn't sign in with -a azcli".format(where),
+                    "Add -a azcli, so it signs in with your az login and no token sits in a config file.")
+        domains = option_values(args, "-d", "--domains")
+        if domains is None:
+            problem("{} has no -d, so every domain loads, writes included".format(where),
+                    "Set -d core work-items repositories wiki search.")
+        elif not domains or any(domain not in ADO_DOMAINS for domain in domains):
+            problem("{} -d names a domain beyond core, work-items, repositories, wiki and search".format(where),
+                    "Set -d core work-items repositories wiki search.")
+    if not said:
+        return ("PASS", "azure-devops: " + ", ".join(
+            "{} ({})".format(marked(name), source) for source, name, _ in servers) +
+            " is pinned, signs in with az and loads only the lookups' domains", None)
+    return ("WARN", "azure-devops: " + "; ".join(said), " ".join(fixes))
+
+
 def check_old_names(root, environ=None):
     """The names this repo had before Sanvio Factory, still in use. Nothing reads them now."""
     said, fixes = [], []
@@ -544,7 +635,7 @@ def check_mods(root, which=shutil.which):
 def run(root, home=None):
     return [check_python(), check_hooks(root), check_links(root), check_gate(root),
             check_company(root), check_shadowed_skills(root, home), check_security_levels(root),
-            check_mcp(root), check_mods(root), check_remote(root), check_old_names(root)]
+            check_mcp(root), check_azure_devops(root), check_mods(root), check_remote(root), check_old_names(root)]
 
 
 def main(argv):
