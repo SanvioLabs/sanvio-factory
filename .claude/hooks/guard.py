@@ -78,13 +78,14 @@ import stat
 import sys
 import tempfile
 import traceback
+from urllib.parse import unquote
 
 CREDENTIAL = re.compile(
     r"(^|[\s/'\"=<:])("  # : as well, for git show HEAD:.env
     r"\.env(\.(?!example\b|sample\b|template\b)[\w.-]+)?"  # .env, .env.local, not .env.example
     # A .key named with one character counts only in a path: in a command, s.key is code's property access
     r"|[\w.-]*\.pem|(?:[\w.-]{2,})?\.key|(?<=[/:])[\w.-]\.key|id_(rsa|ed25519|ecdsa)[\w.-]*"
-    r"|\.aws/credentials|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"
+    r"|\.aws/credentials|\.azure/[\w.-]+|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
     r"|[\w.-]*\.(p12|pfx|jks|keystore)|\.kube/config|service-account[\w.-]*\.json"
     r"|\.htpasswd|\.docker/config\.json|\.gnupg/[\w.-]+"
     r")(?=$|[\s'\";|&>)])"
@@ -222,7 +223,7 @@ def plain_read(tool):
 
 # Microsoft's Azure DevOps MCP server names its tools by noun (wit_work_item, repo_pull_request, wiki), so
 # plain_read() can't tell its reads from its writes. A server configured under this name is held to these
-# lookups instead, each read-only in every action its docs/TOOLSET.md lists, read 2026-12-07: anything else of
+# lookups instead, each read-only in every action its docs/TOOLSET.md lists, read at 2.11.1 on 2026-12-10: anything else of
 # that server is refused, never asked (SPEC-011 REQ-008). Left out on purpose: wit_backlog, whose reorder writes
 # under the same name; wit_work_item_attachment, which saves files; and the work, pipelines, test-plans and
 # advanced-security domains; and core_list_projects, core_get_identity_ids and repo_pull_request_org, which
@@ -326,7 +327,7 @@ def ado_refusal(tool, data=None):
     if url is not None:
         found = ADO_WIKI_URL.match(url) if isinstance(url, str) else None
         if (not found or found.group(1).casefold() != organisation.casefold()
-                or found.group(2).casefold() not in cleared):
+                or unquote(found.group(2)).casefold() not in cleared):
             return "the url isn't a wiki page in a project company/DATA.md clears for {}".format(organisation)
     return None
 
@@ -541,12 +542,13 @@ NEGATED_CLASS = re.compile(r"\[\^")
 # More {a,b} alternatives than this and the guard refuses rather than check some of them.
 MAX_ALTERNATIVES = 64
 # A folder that holds credentials and little else, so searching it reads them.
-CREDENTIAL_DIR = re.compile(r"(^|/)(\.ssh|\.aws|\.gnupg|\.kube)$")
+CREDENTIAL_DIR = re.compile(r"(^|/)(\.ssh|\.aws|\.azure|\.gnupg|\.kube)$")
 # Names only a credential file has, and names any project has. A glob that matches one of the
 # first and none of the second can only be after credentials: .en?, id_*, .e[n]v.
 CREDENTIAL_NAMES = (".env", ".env.local", ".env.production", "server.pem", "server.key", "id_rsa",
                     "id_ed25519", "id_ecdsa", ".netrc", ".npmrc", ".pypirc", ".ssh/config", ".aws/credentials",
-                    "store.p12", "cert.pfx", "keystore.jks", "release.keystore", ".kube/config",
+                    ".azure/msal_token_cache.json", "store.p12", "cert.pfx", "keystore.jks", "release.keystore",
+                    ".kube/config",
                     "service-account.json", ".htpasswd", ".docker/config.json", ".gnupg/pubring.kbx")
 ORDINARY_NAMES = ("readme.md", "app.py", "index.ts", "main.go", "package.json", "tsconfig.json", "config.json",
                   "notes.txt", "keys.py", "env.py", "config.yaml", "makefile")

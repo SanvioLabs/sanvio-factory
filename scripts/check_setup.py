@@ -465,6 +465,8 @@ def signed_in(root, which, problem):
         problem("no row in company/DATA.md clears a project of its organisation, so the guard refuses every call",
                 "Once the company clears a project, add its row to company/DATA.md: Source "
                 "`Azure DevOps: <organisation>/<project>`, Cleared `yes`.")
+    if not which("npx"):
+        problem("npx isn't installed, so the server can't start", "Install Node.js, which brings npx.")
     az = which("az")
     if not az:
         problem("az isn't installed, so the server can't sign in",

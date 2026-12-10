@@ -62,6 +62,11 @@ later pass of plan-spec.
   - Requirements: REQ-011, AC-009
   - Depends on: T007
   - Verification: `python3 -m unittest tests.test_azure_devops_example -k listed && python3 -m unittest discover -s tests`
+- [x] T009 The gaps the example's review found: the guard refuses `~/.azure/`, where `az` keeps its tokens, as it refuses `~/.aws/`; a wiki url's project is read as Azure DevOps writes it, `%20` for a space; and `check_setup.py` warns when `npx` is missing
+  - Requirements: SEC-001, PRIV-002, NFR-002
+  - Depends on: T005, T006
+  - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureCredentials -k wiki_url && python3 -m unittest tests.test_check_setup -k npx`
+  - Evidence: added after the reviewer agent read T006's README against the code on 2026-12-10. `AzureCredentials` (3 tests), the `%20` wiki test and `test_no_npx_warns` failed before the change and pass after. `~/.azure/` files are refused to Read, Edit, Grep and `cat`, any case, and the folder to a search and a `.azure/*` glob; `azure-pipelines.yml`, `.azure-pipelines/`, `.azuredevops/` and `docs/azure.md` stay readable. Five mutations, one per change, each fail the tests. [`.claude/settings.json`](../../../.claude/settings.json)'s `permissions.deny` refuses `**/.azure/**` and `~/.azure/**` to Read and Edit as well (Pat, 2026-12-10); the deny-list tests fail without those rules (2026-12-10)
 
 ## Final Verification
 
@@ -154,7 +159,7 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | FS-002 | later pass | | | DEFERRED |
 | FS-003 | later pass | | | DEFERRED |
 | FS-004 | later pass | | | DEFERRED |
-| SEC-001 | T003, T004 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig` | PASS |
+| SEC-001 | T003, T004, T009 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials` | PASS |
 | SEC-002 | later pass | | | DEFERRED |
 | SEC-003 | later pass | | | DEFERRED |
 | SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | PASS |

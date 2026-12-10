@@ -471,7 +471,8 @@ class AzureDevOpsFixture(unittest.TestCase):
         self.az.parent.mkdir(exist_ok=True)
         self.az.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
         self.az.chmod(0o755)
-        self.which = lambda name: str(self.az) if name == "az" and self.az.exists() else None
+        self.which = lambda name: (str(self.az) if name == "az" and self.az.exists()
+                                   else "/usr/bin/npx" if name == "npx" else None)
 
     def write(self, args, name="azure-devops", source=".mcp.json", **extra):
         path = self.root / source
@@ -623,6 +624,14 @@ class AzureDevOpsSignIn(AzureDevOpsFixture):
         self.write(["-y", "@azure-devops/mcp@2.2.0", "-a", "azcli", "-d", "core"])
         self.assert_warns("names no organisation after @azure-devops/mcp",
                           "@azure-devops/mcp@<version> <organisation>")
+
+    def test_no_npx_warns(self):
+        self.write(self.GOOD)
+        az = str(self.az)
+        status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: az if name == "az" else None)
+        self.assertEqual(status, "WARN")
+        self.assertIn("npx isn't installed, so the server can't start", line)
+        self.assertIn("Install Node.js", fix)
 
     def test_no_az_warns(self):
         self.az.unlink()

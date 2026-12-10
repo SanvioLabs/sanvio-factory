@@ -234,6 +234,16 @@ class AzureDevOpsScope(AzureDevOpsFixture):
                     "https://dev.azure.com/other-org/Website/_wiki/wikis/W.wiki/1/Home", "not a url"):
             self.assertRefused(call(wiki, action="get_page_content", url=url, project="Website"), "url")
 
+    def test_azure_devops_scope_a_wiki_url_s_project_is_read_as_azure_devops_writes_it(self):
+        """Azure DevOps puts a space in a url as %20, so a cleared Web Site project's pages are read."""
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("fabrikam-example/Website", "fabrikam-example/Web Site"))
+        wiki = "mcp__azure-devops__wiki"
+        good = "https://dev.azure.com/fabrikam-example/Web%20Site/_wiki/wikis/W.wiki/1/Home"
+        self.assertIsNone(call(wiki, action="get_page_content", url=good, project="Web Site"))
+        for url in ("https://dev.azure.com/fabrikam-example/Web%2FSite/_wiki/wikis/W.wiki/1/Home",
+                    "https://dev.azure.com/fabrikam-example/Web%20Site%20/_wiki/wikis/W.wiki/1/Home"):
+            self.assertRefused(call(wiki, action="get_page_content", url=url, project="Web Site"), "url")
+
     def test_azure_devops_scope_everything_is_refused_without_a_cleared_organisation(self):
         tool = "mcp__azure-devops__wit_work_item"
         (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("Website | Work items, repos, wiki | "
@@ -561,9 +571,10 @@ class DenyList(unittest.TestCase):
                    ".env.production", ".env.staging", ".env.test", "server.pem", "certs/tls.key", "id_rsa",
                    "id_ed25519", "id_ecdsa", ".aws/credentials", ".ssh/config", ".netrc", ".npmrc", ".pypirc",
                    "cert.p12", "cert.pfx", "store.jks", "app.keystore", ".kube/config",
-                   "service-account-prod.json", ".htpasswd", ".docker/config.json", ".gnupg/pubring.kbx"]
+                   "service-account-prod.json", ".htpasswd", ".docker/config.json", ".gnupg/pubring.kbx",
+                   ".azure/msal_token_cache.json"]
     ORDINARY = [".env.example", ".env.sample", ".env.template", "notes.txt", "README.md", "steering/gates.md",
-                "src/keys.py"]
+                "src/keys.py", "azure-pipelines.yml", ".azuredevops/pull_request_template.md"]
 
     def rules(self, tool):
         deny = self.SETTINGS.get("permissions", {}).get("deny", [])
@@ -585,7 +596,7 @@ class DenyList(unittest.TestCase):
         self.assertEqual(sorted(self.rules("Read")), sorted(self.rules("Edit")))
 
     def test_the_home_folders_are_denied_too(self):
-        for rule in ("~/.ssh/**", "~/.aws/credentials", "~/.gnupg/**"):
+        for rule in ("~/.ssh/**", "~/.aws/credentials", "~/.gnupg/**", "~/.azure/**"):
             self.assertIn(rule, self.rules("Read"))
 
 
@@ -832,6 +843,31 @@ class Search(unittest.TestCase):
             self.assertEqual(len(matchers), 1, script)
             for tool in guard.CHECKED_TOOLS + ("mcp__any__get_thing",):
                 self.assertTrue(re.fullmatch(matchers[0], tool), "{} doesn't see {}".format(script, tool))
+
+
+class AzureCredentials(unittest.TestCase):
+    """SPEC-011 SEC-001: az keeps its tokens under ~/.azure/, so the guard refuses that folder as it does ~/.aws/."""
+
+    FILES = ("/home/me/.azure/msal_token_cache.json", "~/.azure/msal_token_cache.bin",
+             "/Users/me/.azure/service_principal_entries.json", ".azure/accessTokens.json",
+             "/home/me/.AZURE/msal_token_cache.json")
+
+    def test_its_files_are_refused_to_every_tool_that_names_them(self):
+        for name in self.FILES:
+            for verdict in (call("Read", file_path=name), call("Edit", file_path=name),
+                            call("Grep", pattern="x", path=name), call("Bash", command="cat " + name)):
+                self.assertEqual(verdict[0] if verdict else None, "deny", name)
+
+    def test_the_folder_is_refused_to_a_search(self):
+        for folder in ("/home/me/.azure", "~/.azure/", ".azure"):
+            self.assertEqual(call("Grep", pattern="x", path=folder)[0], "deny", folder)
+        self.assertEqual(call("Grep", pattern="x", glob=".azure/*")[0], "deny")
+
+    def test_azure_pipelines_and_devops_files_stay_readable(self):
+        for name in ("azure-pipelines.yml", ".azure-pipelines/build.yml", ".azuredevops/pull_request_template.md",
+                     "docs/azure.md", "examples/azure-devops/README.md"):
+            self.assertIsNone(call("Read", file_path=name), name)
+            self.assertIsNone(call("Bash", command="cat " + name), name)
 
 
 class MoreCredentials(unittest.TestCase):

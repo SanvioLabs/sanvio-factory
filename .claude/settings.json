@@ -27,6 +27,7 @@
       "Read(**/.htpasswd)",
       "Read(**/.docker/config.json)",
       "Read(**/.gnupg/**)",
+      "Read(**/.azure/**)",
       "Read(~/.ssh/**)",
       "Read(~/.aws/credentials)",
       "Read(~/.netrc)",
@@ -35,6 +36,7 @@
       "Read(~/.kube/config)",
       "Read(~/.docker/config.json)",
       "Read(~/.gnupg/**)",
+      "Read(~/.azure/**)",
       "Edit(**/.env)",
       "Edit(**/.env.local)",
       "Edit(**/.env.*.local)",
@@ -61,6 +63,7 @@
       "Edit(**/.htpasswd)",
       "Edit(**/.docker/config.json)",
       "Edit(**/.gnupg/**)",
+      "Edit(**/.azure/**)",
       "Edit(~/.ssh/**)",
       "Edit(~/.aws/credentials)",
       "Edit(~/.netrc)",
@@ -68,7 +71,8 @@
       "Edit(~/.pypirc)",
       "Edit(~/.kube/config)",
       "Edit(~/.docker/config.json)",
-      "Edit(~/.gnupg/**)"
+      "Edit(~/.gnupg/**)",
+      "Edit(~/.azure/**)"
     ]
   },
   "enableAllProjectMcpServers": false,
