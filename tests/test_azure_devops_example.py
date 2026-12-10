@@ -113,6 +113,15 @@ class Example(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn("@azure-devops/mcp", path.read_text())
 
+    def test_the_example_is_listed_in_agents_md(self):
+        """T008: AGENTS.md's Examples table points an agent at this folder, and says when to read it."""
+        text = (ROOT / "AGENTS.md").read_text()
+        examples = text.split("## Examples", 1)[1]
+        rows = [line for line in examples.splitlines() if line.startswith("| [`examples/azure-devops/`]")]
+        self.assertEqual(len(rows), 1, "no row for examples/azure-devops/ in AGENTS.md's Examples table")
+        for words in ("Azure DevOps", "Read it when"):
+            self.assertIn(words, rows[0])
+
     def test_the_figure_parses_and_its_alt_text_names_both_layers(self):
         ET.parse(str(EXAMPLE / "how-it-fits.svg"))
         alt = re.search(r"!\[([^\]]+)\]\(how-it-fits\.svg\)", readme())
