@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The guard holds an Azure DevOps connector to its lookups
+
+The first part of SPEC-011. A session's MCP server named `azure-devops`, Microsoft's Azure DevOps server, runs only the lookup tools [`.claude/hooks/guard.py`](.claude/hooks/guard.py) lists in `ADO_LOOKUPS`: work items, queries, repositories, pull requests and their threads, branches, files, commits, wiki pages and search. Any other tool of that server is refused, never asked. Its tools are named by noun, so the guard's usual read-by-verb test can't tell its reads from its writes. Every other server keeps that test.
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** nothing. The setup and the example come in later parts of SPEC-011.
+
 ## 2026-12-07: A drafted workflow change comes from an agent held to the workflow's folder
 
 The fixes for SPEC-010's review findings. The daily run no longer drafts a workflow change itself: [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `draft <name> "<tag>"` starts a drafting agent in a clone of its own, outside your checkout, with the file tools only and `guard.py` holding it to the workflow's folder. The script commits what the agent left, brings it in as a local branch, and holds it. `check_workflow.py` runs a workflow's tests with `python3 -I`, so a `unittest.py` in the folder can't stand in for them. A marked pass now notices a correction confirmed later through `approve`. `approve` refuses a loop run, whose merge is its approval, and `settle --run` records what the person changed in a loop run once its pull request merged. The drafted gate and tests still run as you when `hold` checks them: leave `SANVIO_WORKFLOW_LEARNING` unset.

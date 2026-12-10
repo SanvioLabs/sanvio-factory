@@ -1,8 +1,8 @@
 ---
 spec: SPEC-011
-status: ready
+status: in-progress
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-10
 ---
 
 # Tasks: SPEC-011
@@ -25,7 +25,7 @@ later pass of plan-spec.
 
 ## Phase 1: The read-only session connector (Goal 4)
 
-- [ ] T001 The guard holds a server named `azure-devops` to `ADO_LOOKUPS`: a listed tool runs, and any other tool of that server is refused, never asked
+- [x] T001 The guard holds a server named `azure-devops` to `ADO_LOOKUPS`: a listed tool runs, and any other tool of that server is refused, never asked
   - Requirements: REQ-008, AC-006, US-004
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureDevOpsTools`
@@ -76,19 +76,26 @@ Evidence, never "probably passes". The `verify-done` skill does exactly this.
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
 
-### [T001 or check name]
+### T001
 
 Command:
 
 ```
-[actual command]
+python3 -m unittest tests.test_agent_hooks -k AzureDevOpsTools
 ```
 
-Result:
+Result, 2026-12-10, after the change (before it: 2 of 3 failing, `guard.ADO_LOOKUPS` missing and a write asked
+rather than refused):
 
 ```
-[actual output, or a PASS/FAIL summary with the count, e.g. "PASS, 12/12"]
+Ran 3 tests in 0.001s
+
+OK
 ```
+
+Each guard was removed in turn and a test failed: the lookups' pass, the refusal, the exact server name, and
+the exact tool name. The real hook, fed `mcp__azure-devops__wit_work_item` and `..._write` on stdin, allowed
+the first and printed a deny for the second.
 
 ## Requirement Traceability
 
@@ -104,7 +111,7 @@ Result:
 | REQ-005 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
 | REQ-006 | later pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
 | REQ-007 | later pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
-| REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | NOT STARTED |
+| REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | IN PROGRESS |
 | REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
 | REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
 | REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
@@ -113,7 +120,7 @@ Result:
 | AC-003 | later pass | | | DEFERRED |
 | AC-004 | later pass | | | DEFERRED |
 | AC-005 | later pass | | | DEFERRED |
-| AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | NOT STARTED |
+| AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | AC-007 | later pass | | | DEFERRED |
 | AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | NOT STARTED |
 | AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | NOT STARTED |
@@ -136,7 +143,7 @@ Result:
 | US-001 | later pass | | | DEFERRED |
 | US-002 | later pass | | | DEFERRED |
 | US-003 | later pass | | | DEFERRED |
-| US-004 | T001, T006 | `guard.py`, `examples/azure-devops/` | `tests.test_azure_devops_example` | NOT STARTED |
+| US-004 | T001, T006 | `guard.py`, `examples/azure-devops/` | `tests.test_azure_devops_example` | IN PROGRESS |
 | US-005 | later pass | | | DEFERRED |
 
 ## Review Findings

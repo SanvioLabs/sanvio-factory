@@ -130,6 +130,41 @@ def interactive_env():
             if k not in ("SANVIO_HEADLESS", "HARNESS_HEADLESS", "SANVIO_UNATTENDED")}
 
 
+ADO_LOOKUP_NAMES = ("core_list_projects", "core_list_project_teams", "core_get_identity_ids", "wit_work_item",
+                    "wit_query", "repo_repository", "repo_pull_request", "repo_pull_request_org",
+                    "repo_pull_request_thread", "repo_branch", "repo_file", "repo_search_commits", "wiki",
+                    "search_code", "search_wiki", "search_workitem")
+
+
+class AzureDevOpsTools(unittest.TestCase):
+    """SPEC-011 T001: the azure-devops server is held to its lookups by name. Its tools are named by noun, so the
+    verb test can't tell a read from a write: a listed tool runs, and any other is refused, never asked."""
+
+    def test_azure_devops_tools_each_lookup_runs(self):
+        for name in ADO_LOOKUP_NAMES:
+            self.assertIsNone(call("mcp__azure-devops__" + name), name)
+        self.assertEqual(sorted(guard.ADO_LOOKUPS), sorted(ADO_LOOKUP_NAMES))
+
+    def test_azure_devops_tools_anything_else_is_refused_not_asked(self):
+        for name in ("wit_work_item_write", "wit_work_item_comment_write", "wit_work_item_link_write",
+                     "repo_pull_request_write", "repo_pull_request_thread_write", "repo_file_write",
+                     "repo_create_branch", "wiki_upsert_page", "work_iteration_write", "work_capacity_write",
+                     "wit_work_item_attachment_upload", "wit_work_item_attachment_link",
+                     # reads that write under the same name, or save files, or a domain Goal 4 leaves out
+                     "wit_backlog", "wit_work_item_attachment", "work", "pipelines_get_builds",
+                     # a name the server might add later, and case or extra parts that aren't a listed name
+                     "repo_pull_request_list_and_vote", "WIKI", "wiki__x", ""):
+            verdict = call("mcp__azure-devops__" + name)
+            self.assertIsNotNone(verdict, name)
+            self.assertEqual(verdict[0], "deny", name)
+            self.assertIn("azure-devops", verdict[1])
+
+    def test_azure_devops_tools_only_that_server_is_held_to_the_list(self):
+        self.assertEqual(call("mcp__other__wit_work_item_write")[0], "ask")
+        self.assertEqual(call("mcp__azure-devops-mirror__wiki")[0], "ask")
+        self.assertIsNone(call("mcp__other__search_code"))
+
+
 class Unattended(unittest.TestCase):
     """A loop agent's session: SANVIO_UNATTENDED=1. Nobody is there to read a warning, so a call the guard
     can't check is refused, and nothing else changes."""
