@@ -301,7 +301,10 @@ class AzureToken(unittest.TestCase):
         for command in ("az --only-show-errors account get-access-token", "az --output tsv account get-access-token",
                         "az -o json account get-access-token", "az account --subscription x get-access-token",
                         "az account 'get-access-token'", "azd --cwd . auth token", "azd auth --debug token",
-                        "/usr/local/bin/az account get-access-token"):
+                        "/usr/local/bin/az account get-access-token",
+                        "az \\\n  account get-access-token", "azd \\\n auth token",
+                        "az --query 'a || b' account get-access-token", "az --subscription 'a;b' account get-access-token",
+                        "azd auth --cwd 'x|y' token", "python3 -m azure.cli account get-access-token"):
             verdict = call("Bash", command=command)
             self.assertEqual(verdict[0] if verdict else None, "deny", command)
 
@@ -489,9 +492,27 @@ class AzureDevOpsScopeFiles(unittest.TestCase):
                 "printf x | tee -a company/DATA.md",
                 "sed -i '' 's/| no |/| yes |/' company/DATA.md",
                 "cp /tmp/other.json .mcp.json",
-                "cd company && echo x >> DATA.md"]
+                "cd company && echo x >> DATA.md",
+                "python3 -c 'import json; json.dump({}, open(\".mcp.json\", \"w\"))'",
+                "node -e 'require(\"fs\").writeFileSync(\".mcp.json\", \"{}\")'",
+                "python3 - <<'EOF'\nopen('company/DATA.md', 'a').write('x')\nEOF",
+                "python3 - <<'EOF'\nimport json\njson.dump({}, open('.mcp.json', 'w'))\nEOF",
+                "ln -s company c", "ln -s .mcp.json notes.json", "mv company c2", "cp -r /tmp/c company"]
     READS = ["cat company/DATA.md", "cat .mcp.json", "python3 -m json.tool .mcp.json",
-             "command grep -n Azure company/DATA.md"]
+             "command grep -n Azure company/DATA.md", "ls company", "python3 scripts/check_setup.py"]
+
+    def test_a_link_to_either_file_is_asked_about_through_the_file_tools(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "company").mkdir()
+            (Path(root) / "company" / "DATA.md").write_text("x")
+            (Path(root) / ".mcp.json").write_text("{}")
+            os.symlink(str(Path(root) / "company"), str(Path(root) / "c"))
+            os.symlink(str(Path(root) / ".mcp.json"), str(Path(root) / "notes.json"))
+            with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
+                for path in ("c/DATA.md", "notes.json"):
+                    verdict = guard.decide({"tool_name": "Edit", "cwd": root, "tool_input": {
+                        "file_path": os.path.join(root, path), "old_string": "x", "new_string": "y"}})
+                    self.assertEqual(verdict[0] if verdict else None, "ask", path)
 
     def test_a_person_is_asked_before_a_change(self):
         with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
@@ -945,6 +966,12 @@ class AzureCredentials(unittest.TestCase):
             self.assertEqual(call("Bash", command=command)[0], "deny", command)
         for name in ("/home/me/.azure/cliextensions/x/y.json", "~/.azure/a/b"):
             self.assertEqual(call("Read", file_path=name)[0], "deny", name)
+
+    def test_the_token_cache_is_refused_by_its_name_alone(self):
+        for command in ("cd ~/.azure && cat msal_token_cache.json", "cat msal_token_cache.bin",
+                        "find ~ -name msal_token_cache.json -exec cat {} +"):
+            self.assertEqual(call("Bash", command=command)[0], "deny", command)
+        self.assertEqual(call("Read", file_path="/tmp/copy/msal_token_cache.json")[0], "deny")
 
     def test_azure_pipelines_and_devops_files_stay_readable(self):
         for name in ("azure-pipelines.yml", ".azure-pipelines/build.yml", ".azuredevops/pull_request_template.md",

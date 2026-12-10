@@ -85,7 +85,7 @@ CREDENTIAL = re.compile(
     r"\.env(\.(?!example\b|sample\b|template\b)[\w.-]+)?"  # .env, .env.local, not .env.example
     # A .key named with one character counts only in a path: in a command, s.key is code's property access
     r"|[\w.-]*\.pem|(?:[\w.-]{2,})?\.key|(?<=[/:])[\w.-]\.key|id_(rsa|ed25519|ecdsa)[\w.-]*"
-    r"|\.aws/credentials|\.azure/[^\s'\";|&>)]*|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
+    r"|\.aws/credentials|\.azure/[^\s'\";|&>)]*|msal_token_cache[\w.-]*|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
     r"|[\w.-]*\.(p12|pfx|jks|keystore)|\.kube/config|service-account[\w.-]*\.json"
     r"|\.htpasswd|\.docker/config\.json|\.gnupg/[\w.-]+"
     r")(?=$|[\s'\";|&>)])"
@@ -117,6 +117,13 @@ SCOPE_FILE = re.compile(r"(?:^|(?<=[/\s'\"=<:]))" + SCOPE_NAME, re.I)
 SCOPE_REDIRECT = re.compile(r">>?\|?\s*['\"]?(?:[^\s'\";|&>]*/)?" + SCOPE_NAME, re.I)
 # A command that names company and DATA.md apart (cd company && ... >> DATA.md) and writes something.
 SCOPE_SPLIT = re.compile(r"\bcompany\b.*\bDATA\.md\b", re.I | re.S)
+# A command that names either file and runs an interpreter's inline code, the usual way an agent edits JSON.
+SCOPE_NAMED = re.compile(r"company/DATA\.md|\.mcp\.json|\bcompany\b[\s\S]*\bDATA\.md\b", re.I)
+INLINE_CODE = re.compile(r"\b(?:python[\d.]*|node|perl|ruby)\b[^;&|\n]*?\s-[a-z]*[ce]\b|<<", re.I)
+# A command that moves, links or copies over the company folder or .mcp.json, which would let a later write
+# reach either file under another name.
+SCOPE_MOVED = re.compile(r"\b(?:mv|ln|cp|rsync)\b[^;&|\n]*(?:^|[\s'\"/=])(?:company|\.mcp\.json)/?"
+                         r"(?=$|[\s'\";|&>)])", re.I)
 SCOPE_IS_THE_PERSONS = ("{} sets what the azure-devops connector may read: company/DATA.md clears its projects and "
                         ".mcp.json names its organisation. Say yes only if you asked for this change.")
 SCOPE_UNATTENDED = ("{} sets what the azure-devops connector may read, and nobody is here to approve a change "
@@ -168,6 +175,10 @@ def scope_write(command):
         return found
     if SCOPE_SPLIT.search(command) and WRITES_SOMETHING.search(command):
         return "company/DATA.md"
+    if SCOPE_NAMED.search(command) and INLINE_CODE.search(command):
+        return "That command"
+    if SCOPE_MOVED.search(command):
+        return "That command"
     return None
 
 
@@ -219,9 +230,10 @@ def file_write(command, file_pattern, redirect_pattern):
 SECRET_COMMANDS = re.compile(
     r"\bsecretsmanager\s+get-secret-value\b|\bssm\s+get-parameters?\b.*--with-decryption"
     r"|\bgh\s+auth\s+token\b|\bprintenv\b|^\s*env\s*($|[|>])"
-    # Azure's, as gh's (SPEC-011 SEC-001). az and azd take global options before the command as well as
-    # after, so anything may sit between the words, within one command of the line.
-    r"|\baz\b[^;&|\n]*\bget-access-token\b|\bazd\b[^;&|\n]*\bauth\b[^;&|\n]*\btoken\b",
+    # Azure's, as gh's (SPEC-011 SEC-001). az and azd take global options anywhere, quoted values can hold
+    # ; or |, a line can continue, and the CLI also runs as a Python module, so the words are matched
+    # anywhere in the command, in order.
+    r"|\bget-access-token\b|\bazd\b[\s\S]*?\bauth\b[\s\S]*?\btoken\b",
     re.I,  # the Mac's disk finds an upper-case name as the lower-case command
 )
 # `test -e .env`, `[ -f .env ]`: whether a file exists, which is the check the
@@ -1095,7 +1107,9 @@ def decide(event, held=None):
             return ("deny", LOGS_ARE_READ_ONLY.format(path))
         if path and MACHINES_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
             return machines_verdict(path, headless, event.get("cwd"))
-        if path and SCOPE_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
+        real = os.path.realpath(os.path.join(event.get("cwd") or os.getcwd(), os.path.expanduser(path))) if path else ""
+        if path and (SCOPE_FILE.search(os.path.normpath(path).replace(os.sep, "/"))
+                     or SCOPE_FILE.search(real.replace(os.sep, "/"))):
             return persons_verdict(headless, event.get("cwd"), SCOPE_IS_THE_PERSONS.format(path),
                                    SCOPE_UNATTENDED.format(path))
         if path and EXPORT_FILE.search(os.path.normpath(path).replace(os.sep, "/")):

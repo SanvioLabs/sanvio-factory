@@ -47,10 +47,10 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 The fixes for SPEC-011's independent review. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refused some Azure DevOps input only when it was spelled one way, while the program reading it accepts other spellings. It now reads each the way its consumer does:
 
 - A wiki page `url` is refused when a url parser would rewrite it, so the project the guard checks is the project the server reads.
-- The Azure CLI's token commands are refused with global options anywhere in them.
-- Any file under `.azure/` is refused, globs included.
+- The Azure CLI's token commands are refused however they're spelled out: options anywhere, quoted values, a continued line, or the CLI run as a Python module.
+- Any file under `.azure/` is refused, globs included, and the token cache by its name wherever it's copied.
 
-An agent's change to `company/DATA.md` or `.mcp.json`, which set what the connector may read, now asks you first, and the loop can't make one. The example's test reads only the configs git tracks, so your own `.mcp.json` no longer fails it.
+An agent's change to `company/DATA.md` or `.mcp.json`, which set what the connector may read, now asks you first, and the loop can't make one: through the file tools, a link, a shell write, a script's inline code, or moving the `company` folder. The example's test reads only the configs git tracks, so your own `.mcp.json` no longer fails it.
 
 **Needs:** 2026-12-10: The guard refuses az's token files, and the setup check looks for npx
 
