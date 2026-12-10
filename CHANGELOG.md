@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: review-spec checks each forbidden shortcut
+
+[`skills/review-spec/`](skills/review-spec/) now reads the Forbidden Shortcuts section `create-spec` writes. Step 2 counts an `FS-` ID as met when no path in the diff takes the shortcut, read against its wording and tried on inputs beyond the tests, since passing tests are no evidence for a shortcut. Step 5 rates a shortcut taken as the requirement it fakes: `CRITICAL` where users or data are affected, otherwise `HIGH`. A spec with no shortcuts section isn't a finding. Ported from Stelliad 1c65ff6, and the Stelliad plugin pin moves to the same commit.
+
+**Needs:** 2026-11-25: Specs list forbidden shortcuts
+
+Files: [`skills/review-spec/SPEC.md`](skills/review-spec/SPEC.md), [`skills/review-spec/SKILL.md`](skills/review-spec/SKILL.md), [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), `CHANGELOG.md`.
+
+**Do:** nothing. A spec review after this checks any shortcuts its spec lists.
+
 ## 2026-12-10: The guard reads Azure DevOps input as the server does, and asks before the connector's scope changes
 
 The fixes for SPEC-011's independent review. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refused some Azure DevOps input only when it was spelled one way, while the program reading it accepts other spellings. It now reads each the way its consumer does:

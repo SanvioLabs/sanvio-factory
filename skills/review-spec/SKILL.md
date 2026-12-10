@@ -1,13 +1,13 @@
 ---
 name: review-spec
 description: Independent final review of a spec's implementation against SPEC.md, PLAN.md, TASKS.md, the diff and the tests. Walks every requirement to the code and test that meet it, delegates the lenses to reviewers that already exist (your harness's code review, review-principles, find-dead-code, coverage-gaps, verify-done, and your own panel if you have one), and writes severity-ranked findings, CRITICAL through INFO, into TASKS.md. Never changes requirements or code, and never marks the spec complete. Use when saying "review-spec", "independent review of SPEC-X", "is this ready to complete", "final review", or "/review-spec <id>".
-license: MIT. From Stelliad, https://github.com/Stelliad/stelliad-skills, commit 65632a3. Notice in LICENSE beside this file
+license: MIT. From Stelliad, https://github.com/Stelliad/stelliad-skills, commit 1c65ff6. Notice in LICENSE beside this file
 compatibility: Any repository with git history. Reads the spec, plan and task list in the shape create-spec's templates define. The reviewers it delegates to, and where their severities land, adapt via CUSTOMIZE.md.
 metadata:
   version: "1.0"
   author: Sanvio Labs, Agentience
   source: https://github.com/Stelliad/stelliad-skills
-  source-commit: "65632a3ba2c9610a672fe3806667e1ed52babb5e"
+  source-commit: "1c65ff6102346ce3d9f17ec09c8b645e8e8686e6"
   argument-hint: "<spec-id | path-to-SPEC.md>"
 type: skill
 scope: all
