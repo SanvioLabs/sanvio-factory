@@ -219,6 +219,33 @@ def plain_read(tool):
     action = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", tool.split("__")[-1]).replace("-", "_")
     return bool(READ_VERBS.search(action)) and not WRITE_VERBS.search(action)
 
+# Microsoft's Azure DevOps MCP server names its tools by noun (wit_work_item, repo_pull_request, wiki), so
+# plain_read() can't tell its reads from its writes. A server configured under this name is held to these
+# lookups instead, each read-only in every action its docs/TOOLSET.md lists, read 2026-12-07: anything else of
+# that server is refused, never asked (SPEC-011 REQ-008). Left out on purpose: wit_backlog, whose reorder writes
+# under the same name; wit_work_item_attachment, which saves files; and the work, pipelines, test-plans and
+# advanced-security domains. Raising the server's pinned version means reading TOOLSET.md against this again.
+ADO_SERVER = "azure-devops"
+ADO_LOOKUPS = frozenset({
+    "core_list_projects", "core_list_project_teams", "core_get_identity_ids",
+    "wit_work_item", "wit_query",
+    "repo_repository", "repo_pull_request", "repo_pull_request_org", "repo_pull_request_thread", "repo_branch",
+    "repo_file", "repo_search_commits",
+    "wiki",
+    "search_code", "search_wiki", "search_workitem",
+})
+
+
+def ado_refusal(tool):
+    """Why an azure-devops server's tool is refused, None for a listed lookup, or False for another server's."""
+    server, _, name = tool[len("mcp__"):].partition("__")
+    if server != ADO_SERVER:
+        return False
+    if name in ADO_LOOKUPS:
+        return None
+    return ("{} isn't one of the azure-devops server's lookups, and this factory reads Azure DevOps only. "
+            "Ask a person to make the change in Azure DevOps.".format(tool))
+
 # The agent whose shell is held to AUDITS, by its name in .claude/agents/.
 AUDITOR = "security-reviewer"
 # One `cd <dir> &&` in front is fine; anything else that chains, pipes,
@@ -1005,6 +1032,11 @@ def decide(event, held=None):
     if tool.startswith("mcp__"):
         if headless:
             return ("deny", HEADLESS_CONNECTOR)
+        why = ado_refusal(tool)
+        if why:
+            return ("deny", why)
+        if why is None:
+            return None
         if not plain_read(tool):
             return ("ask", "{} isn't named as a plain read, so it may change something outside "
                     "this repo. A human says yes to each one.".format(tool))
