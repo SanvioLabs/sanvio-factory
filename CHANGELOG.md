@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: --project accepts clones under a linked projects folder
+
+Every `loop.py` command that takes `--project` (`grade`, `run`, `run-one`, `review`, `stop`) now accepts a clone under [`projects/`](projects/) when [`projects/`](projects/) is a symbolic link, say to a folder on another disk. A clone outside it, nested deeper, or reached through a link inside it that leads out of it is still refused, and the factory's `loop.json` is still read from beside the link.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
 ## 2026-12-11: The invented store uses the loop's own words
 
 From two outside reviews of the invented usage store. Its runs now take the loop's steps in the loop's order (SHAPE, TEST once where a loop writes tests first, BUILD and VALIDATE each round, SCALE) and record tests as `passed`/`failed`, verdicts as `PASS`/`FIX` and FIX's reasons from the loop's own list, so a query written on it runs unchanged on a real store. Approvals never outnumber asks, names counted zero times are left out, and the machines run three factory versions rather than a new one each day. `query.py` takes a store whose folder name has a quote in it. The local README's commands now work in order from the factory's folder and name what they need.

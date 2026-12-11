@@ -1406,7 +1406,9 @@ def project_root(path, root=None):
             return ""
         return done.stdout.strip() if done.returncode == 0 else ""
 
-    if not folder.is_dir() or folder.parent != projects:
+    # Resolved for this comparison only, as folder is, so a projects/ that's a link to another disk still holds
+    # its clones. projects itself stays as typed: the factory's loop.json is beside it, not beside the link's target.
+    if not folder.is_dir() or folder.parent != projects.resolve():
         return refuse("it isn't a folder directly under {}".format(projects))
     top = git("rev-parse", "--show-toplevel")
     if not top or Path(top).resolve() != folder:

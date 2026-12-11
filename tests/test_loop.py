@@ -11620,6 +11620,86 @@ class TestProject(unittest.TestCase):
                     built.assert_not_called()
         self.assertFalse((self.harness / ".loop").exists())
 
+    def test_a_clone_under_a_linked_projects_folder_is_accepted_and_the_refusals_hold(self):
+        # Before #932 the resolved clone's parent was compared with projects/ unresolved, so a projects/ that was
+        # a link to another disk refused every clone in it.
+        tmp = Path(self.tmp.name)
+        elsewhere = tmp / "elsewhere"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(elsewhere)], check=True, capture_output=True)
+        git(elsewhere, "remote", "set-url", "origin", "https://github.com/acme/elsewhere.git")
+        (elsewhere / "loop.json").write_text('{"test_command": "npm test"}')
+
+        def link(target, at):
+            try:
+                os.symlink(target, at)
+            except (OSError, NotImplementedError) as err:
+                self.skipTest("symbolic links aren't allowed here: {}".format(err))
+
+        def check(path):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                return loop.project_root(path, root=self.harness), err.getvalue()
+
+        def refused(path, why, label):
+            with self.subTest(label):
+                got, err = check(path)
+                self.assertIsNone(got)
+                self.assertIn(why, err)
+                # It names the folder the person knows, not where the link leads.
+                self.assertIn(str(self.harness.resolve() / "projects"), err)
+
+        # A link inside a plain projects/ to a clone elsewhere is still elsewhere.
+        alias = self.harness / "projects" / "alias"
+        link(elsewhere, alias)
+        refused(alias, "directly under", "a link inside a plain projects/")
+        alias.unlink()
+
+        # Now projects/ is a link to a folder on another disk.
+        disk = tmp / "disk"
+        disk.mkdir()
+        (self.harness / "projects").rename(disk / "projects")
+        link(disk / "projects", self.harness / "projects")
+        site = self.on_github("site")
+        (site / "loop.json").write_text('{"test_command": "npm test"}')
+        self.assertEqual(site.resolve().parent, (disk / "projects").resolve())
+
+        with self.subTest("a clone under the linked projects/"):
+            got, err = check(site)
+            self.assertEqual(err, "")
+            self.assertEqual(got, site.resolve())
+            code, err, built = self.main("review", "--project", str(site))
+            self.assertEqual(err, "")
+            self.assertNotEqual(code, 1)
+            built.assert_called_once_with(self.harness, project=site.resolve())
+
+        with self.subTest("a link inside the linked projects/ to a clone in the same projects/ is that clone"):
+            twin = self.harness / "projects" / "twin"
+            link(site, twin)
+            got, err = check(twin)
+            self.assertEqual(err, "")
+            self.assertEqual(got, site.resolve())
+            twin.unlink()
+
+        with self.subTest("the factory's loop.json is still read beside the link, not beside its target"):
+            (site / "loop.json").unlink()
+            got, err = check(site)
+            self.assertIsNone(got)
+            self.assertIn("test_command", err)
+            self.harness_config({"projects": {"site": {"caller": True, "test_command": "make test"}}})
+            got, err = check(site)
+            self.assertEqual(err, "")
+            self.assertEqual(got, site.resolve())
+
+        refused(elsewhere, "directly under", "a clone outside the linked projects/")
+        (self.harness / "projects" / "group").mkdir()
+        deep = self.harness / "projects" / "group" / "deep"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(deep)], check=True, capture_output=True)
+        git(deep, "remote", "set-url", "origin", "https://github.com/acme/deep.git")
+        (deep / "loop.json").write_text('{"test_command": "npm test"}')
+        refused(deep, "directly under", "a clone nested deeper in the linked projects/")
+        link(elsewhere, alias)
+        refused(alias, "directly under", "a link inside the linked projects/")
+
     def test_a_project_off_github_says_where_the_loop_finds_its_issues(self):
         # T072 dropped the clause everywhere, and here it follows (review after Phase 13).
         hub = self.on_github("hub")
