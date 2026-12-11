@@ -2,12 +2,21 @@
 
 No test here reaches Azure DevOps. Each organisation, project and repository is invented."""
 
+import inspect
+import json
+import os
+import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import azure_devops  # noqa: E402 (needs scripts/ on the path first)
+
+sys.path.append(str(Path(__file__).resolve().parent))  # last, so nothing here shadows a module in scripts/
+import fake_azure_devops  # noqa: E402 (needs tests/ on the path first)
 
 
 class AzureOrigin(unittest.TestCase):
@@ -93,6 +102,224 @@ class AzureOrigin(unittest.TestCase):
         for value in (None, 3, b"https://dev.azure.com/o/p/_git/r"):
             with self.subTest(value=value):
                 self.assertIsNone(azure_devops.repo_of(value))
+
+
+# What the fake az prints as the token: a test fails if it shows up anywhere but the Authorization header.
+SENTINEL = "SENTINEL-ADO-TOKEN-7f3c"
+
+FAKE_AZ = """#!/usr/bin/env python3
+import os, sys
+state = os.environ["FAKE_AZ_STATE"]
+with open(os.path.join(state, "az-calls"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if os.path.exists(os.path.join(state, "signed-out")):
+    print("ERROR: Please run 'az login' to setup account. detail-that-must-not-be-logged")
+    sys.exit(1)
+print("{}")
+""".format(SENTINEL)
+
+
+class AzureClient(unittest.TestCase):
+    """T014: the client calls only its list, sends the token in a header alone, honours the request limits and
+    logs a failure as one line; the fake serves exactly that list (FS-002)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.state = tmp / "state"
+        self.state.mkdir()
+        self.az = tmp / "az"
+        self.az.write_text(FAKE_AZ)
+        self.az.chmod(self.az.stat().st_mode | stat.S_IEXEC)
+        env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fake = fake_azure_devops.FakeAzureDevOps(azure_devops.CALLS).__enter__()
+        self.addCleanup(self.fake.__exit__)
+        base = mock.patch.object(azure_devops, "BASE", self.fake.base)
+        base.start()
+        self.addCleanup(base.stop)
+        self.lines, self.slept, self.now = [], [], [1000.0]
+        self.repo = azure_devops.AzureRepo("fabrikam-example", "Fabrikam Fiber", "web")
+        self.client = self.make()
+
+    def make(self, az=None):
+        return azure_devops.Client(self.repo, self.lines.append, az=str(az or self.az), sleep=self.slept.append,
+                                   clock=lambda: self.now[0])
+
+    def tearDown(self):
+        self.assertEqual(self.fake.refused, [], "the client made a call the fake doesn't serve")
+
+    def az_calls(self):
+        path = self.state / "az-calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_a_call_reaches_its_route_with_the_token_in_a_header_alone(self):
+        self.fake.reply("work_item", body={"id": 5, "rev": 2})
+        self.assertEqual(self.client.call("work_item", id=5), {"id": 5, "rev": 2})
+        (seen,) = self.fake.recorded
+        self.assertEqual(seen["path"], "/fabrikam-example/Fabrikam%20Fiber/_apis/wit/workitems/5")
+        self.assertEqual(seen["query"]["api-version"], "7.1")
+        self.assertEqual(seen["authorization"], "Bearer " + SENTINEL)
+        self.assertNotIn(SENTINEL, seen["path"] + json.dumps(seen["query"]))
+        self.assertEqual(self.az_calls(), ["account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 "
+                                           "--query accessToken -o tsv"])
+
+    def test_a_name_is_quoted_whole_in_the_path(self):
+        self.client.call("work_item", id="5/../../other")
+        (seen,) = self.fake.recorded
+        self.assertEqual(seen["params"]["id"], "5/../../other")
+        self.assertTrue(seen["path"].endswith("/workitems/5%2F..%2F..%2Fother"))
+
+    def test_the_body_and_query_go_as_the_list_says(self):
+        self.client.call("update_work_item", id=5, body=[{"op": "test", "path": "/rev", "value": 2}])
+        self.client.call("add_comment", id=5, body={"text": "hi"})
+        update, comment = self.fake.recorded
+        self.assertEqual(update["method"], "PATCH")
+        self.assertEqual(update["content_type"], "application/json-patch+json")
+        self.assertEqual(update["body"], [{"op": "test", "path": "/rev", "value": 2}])
+        self.assertEqual(comment["query"], {"format": "markdown", "api-version": "7.1-preview.4"})
+
+    def test_a_call_off_the_list_is_refused_unsent(self):
+        for name in ("complete_pull_request", "vote", "", "work_item "):
+            with self.subTest(name=name):
+                with self.assertRaises(azure_devops.AzureDevOpsError):
+                    self.client.call(name, id=5)
+        self.assertEqual(self.fake.recorded, [])
+        self.assertEqual(self.az_calls(), [])
+
+    def test_a_caller_setting_the_project_repository_or_version_is_refused_unsent(self):
+        for kwargs in ({"project": "Other"}, {"repo": "other"}, {"query": {"api-version": "5.0"}}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(azure_devops.AzureDevOpsError):
+                    self.client.call("work_item", id=5, **kwargs)
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_a_missing_path_name_is_refused_unsent(self):
+        with self.assertRaises(azure_devops.AzureDevOpsError):
+            self.client.call("work_item")
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_the_list_can_never_complete_approve_or_vote(self):
+        """REQ-009: completing, approving or voting on a pull request is a PATCH or PUT on it, or a reviewers call.
+        None is on the list, so the client can't make one whatever its caller asks (AC-007)."""
+        for name, call in azure_devops.CALLS.items():
+            with self.subTest(name=name):
+                path = call.path.lower()
+                self.assertNotIn("reviewers", path)
+                self.assertNotIn("/merges", path)
+                if "pullrequest" in path:
+                    self.assertNotIn(call.method, ("PATCH", "PUT", "DELETE"))
+                self.assertIn(call.method, ("GET", "POST", "PATCH"))
+
+    def test_the_base_is_azure_devops_and_nothing_sets_another(self):
+        self.assertEqual(inspect.getsource(azure_devops).count('BASE = "https://dev.azure.com"'), 1)
+        self.assertEqual(list(inspect.signature(azure_devops.Client).parameters),
+                         ["repo", "log", "az", "sleep", "clock"])
+
+    def test_a_redirect_is_never_followed(self):
+        with fake_azure_devops.FakeAzureDevOps(azure_devops.CALLS) as other:
+            self.fake.reply("work_item", status=302, headers={"Location": other.base + "/fabrikam-example/"
+                                                                         "Fabrikam%20Fiber/_apis/wit/workitems/5"})
+            with self.assertRaises(azure_devops.AzureDevOpsError) as caught:
+                self.client.call("work_item", id=5)
+            self.assertEqual(other.recorded, [])
+            self.assertEqual(other.refused, [])
+        self.assertEqual(caught.exception.status, 302)
+
+    def test_a_failure_logs_one_line_naming_the_operation_and_status_alone(self):
+        self.fake.reply("work_item", status=500, body={"message": "body-that-must-not-be-logged"})
+        with self.assertRaises(azure_devops.AzureDevOpsError) as caught:
+            self.client.call("work_item", id=5)
+        self.assertEqual(self.lines, ["azure-devops work_item: HTTP 500"])
+        self.assertEqual(str(caught.exception), "azure-devops work_item: HTTP 500")
+        self.assertEqual(caught.exception.status, 500)
+
+    def test_a_429_waits_retry_after_and_tries_once_more(self):
+        self.fake.reply("work_item", status=429, headers={"Retry-After": "7"})
+        self.fake.reply("work_item", body={"id": 5})
+        self.assertEqual(self.client.call("work_item", id=5), {"id": 5})
+        self.assertEqual(self.slept, [7])
+        self.assertEqual(len(self.fake.recorded), 2)
+        self.assertEqual(self.lines, [])
+
+    def test_a_second_429_fails_the_call(self):
+        self.fake.reply("work_item", status=429, headers={"Retry-After": "7"})
+        with self.assertRaises(azure_devops.AzureDevOpsError) as caught:
+            self.client.call("work_item", id=5)
+        self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(self.slept, [7])
+        self.assertEqual(len(self.fake.recorded), 2)
+        self.assertEqual(self.lines, ["azure-devops work_item: HTTP 429"])
+
+    def test_a_429_asking_too_long_a_wait_fails_without_waiting(self):
+        self.fake.reply("work_item", status=429, headers={"Retry-After": "3600"})
+        with self.assertRaises(azure_devops.AzureDevOpsError):
+            self.client.call("work_item", id=5)
+        self.assertEqual(self.slept, [])
+        self.assertEqual(len(self.fake.recorded), 1)
+
+    def test_retry_after_on_a_success_delays_the_next_call(self):
+        self.fake.reply("work_item", headers={"Retry-After": "3"})
+        self.fake.reply("work_item")
+        self.client.call("work_item", id=5)
+        self.assertEqual(self.slept, [])
+        self.client.call("work_item", id=5)
+        self.assertEqual(self.slept, [3])
+
+    def test_no_requests_left_waits_the_delay_before_the_next_call(self):
+        self.fake.reply("work_item", headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Delay": "2.5"})
+        self.fake.reply("work_item", headers={"X-RateLimit-Remaining": "40", "X-RateLimit-Delay": "9"})
+        self.fake.reply("work_item")
+        self.client.call("work_item", id=5)
+        self.client.call("work_item", id=5)
+        self.client.call("work_item", id=5)
+        self.assertEqual(self.slept, [2.5])
+
+    def test_the_token_is_fetched_once_then_again_after_a_401_or_50_minutes(self):
+        self.client.call("work_item", id=5)
+        self.client.call("work_item", id=5)
+        self.assertEqual(len(self.az_calls()), 1)
+        self.now[0] += 50 * 60
+        self.client.call("work_item", id=5)
+        self.assertEqual(len(self.az_calls()), 2)
+        self.fake.reply("work_item", status=401)
+        self.fake.reply("work_item", body={"id": 5})
+        self.assertEqual(self.client.call("work_item", id=5), {"id": 5})
+        self.assertEqual(len(self.az_calls()), 3)
+
+    def test_a_second_401_fails_the_call(self):
+        self.fake.reply("work_item", status=401)
+        with self.assertRaises(azure_devops.AzureDevOpsError) as caught:
+            self.client.call("work_item", id=5)
+        self.assertEqual(caught.exception.status, 401)
+        self.assertEqual(len(self.fake.recorded), 2)
+
+    def test_a_signed_out_az_stops_with_its_exit_code_alone(self):
+        (self.state / "signed-out").touch()
+        with self.assertRaises(azure_devops.SignInError) as caught:
+            self.client.call("work_item", id=5)
+        self.assertEqual(str(caught.exception), "azure-devops sign-in: az exited 1; run az login")
+        self.assertEqual(self.lines, ["azure-devops sign-in: az exited 1; run az login"])
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_no_az_stops_with_one_line(self):
+        client = self.make(az=Path(self.tmp.name) / "missing" / "az")
+        with self.assertRaises(azure_devops.SignInError) as caught:
+            client.call("work_item", id=5)
+        self.assertEqual(str(caught.exception), "azure-devops sign-in: az isn't installed")
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_the_token_never_reaches_a_log_line_or_an_error(self):
+        for status in (400, 401, 403, 404, 500):
+            self.fake.reply("work_item", status=status, body={"message": SENTINEL})
+            with self.assertRaises(azure_devops.AzureDevOpsError) as caught:
+                self.client.call("work_item", id=5)
+            self.assertNotIn(SENTINEL, str(caught.exception) + repr(caught.exception))
+            self.fake.replies.clear()
+        self.assertNotIn(SENTINEL, "\n".join(self.lines))
+        self.assertNotIn(SENTINEL, repr(self.client.__dict__.get("repo")))
 
 
 if __name__ == "__main__":
