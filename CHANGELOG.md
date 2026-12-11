@@ -42,6 +42,17 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: A reviewer's plan conflict is checked before it blocks
+
+A review's `CONFLICT:` line no longer blocks the issue on its own. The plan check reads the plan with the two quoted statements as a claim to test, in `plan-check-r<round>.md`. Consistent, the round goes on as its verdict says and the pull request quotes the claim under *Plan conflict checked*. Confirmed, the issue plans once more and the next round builds the new plan on the branch as it stands. A second confirmed conflict, here or after the plan check's own replan, or one in the last round, blocks with `reason` `plan-conflict`, and a check that doesn't answer blocks as before.
+
+**Needs:** 2026-12-04: Reviewer flags a self-contradicting plan; 2026-12-04: A plan that contradicts itself stops before the build
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. Restart a running loop to use it.
+
 ## 2026-12-10: review-spec checks each forbidden shortcut
 
 [`skills/review-spec/`](skills/review-spec/) now reads the Forbidden Shortcuts section `create-spec` writes. Step 2 counts an `FS-` ID as met when no path in the diff takes the shortcut, read against its wording and tried on inputs beyond the tests, since passing tests are no evidence for a shortcut. Step 5 rates a shortcut taken as the requirement it fakes: `CRITICAL` where users or data are affected, otherwise `HIGH`. A spec with no shortcuts section isn't a finding. Ported from Stelliad 1c65ff6, and the Stelliad plugin pin moves to the same commit.
