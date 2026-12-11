@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: Outside review agents wait while the loop works on its pull request
+
+When the loop puts an issue back for another round on its open pull request, it labels that pull request `skip-review` as the round starts and takes the label off just before the round's push. Outside review agents that skip labelled pull requests then review the finished change rather than work in progress. The label comes off before the push, not after, because GitHub's push event carries the labels the pull request has at that moment. A pull request the loop opens gets no label, since it opens only after a round passed. One the loop blocks keeps the label, including after a push that fails. The new `review_hold_label` setting names the label. It's independent of `label_own_prs` and `review_label`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own, and an empty string turns it off. A label that can't be added or removed is one `WARN` line per run, never a block. GitHub only: on Azure DevOps it's off without a word.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, if your review agents skip pull requests labelled `skip-review`. Otherwise create that label, set `review_hold_label` to your agents' skip label, or set it to `""` to turn it off.
+
 ## 2026-12-11: OpenCode builds in the loop
 
 `agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `opencode:<provider>/<model>`, such as `opencode:ollama/qwen3.6:35b-coding`. It runs through `opencode run --standalone --format json`, with the provider always named and one of `anthropic`, `openai`, `amazon-bedrock` and `ollama`. For `ollama` the loop points the provider at Ollama on this machine itself. Each session's config denies every action and sets the few a build needs to *ask*: read, edit, glob, grep, and the shell for `git rm` and, with `builder_runs_tests`, the test command. A run with nobody watching rejects an ask, so each call runs only when the plugin in [`.claude/hooks/opencode_guard/`](.claude/hooks/opencode_guard/) answers it. The plugin answers *allow* only when [`opencode_guard.py`](.claude/hooks/opencode_guard.py) passes the call under [`guard.py`](.claude/hooks/guard.py)'s rules, held to the issue's worktree and the clone's `.git` as a Kiro build is, so a guard that fails to load leaves every call refused. The session gets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, because measured without it a checkout's own `opencode.json` overrode the loop's permissions. The guard also refuses writes to `.opencode/` and `opencode.json`. `opencode` can't plan, review or step back, can't build where `network_allow` is set, and runs with `confidential_data` only on a local Ollama model. Its tokens and cost are recorded, and `max_issue_tokens` counts them. `run` won't start where `loop.json` names `opencode` and the guard is missing.
