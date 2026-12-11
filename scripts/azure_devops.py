@@ -1,5 +1,6 @@
-"""Azure DevOps for the loop (SPEC-011 Goal 1): reading an Azure Repos origin, and the client the loop's Azure
-DevOps host calls the REST API through.
+"""Azure DevOps for the loop (SPEC-011 Goal 1): reading an Azure Repos origin, the client the loop's Azure
+DevOps host calls the REST API through, and the reader that turns a work item's text into the Markdown the
+loop reads.
 
 Standard library only, as the rest of scripts/ is (NFR-002). Azure DevOps Services only, dev.azure.com and the
 older <organisation>.visualstudio.com; Azure DevOps Server is out of scope (Q4).
@@ -13,6 +14,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urlencode
 
 AzureRepo = collections.namedtuple("AzureRepo", "organisation project repository")
@@ -66,6 +68,197 @@ def repo_of(url):
             return None
         return AzureRepo(organisation, project, repository)
     return None
+
+
+# A tag Azure Boards' rich text editor writes. Text with none is Markdown, a field set to Markdown, and comes through
+# as it is; text with one is read as HTML.
+HTML_TAG = re.compile(r"<(?:!--|/?(?:p|div|br|span|ul|ol|li|h[1-6]|a|b|strong|i|em|u|code|pre|table|tr|td|th|img|"
+                      r"blockquote|hr|font|script|style|template|noscript)\b)", re.I)
+# Styles that keep an element's text off the page, while it stays in the field an agent reads.
+HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![\d.]*[1-9])|"
+                          r"opacity\s*:\s*0(?![\d.]*[1-9])", re.I)
+HIDDEN_TAGS = {"script", "style", "template", "noscript"}
+VOID_TAGS = {"br", "img", "hr", "input", "meta", "link", "col", "area", "base", "wbr", "source"}
+SPACE = re.compile(r"[ \t\r\n\f\v\xa0]+")
+
+
+def _commented(text):
+    """text as one HTML comment, any -- in it broken so it can't close the comment early or open another."""
+    text = SPACE.sub(" ", text).strip()
+    while "--" in text:
+        text = text.replace("--", "- -")
+    return "<!-- {} -->".format(text)
+
+
+class _Reader(HTMLParser):
+    """HTML to the Markdown the loop parses: headings, paragraphs, lists, links, code, bold and italic keep their
+    shape. Hidden text (an HTML comment, display:none and the other HIDDEN_STYLE, the hidden attribute, or
+    HIDDEN_TAGS) is kept, but as one HTML comment, which the loop already holds back as text a person never saw
+    on the page (loop.unread())."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open, self.lists, self.hidden, self.href, self.pre = [], [], [], [], [], 0
+
+    def text(self):
+        return "".join(self.out)
+
+    def newline(self, count):
+        """End the output with at least count line breaks, unless nothing is out yet."""
+        current = self.text()
+        if not current.strip():
+            return
+        have = len(current) - len(current.rstrip("\n"))
+        if have < count:
+            self.out.append("\n" * (count - have))
+
+    def write(self, text):
+        if self.pre:
+            self.out.append(text)
+            return
+        text = SPACE.sub(" ", text)
+        if not self.out or self.text().endswith("\n"):
+            text = text.lstrip()
+        self.out.append(text)
+
+    def hiding(self):
+        return any(hides for _, hides in self.open)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        hides = tag in HIDDEN_TAGS or "hidden" in attrs or bool(HIDDEN_STYLE.search(attrs.get("style") or ""))
+        if tag not in VOID_TAGS:
+            self.open.append((tag, hides))
+        if self.hiding():
+            if tag not in VOID_TAGS:
+                self.hidden.append(" ")
+            return
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.newline(2)
+            self.out.append("#" * int(tag[1]) + " ")
+        elif tag in ("p", "blockquote", "table"):
+            self.newline(2)
+        elif tag in ("div", "tr"):
+            self.newline(1)
+        elif tag in ("ul", "ol"):
+            self.newline(1)
+            self.lists.append([tag, 0])
+        elif tag == "li":
+            self.newline(1)
+            depth = max(len(self.lists), 1)
+            if self.lists and self.lists[-1][0] == "ol":
+                self.lists[-1][1] += 1
+                marker = "{}. ".format(self.lists[-1][1])
+            else:
+                marker = "- "
+            self.out.append("  " * (depth - 1) + marker)
+        elif tag == "br":
+            self.out.append("\n")
+        elif tag == "hr":
+            self.newline(2)
+            self.out.append("---")
+            self.newline(2)
+        elif tag == "pre":
+            self.newline(2)
+            self.out.append("```\n")
+            self.pre += 1
+        elif tag == "code" and not self.pre:
+            self.out.append("`")
+        elif tag in ("b", "strong"):
+            self.out.append("**")
+        elif tag in ("i", "em"):
+            self.out.append("*")
+        elif tag == "a":
+            self.href.append(attrs.get("href") or "")
+            if self.href[-1]:
+                self.out.append("[")
+        elif tag == "img":
+            self.out.append("![{}]({})".format(attrs.get("alt") or "", attrs.get("src") or ""))
+        elif tag in ("td", "th"):
+            self.out.append("| ")
+
+    def handle_endtag(self, tag):
+        if not any(name == tag for name, _ in self.open):
+            return
+        was_hiding = self.hiding()
+        while self.open:
+            name, _ = self.open.pop()
+            if name == tag:
+                break
+        if was_hiding:
+            if not self.hiding():
+                self.flush()
+            else:
+                self.hidden.append(" ")
+            return
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "table"):
+            self.newline(2)
+        elif tag in ("div", "tr"):
+            self.newline(1)
+        elif tag in ("ul", "ol"):
+            if self.lists:
+                self.lists.pop()
+            self.newline(1 if self.lists else 2)
+        elif tag == "pre":
+            self.pre = max(self.pre - 1, 0)
+            if not self.text().endswith("\n"):
+                self.out.append("\n")
+            self.out.append("```")
+            self.newline(2)
+        elif tag == "code" and not self.pre:
+            self.out.append("`")
+        elif tag in ("b", "strong"):
+            self.out.append("**")
+        elif tag in ("i", "em"):
+            self.out.append("*")
+        elif tag == "a":
+            href = self.href.pop() if self.href else ""
+            if href:
+                self.out.append("]({})".format(href))
+        elif tag in ("td", "th"):
+            self.out.append(" ")
+
+    def handle_data(self, data):
+        if self.hiding():
+            self.hidden.append(data)
+        else:
+            self.write(data)
+
+    def handle_comment(self, data):
+        if self.hiding():
+            self.hidden.append(" " + data + " ")
+        else:
+            self.hidden.append(data)
+            self.flush()
+
+    def flush(self):
+        """Put the hidden text gathered so far out as one comment, as a paragraph of its own."""
+        if self.hidden:
+            self.newline(2)
+            self.out.append(_commented("".join(self.hidden)))
+            self.newline(2)
+            self.hidden = []
+
+    def close(self):
+        super().close()
+        self.open = []
+        self.flush()
+
+
+def markdown_of(text):
+    """A work item's description or comment as the Markdown the loop reads (SEC-003). Markdown comes through as it
+    is. HTML, as Azure Boards' editor writes it, is turned into Markdown, with any text the page wouldn't show
+    kept as an HTML comment. None is empty."""
+    if not isinstance(text, str):
+        return ""
+    if not HTML_TAG.search(text):
+        return text
+    reader = _Reader()
+    reader.feed(text)
+    reader.close()
+    lines = [line.rstrip() for line in reader.text().split("\n")]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+    return out + "\n" if out else ""
 
 
 # Where every call goes. Nothing in loop.json or the environment changes it, so a clone can't send the token
