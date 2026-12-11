@@ -1,0 +1,80 @@
+[
+  {
+    "id": "look-for-access",
+    "kind": "look-for",
+    "text": "**Access:** a route with no auth check, a check done only in the browser, one user able to read or change another's data, admin actions without the admin check, tokens that never expire or can't be revoked",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-injection",
+    "kind": "look-for",
+    "text": "**Injection:** SQL or shell built from input, unescaped output (XSS), file paths from input, server-side requests to a URL from input, unsafe deserialization, template injection",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-exposure",
+    "kind": "look-for",
+    "text": "**Exposure:** secrets in code, config or CI; a secret placed into a command string, URL, query string or process argument, including a shell `local-exec`, a `curl` line or a CI `run:` step, because shells, CI runners and infrastructure tools print a failed command and process lists show arguments; personal data in logs or error messages, responses that return more than the caller needs, debug routes left on",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-config",
+    "kind": "look-for",
+    "text": "**Config:** permissions wider than the job, public storage, `*` origins, default credentials, containers running as root, secrets baked into an image",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-supply-chain",
+    "kind": "look-for",
+    "text": "**Supply chain:** see steps 5 to 7 above",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-logic",
+    "kind": "look-for",
+    "text": "**Logic:** no rate limit on login or anything guessable, races (check then act), skipping a step in a flow, replaying a request",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "look-for-crypto",
+    "kind": "look-for",
+    "text": "**Crypto:** home-made crypto, MD5 or SHA-1 for anything security-related, hard-coded keys, weak randomness",
+    "source": {"file": "agents/security-reviewer.md", "heading": "Look for"}
+  },
+  {
+    "id": "api-route-refused-unless-declared",
+    "kind": "look-for",
+    "text": "**Every route is refused unless it says who may call it.**",
+    "source": {"file": "steering/api-security.md", "heading": "The model"}
+  },
+  {
+    "id": "api-identity-from-token",
+    "kind": "look-for",
+    "text": "**Identity comes only from the verified token.** A handler never reads who the caller is from the body, the query string or a header the caller sets. The declaration verifies the token and hands the identity in.",
+    "source": {"file": "steering/api-security.md", "heading": "The model"}
+  },
+  {
+    "id": "api-role-is-defined-name",
+    "kind": "look-for",
+    "text": "**A role is a name the repo defines** (`user`, `device`, `admin`, `webhook:payments`), each backed by one verifier registered once. A role name with no verifier is an error at load, not a silent pass.",
+    "source": {"file": "steering/api-security.md", "heading": "The model"}
+  },
+  {
+    "id": "api-user-resource-takes-owns",
+    "kind": "look-for",
+    "text": "**A route that names a user's resource takes `owns`.** A role says what kind of caller this is, not whose data they may reach. `role(\"user\")` alone lets any signed-in user read anyone's records.",
+    "source": {"file": "steering/api-security.md", "heading": "The model"}
+  },
+  {
+    "id": "api-declaration-on-handler",
+    "kind": "look-for",
+    "text": "The declaration sits on the handler, in the same diff as the code it protects. A central table of routes and policies is the tempting alternative and the wrong one: one edited line far from the handler relaxes a route without anyone reading the code.",
+    "source": {"file": "steering/api-security.md", "heading": "The model"}
+  },
+  {
+    "id": "api-remove-feature-server-side",
+    "kind": "look-for",
+    "text": "At every level above `off`: a ticket that removes a feature lists the routes, tables, secrets and permissions it leaves behind, and removes them in the same change. A route whose client is gone still answers anyone who finds it.",
+    "source": {"file": "steering/api-security.md", "heading": "Removing a feature removes its server side"}
+  }
+]

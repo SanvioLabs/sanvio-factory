@@ -52,6 +52,36 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, if your review agents skip pull requests labelled `skip-review`. Otherwise create that label, set `review_hold_label` to your agents' skip label, or set it to `""` to turn it off.
 
+## 2026-12-11: Review rules in one file
+
+[`review-rules.json`](review-rules.json) holds the security reviewer's look-for list and the API security rules, each copied word for word from its prose, tagged by kind and pointing at the file and heading it came from. A test fails when a rule's heading or words drift from that prose, so rewording the security reviewer's *Look for* or [`steering/api-security.md`](steering/api-security.md)'s *The model* or *Removing a feature removes its server side* now means updating the JSON in the same change.
+
+Files: [`review-rules.json`](review-rules.json), [`tests/test_review_rules.py`](tests/test_review_rules.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-11: The loop works a project on Azure Repos
+
+`--project` now takes a project whose `origin` is on Azure Repos (`dev.azure.com`, or the older `visualstudio.com`). Its loop finds the work items tagged with the ready label in the repository's own project, builds them as it builds an issue, and opens a pull request linked to the work item. Completing that pull request is left to a person. The loop logs each branch policy that holds completion back and never tries to satisfy it. `run` and `run-one` refuse such a project before taking anything, one line each, unless `company/DATA.md` clears `Azure DevOps: <organisation>/<project>`. They also refuse while `fork`, `auto_merge`, `review_label`, `label_own_prs` or caller mode is set for it. `review` and `grade` refuse it. The factory's own loop stays on GitHub. Start-up sign-in and permission checks follow in SPEC-011 T020 and T021, so sign `az` in before starting one.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-10: The Azure DevOps connector reads only the projects company/DATA.md clears
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), `CHANGELOG.md`.
+
+**Do:** nothing for a GitHub project. For one on Azure Repos: once the customer has approved in writing, add its `company/DATA.md` row with Cleared `yes`, sign in with `az login`, and tag a work item with the ready label.
+
+## 2026-12-11: --project accepts clones under a linked projects folder
+
+Every `loop.py` command that takes `--project` (`grade`, `run`, `run-one`, `review`, `stop`) now accepts a clone under [`projects/`](projects/) when [`projects/`](projects/) is a symbolic link, say to a folder on another disk. A clone outside it, nested deeper, or reached through a link inside it that leads out of it is still refused, and the factory's `loop.json` is still read from beside the link.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
 ## 2026-12-11: The invented store uses the loop's own words
 
 From two outside reviews of the invented usage store. Its runs now take the loop's steps in the loop's order (SHAPE, TEST once where a loop writes tests first, BUILD and VALIDATE each round, SCALE) and record tests as `passed`/`failed`, verdicts as `PASS`/`FIX` and FIX's reasons from the loop's own list, so a query written on it runs unchanged on a real store. Approvals never outnumber asks, names counted zero times are left out, and the machines run three factory versions rather than a new one each day. `query.py` takes a store whose folder name has a quote in it. The local README's commands now work in order from the factory's folder and name what they need.

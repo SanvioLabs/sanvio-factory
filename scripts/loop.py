@@ -1390,18 +1390,74 @@ def file_locks():
         return False
 
 
+def azure_origin(folder, git=None):
+    """The azure_devops.AzureRepo folder's origin names, or None. As origin() holds a GitHub one, the URL origin is
+    configured with and the one git fetches from, after insteadOf rules, both have to name it (SPEC-011). git, a
+    Loop's own sh(), runs the reads with the settings that Loop's git has, which a caller's project needs."""
+    try:
+        import azure_devops
+    except ImportError:  # a copy of loop.py without it, as the review workflows make, is GitHub's alone
+        return None
+    named = []
+    for args in (("config", "--get", "remote.origin.url"), ("remote", "get-url", "origin")):
+        if git is not None:
+            code, out = git(*args)
+        else:
+            try:
+                done = subprocess.run(["git", "-C", str(folder)] + list(args), capture_output=True, text=True,
+                                      encoding="utf-8")
+            except OSError:
+                return None
+            code, out = done.returncode, done.stdout
+        if code != 0:
+            return None
+        named.append(azure_devops.repo_of(out.strip()))
+    configured, effective = named
+    if configured is None or effective is None or \
+            tuple(n.casefold() for n in configured) != tuple(n.casefold() for n in effective):
+        return None
+    return effective
+
+
+def refuse_project(path, why):
+    print(marked("ERROR --project {}: {}".format(path, why), cap=1000), file=sys.stderr)
+
+
+def azure_problems(root, project, repo):
+    """Why the loop can't run project, on Azure DevOps as repo, one line each, or []. It has to be cleared in
+    company/DATA.md, as the guard reads it for a session (PRIV-002), and use nothing Goal 1 leaves out."""
+    problems = []
+    cleared = getattr(factory_guard(), "ado_cleared", None)
+    if cleared is None:
+        problems.append("the factory's .claude/hooks/guard.py can't be loaded, so company/DATA.md can't be read")
+    elif repo.project.casefold() not in cleared(repo.organisation, root=str(root)):
+        problems.append("company/DATA.md has no row for `Azure DevOps: {}/{}` with Cleared yes. The customer "
+                        "approves, in writing, sending its work items to a model first".format(*repo[:2]))
+    cfg = load_project_config(root, project)
+    merge = cfg.get("auto_merge")
+    for key, on in (("fork", cfg.get("fork") is not None),
+                    ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True),
+                    ("review_label", cfg.get("review_label") not in ("", None)),
+                    ("label_own_prs", cfg.get("label_own_prs") is True),
+                    ("caller", cfg.get("caller") is True)):
+        if on:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 Goal "
+                            "2)".format(key))
+    return problems
+
+
 def project_root(path, root=None):
     """The clone at path, resolved, when the loop may work it as a project; else None, after one ERROR
     line on stderr saying why.
 
-    It has to be a folder directly under this repo's projects/, a git clone of its own with a GitHub
-    origin, and its loop.json has to set test_command: the default tests this repo, not the project.
+    It has to be a folder directly under this repo's projects/, a git clone of its own with a GitHub or Azure
+    Repos origin, and its loop.json has to set test_command: the default tests this repo, not the project.
     """
     projects = Path(root or ROOT).resolve() / "projects"
     folder = Path(path).expanduser().resolve()
 
     def refuse(why):
-        print(marked("ERROR --project {}: {}".format(path, why), cap=1000), file=sys.stderr)
+        refuse_project(path, why)
 
     def git(*args):
         try:
@@ -1411,13 +1467,15 @@ def project_root(path, root=None):
             return ""
         return done.stdout.strip() if done.returncode == 0 else ""
 
-    if not folder.is_dir() or folder.parent != projects:
+    # Resolved for this comparison only, as folder is, so a projects/ that's a link to another disk still holds
+    # its clones. projects itself stays as typed: the factory's loop.json is beside it, not beside the link's target.
+    if not folder.is_dir() or folder.parent != projects.resolve():
         return refuse("it isn't a folder directly under {}".format(projects))
     top = git("rev-parse", "--show-toplevel")
     if not top or Path(top).resolve() != folder:
         return refuse("it isn't a git clone of its own; clone the repo into {}".format(projects))
     named, why, rule = origin(folder)
-    if not named:
+    if not named and not azure_origin(folder):
         # Off github.com, say why it matters here: the loop reads and writes its issues there.
         return refuse(why + (", and the loop finds its issues there" if rule == ORIGIN_OFF_GITHUB else ""))
     try:
@@ -2148,18 +2206,23 @@ def reader_problem(reader, streams=False):
     return None
 
 
-def guard_reads():
-    """A function telling whether .claude/hooks/guard.py, the factory's own copy, reads an MCP tool of a given name as
-    a plain read, so it runs unasked: guard's own plain_read(), the one copy of the rule. None when guard.py can't be loaded,
-    which context_problem() refuses."""
+def factory_guard():
+    """.claude/hooks/guard.py, the factory's own copy, as a module, or None when it can't be loaded."""
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("_factory_guard", str(ROOT / ".claude" / "hooks" / "guard.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return module.plain_read
-    except (OSError, ImportError, SyntaxError, AttributeError):  # no guard, or one too old to export the rule
+        return module
+    except (OSError, ImportError, SyntaxError):
         return None
+
+
+def guard_reads():
+    """A function telling whether .claude/hooks/guard.py, the factory's own copy, reads an MCP tool of a given name as
+    a plain read, so it runs unasked: guard's own plain_read(), the one copy of the rule. None when guard.py can't be loaded,
+    which context_problem() refuses."""
+    return getattr(factory_guard(), "plain_read", None)  # None too for a guard too old to export the rule
 
 
 def context_problem(cfg):
@@ -7298,7 +7361,15 @@ class Loop:
         """The forge this loop's issues and pull requests are on, made on first use (SPEC-011 FS-003)."""
         host = self.__dict__.get("_host")
         if host is None:
-            host = self.__dict__["_host"] = GitHubHost(self)
+            # The factory's own loop stays on GitHub.
+            repo = azure_origin(self.project, git=lambda *a: self.sh(["git", *a], cwd=self.project)) \
+                if self.project else None
+            if repo is None:
+                host = GitHubHost(self)
+            else:
+                import azure_devops
+                host = AzureHost(self, repo, azure_devops.Client(repo, lambda line: self.log("ERROR", line)))
+            self.__dict__["_host"] = host
         return host
 
     def gh(self, *args, stdin=None, timeout=None):
@@ -10117,6 +10188,7 @@ class Loop:
                 prog = multiplexer()
                 self.log("START", "in {0} session {1}: {0} attach -t {2}".format(prog, tmux, shell_quote(tmux)))
                 self.write_watch(tmux)
+            self.log_host()
             # sandbox_strict first, so sandboxed() isn't asked when it's off; a caller's profile is its own, and
             # a bad value gets start_checks()'s ERROR instead.
             strict = (self.cfg.get("sandbox_strict") is True and not self.caller()
@@ -10298,6 +10370,12 @@ class Loop:
                                   "stopped: look for what a caller's command or agent left running")
             self.drop_marks(marks)
 
+    def log_host(self):
+        """A START line naming the Azure DevOps repository a run is on: work items and pull requests are numbered
+        apart there, so the log says which host its #N and pull request urls are on (OBS-001). Nothing on GitHub."""
+        if isinstance(self.host, AzureHost):
+            self.log("START", "on Azure DevOps: " + "/".join(urllib.parse.quote(n, safe="") for n in self.host.repo))
+
     def run_one(self, number):
         """run-one --issue N: that one issue, from pickup to a pull request or a block, on this thread, then exit.
 
@@ -10365,6 +10443,7 @@ class Loop:
                 return json.dumps(found, sort_keys=True) if found is not None else None
 
         before = row()
+        self.log_host()
         try:
             # fresh() reads the title and body from GitHub, as it does for an issue run lists.
             self.worker({"number": number, "title": "", "body": "", "labels": labels}, None)
@@ -11411,6 +11490,17 @@ def main(argv=None):
         project = project_root(args.project)
         if project is None:
             return 1
+        ado = azure_origin(project)
+        if ado is not None and args.command in ("review", "grade"):
+            refuse_project(args.project, "{} doesn't take an Azure DevOps project yet (SPEC-011 Goal 2)".format(
+                args.command))
+            return 1
+        if ado is not None and args.command in ("run", "run-one"):
+            problems = azure_problems(ROOT, project, ado)
+            for why in problems:
+                refuse_project(args.project, why)
+            if problems:
+                return 1
     loop = Loop() if project is None else Loop(ROOT, project=project)
     if args.command == "grade":  # reports only: before anything that takes a lock or reads the hours
         return loop.grade_pr(args.pr, args.verdict)
