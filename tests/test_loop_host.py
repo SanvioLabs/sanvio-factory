@@ -1,0 +1,114 @@
+"""The loop's host seam (SPEC-011 FS-003): the loop's steps call named operations on a host, and only
+GitHubHost runs gh, so a second forge is a second host and never a second copy of the steps."""
+
+import ast
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import loop  # noqa: E402 (needs scripts/ on the path first)
+
+SOURCE = Path(loop.__file__).read_text(encoding="utf-8")
+
+# The Loop methods whose GitHub calls T011 moved behind the host: the issue side of run's path.
+ISSUE_SIDE = ("discover", "read_issue", "dependencies", "comment", "block", "retry_blocks", "clear_blocked",
+              "run_one", "missing_labels", "whoami", "private_repo_problem")
+# Methods that also make pull request calls, T012's: only their issue calls moved in T011.
+ISSUE_CALLS_ONLY = ("scale",)
+
+
+def gh_calls(node, first=None):
+    """Each self.gh(...) call under node, as its line number; with first, only those whose first argument is
+    that string."""
+    found = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "gh" \
+                and isinstance(sub.func.value, ast.Name) and sub.func.value.id == "self":
+            head = sub.args[0].value if sub.args and isinstance(sub.args[0], ast.Constant) else None
+            if first is None or head == first:
+                found.append(sub.lineno)
+    return found
+
+
+def loop_methods():
+    """name -> the FunctionDef of each method of class Loop."""
+    tree = ast.parse(SOURCE)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Loop")
+    return {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+
+
+class IssueSide(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.loop = loop.Loop(Path(self.tmp.name), {"ready_label": "loop-ready", "blocked_label": "loop:blocked",
+                                                    "base": "main"})
+        self.calls = []
+
+        def gh(*args, stdin=None, timeout=None):
+            self.calls.append((list(args), timeout))
+            return 0, "out"
+        patched = mock.patch.object(self.loop, "gh", side_effect=gh)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_the_issue_side_methods_call_no_gh_of_their_own(self):
+        methods = loop_methods()
+        for name in ISSUE_SIDE:
+            with self.subTest(method=name):
+                self.assertIn(name, methods)
+                self.assertEqual(gh_calls(methods[name]), [], "Loop.{} still calls self.gh".format(name))
+        for name in ISSUE_CALLS_ONLY:
+            with self.subTest(method=name):
+                self.assertEqual(gh_calls(methods[name], "issue"), [], "Loop.{} still calls gh issue".format(name))
+
+    def test_the_loop_has_a_github_host(self):
+        self.assertIsInstance(self.loop.host, loop.GitHubHost)
+        self.assertIs(self.loop.host, self.loop.host)
+
+    def test_each_operation_makes_the_call_the_loop_made(self):
+        host = self.loop.host
+        cases = [
+            (lambda: host.repo_privacy(),
+             ["repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
+              '.nameWithOwner + " " + (.isPrivate | tostring)'], None),
+            (lambda: host.labels(timeout=7),
+             ["api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq", ".[].name | @json"], 7),
+            (lambda: host.login(), ["api", "user", "-q", ".login"], None),
+            (lambda: host.list_ready("loop-ready"),
+             ["issue", "list", "--state", "open", "--label", "loop-ready", "--limit", "1000", "--json",
+              "number,title,body,labels,assignees"], None),
+            (lambda: host.read_issue(5),
+             ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", "n=5", "-f",
+              "query=" + loop.ISSUE_QUERY], None),
+            (lambda: host.issue(5), ["api", "repos/{owner}/{repo}/issues/5"], None),
+            (lambda: host.blocked_by(5),
+             ["api", "--paginate", "repos/{owner}/{repo}/issues/5/dependencies/blocked_by", "--jq", ".[].number"],
+             None),
+            (lambda: host.closing_commits(5),
+             ["api", "--paginate", "repos/{owner}/{repo}/issues/5/timeline", "--jq",
+              '.[] | select(.event=="closed") | .commit_id // ""'], None),
+            (lambda: host.closed_by(5),
+             ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", "n=5", "-f",
+              "query=" + loop.CLOSED_BY_QUERY], None),
+            (lambda: host.merged_prs("main"),
+             ["pr", "list", "--state", "merged", "--base", "main", "--limit", "200", "--json", "number,body"], None),
+            (lambda: host.comment(5, "hi"), ["issue", "comment", "5", "--body", "hi"], None),
+            (lambda: host.remove_label(5, "loop-ready"), ["issue", "edit", "5", "--remove-label", "loop-ready"],
+             None),
+            (lambda: host.add_label(5, "loop:blocked"), ["issue", "edit", "5", "--add-label", "loop:blocked"], None),
+            (lambda: host.issue_state(5), ["issue", "view", "5", "--json", "state", "-q", ".state"], None),
+            (lambda: host.issue_labels(5), ["issue", "view", "5", "--json", "labels"], None),
+        ]
+        for call, argv, timeout in cases:
+            self.calls.clear()
+            with self.subTest(argv=argv[:3]):
+                self.assertEqual(call(), (0, "out"))
+                self.assertEqual(self.calls, [(argv, timeout)])
+
+
+if __name__ == "__main__":
+    unittest.main()

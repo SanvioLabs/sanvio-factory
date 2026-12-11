@@ -81,10 +81,11 @@ T011 to T020's commands name test files that don't exist yet, so each fails toda
 `-k` filters that match nothing today, so they run 0 tests and pass: read the count, as the note above says. T011 and T012 move code and nothing else: each also runs the
 loop's existing suites, which must pass with no test edited.
 
-- [ ] T011 The host seam, issue side: `discover`, `read_issue`, `dependencies`, `comment`, `block`, `retry_blocks`, `clear_blocked`, `run_one`'s checks, `scale`'s issue edits, `missing_labels`, `whoami` and `private_repo_problem` call named operations on a `GitHubHost`, which makes the same `gh` calls with the same argv. No behaviour changes
+- [x] T011 The host seam, issue side: `discover`, `read_issue`, `dependencies`, `comment`, `block`, `retry_blocks`, `clear_blocked`, `run_one`'s checks, `scale`'s issue edits, `missing_labels`, `whoami` and `private_repo_problem` call named operations on a `GitHubHost`, which makes the same `gh` calls with the same argv. No behaviour changes
   - Requirements: FS-003, REQ-011, US-005
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop_host -k IssueSide && python3 -m unittest tests.test_loop tests.test_loop_windows`
+  - Evidence: `-k IssueSide` ran 3 tests: failures=12, errors=2 before the change, OK after. The issue side's 21 `gh` calls are 15 `GitHubHost` operations, each returning gh's (exit code, output) in the shape its docstring names, and the loop reaches the host through `Loop.host`, made on first use. `Loop.gh()` stays the transport, so tests that patch it still see every call. `scale`'s pull request calls are T012's. `python3 -m unittest tests.test_loop tests.test_loop_windows`: 1503 tests in 1075 s, OK (skipped=3), with no test edited. Six mutations (an operation's argv, a call put back in a step, the host not kept, a label edit's flag) each fail the new test. No CHANGELOG entry: nothing behaves differently (2026-12-10)
 - [ ] T012 The host seam, everything else: the pull request calls on `run`'s path (`open_pr`, `pr_review`, `scale`, `label_pr`, `tidy`, `close_tidied`, `update_pr`, `comment_on_pr`, `check_fork`), and `review`, `grade` and `auto_merge`'s calls, move into `GitHubHost` the same way. A test reads `loop.py`'s syntax tree and fails on any `self.gh(` outside `GitHubHost`
   - Requirements: FS-003, REQ-011
   - Depends on: T011

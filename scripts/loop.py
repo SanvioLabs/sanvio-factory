@@ -5098,6 +5098,88 @@ class FileLock:
         self.release()
 
 
+class GitHubHost:
+    """The loop's GitHub, the one host that runs gh (SPEC-011 FS-003). The loop's steps call these operations
+    and never gh themselves, so a second forge is a second host with the same operations, never a second copy
+    of the steps.
+
+    Each operation returns what gh returned for it, (exit code, output), with the output in the shape its
+    docstring names: the steps read that shape, so another host answers in it too. Every call goes through
+    the loop's gh(), which runs it in the loop's repo and names the pinned repo once a review has pinned one."""
+
+    def __init__(self, loop):
+        self.loop = loop
+
+    def gh(self, *args, **kwargs):
+        return self.loop.gh(*args, **kwargs)
+
+    def repo_privacy(self):
+        """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
+        return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
+                       '.nameWithOwner + " " + (.isPrivate | tostring)')
+
+    def labels(self, timeout=None):
+        """Every label's name, one JSON string a line."""
+        return self.gh("api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq",
+                       ".[].name | @json", timeout=timeout)
+
+    def login(self):
+        """The login the loop runs as."""
+        return self.gh("api", "user", "-q", ".login")
+
+    def list_ready(self, label):
+        """A JSON list of the open issues carrying label: number, title, body, labels and assignees."""
+        return self.gh("issue", "list", "--state", "open", "--label", label,
+                       "--limit", "1000", "--json", "number,title,body,labels,assignees")
+
+    def read_issue(self, number):
+        """ISSUE_QUERY's answer for the issue, as JSON."""
+        return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+                       "-F", "n={}".format(number), "-f", "query=" + ISSUE_QUERY)
+
+    def issue(self, number):
+        """The issue as GitHub's REST API has it, as JSON; a missing one fails with HTTP 404 in the output."""
+        return self.gh("api", "repos/{owner}/{repo}/issues/" + str(number))
+
+    def blocked_by(self, number):
+        """The numbers of the issues GitHub lists as blocking the issue, one a line."""
+        return self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(number) +
+                       "/dependencies/blocked_by", "--jq", ".[].number")
+
+    def closing_commits(self, number):
+        """For each time the issue was closed, in order, the commit that closed it, or an empty line."""
+        return self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(number) + "/timeline",
+                       "--jq", '.[] | select(.event=="closed") | .commit_id // ""')
+
+    def closed_by(self, number):
+        """CLOSED_BY_QUERY's answer for the issue, as JSON."""
+        return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+                       "-F", "n={}".format(number), "-f", "query=" + CLOSED_BY_QUERY)
+
+    def merged_prs(self, base):
+        """A JSON list of the 200 pull requests most recently opened and since merged into base: number, body."""
+        return self.gh("pr", "list", "--state", "merged", "--base", base,
+                       "--limit", "200", "--json", "number,body")
+
+    def comment(self, number, text):
+        """One comment on the issue."""
+        return self.gh("issue", "comment", str(number), "--body", text)
+
+    def remove_label(self, number, label):
+        return self.gh("issue", "edit", str(number), "--remove-label", label)
+
+    def add_label(self, number, label):
+        return self.gh("issue", "edit", str(number), "--add-label", label)
+
+    def issue_state(self, number):
+        """OPEN or CLOSED."""
+        return self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
+
+    def issue_labels(self, number):
+        """A JSON object whose labels is a list of objects, each with a name."""
+        return self.gh("issue", "view", str(number), "--json", "labels")
+
+
 class Loop:
     def __init__(self, root=ROOT, cfg=None, project=None):
         """root is the factory. project, from project_root(), is a clone under projects/ to work instead.
@@ -5681,8 +5763,7 @@ class Loop:
         origin's (where origin is on GitHub), completing "<key> ...", or None. what is what a public one would
         publish. A gh that fails is no answer, so it fails too."""
         name = origin(self.repo)[0]
-        code, out = self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
-                            '.nameWithOwner + " " + (.isPrivate | tostring)')
+        code, out = self.host.repo_privacy()
         words = out.split() if code == 0 else []
         if len(words) != 2:
             return "set, and gh couldn't say whether this repo is private"
@@ -6729,6 +6810,14 @@ class Loop:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None
 
+    @property
+    def host(self):
+        """The forge this loop's issues and pull requests are on, made on first use (SPEC-011 FS-003)."""
+        host = self.__dict__.get("_host")
+        if host is None:
+            host = self.__dict__["_host"] = GitHubHost(self)
+        return host
+
     def gh(self, *args, stdin=None, timeout=None):
         """In self.repo, so {owner}/{repo} and every list, edit and pull request are its GitHub repo's. Once a
         review has pinned the repo to origin's, every call names it: gh would otherwise take a repo from
@@ -6746,8 +6835,7 @@ class Loop:
         labels couldn't be read. Every page of them, each line one JSON string, so a stray line is never
         taken for a label: a timeout, a failure or any other line is (None, why). GitHub's label names match
         whatever their case, so they're compared casefolded (#717)."""
-        code, out = self.gh("api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq",
-                            ".[].name | @json", timeout=LABEL_CHECK_TIMEOUT)
+        code, out = self.host.labels(timeout=LABEL_CHECK_TIMEOUT)
         if code == 124:
             return None, "timed out after {}s".format(LABEL_CHECK_TIMEOUT)
         shown = " ".join(out.split())[:100] or "gh exited {}".format(code)
@@ -6811,7 +6899,7 @@ class Loop:
 
     def whoami(self):
         if self.me is None:
-            code, out = self.gh("api", "user", "-q", ".login")
+            code, out = self.host.login()
             self.me = out.strip() if code == 0 else ""
         return self.me
 
@@ -7489,8 +7577,7 @@ class Loop:
     def discover(self, only=None, dry_run=False, busy=()):
         """The next issue to start, or None. busy is the issues a worker is already on: never picked again,
         and an issue that depends on one, or names a path one's Scope names, waits for it."""
-        code, out = self.gh("issue", "list", "--state", "open", "--label", self.cfg["ready_label"],
-                            "--limit", "1000", "--json", "number,title,body,labels,assignees")
+        code, out = self.host.list_ready(self.cfg["ready_label"])
         if code != 0:
             self.log("ERROR", "could not list issues: " + out.strip()[:200])
             return None
@@ -7612,8 +7699,7 @@ class Loop:
     def read_issue(self, number):
         """(the issue from ISSUE_QUERY as GitHub has it now, gh's output), or (None, gh's output) when it
         couldn't be read."""
-        code, out = self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
-                            "-F", "n={}".format(number), "-f", "query=" + ISSUE_QUERY)
+        code, out = self.host.read_issue(number)
         try:
             data = json.loads(out)["data"]["repository"]["issue"]
         except (ValueError, KeyError, TypeError):
@@ -7692,7 +7778,7 @@ class Loop:
 
         def read(n):
             if n not in found:
-                code, out = self.gh("api", "repos/{owner}/{repo}/issues/" + str(n))
+                code, out = self.host.issue(n)
                 if code != 0 and "HTTP 404" in out:
                     found[n] = None
                 elif code != 0:
@@ -7702,8 +7788,7 @@ class Loop:
             return found[n]
 
         def needs(n, text):
-            code, out = self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(n) +
-                                "/dependencies/blocked_by", "--jq", ".[].number")
+            code, out = self.host.blocked_by(n)
             if code != 0:
                 raise LookupError(out)
             return sorted(set(depends_on(text)) | {int(w) for w in out.split() if w.isdigit()})
@@ -7717,15 +7802,13 @@ class Loop:
             request into base whose body closes n says so. That list is the 200 most recently opened.
             The jq runs once per page with --paginate, so the last closed event is the last line out.
             """
-            code, out = self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(n) + "/timeline",
-                                "--jq", '.[] | select(.event=="closed") | .commit_id // ""')
+            code, out = self.host.closing_commits(n)
             if code != 0:
                 raise LookupError(out)
             lines = out.splitlines()
             if lines and lines[-1].strip():
                 return True
-            code, out = self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
-                                "-F", "n={}".format(n), "-f", "query=" + CLOSED_BY_QUERY)
+            code, out = self.host.closed_by(n)
             if code != 0:
                 raise LookupError(out)
             try:
@@ -7734,8 +7817,7 @@ class Loop:
                 raise LookupError(out)
             if any(pr.get("merged") for pr in prs):
                 return True
-            code, out = self.gh("pr", "list", "--state", "merged", "--base", self.cfg["base"],
-                                "--limit", "200", "--json", "number,body")
+            code, out = self.host.merged_prs(self.cfg["base"])
             if code != 0:
                 raise LookupError(out)
             closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{}\b".format(n), re.IGNORECASE)
@@ -8025,7 +8107,7 @@ class Loop:
     def comment(self, number, text, quiet=False):
         """One comment on the issue, so it tells its story without this machine. Whether it was posted: a failure
         is logged, unless quiet, and not fatal."""
-        code, out = self.gh("issue", "comment", str(number), "--body", text)
+        code, out = self.host.comment(number, text)
         if code != 0 and not quiet:
             self.log("ERROR", "could not comment on the issue: " + out.strip()[:200], number)
         return code == 0
@@ -8139,8 +8221,8 @@ class Loop:
                 why = ("the loop runs no git in this project while its git-tampered mark is there: it found a "
                        "worktree's git files tampered with. A person looks at the clone and its worktrees, puts them "
                        "back and deletes the mark")
-        removed, _ = self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
-        added, _ = self.gh("issue", "edit", str(number), "--add-label", self.cfg["blocked_label"])
+        removed, _ = self.host.remove_label(number, self.cfg["ready_label"])
+        added, _ = self.host.add_label(number, self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
                              conflict=conflict, heading=heading)
@@ -9019,7 +9101,7 @@ class Loop:
         number = issue["number"]
         self.halt_if_interrupted()
         self.mark(number, step="SCALE")
-        code, state = self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
+        code, state = self.host.issue_state(number)
         if code == 0 and state.strip() != "OPEN":
             self.mark(number, state="skipped", note="issue is {}".format(state.strip().lower()))
             return self.log("SCALE", "skipped: issue is {}, no pull request opened".format(state.strip().lower()), number)
@@ -9057,7 +9139,7 @@ class Loop:
         reopened = self.reopened.pop(number, None)
         if reopened:
             # The push updated the pull request that's open: no second one.
-            self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
+            self.host.remove_label(number, self.cfg["ready_label"])
             self.log("SCALE", "PR updated " + reopened["url"], number)
             looked = self.rounds.get(number, {}).get("context")
             if looked:
@@ -9094,7 +9176,7 @@ class Loop:
                             "--title", "{} (#{})".format(issue["title"], number), "--body", body)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
-        self.gh("issue", "edit", str(number), "--remove-label", self.cfg["ready_label"])
+        self.host.remove_label(number, self.cfg["ready_label"])
         url = out.strip().splitlines()[-1]
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
@@ -9240,7 +9322,7 @@ class Loop:
             if checked is not None and time.monotonic() - checked < BLOCKED_RECHECK_SECONDS:
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
+            code, out = self.host.issue_state(number)
             if code != 0:
                 self.log_once("ERROR", "could not read whether the blocked issue is closed: " + out.strip()[:200],
                               number)
@@ -9273,7 +9355,7 @@ class Loop:
             if not (isinstance(row, dict) and row.get("block_todo")) or row.get("number") in busy:
                 continue
             number = row["number"]
-            code, out = self.gh("issue", "view", str(number), "--json", "labels")
+            code, out = self.host.issue_labels(number)
             try:
                 # GitHub's label names match whatever their case, as missing_labels() compares them.
                 labels = {str(l["name"]).casefold() for l in json.loads(out)["labels"]} if code == 0 else None
@@ -9291,9 +9373,9 @@ class Loop:
                 continue
             for step in list(row["block_todo"]):
                 if step == "remove_label":
-                    ok = not ready_on or self.gh("issue", "edit", str(number), "--remove-label", ready_label)[0] == 0
+                    ok = not ready_on or self.host.remove_label(number, ready_label)[0] == 0
                 elif step == "add_label":
-                    ok = blocked_on or self.gh("issue", "edit", str(number), "--add-label", blocked_label)[0] == 0
+                    ok = blocked_on or self.host.add_label(number, blocked_label)[0] == 0
                 elif step == "comment":
                     try:
                         text = kept.read_text(encoding="utf-8", errors="replace")
@@ -9745,12 +9827,12 @@ class Loop:
 
         # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
         # The exit code decides, not the output: gh prints its errors to stdout.
-        code, out = self.gh("issue", "view", str(number), "--json", "state", "-q", ".state")
+        code, out = self.host.issue_state(number)
         if code != 0:
             return refuse("could not read whether issue #{} is open: {}".format(number, out.strip()[:200]))
         if out.strip() != "OPEN":
             return refuse("issue #{} is closed, so run-one took nothing".format(number))
-        code, out = self.gh("issue", "view", str(number), "--json", "labels")
+        code, out = self.host.issue_labels(number)
         try:
             labels = [l for l in json.loads(out)["labels"] if isinstance(l, dict)] if code == 0 else None
             names = {str(l.get("name")).casefold() for l in labels or ()}
