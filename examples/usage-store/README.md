@@ -23,6 +23,8 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 | [`render.py`](render.py) | Writes Grafana's provisioning files from [`queries/`](queries/). Run it after changing a query; `--check` says if any is stale, and the tests run it |
 | [`grafana/`](grafana/) | What [`render.py`](render.py) writes: the data sources, the dashboards and the alert rules |
 | [`Dockerfile`](Dockerfile) | Grafana 13 with the DuckDB data source, both pinned, for the local and cloud forms alike |
+| [`demo_store.py`](demo_store.py) | Fills a folder with invented usage in the real shape, to try the dashboards and the SQL with no factory sending anything |
+| [`query.py`](query.py) | Runs SQL, or a file from [`queries/`](queries/), over a folder store with the same views and lock Grafana uses: the rows printed, or written to CSV |
 | [`local/`](local/) | Running it on your machine |
 | [`cloud/`](cloud/) | Running it in your own account, as Terraform |
 
@@ -93,4 +95,6 @@ The tests run each query over a folder of invented bundles with the DuckDB the p
 uv run --no-project --with duckdb==1.5.6 --with pytz python3 -m unittest tests.test_usage_store
 ```
 
-Without DuckDB those tests skip, and the validator's still run.
+Without DuckDB those tests skip, and the validator's still run. [`tests/test_demo_store.py`](../../tests/test_demo_store.py)
+runs every query over the invented store, so a change to the shape or the views that [`demo_store.py`](demo_store.py)
+doesn't follow fails there.
