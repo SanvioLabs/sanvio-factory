@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: Review rules in one file
+
+[`review-rules.json`](review-rules.json) holds the security reviewer's look-for list and the API security rules, each copied word for word from its prose, tagged by kind and pointing at the file and heading it came from. A test fails when a rule's heading or words drift from that prose, so rewording the security reviewer's *Look for* or [`steering/api-security.md`](steering/api-security.md)'s *The model* or *Removing a feature removes its server side* now means updating the JSON in the same change.
+
+Files: [`review-rules.json`](review-rules.json), [`tests/test_review_rules.py`](tests/test_review_rules.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: The invented store uses the loop's own words
 
 From two outside reviews of the invented usage store. Its runs now take the loop's steps in the loop's order (SHAPE, TEST once where a loop writes tests first, BUILD and VALIDATE each round, SCALE) and record tests as `passed`/`failed`, verdicts as `PASS`/`FIX` and FIX's reasons from the loop's own list, so a query written on it runs unchanged on a real store. Approvals never outnumber asks, names counted zero times are left out, and the machines run three factory versions rather than a new one each day. `query.py` takes a store whose folder name has a quote in it. The local README's commands now work in order from the factory's folder and name what they need.
