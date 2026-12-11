@@ -2560,8 +2560,8 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
                     held_folders=(), no_git_under=(), sockets=(), write_extra=(), write_areas=(), write_back=()):
     """sandbox-exec's profile: everything allowed, then reading and writing denied for each path in
     SANDBOX_HOME_DENIED under home and SANDBOX_ROOT_DENIED under root, and for the folders environ moves some
-    of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR itself, where either is an
-    absolute path. environ is os.environ unless given.
+    of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR and AZURE_CONFIG_DIR themselves,
+    where each is an absolute path. environ is os.environ unless given.
 
     allow is sandbox_allow's names: each one on either list is left out, and a .config/ one under
     XDG_CONFIG_HOME too. GH_CONFIG_DIR, extra and every other path stay denied.
@@ -2663,9 +2663,10 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
     if os.path.isabs(xdg):
         paths += [(Path(xdg) / name.split("/", 1)[1], Path(xdg))
                   for name in SANDBOX_HOME_DENIED if name.startswith(".config/") and name not in allow]
-    gh = environ.get("GH_CONFIG_DIR") or ""
-    if os.path.isabs(gh):
-        paths.append((Path(gh), None))  # None: its parent is its base
+    for moved in ("GH_CONFIG_DIR", "AZURE_CONFIG_DIR"):  # gh's and az's sign-ins, where they've been moved
+        where = environ.get(moved) or ""
+        if os.path.isabs(where):
+            paths.append((Path(where), None))  # None: its parent is its base
     paths += [(Path(root) / name, root_base) for name in SANDBOX_ROOT_DENIED if name not in allow]
     for path in extra:
         real = Path(path).resolve()
@@ -5492,6 +5493,10 @@ class AzureHost:
     # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
     DESCRIPTION_MOST = 4000
     PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
+    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
+    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
+    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
+    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
 
     def __init__(self, loop, repo, client):
         # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
@@ -5674,6 +5679,31 @@ class AzureHost:
 
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
+
+    def ready_to_run(self):
+        """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
+        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
+        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
+        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
+        line. The work item permissions show in the reads the run makes, and a refused tag change blocks that one
+        item with its HTTP status."""
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
+            repo = self.client.call("repository") or {}
+            found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
+                {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
+                    project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
+        except self.ado.AzureDevOpsError as err:
+            return str(err)
+        finally:
+            self.client.log = held
+        held = {e.get("permissions") for e in found.get("evaluations") or []
+                if isinstance(e, dict) and e.get("value") is True}
+        lacking = [name for name, bit in self.GIT_NEEDED if bit not in held]
+        if lacking:
+            return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+        return None
 
     # -- pull requests --------------------------------------------------
 
@@ -7535,6 +7565,12 @@ class Loop:
         where = repo or str(self.repo)
         if missing is None:
             self.log("WARN", "couldn't check {}'s labels ({}), so run goes on without the check".format(where, why))
+            return None
+        if isinstance(self.host, AzureHost):
+            # A tag exists in Azure Boards once a work item carries it, so a missing one isn't fatal: tagging makes
+            # it, given the project's Create tag definition, which Contributors have by default.
+            self.log("WARN", "the Azure DevOps project has no {} tag yet; the loop's first tag change makes it, "
+                             "which needs Create tag definition".format(" or ".join(missing))[:300])
             return None
         made = ["gh label create {}{}".format(shell_quote(label), " -R " + repo if repo else "") for label in missing]
         self.log("ERROR", "{} has no {} label: {} {}, so no issue is taken".format(
@@ -10846,6 +10882,13 @@ class Loop:
             self.pinned, why, _ = origin(self.repo)
             if not self.pinned:
                 self.log("ERROR", "fork in loop.json: {}, so no issue is taken".format(why)[:200])
+                return 1
+        if isinstance(self.host, AzureHost):
+            why = self.host.ready_to_run()
+            if why:
+                self.log("ERROR", "Azure DevOps: {}, so no work item is taken. The loop needs az installed and "
+                                  "signed in as an identity with the repository's {}".format(
+                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:300])
                 return 1
         # After the fork's pin, which settles whose labels gh lists. Without the ready label nothing is ever
         # listed, and without the blocked one every block fails, so neither waits for an issue to show it (#717).

@@ -23,7 +23,8 @@ OFF = ("off", "0", "false", "no")
 # The names of environment variables that hold a credential. The loop strips them from its agents'
 # environment, and usage_scrub.py redacts their values in a recorded command. Here, so both share one copy
 # and the usage log hook doesn't have to import loop.py.
-SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|API_?KEY|PRIVATE_?KEY|CREDENTIAL|ACCESS_?KEY|^AWS_|^SSH_AUTH_SOCK$", re.I)
+SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|API_?KEY|PRIVATE_?KEY|CREDENTIAL|ACCESS_?KEY|^AWS_|^SSH_AUTH_SOCK$|"
+                        r"^AZURE_DEVOPS_EXT_PAT$", re.I)
 # Set once this process has checked the real environment for old names, so it checks only once.
 _checked = False
 

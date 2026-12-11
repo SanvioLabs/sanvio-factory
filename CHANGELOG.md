@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything
+
+For a project on Azure Repos, `run` and `run-one` now check four things before taking a work item. `az` has to be installed and signed in. The project and the repository have to be readable. The identity has to hold the repository's Contribute, Create branch and Contribute to pull requests permissions, read through Azure DevOps' permission evaluation. A failure stops the run with one `ERROR` line saying why. A missing ready or blocked tag is a warning on Azure DevOps rather than a stop, because Azure Boards makes a tag the first time a work item carries it. `AZURE_DEVOPS_EXT_PAT` is now among the secret names taken out of every agent's environment, and the sandbox denies `AZURE_CONFIG_DIR`'s folder as it does `GH_CONFIG_DIR`'s.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/names.py`](scripts/names.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), `CHANGELOG.md`.
+
+**Do:** nothing for a GitHub project. For one on Azure Repos, if `run` now stops at start, give the identity `az` signs in as the permission the line names.
+
 ## 2026-12-11: Outside review agents wait while the loop works on its pull request
 
 When the loop puts an issue back for another round on its open pull request, it labels that pull request `skip-review` as the round starts and takes the label off just before the round's push. Outside review agents that skip labelled pull requests then review the finished change rather than work in progress. The label comes off before the push, not after, because GitHub's push event carries the labels the pull request has at that moment. A pull request the loop opens gets no label, since it opens only after a round passed. One the loop blocks keeps the label, including after a push that fails. The new `review_hold_label` setting names the label. It's independent of `label_own_prs` and `review_label`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own, and an empty string turns it off. A label that can't be added or removed is one `WARN` line per run, never a block. GitHub only: on Azure DevOps it's off without a word.
