@@ -91,10 +91,11 @@ loop's existing suites, which must pass with no test edited.
   - Depends on: T011
   - Verification: `python3 -m unittest tests.test_loop_host -k NoGhOutsideTheHost && python3 -m unittest tests.test_loop tests.test_loop_windows`
   - Evidence: `-k NoGhOutsideTheHost` ran 2 tests: failures=1, errors=22 before the change, OK after. The other 24 `gh` calls are 22 more `GitHubHost` operations, moved by a script that reads `loop.py`'s syntax tree and refuses a call it has no rule for, so each call's arguments are the ones it had. No call to `gh` is left outside `GitHubHost`, and `merge` is the host's only merge, which only `auto_merge`'s `merge_held` calls. `python3 -m unittest tests.test_loop tests.test_loop_windows`: 1503 tests in 1128 s, OK (skipped=3), with no test edited. Six mutations (merge's head check, the order of a list's arguments, a comment's stdin, a call put back in a step, a draft flag, the fork's path) each fail the new tests. No CHANGELOG entry: nothing behaves differently (2026-12-10)
-- [ ] T013 `scripts/azure_devops.py` reads an Azure Repos origin as organisation, project and repository: `https://dev.azure.com/...`, with or without a user, the SSH form, the older `<organisation>.visualstudio.com`, and a project or repository name with spaces percent-encoded. Anything else, github.com included, is not Azure Repos
+- [x] T013 [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) reads an Azure Repos origin as organisation, project and repository: `https://dev.azure.com/...`, with or without a user, the SSH form, the older `<organisation>.visualstudio.com`, and a project or repository name with spaces percent-encoded. Anything else, github.com included, is not Azure Repos
   - Requirements: REQ-001, AC-001
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop_azure -k AzureOrigin`
+  - Evidence: `-k AzureOrigin` ran 4 tests: an error before the change (no module), OK after. `repo_of()` reads the HTTPS form with or without a user, the SSH form with or without `ssh://`, both `visualstudio.com` forms, `DefaultCollection` included, and a repository named as its project under the organisation alone. A name is decoded once, so `%20` reads as a space. github.com, other hosts, lookalike hosts, `http`, a query or fragment, an extra path segment, and a name that decodes to a slash, a backslash, a control character, a dot segment or another `%` are not Azure Repos. A password in the URL is never kept. Seven mutations each fail the tests; an eighth, the `.`/`..` check, survived because a leading dot is already refused, so that check came out. Nothing calls it yet, so no behaviour changes and no CHANGELOG entry (2026-12-11)
 - [ ] T014 The client and the fake backend. The client calls only its fixed list of method, path template and api-version, refusing any other unsent. Its base address is `https://dev.azure.com/<organisation>`, settable by no config or variable. It takes the token from `az` for Azure DevOps' resource in a subprocess of its own, keeps only its exit code when that fails, and sends it in a header only. It honours `Retry-After` and `X-RateLimit-Delay`, retries a 429 once, and logs one line per failed call naming the operation and status. `tests/fake_azure_devops.py` serves exactly the list, records each call, and fails the test on a 405. Confirm the resource ID against `az`'s own documentation and record its source here
   - Requirements: FS-002, SEC-001, NFR-001, NFR-002, OBS-002, REQ-009, AC-007
   - Depends on: T013
@@ -223,7 +224,7 @@ plan-spec (Goals 2 and 3), not dropped.
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| REQ-001 | T013, T018 | `scripts/azure_devops.py`, [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
+| REQ-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
 | REQ-002 | T015, T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureIssues`, `-k AzureRun` | PLANNED |
 | REQ-003 | T017, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzurePulls`, `-k AzureRun` | PLANNED |
 | REQ-004 | T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
@@ -231,34 +232,34 @@ plan-spec (Goals 2 and 3), not dropped.
 | REQ-006 | third pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
 | REQ-007 | third pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| REQ-009 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| REQ-009 | T014, T017, T020 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
 | REQ-010 | T005; `run`'s half T020, T021; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | REQ-011 | T008; Phase 2 T011, T012, T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
-| AC-001 | T013, T018 | `scripts/azure_devops.py`, [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
+| AC-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
 | AC-002 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
 | AC-003 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
 | AC-004 | third pass | | | DEFERRED |
 | AC-005 | third pass | | | DEFERRED |
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| AC-007 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| AC-007 | T014, T017, T020 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
 | AC-008 | T005; `run`'s half T020; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | AC-009 | T008; Phase 2 T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
 | FS-001 | T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
 | FS-002 | T014 | `tests/fake_azure_devops.py` | `-k AzureClient` | PLANNED |
 | FS-003 | T011, T012 | [`scripts/loop.py`](../../../scripts/loop.py) `GitHubHost` | `tests.test_loop_host` | PLANNED |
 | FS-004 | T016 | [`scripts/loop.py`](../../../scripts/loop.py) `AzureHost` | `-k AzureIssues` | PLANNED |
-| SEC-001 | T003, T004, T009, T010; the loop's token T014, T020 | `guard.py`, `check_setup.py`, `scripts/azure_devops.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials`; `-k AzureSecrets` | IN PROGRESS |
+| SEC-001 | T003, T004, T009, T010; the loop's token T014, T020 | `guard.py`, `check_setup.py`, [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials`; `-k AzureSecrets` | IN PROGRESS |
 | SEC-002 | T020 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureSecrets` | PLANNED |
-| SEC-003 | T015 | `scripts/azure_devops.py` | `-k WorkItemText` | PLANNED |
+| SEC-003 | T015 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k WorkItemText` | PLANNED |
 | SEC-004 | T004; the sign-in's half T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | SEC-005 | T002, T010 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | PASS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
 | PRIV-002 | T002, T005, T007; the loop's refusal T018, T021 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn`, `-k AzureProject`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
 | OBS-001 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
-| OBS-002 | T014 | `scripts/azure_devops.py` | `-k AzureClient` | PLANNED |
-| NFR-001 | T014 | `scripts/azure_devops.py` | `-k AzureClient` | PLANNED |
-| NFR-002 | T004, T005; Phase 2 T014, T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py), `scripts/azure_devops.py` | `-k AzureDevOps`, `-k AzureClient` | IN PROGRESS |
+| OBS-002 | T014 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient` | PLANNED |
+| NFR-001 | T014 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient` | PLANNED |
+| NFR-002 | T004, T005; Phase 2 T014, T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py), [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureDevOps`, `-k AzureClient` | IN PROGRESS |
 | US-001 | T016, T019, T022 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
 | US-002 | third pass | | | DEFERRED |
 | US-003 | third pass | | | DEFERRED |
