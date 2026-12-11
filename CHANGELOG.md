@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: A usage store of invented data
+
+[`examples/usage-store/demo_store.py`](examples/usage-store/demo_store.py) fills a folder store with made-up factory usage: three machines, five projects, four weeks of loop runs with their steps, tokens and cost, the pull requests they opened, a detailed bundle for RQ-6 and each machine's latest heartbeat. Every object is checked against the shape and sorted by the validator, so every view and panel reads it as it would a real store. [`examples/usage-store/query.py`](examples/usage-store/query.py) runs SQL or a query file over a folder store with the same views and lock Grafana uses, printing the rows or writing them to CSV, so someone can explore the data in a notebook or a sheet without Grafana. Use it to try the dashboards, or to hand an analyst something to work on that carries nothing real.
+
+Files: [`examples/usage-store/demo_store.py`](examples/usage-store/demo_store.py), [`examples/usage-store/query.py`](examples/usage-store/query.py), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`examples/usage-store/local/README.md`](examples/usage-store/local/README.md), [`tests/test_demo_store.py`](tests/test_demo_store.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), `CHANGELOG.md`.
+
+**Do:** nothing. To try it: `python3 examples/usage-store/demo_store.py --out ~/demo-store`, then start Grafana on that folder as [`examples/usage-store/local/README.md`](examples/usage-store/local/README.md) says.
+
 ## 2026-12-10: review-spec checks each forbidden shortcut
 
 [`skills/review-spec/`](skills/review-spec/) now reads the Forbidden Shortcuts section `create-spec` writes. Step 2 counts an `FS-` ID as met when no path in the diff takes the shortcut, read against its wording and tried on inputs beyond the tests, since passing tests are no evidence for a shortcut. Step 5 rates a shortcut taken as the requirement it fakes: `CRITICAL` where users or data are affected, otherwise `HIGH`. A spec with no shortcuts section isn't a finding. Ported from Stelliad 1c65ff6, and the Stelliad plugin pin moves to the same commit.

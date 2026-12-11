@@ -49,6 +49,31 @@ From nothing to the dashboard, with Docker and nothing else.
    Grafana's own database, which remembers which alerts it has already sent, stays in a Docker volume, so
    the next `up` doesn't send them again. `down -v` removes that volume too.
 
+## Trying it on invented data
+
+No factory sending yet, or someone to show it to who mustn't see yours? Make a store of invented usage and start
+Grafana on that instead. From the factory's folder:
+
+```
+python3 examples/usage-store/demo_store.py --out ~/demo-store
+cd examples/usage-store && USAGE_STORE=~/demo-store docker compose -f local/compose.yaml up -d --build
+```
+
+Three made-up machines, five projects and four weeks of loop runs, ending now (`--days` and `--seed` change
+them). Every dashboard has numbers, *Factory usage, detailed* included. The heartbeats are as of the moment it
+was made, so after 30 minutes the machines read as silent; make it again into a new folder to bring them back.
+
+To work on the numbers without Grafana, in a notebook or a sheet, [`query.py`](../query.py) runs SQL with the
+same views:
+
+```
+uv run --no-project --with duckdb==1.5.6 --with pytz python3 examples/usage-store/query.py \
+    --store ~/demo-store --csv runs.csv "SELECT * FROM loop_runs"
+```
+
+`loop_runs`, `loop_steps`, `loop_beats`, `loop_prs` and `heartbeats` are the views most questions start from;
+[`queries/views.sql`](../queries/views.sql) defines them all.
+
 ## Reading a cloud store here
 
 The owner reads detailed bundles this way, since the team's Grafana in the cloud can't. Copy the bucket's
