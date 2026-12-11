@@ -22,8 +22,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(STORE))
 import demo_store  # noqa: E402 (the imports need those folders on the path first)
 import query  # noqa: E402 (same reason)
+import loop  # noqa: E402 (same reason)
 
 HAVE_DUCKDB = all(importlib.util.find_spec(m) is not None for m in ("duckdb", "pytz"))
+# For the tests that compare two builds. The query tests build as of now, since some panels only look at the last
+# few days and a fixed date would leave them empty a week later.
 NOW = datetime.datetime(2026, 12, 9, 15, 30, tzinfo=datetime.timezone.utc)
 # Not queries a panel runs on its own: the views and the lock load first, and RQ-6 needs the detailed views.
 NOT_PANELS = {"views.sql", "views-detailed.sql", "lock.sql", "rq-6.sql"}
@@ -57,6 +60,43 @@ class Generator(unittest.TestCase):
             demo_store.build(self.out, days=2, now=NOW)
         self.assertEqual((self.out / "mine.txt").read_text(), "keep me")
 
+    def bundles(self):
+        """Each general bundle in the store, leaving out the validator's _shape/ placeholders."""
+        for path in self.out.rglob("accepted/**/general/*.json"):
+            obj = json.loads(path.read_text())
+            if obj.get("kind") == "bundle":
+                yield obj
+
+    def runs(self):
+        for obj in self.bundles():
+            yield from obj["loop"]
+
+    def test_runs_use_the_loops_own_words(self):
+        demo_store.build(self.out, days=10, now=NOW)
+        self.assertEqual(demo_store.FIX_REASONS, loop.FIX_REASONS)
+        steps = set()
+        for run in self.runs():
+            self.assertLessEqual(set(run["tests"]), {"passed", "failed"})
+            self.assertLessEqual(set(run["verdicts"]), {"PASS", "FIX"})
+            self.assertLessEqual({r for reasons in run["fix_reasons"] for r in reasons}, set(loop.FIX_REASONS))
+            names = [step for step, _ in run["steps"]]
+            steps.update(names)
+            self.assertEqual(names[0], "SHAPE")
+            self.assertEqual(names.count("VALIDATE"), run["rounds"])
+        self.assertLessEqual(steps, set(loop.RUN_STEPS) | {""})
+
+    def test_never_more_approvals_than_asks(self):
+        demo_store.build(self.out, days=20, now=NOW)
+        for obj in self.bundles():
+            usage = obj["usage"]
+            for name, n in usage["ask_approved"].items():
+                self.assertLessEqual(n, usage["guard_ask"].get(name, 0), obj["period"])
+
+    def test_a_few_factory_versions_not_one_a_day(self):
+        demo_store.build(self.out, days=28, now=NOW)
+        versions = {obj["factory"]["changelog"] for obj in self.bundles()}
+        self.assertLessEqual(len(versions), len(demo_store.VERSIONS))
+
     def test_it_names_no_real_repository(self):
         demo_store.build(self.out, days=3, now=NOW)
         for path in self.out.rglob("*.json"):
@@ -70,8 +110,8 @@ class Queries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.out = Path(cls.tmp.name) / "store"
-        demo_store.build(cls.out, days=14, now=NOW)
+        cls.out = Path(cls.tmp.name) / "it's here"  # a quote in the folder's name, which the SQL must escape
+        demo_store.build(cls.out, days=14)
 
     @classmethod
     def tearDownClass(cls):

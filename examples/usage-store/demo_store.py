@@ -19,6 +19,13 @@ The same seed and the same moment give the same store; the dates end at the mome
 The heartbeats are as of that moment, so after 30 minutes *Nodes now* reads every machine as silent and the
 silent-machine alert fires, as it would for a real one. Build it again into a new folder to bring them back.
 
+The values are the loop's own: a run's steps in the order it takes them (SHAPE, TEST once where a loop writes
+tests first, then BUILD and VALIDATE each round, SCALE on the way to a pull request), tests "passed" or "failed",
+review verdicts "PASS" or "FIX", and FIX's reasons from FIX_REASONS in scripts/loop.py. So a query written here
+runs unchanged on a real store. The patterns are not real: how hard each project is, how often a review asks for
+changes, how busy each machine is, all come from the numbers below. A finding on this store is about the method,
+never about the factory.
+
 Standard library only. It writes nothing outside --out, and --out must be empty or missing.
 """
 import argparse
@@ -49,6 +56,12 @@ MACHINES = {
 PRICE = {OPUS: 1.10, SONNET: 0.45}
 # How hard each project's issues are: the chance a round fails its tests or its review.
 DIFFICULTY = {"web-app": 0.35, "mobile": 0.40, "api": 0.45, "docs": 0.15, "factory": 0.40}
+# Loops that write tests before building, the TEST step (the loop's test_first setting).
+TEST_FIRST = {"web-app", "api", "factory"}
+# The reasons a review gives for FIX, as scripts/loop.py's FIX_REASONS names them.
+FIX_REASONS = ("tests-failed", "untested-requirement", "worked-around-tests", "real-cost")
+# The factory versions the machines ran, as each bundle's factory.changelog: the newest whose date has come.
+VERSIONS = (28, 12, 3)  # days before the store's last day that each version came out
 SKILLS = ("review-pr", "plan-issue", "write-tests", "triage", "release-notes")
 AGENTS = ("reviewer", "tester", "reader")
 COMMANDS = ("git", "pytest", "npm", "gh", "ls", "uv")
@@ -82,22 +95,21 @@ def run_for(rng, project, model, issue, start, max_rounds=5, budget=8_000_000):
         tokens += int(minutes * rng.uniform(40_000, 90_000))
 
     step("SHAPE", 2, 8)
+    if project in TEST_FIRST:
+        step("TEST", 2, 10)  # the tester writes the tests the build has to pass, once, before the first round
     rounds = 0
     while rounds < max_rounds:
         rounds += 1
         step("BUILD", 8, 45)
-        step("TEST", 1, 8)
+        step("VALIDATE", 5, 30)  # the tests run and the reviewer reads the change, every round
         test_pass = rng.random() > hard
-        tests.append("pass" if test_pass else "fail")
-        if test_pass:
-            step("VALIDATE", 4, 30)
-            approve = rng.random() > hard * 0.6
-            verdicts.append("APPROVE" if approve else "CHANGES")
-            fixes.append([] if approve else [rng.choice(["review-changes", "scope", "style"])])
-        else:
-            verdicts.append(None)
-            fixes.append(["tests-failed"])
-            approve = False
+        tests.append("passed" if test_pass else "failed")
+        reasons = [] if test_pass else ["tests-failed"]
+        if rng.random() < hard * 0.5:
+            reasons.append(rng.choice(FIX_REASONS[1:]))
+        approve = not reasons
+        verdicts.append("PASS" if approve else "FIX")
+        fixes.append(reasons)
         changed.append(rng.random() < 0.5)
         if tokens > budget:
             outcome = "blocked"
@@ -144,20 +156,34 @@ def machine_days(rng, loops, days, now):
     return by_day, last
 
 
-def bundle(node, day, runs, loops, rng, mode="general"):
+def nonzero(counts):
+    """counts without the names counted zero times."""
+    return {name: n for name, n in counts.items() if n}
+
+
+def version_on(day, last):
+    """The factory version a machine ran on day: the newest of VERSIONS out by then, as its changelog date."""
+    out = [last - datetime.timedelta(days=ago) for ago in VERSIONS]
+    return max((d for d in out if d <= day), default=min(out)).isoformat()
+
+
+def bundle(node, day, runs, loops, rng, mode="general", last=None):
     """One machine's bundle for one day. A detailed one also carries the commands its agents ran."""
     user = "dev-" + node
     period = day.isoformat()
+    asks = rng.randint(0, 3)
+    approved = rng.randint(0, asks)  # never more approvals than asks
+    # A name used no times isn't there, as in a real export's counts.
     usage = {"sessions": rng.randint(0, 6), "log_off": 0,
-             "skills": {s: rng.randint(0, 4) for s in rng.sample(SKILLS, 3)},
-             "agents": {a: rng.randint(0, 5) for a in rng.sample(AGENTS, 2)},
+             "skills": nonzero({s: rng.randint(0, 4) for s in rng.sample(SKILLS, 3)}),
+             "agents": nonzero({a: rng.randint(0, 5) for a in rng.sample(AGENTS, 2)}),
              "commands": {c: rng.randint(1, 40) for c in rng.sample(COMMANDS, 4)},
-             "guard_deny": {"Bash: rm": rng.randint(0, 2)}, "guard_ask": {"Bash: git push": rng.randint(0, 3)},
-             "ask_approved": {"Bash: git push": rng.randint(0, 2)}}
+             "guard_deny": nonzero({"Bash: rm": rng.randint(0, 2)}), "guard_ask": nonzero({"Bash: git push": asks}),
+             "ask_approved": nonzero({"Bash: git push": approved})}
     out = {
         "v": usage_shape.V, "kind": "bundle", "mode": mode, "exported": period, "since": period,
         "period": {"first": period, "last": period}, "user": user, "node": node,
-        "factory": {"commit": "0" * 40, "changelog": period},
+        "factory": {"commit": "0" * 40, "changelog": version_on(day, last or day)},
         "loop_config": {label: {"agent": "claude", "reviewer": "claude", "max_workers": 1, "max_rounds": 5,
                                 "max_issue_tokens": 8_000_000} for label in loops},
         "chain_head": None,
@@ -201,7 +227,7 @@ def heartbeat(node, spec, last, rng, now):
                       "model": model})
     return {"v": usage_shape.V, "kind": "heartbeat", "node": node,
             "ts": stamp(now - datetime.timedelta(minutes=rng.randint(0, 4))),
-            "factory": {"commit": "0" * 40, "changelog": now.date().isoformat()}, "loops": loops,
+            "factory": {"commit": "0" * 40, "changelog": version_on(now.date(), now.date())}, "loops": loops,
             "claude": {"method": "claude.ai", "plan": spec["plan"][0], "tier": spec["plan"][1]}}
 
 
@@ -216,8 +242,8 @@ def build(out, days=28, seed=7, now=None):
     store = validator.FolderStore(out)
     for node, spec in MACHINES.items():
         by_day, last = machine_days(rng, spec["loops"], days, now)
-        objects = [bundle(node, day, runs, spec["loops"], rng) for day, runs in sorted(by_day.items())]
-        objects.append(bundle(node, now.date(), [], spec["loops"], rng, mode="detailed"))
+        objects = [bundle(node, day, runs, spec["loops"], rng, last=now.date()) for day, runs in sorted(by_day.items())]
+        objects.append(bundle(node, now.date(), [], spec["loops"], rng, mode="detailed", last=now.date()))
         objects.append(heartbeat(node, spec, last, rng, now))
         for obj in objects:
             problems = usage_shape.problems(obj)

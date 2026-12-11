@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The invented store uses the loop's own words
+
+From two outside reviews of the invented usage store. Its runs now take the loop's steps in the loop's order (SHAPE, TEST once where a loop writes tests first, BUILD and VALIDATE each round, SCALE) and record tests as `passed`/`failed`, verdicts as `PASS`/`FIX` and FIX's reasons from the loop's own list, so a query written on it runs unchanged on a real store. Approvals never outnumber asks, names counted zero times are left out, and the machines run three factory versions rather than a new one each day. `query.py` takes a store whose folder name has a quote in it. The local README's commands now work in order from the factory's folder and name what they need.
+
+**Needs:** 2026-12-11: A usage store of invented data
+
+Files: [`examples/usage-store/demo_store.py`](examples/usage-store/demo_store.py), [`examples/usage-store/query.py`](examples/usage-store/query.py), [`examples/usage-store/local/README.md`](examples/usage-store/local/README.md), [`tests/test_demo_store.py`](tests/test_demo_store.py), `CHANGELOG.md`.
+
+**Do:** nothing. A store made before this keeps the old words; make a new one.
+
 ## 2026-12-11: A usage store of invented data
 
 [`examples/usage-store/demo_store.py`](examples/usage-store/demo_store.py) fills a folder store with made-up factory usage: three machines, five projects, four weeks of loop runs with their steps, tokens and cost, the pull requests they opened, a detailed bundle for RQ-6 and each machine's latest heartbeat. Every object is checked against the shape and sorted by the validator, so every view and panel reads it as it would a real store. [`examples/usage-store/query.py`](examples/usage-store/query.py) runs SQL or a query file over a folder store with the same views and lock Grafana uses, printing the rows or writing them to CSV, so someone can explore the data in a notebook or a sheet without Grafana. Use it to try the dashboards, or to hand an analyst something to work on that carries nothing real.
