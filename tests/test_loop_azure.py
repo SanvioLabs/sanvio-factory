@@ -2,6 +2,7 @@
 
 No test here reaches Azure DevOps. Each organisation, project and repository is invented."""
 
+import base64
 import inspect
 import json
 import os
@@ -116,7 +117,8 @@ with open(os.path.join(state, "az-calls"), "a") as f:
 if os.path.exists(os.path.join(state, "signed-out")):
     print("ERROR: Please run 'az login' to setup account. detail-that-must-not-be-logged")
     sys.exit(1)
-print("{}")
+token = os.path.join(state, "token")
+print(open(token).read().strip() if os.path.exists(token) else "{}")
 """.format(SENTINEL)
 
 
@@ -417,6 +419,207 @@ class WorkItemText(unittest.TestCase):
         self.assertEqual(text.count("<!--"), 1)
         self.assertTrue(text.rstrip().endswith("d"))
         self.assertIn("c", text.partition("-->")[0])
+
+
+def jwt(claims):
+    """A token shaped as Entra's are, header.payload.signature, with these claims and a fake signature."""
+    def part(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+    return "{}.{}.{}".format(part({"typ": "JWT"}), part(claims), SENTINEL)
+
+
+class AzureIssues(unittest.TestCase):
+    """T016: AzureHost's issue side, against the fake. The loop's own steps (discover, dependencies, block) run
+    unchanged and read the answers in the shapes GitHubHost gives them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.state = tmp / "state"
+        self.state.mkdir()
+        (self.state / "token").write_text(jwt({"upn": "Pat@Fabrikam.example", "unique_name": "other@example"}))
+        az = tmp / "az"
+        az.write_text(FAKE_AZ)
+        az.chmod(az.stat().st_mode | stat.S_IEXEC)
+        env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fake = fake_azure_devops.FakeAzureDevOps(azure_devops.CALLS).__enter__()
+        self.addCleanup(self.fake.__exit__)
+        base = mock.patch.object(azure_devops, "BASE", self.fake.base)
+        base.start()
+        self.addCleanup(base.stop)
+        self.boards = fake_azure_devops.Boards(self.fake)
+        self.repo = azure_devops.AzureRepo("fabrikam-example", "Fabrikam Fiber", "web")
+        root = tmp / "factory"
+        root.mkdir()
+        self.loop = loop.Loop(root, dict(loop.DEFAULTS, base="main"))
+        self.logged = []
+        client = azure_devops.Client(self.repo, self.logged.append, az=str(az), sleep=lambda s: None)
+        self.host = loop.AzureHost(self.loop, self.repo, client)
+        self.loop.__dict__["_host"] = self.host
+
+    def tearDown(self):
+        self.assertEqual(self.fake.refused, [], "the host made a call the fake doesn't serve")
+
+    def test_the_ready_list_is_open_work_items_carrying_the_tag_exactly(self):
+        self.boards.add(3, "Three", "<div>Add <b>retry</b></div>", tags=["loop-ready", "bug"],
+                        assigned="pat@fabrikam.example")
+        self.boards.add(4, "Four", tags=["loop-ready-later"])
+        self.boards.add(5, "Five", tags=["Loop-Ready"], state="Doing")
+        self.boards.add(6, "Six", tags=["loop-ready"], state="Done")
+        self.boards.add(7, "Seven", tags=["loop-ready"], state="Removed")
+        code, out = self.host.list_ready("loop-ready")
+        self.assertEqual(code, 0)
+        issues = json.loads(out)
+        self.assertEqual([i["number"] for i in issues], [3, 5])
+        self.assertEqual(issues[0], {"number": 3, "title": "Three", "body": "Add **retry**\n",
+                                     "labels": [{"name": "loop-ready"}, {"name": "bug"}],
+                                     "assignees": [{"login": "pat@fabrikam.example"}]})
+        (wiql,) = self.fake.named("wiql")
+        self.assertIn("[System.Tags] CONTAINS 'loop-ready'", wiql["body"]["query"])
+        self.assertIn("[System.TeamProject] = @project", wiql["body"]["query"])
+        self.assertEqual(self.fake.named("work_items")[0]["query"]["$expand"], "relations")
+
+    def test_a_tag_with_a_quote_cant_leave_the_query_string(self):
+        self.host.list_ready("it's' OR 1=1 OR '")
+        (wiql,) = self.fake.named("wiql")
+        self.assertIn("CONTAINS 'it''s'' OR 1=1 OR '''", wiql["body"]["query"])
+
+    def test_more_than_200_ready_are_read_200_at_a_time(self):
+        for i in range(1, 451):
+            self.boards.add(i, tags=["loop-ready"])
+        code, out = self.host.list_ready("loop-ready")
+        self.assertEqual(len(json.loads(out)), 450)
+        self.assertEqual([len(c["query"]["ids"].split(",")) for c in self.fake.named("work_items")], [200, 200, 50])
+
+    def test_each_type_states_are_read_once(self):
+        for i in (1, 2, 3):
+            self.boards.add(i, tags=["loop-ready"])
+        self.host.list_ready("loop-ready")
+        self.host.list_ready("loop-ready")
+        self.assertEqual(len(self.fake.named("type_states")), 1)
+
+    def test_discover_picks_the_lowest_ready_work_item_not_assigned_to_someone_else(self):
+        self.boards.add(2, "Two", tags=["loop-ready"], assigned="someone@fabrikam.example")
+        self.boards.add(3, "Three", tags=["loop-ready"], assigned="PAT@fabrikam.example")
+        self.boards.add(4, "Four", tags=["loop-ready"])
+        issue = self.loop.discover()
+        self.assertEqual(issue["number"], 3)
+        self.assertEqual(self.loop.whoami(), "pat@fabrikam.example")
+
+    def test_the_issue_read_is_the_work_items_text_written_by_a_member(self):
+        self.boards.add(3, "Three", "<h2>Scope</h2><div><b>In:</b> <code>src/a.py</code></div>", tags=["loop-ready"])
+        data, _ = self.loop.read_issue(3)
+        self.assertEqual(data["title"], "Three")
+        self.assertEqual(loop.scope_paths(data["body"]), ["src/a.py"])
+        self.assertIsNone(loop.vouch(data, "loop-ready"))
+        self.assertEqual(self.loop.fresh({"number": 3, "title": "Three", "labels": []})["body"], data["body"])
+
+    def test_dependencies_read_as_github_issues_do(self):
+        self.boards.pulls[70] = {"pullRequestId": 70, "status": "completed", "targetRefName": "refs/heads/main"}
+        self.boards.pulls[71] = {"pullRequestId": 71, "status": "active", "targetRefName": "refs/heads/main"}
+        self.boards.pulls[72] = {"pullRequestId": 72, "status": "completed", "targetRefName": "refs/heads/other"}
+        self.boards.add(10, state="Doing")
+        self.boards.add(11, state="Done", prs=[70])
+        self.boards.add(12, state="Done", prs=[71, 72, 99])
+        self.boards.add(13, state="Removed")
+        self.boards.add(14, state="To Do", depends_on=[10])
+        cases = {
+            "Depends on #10": ("wait", [10]),
+            "Depends on #11": ("ok", []),
+            "Depends on #12": ("block", "#12 was closed without a merged change"),
+            "Depends on #13": ("block", "#13 was closed as not planned"),
+            "Depends on #99": ("block", "#99 isn't an issue"),
+            "Depends on #1": ("block", "it depends on itself"),
+        }
+        self.boards.add(1, state="To Do")
+        for body, (verdict, detail) in cases.items():
+            with self.subTest(body=body):
+                got = self.loop.dependencies(1, body)
+                self.assertEqual(got[0], verdict, got)
+                if verdict == "block":
+                    self.assertTrue(got[1].startswith(detail), got[1])
+                else:
+                    self.assertEqual(got[1], detail)
+        self.assertEqual(self.logged, [], "a missing work item or pull request is an answer, not an error")
+
+    def test_a_predecessor_link_counts_as_a_dependency(self):
+        self.boards.add(10, state="Doing")
+        self.boards.add(15, state="To Do", depends_on=[10])
+        self.assertEqual(self.loop.dependencies(15, ""), ("wait", [10]))
+        self.boards.add(16, state="To Do", depends_on=[17])
+        self.boards.add(17, state="To Do", depends_on=[16])
+        self.assertEqual(self.loop.dependencies(16, "")[0], "block")
+
+    def test_a_tag_change_keeps_the_other_tags_and_tests_the_revision(self):
+        self.boards.add(3, tags=["bug", "loop-ready"])
+        self.assertEqual(self.host.remove_label(3, "LOOP-READY")[0], 0)
+        self.assertEqual(self.host.add_label(3, "loop:blocked")[0], 0)
+        self.assertEqual(self.boards.item_tags(3), ["bug", "loop:blocked"])
+        patches = [c["body"] for c in self.fake.named("update_work_item")]
+        self.assertEqual(patches[0], [{"op": "test", "path": "/rev", "value": 1},
+                                      {"op": "add", "path": "/fields/System.Tags", "value": "bug"}])
+        self.assertEqual(patches[1][0], {"op": "test", "path": "/rev", "value": 2})
+
+    def test_a_tag_change_that_holds_already_sends_nothing(self):
+        self.boards.add(3, tags=["bug"])
+        self.assertEqual(self.host.remove_label(3, "loop-ready")[0], 0)
+        self.assertEqual(self.host.add_label(3, "BUG")[0], 0)
+        self.assertEqual(self.fake.named("update_work_item"), [])
+
+    def test_a_person_editing_in_between_fails_the_change_rather_than_overwrite_it(self):
+        self.boards.add(3, tags=["loop-ready"])
+        real = self.boards.work_item
+
+        def stale(call):
+            status, item, headers = real(call)
+            return status, dict(item, rev=item["rev"] - 1) if status == 200 else item, headers
+        self.fake.handle("work_item", stale)
+        self.boards.items[3]["rev"] = 5
+        code, out = self.host.remove_label(3, "loop-ready")
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 412", out)
+        self.assertEqual(self.boards.item_tags(3), ["loop-ready"])
+
+    def test_block_takes_ready_off_puts_blocked_on_and_comments_in_markdown(self):
+        self.boards.add(3, tags=["loop-ready"])
+        self.loop.block(3, "the tests failed")
+        self.assertEqual(self.boards.item_tags(3), ["loop:blocked"])
+        (comment,) = self.boards.comments[3]
+        self.assertIn("the tests failed", comment)
+        (posted,) = self.fake.named("add_comment")
+        self.assertEqual(posted["query"]["format"], "markdown")
+        row = next(r for r in self.loop.status["issues"] if r["number"] == 3)
+        self.assertEqual(row["block_todo"], [])
+
+    def test_state_labels_tags_login_and_privacy(self):
+        self.boards.add(3, tags=["loop-ready", "bug"])
+        self.boards.add(4, state="Done")
+        self.assertEqual(self.host.issue_state(3), (0, "OPEN"))
+        self.assertEqual(self.host.issue_state(4), (0, "CLOSED"))
+        self.assertEqual(json.loads(self.host.issue_labels(3)[1]),
+                         {"labels": [{"name": "loop-ready"}, {"name": "bug"}]})
+        self.assertEqual(self.loop.missing_labels(), (["loop:blocked"], ""))
+        self.assertEqual(self.host.login(), (0, "pat@fabrikam.example"))
+        self.assertIsNone(self.loop.private_repo_problem("the context"))
+        self.boards.visibility = "public"
+        self.assertIn("isn't private", self.loop.private_repo_problem("the context"))
+        self.assertEqual(self.host.repo_privacy(), (0, "fabrikam-example/Fabrikam%20Fiber/web false"))
+
+    def test_a_missing_work_item_is_a_failed_read_not_a_crash(self):
+        code, out = self.host.issue_state(404)
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 404", out)
+        data, out = self.loop.read_issue(404)
+        self.assertIsNone(data)
+
+    def test_the_token_never_reaches_an_answer(self):
+        self.boards.add(3, tags=["loop-ready"])
+        for op in (lambda: self.host.list_ready("loop-ready"), lambda: self.host.read_issue(3),
+                   lambda: self.host.issue(3), self.host.login, self.host.repo_privacy):
+            self.assertNotIn(SENTINEL, op()[1])
 
 
 if __name__ == "__main__":
