@@ -10151,6 +10151,7 @@ class Loop:
                 prog = multiplexer()
                 self.log("START", "in {0} session {1}: {0} attach -t {2}".format(prog, tmux, shell_quote(tmux)))
                 self.write_watch(tmux)
+            self.log_host()
             # sandbox_strict first, so sandboxed() isn't asked when it's off; a caller's profile is its own, and
             # a bad value gets start_checks()'s ERROR instead.
             strict = (self.cfg.get("sandbox_strict") is True and not self.caller()
@@ -10332,6 +10333,12 @@ class Loop:
                                   "stopped: look for what a caller's command or agent left running")
             self.drop_marks(marks)
 
+    def log_host(self):
+        """A START line naming the Azure DevOps repository a run is on: work items and pull requests are numbered
+        apart there, so the log says which host its #N and pull request urls are on (OBS-001). Nothing on GitHub."""
+        if isinstance(self.host, AzureHost):
+            self.log("START", "on Azure DevOps: " + "/".join(urllib.parse.quote(n, safe="") for n in self.host.repo))
+
     def run_one(self, number):
         """run-one --issue N: that one issue, from pickup to a pull request or a block, on this thread, then exit.
 
@@ -10399,6 +10406,7 @@ class Loop:
                 return json.dumps(found, sort_keys=True) if found is not None else None
 
         before = row()
+        self.log_host()
         try:
             # fresh() reads the title and body from GitHub, as it does for an issue run lists.
             self.worker({"number": number, "title": "", "body": "", "labels": labels}, None)

@@ -968,3 +968,116 @@ class AzureProject(unittest.TestCase):
         self.assertIn("company/DATA.md", err)
         built.assert_not_called()
 
+
+class AzureRun(OnTheFake, unittest.TestCase):
+    """T019: one run of the loop, end to end, against the fake. The project's origin is a local bare repository,
+    so git pushes and fetches for real, and azure_origin() is patched to name the Azure Repos repository it
+    stands for. The stand-in agent is test_loop's. gh is on PATH only to record a call, and none may come."""
+
+    def setUp(self):
+        super().setUp()
+        import test_loop  # noqa: E402 (its fixtures: the stand-in agent and the harness's rules)
+        tmp = Path(self.tmp.name)
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        shutil.copy(tmp / "az", bin_dir / "az")
+        for name, body in (("claude", test_loop.AGENT),
+                           ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
+            path = bin_dir / name
+            path.write_text(body)
+            path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        self.harness = tmp / "harness"
+        (self.harness / "steering").mkdir(parents=True)
+        (self.harness / ".claude" / "hooks").mkdir(parents=True)
+        (self.harness / "projects").mkdir()
+        (self.harness / "AGENTS.md").write_text("# How to work\n\n{}\n\n@steering/operating.md\n"
+                                                "@steering/response-style.md\n@steering/data-and-tools.md\n"
+                                                .format(test_loop.RULES["AGENTS.md"]))
+        for name, text in test_loop.RULES.items():
+            if name != "AGENTS.md":
+                (self.harness / name).write_text("# {}\n\n{}\n".format(name, text))
+        (self.harness / ".claude" / "hooks" / "guard.py").write_text("")
+        (self.harness / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Read|Bash", "hooks": [{"type": "command", "command": "python3 guard.py", "timeout": 10}]}]}}))
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.harness)], check=True)
+        self.commit(self.harness)
+        origin = tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        self.project = self.harness / "projects" / "web"
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.project)], check=True, capture_output=True)
+        (self.project / "loop.json").write_text(json.dumps({"test_command": test_loop.PROJECT_TESTS}))
+        (self.harness / "loop.json").write_text(json.dumps({
+            "agent": "claude", "reader_agent": "claude", "max_rounds": 2, "poll_seconds": 0,
+            "worktree_dir": str(tmp / "trees"), "projects": {"web": {"sandbox_commands": False}}}))
+        (self.project / "README.md").write_text("hi")
+        self.commit(self.project)
+        test_loop.git(self.project, "push", "-q", "-u", "origin", "main")
+        self.origin = origin
+        self.agent_state = tmp / "agent"
+        self.agent_state.mkdir()
+        (self.agent_state / "verdict").write_text("PASS")
+        for patcher in (mock.patch.object(loop, "sandbox_available", return_value=False),
+                        mock.patch.object(loop, "azure_origin", side_effect=lambda folder, git=None: self.repo
+                                          if Path(folder).resolve() == self.project.resolve() else None),
+                        mock.patch.dict(os.environ, {"LOOP_TEST_STATE": str(self.agent_state),
+                                                     "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("TMUX", "TMUX_PANE"):
+            if name in os.environ:
+                patcher = mock.patch.dict(os.environ)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+                os.environ.pop(name)
+        self.boards.add(3, "Add the thing", "<div>Write <code>feature.txt</code>.</div>", tags=["loop-ready"])
+        self.boards.tags.append("loop:blocked")
+
+    @staticmethod
+    def commit(repo):
+        for args in (("config", "user.email", "t@example.test"), ("config", "user.name", "Test"), ("add", "-A"),
+                     ("commit", "-qm", "init")):
+            subprocess.run(["git", "-C", str(repo)] + list(args), check=True, capture_output=True)
+
+    def go(self):
+        self.loop = loop.Loop(self.harness, project=self.project)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return self.loop.run(once=True)
+
+    def log(self):
+        return (self.loop.dir / "loop.log").read_text().splitlines()
+
+    def test_a_ready_work_item_ends_with_one_pull_request_into_base_linked_to_it(self):
+        self.go()
+        (made,) = self.fake.named("create_pull_request")
+        self.assertEqual(made["body"]["targetRefName"], "refs/heads/main")
+        self.assertEqual(made["body"]["sourceRefName"], "refs/heads/loop/issue-3")
+        self.assertEqual(made["body"]["workItemRefs"], [{"id": "3"}])
+        self.assertEqual(self.boards.item_tags(3), [])
+        self.assertEqual(len(self.boards.comments[3]), 1)
+        self.assertIn(AzurePulls.URL.format(101), self.boards.comments[3][0])
+        self.assertEqual(subprocess.run(["git", "-C", str(self.origin), "rev-parse", "--verify", "-q",
+                                         "refs/heads/loop/issue-3"], capture_output=True).returncode, 0)
+        self.assertFalse((self.agent_state / "gh-called").exists())
+        log = self.log()
+        self.assertTrue(any(" START on Azure DevOps: fabrikam-example/Fabrikam%20Fiber/web" in line for line in log),
+                        log)
+        self.assertTrue(any(" #3 SCALE PR opened " + AzurePulls.URL.format(101) in line for line in log), log)
+        names = {c["name"] for c in self.fake.recorded}
+        self.assertFalse(names & {"update_pull_request", "vote", "complete"}, names)
+
+    def test_run_one_names_the_host_too(self):
+        self.loop = loop.Loop(self.harness, project=self.project)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.loop.run_one(3), 0)
+        self.assertTrue(any(" START on Azure DevOps: fabrikam-example/Fabrikam%20Fiber/web" in line
+                            for line in self.log()), self.log())
+        self.assertEqual(len(self.fake.named("create_pull_request")), 1)
+
+    def test_a_work_item_whose_rounds_run_out_is_tagged_blocked_with_one_comment_and_no_pull_request(self):
+        (self.agent_state / "verdict").write_text("FIX")
+        self.go()
+        self.assertEqual(self.fake.named("create_pull_request"), [])
+        self.assertEqual(self.boards.item_tags(3), ["loop:blocked"])
+        self.assertEqual(len(self.boards.comments[3]), 1, self.boards.comments.get(3))
+        self.assertFalse((self.agent_state / "gh-called").exists())
+
