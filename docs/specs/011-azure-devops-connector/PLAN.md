@@ -426,12 +426,12 @@ Phase 1.
 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | The loop's Azure DevOps checks and SEC-004's sign-in half |
 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) (new) | The host seam |
 | [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) (new) | The Azure host, against the fake |
-| `tests/fake_azure_devops.py` (new) | The fake backend (FS-002) |
+| [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py) (new) | The fake backend (FS-002) |
 | [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md), [`steering/tickets.md`](../../../steering/tickets.md), [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md), [`CHANGELOG.md`](../../../CHANGELOG.md) | The loop on Azure Repos, the tags, the permissions |
 
 ### The fake backend (FS-002)
 
-`tests/fake_azure_devops.py` is an `http.server` on `127.0.0.1` that serves
+[`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py) is an `http.server` on `127.0.0.1` that serves
 exactly the client's call list. It is stateful: work items with tags, revisions,
 states, links and comments, pull requests, and policy evaluations. It records
 each call with its method, path, api-version and body. A call off the list gets
