@@ -1,6 +1,6 @@
 ---
 id: SPEC-012
-status: draft
+status: ready
 created: 2026-12-11
 updated: 2026-12-11
 owner: Pat
