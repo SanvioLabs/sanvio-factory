@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The loop works a project on Azure Repos
+
+`--project` now takes a project whose `origin` is on Azure Repos (`dev.azure.com`, or the older `visualstudio.com`). Its loop finds the work items tagged with the ready label in the repository's own project, builds them as it builds an issue, and opens a pull request linked to the work item. Completing that pull request is left to a person. The loop logs each branch policy that holds completion back and never tries to satisfy it. `run` and `run-one` refuse such a project before taking anything, one line each, unless `company/DATA.md` clears `Azure DevOps: <organisation>/<project>`. They also refuse while `fork`, `auto_merge`, `review_label`, `label_own_prs` or caller mode is set for it. `review` and `grade` refuse it. The factory's own loop stays on GitHub. Start-up sign-in and permission checks follow in SPEC-011 T020 and T021, so sign `az` in before starting one.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-10: The Azure DevOps connector reads only the projects company/DATA.md clears
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), `CHANGELOG.md`.
+
+**Do:** nothing for a GitHub project. For one on Azure Repos: once the customer has approved in writing, add its `company/DATA.md` row with Cleared `yes`, sign in with `az login`, and tag a work item with the ready label.
+
 ## 2026-12-11: --project accepts clones under a linked projects folder
 
 Every `loop.py` command that takes `--project` (`grade`, `run`, `run-one`, `review`, `stop`) now accepts a clone under [`projects/`](projects/) when [`projects/`](projects/) is a symbolic link, say to a folder on another disk. A clone outside it, nested deeper, or reached through a link inside it that leads out of it is still refused, and the factory's `loop.json` is still read from beside the link.
