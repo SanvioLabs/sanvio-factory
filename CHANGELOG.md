@@ -48,6 +48,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 Files: [`review-rules.json`](review-rules.json), [`tests/test_review_rules.py`](tests/test_review_rules.py), `CHANGELOG.md`.
 
+## 2026-12-11: --project accepts clones under a linked projects folder
+
+Every `loop.py` command that takes `--project` (`grade`, `run`, `run-one`, `review`, `stop`) now accepts a clone under [`projects/`](projects/) when [`projects/`](projects/) is a symbolic link, say to a folder on another disk. A clone outside it, nested deeper, or reached through a link inside it that leads out of it is still refused, and the factory's `loop.json` is still read from beside the link.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
 **Do:** nothing.
 
 ## 2026-12-11: The invented store uses the loop's own words
