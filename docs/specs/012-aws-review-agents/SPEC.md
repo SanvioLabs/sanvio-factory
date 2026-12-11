@@ -51,7 +51,7 @@ instructions*, *Release readiness code review*).
 
 ## Goals
 
-1. One file, `review-rules.json`, holds the review rules other agents need,
+1. One file, [`review-rules.json`](../../../review-rules.json), holds the review rules other agents need,
    each tagged by kind.
 2. Each project's `.awssecurityagent/filtering.md` and `.aws-code-review.yaml`
    are generated from it, and CI fails when a project's copy drifts.
@@ -98,7 +98,7 @@ A generator that would go over a limit writes nothing and names the rule.
 
 | ID | Pattern | Requirement |
 |---|---|---|
-| REQ-001 | Ubiquitous | `review-rules.json` shall hold each rule with an `id`, a `kind` (`look-for`, `ignore`, `boundary`), its `text`, and the prose `source` it comes from. |
+| REQ-001 | Ubiquitous | [`review-rules.json`](../../../review-rules.json) shall hold each rule with an `id`, a `kind` (`look-for`, `ignore`, `boundary`), its `text`, and the prose `source` it comes from. |
 | REQ-002 | Unwanted Behavior | If a rule's `source` heading no longer exists, then the tests shall fail. |
 | REQ-003 | Ubiquitous | Every `ignore` rule shall carry a `reason`, a `date`, an `issue` (or `none` with a reason) and a `review_by` date. |
 | REQ-004 | Ubiquitous | An `ignore` rule shall never expire. Past its `review_by` date it is flagged by `review_rules.py due` and stays in effect, in every generated file, until a pull request changes or removes it (Pat, 2026-12-11). |
@@ -112,7 +112,7 @@ A generator that would go over a limit writes nothing and names the rule.
 
 ## Acceptance Criteria
 
-- [ ] Every requirement above has a test in `tests/test_review_rules.py` or [`tests/test_loop.py`](../../../tests/test_loop.py)
+- [ ] Every requirement above has a test in [`tests/test_review_rules.py`](../../../tests/test_review_rules.py) or [`tests/test_loop.py`](../../../tests/test_loop.py)
 - [ ] `docs/aws-review-agents.md` covers the rule kinds, the limits, filing an exception, the recommended triggers (ready for review only; a `skip-review` exclude label; a review started by a comment ignores the filters) and what stays Claude-only
 - [ ] The example CI runs the `--check` commands, skipped where a project has no `.awssecurityagent/` folder
 - [ ] [`controls.json`](../../../controls.json) has an entry for the drift check and `python3 scripts/controls.py` passes
@@ -138,7 +138,7 @@ The tickets, in order:
 
 1. #961 this spec
 2. #967 the loop's hold label (independent; may land first)
-3. #962 `review-rules.json` and its tests
+3. #962 [`review-rules.json`](../../../review-rules.json) and its tests
 4. #963 exceptions and `due`
 5. #964 the `filtering.md` generator; #965 the pack, DevOps instructions and `.aws-code-review.yaml`
 6. #966 the CI drift check, docs page and controls entry

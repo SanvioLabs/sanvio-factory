@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: Review rules in one file
+
+[`review-rules.json`](review-rules.json) holds the security reviewer's look-for list and the API security rules, each copied word for word from its prose, tagged by kind and pointing at the file and heading it came from. A test fails when a rule's heading or words drift from that prose, so rewording the security reviewer's *Look for* or [`steering/api-security.md`](steering/api-security.md)'s *The model* or *Removing a feature removes its server side* now means updating the JSON in the same change.
+
+Files: [`review-rules.json`](review-rules.json), [`tests/test_review_rules.py`](tests/test_review_rules.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: The loop works a project on Azure Repos
 
 `--project` now takes a project whose `origin` is on Azure Repos (`dev.azure.com`, or the older `visualstudio.com`). Its loop finds the work items tagged with the ready label in the repository's own project, builds them as it builds an issue, and opens a pull request linked to the work item. Completing that pull request is left to a person. The loop logs each branch policy that holds completion back and never tries to satisfy it. `run` and `run-one` refuse such a project before taking anything, one line each, unless `company/DATA.md` clears `Azure DevOps: <organisation>/<project>`. They also refuse while `fork`, `auto_merge`, `review_label`, `label_own_prs` or caller mode is set for it. `review` and `grade` refuse it. The factory's own loop stays on GitHub. Start-up sign-in and permission checks follow in SPEC-011 T020 and T021, so sign `az` in before starting one.
