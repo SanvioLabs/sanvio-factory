@@ -172,7 +172,7 @@ REQ-011, AC-001 to AC-003, AC-007, AC-009, FS-001 to FS-004, SEC-001 to SEC-004
 NFR-001, NFR-002, US-001, US-005.
 
 Expected changes: a host layer in `loop.py` that both forges sit behind, a new
-`scripts/azure_devops.py`, a fake Azure DevOps backend for the tests, the
+[`scripts/azure_devops.py`](../../../scripts/azure_devops.py), a fake Azure DevOps backend for the tests, the
 project check, the setup check and the docs. The design is in *Second pass*
 below.
 
@@ -421,11 +421,11 @@ Phase 1.
 | File | Change |
 |---|---|
 | [`scripts/loop.py`](../../../scripts/loop.py) | `GitHubHost`, `AzureHost`, the host chosen per project, the refusals |
-| `scripts/azure_devops.py` (new) | Origin parsing, the client, the call list, the description reader |
+| [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) (new) | Origin parsing, the client, the call list, the description reader |
 | [`scripts/names.py`](../../../scripts/names.py) | `AZURE_DEVOPS_EXT_PAT` named as a secret |
 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | The loop's Azure DevOps checks and SEC-004's sign-in half |
 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) (new) | The host seam |
-| `tests/test_loop_azure.py` (new) | The Azure host, against the fake |
+| [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) (new) | The Azure host, against the fake |
 | `tests/fake_azure_devops.py` (new) | The fake backend (FS-002) |
 | [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md), [`steering/tickets.md`](../../../steering/tickets.md), [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md), [`CHANGELOG.md`](../../../CHANGELOG.md) | The loop on Azure Repos, the tags, the permissions |
 
