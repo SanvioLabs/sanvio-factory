@@ -26,7 +26,8 @@ def connect(store, detailed=False):
     root = str(Path(os.path.expanduser(str(store))).resolve())
     db = duckdb.connect()
     for name in ["views.sql"] + (["views-detailed.sql"] if detailed else []) + ["lock.sql"]:
-        db.execute((QUERIES / name).read_text(encoding="utf-8").replace("${USAGE_ROOT}", root))
+        # The root goes into SQL string literals, so a quote in a folder's name is doubled, as SQL escapes it.
+        db.execute((QUERIES / name).read_text(encoding="utf-8").replace("${USAGE_ROOT}", root.replace("'", "''")))
     return db
 
 

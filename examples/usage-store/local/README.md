@@ -52,19 +52,24 @@ From nothing to the dashboard, with Docker and nothing else.
 ## Trying it on invented data
 
 No factory sending yet, or someone to show it to who mustn't see yours? Make a store of invented usage and start
-Grafana on that instead. From the factory's folder:
+Grafana on that instead. You need Python 3.9 or later and Docker with Compose; from the factory's folder:
 
 ```
 python3 examples/usage-store/demo_store.py --out ~/demo-store
-cd examples/usage-store && USAGE_STORE=~/demo-store docker compose -f local/compose.yaml up -d --build
+(cd examples/usage-store && USAGE_STORE=~/demo-store docker compose -f local/compose.yaml up -d --build)
 ```
 
 Three made-up machines, five projects and four weeks of loop runs, ending now (`--days` and `--seed` change
 them). Every dashboard has numbers, *Factory usage, detailed* included. The heartbeats are as of the moment it
 was made, so after 30 minutes the machines read as silent; make it again into a new folder to bring them back.
 
+The runs use the loop's own words and steps, so a query written on it runs unchanged on a real store. The
+patterns don't carry over: how hard each project is and how often a review asks for changes are numbers in
+[`demo_store.py`](../demo_store.py), so anything found in them is about the method, not the factory.
+
 To work on the numbers without Grafana, in a notebook or a sheet, [`query.py`](../query.py) runs SQL with the
-same views:
+same views. It needs [uv](https://docs.astral.sh/uv/), which fetches DuckDB for the run; from the factory's
+folder:
 
 ```
 uv run --no-project --with duckdb==1.5.6 --with pytz python3 examples/usage-store/query.py \
