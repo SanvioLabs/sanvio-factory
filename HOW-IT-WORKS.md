@@ -140,16 +140,27 @@ that reverses one opens the pull request as usual, with a
 `## Reversed in review` section quoting both findings. A `REVERSES:` line in
 round 1, or on a review that didn't run, counts for nothing.
 
-**A plan that contradicts itself goes to a person.** On every round, just
+**A plan the reviewer says contradicts itself is checked before anything else.** On every round, just
 above its `REASONS:` line (and above `REVERSES:` from round 2, so the order is
 `CONFLICT:`, `REVERSES:`, `REASONS:`), the reviewer writes `CONFLICT:`
 followed by any two statements in the plan that disagree about what the build should do, as
 `"<first statement>" | "<second statement>"`, or `CONFLICT: none`. A review
-that quotes two blocks the issue, whatever its verdict and before any
-reversal: no other build starts and no pull request opens. The comment quotes
-both statements and asks which holds. Say so in the ticket, then put the issue
-back. A line with no `|` is quoted whole, and a `CONFLICT:` line on a review
-that didn't run counts for nothing.
+that quotes two sends the plan to the plan check, whatever its verdict and before any
+reversal, with the two statements as a claim it may reject. Its answer is in
+`plan-check-r<round>.md`. `PLAN: CONSISTENT` lets the round go on as its verdict
+says, and a pull request it opens quotes both statements under *Plan conflict
+checked*. `PLAN: CONFLICT` plans once more, with the check's answer as evidence,
+keeping the plan so far under the next unused `plan-<n>.md`, and the next round
+builds the new plan on the branch as it stands. A conflict confirmed on an issue
+that has already had that one replan, here or before the build, or one confirmed
+in the last round, blocks the issue with `reason` `plan-conflict`: the comment
+quotes the check's answer and asks which statement holds. A check that exits
+non-zero, gives no `PLAN:` line or would run over `max_issue_tokens` blocks the
+issue too, quoting both statements, so a flagged plan never goes on unchecked.
+A line with no `|` is quoted whole, and a `CONFLICT:` line on a review
+that didn't run counts for nothing. Before this check, one `CONFLICT:` line
+blocked the issue outright, and in an eval it stopped issues whose tests and
+review had passed, at least once over two statements about different cases.
 
 **A bug's plan starts with a diagnosis.** On an issue labelled `bug`, Shape
 writes a `## Diagnosis` section into the plan. It holds the input that shows
@@ -301,7 +312,7 @@ same rounds' `fix_reasons`, `tests_changed` and `review_rules` (the model rule
 the round's review stepped up to, or `null`), `step_back` (each step-back's
 `{"at": "plan", "verdict": "PROCEED"}`, or the round's number for one after two
 FIX reviews, its verdict `null` where it gave none
-or one that didn't count, and `[]` with `step_back` off), `reason` (`plan-conflict` for a run the plan check blocked, `null` otherwise), the run's `tokens` and
+or one that didn't count, and `[]` with `step_back` off), `reason` (`plan-conflict` for a run the plan check blocked, before the build or after a review, `null` otherwise), the run's `tokens` and
 `cost_usd` (`null` when not reported), `over_cap_tokens` (how many of those
 tokens went past `max_issue_tokens`, and `0` with no cap, under it, or tokens
 not reported; a retro that runs after a pull request opens comes after the line
