@@ -5214,8 +5214,9 @@ class GitHubHost:
         """One comment on the pull request, named by its number or url."""
         return self.gh("pr", "comment", pr, "--body", text)
 
-    def create_pr(self, base, head, title, body):
-        """A new pull request from head into base; its url is the output's last line."""
+    def create_pr(self, base, head, title, body, issue=None):
+        """A new pull request from head into base; its url is the output's last line. GitHub links the issue
+        from the title, so issue, which AzureHost needs, isn't sent."""
         return self.gh("pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
 
     def add_pr_label(self, pr, label):
@@ -5287,12 +5288,22 @@ class AzureHost:
     template names its states differently: Completed and Removed are closed, as completed and as not planned.
     Its Predecessor links are the issues blocking it, and a merged change closed it when a pull request linked
     to it was completed into base. The work items come from the repo's own project. An operation whose call
-    fails answers (1, the client's one line), as a failed gh call answers (its exit code, what it said)."""
+    fails answers (1, the client's one line), as a failed gh call answers (its exit code, what it said).
+
+    A pull request is named by its web url, or its id. One is opened linked to its work item, and its required
+    branch policies are logged, never satisfied (Q9): a person completes it. What Goal 1 leaves out (forks, pull
+    request labels, the reviewer and grading, merging) answers 1 without a call, and T018 refuses the settings
+    that would reach it before a run starts."""
 
     CLOSED = {"Completed": "completed", "Removed": "not_planned"}
     PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
     BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
     MOST_READY = 1000  # as many as GitHubHost.list_ready asks gh for
+    STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
+    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
+    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
+    DESCRIPTION_MOST = 4000
+    PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
 
     def __init__(self, loop, repo, client):
         # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
@@ -5475,6 +5486,170 @@ class AzureHost:
 
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
+
+    # -- pull requests --------------------------------------------------
+
+    @staticmethod
+    def pr_id(pr):
+        """The id in a pull request's web url, or a bare id, or None."""
+        text = str(pr).strip()
+        found = re.fullmatch(r"https://[^\s]+/pullrequest/(\d+)", text) or re.fullmatch(r"(\d+)", text)
+        return found.group(1) if found else None
+
+    def named(self, pr, fn):
+        id = self.pr_id(pr)
+        if id is None:
+            return 1, "azure-devops: {!r} isn't an Azure Repos pull request".format(str(pr)[:200])
+        return self.answer(lambda: fn(id))
+
+    def not_here(self, what):
+        return 1, "azure-devops: {} isn't done on Azure DevOps (SPEC-011 Goal 2)".format(what)
+
+    @staticmethod
+    def branch(ref):
+        ref = ref or ""
+        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+    @staticmethod
+    def web_url(pr):
+        return "{}/pullrequest/{}".format((pr.get("repository") or {}).get("webUrl", "").rstrip("/"),
+                                          pr.get("pullRequestId"))
+
+    @staticmethod
+    def head(pr):
+        return (pr.get("lastMergeSourceCommit") or {}).get("commitId") or ""
+
+    @staticmethod
+    def closed_at(pr):
+        """closedDate as GitHub gives closedAt, to the second, or ''."""
+        found = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", str(pr.get("closedDate") or ""))
+        return found.group(1) + "Z" if found else ""
+
+    def pull_request(self, id):
+        return self.client.call("pull_request", id=id) or {}
+
+    def state(self, pr):
+        return self.STATUS.get(pr.get("status"), "")
+
+    def open_prs(self, branch, fields):
+        """The open pull requests from branch, in gh's fields: number, url, headRefOid, isCrossRepository and
+        baseRefName. One from a fork has forkSource."""
+        def read():
+            found = self.client.call("pull_requests", query={
+                "searchCriteria.sourceRefName": "refs/heads/" + branch, "searchCriteria.status": "active",
+                "$top": 20}) or {}
+            return json.dumps([{"number": pr.get("pullRequestId"), "url": self.web_url(pr), "headRefOid": self.head(pr),
+                                "isCrossRepository": bool(pr.get("forkSource")),
+                                "baseRefName": self.branch(pr.get("targetRefName"))}
+                               for pr in found.get("value") or [] if isinstance(pr, dict)])
+        return self.answer(read)
+
+    def create_pr(self, base, head, title, body, issue=None):
+        """A new pull request from head into base, linked to the work item issue; its url is the output. Then its
+        required policies, once: one POLICY line each for any rejected or not yet passed."""
+        if issue is None:
+            return 1, "azure-devops: a pull request is opened linked to its work item, and none was named"
+        cut = ("\n\n*Cut to fit Azure Repos. The whole description is in `.loop/issue-{}/` where the loop ran.*"
+               .format(issue))
+        text = body if len(body) <= self.DESCRIPTION_MOST else body[:self.DESCRIPTION_MOST - len(cut)] + cut
+
+        def open_one():
+            made = self.client.call("create_pull_request", body={
+                "sourceRefName": "refs/heads/" + head, "targetRefName": "refs/heads/" + base, "title": title,
+                "description": text, "workItemRefs": [{"id": str(issue)}]}) or {}
+            url = self.web_url(made)
+            self.policies(made, url, issue)
+            return url
+        return self.answer(open_one)
+
+    def policies(self, pr, url, issue):
+        """Log each required policy on the pull request that holds its completion back. Nothing is done about
+        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
+        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
+        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
+        try:
+            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
+        except self.ado.AzureDevOpsError as err:
+            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
+        for record in found.get("value") or []:
+            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
+            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
+                # The name is the organisation's own text, so it's kept to one line.
+                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
+                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
+                    name, record["status"], url), issue)
+
+    def pr_comment(self, pr, text):
+        """A new thread on the pull request, closed, since the loop's comments are a record and nothing for a
+        person to resolve."""
+        return self.named(pr, lambda id: self.client.call("create_thread", id=id, body={
+            "comments": [{"parentCommentId": 0, "content": text, "commentType": "text"}],
+            "status": "closed"}) and "")
+
+    def pr_state(self, number):
+        return self.named(number, lambda id: self.state(self.pull_request(id)))
+
+    def pr_closed(self, pr):
+        return self.named(pr, lambda id: "{} {}".format(*(lambda p: (self.state(p), self.closed_at(p)))(
+            self.pull_request(id))))
+
+    def pr_tidy(self, pr):
+        def read(id):
+            found = self.pull_request(id)
+            return "{} {} {}".format(self.state(found), self.head(found), self.closed_at(found))
+        return self.named(pr, read)
+
+    def pr_update(self, pr):
+        def read(id):
+            found = self.pull_request(id)
+            return "{} {} {}".format(self.state(found), self.head(found), self.branch(found.get("targetRefName")))
+        return self.named(pr, read)
+
+    def review_comments(self, number):
+        """None yet: a round reads no review from an Azure Repos pull request (Goal 2)."""
+        return 0, ""
+
+    def fork_repo(self, fork):
+        return self.not_here("a fork")
+
+    def add_pr_label(self, pr, label):
+        return self.not_here("labelling a pull request")
+
+    def comment_kinds(self, number):
+        return self.not_here("the reviewer")
+
+    def edit_comment(self, comment, body):
+        return self.not_here("the reviewer")
+
+    def post_comment(self, number, body):
+        return self.not_here("the reviewer")
+
+    def open_pulls(self, ask, fields):
+        return self.not_here("the reviewer")
+
+    def pull(self, number):
+        return self.not_here("the reviewer")
+
+    def pr_head(self, number):
+        return self.not_here("grading")
+
+    def named_runs(self, sha):
+        return self.not_here("grading")
+
+    def check_runs(self, sha):
+        return self.not_here("grading")
+
+    def statuses(self, sha):
+        return self.not_here("grading")
+
+    def changed_files(self, number):
+        return self.not_here("grading")
+
+    def pr_merge_state(self, number):
+        return self.not_here("merging")
+
+    def merge(self, number, method, sha):
+        return self.not_here("merging")
 
 
 class Loop:
@@ -9467,7 +9642,8 @@ class Loop:
                        merges=self.merge_grade(), evaluation=evaluation, step_back=step_backs,
                        reversed=self.rounds.get(number, {}).get("reversals", []),
                        context=self.rounds.get(number, {}).get("context"))
-        code, out = self.host.create_pr(self.cfg["base"], self.head_ref(branch), "{} (#{})".format(issue["title"], number), body)
+        code, out = self.host.create_pr(self.cfg["base"], self.head_ref(branch),
+                                        "{} (#{})".format(issue["title"], number), body, issue=number)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
         self.host.remove_label(number, self.cfg["ready_label"])
