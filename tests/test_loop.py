@@ -2056,8 +2056,10 @@ class TestAPass(unittest.TestCase):
         self.tmp.cleanup()
 
     def lines(self):
-        """The log without its USAGE lines, which the tests for usage read from raw_lines()."""
-        return [l for l in self.raw_lines() if l.split()[2] != "USAGE"]
+        """The log without its USAGE lines, or the BUDGET line for a run that reported no cost (#974): the tests
+        for usage and for max_issue_cost_usd read those from raw_lines()."""
+        return [l for l in self.raw_lines() if l.split()[2] != "USAGE"
+                and not (l.split()[2] == "BUDGET" and "max_issue_cost_usd can't see its spend" in l)]
 
     def raw_lines(self):
         return (self.work / ".loop" / "loop.log").read_text().splitlines()
@@ -2868,6 +2870,94 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(len(warned), 1)
         self.assertIn("reader_agent", warned[0])
 
+    # -- max_issue_cost_usd (#974): report_usage()'s stand-in reports $0.25 a run --
+
+    NO_COST = "reported no cost, so max_issue_cost_usd can't see its spend"
+
+    def no_cost_lines(self):
+        return [l.split(" ", 3)[3] for l in self.raw_lines() if l.split()[2] == "BUDGET" and self.NO_COST in l]
+
+    def test_a_run_over_the_cost_budget_blocks_the_issue_before_its_next_agent_and_keeps_the_build(self):
+        self.report_usage()
+        self.cfg["max_issue_cost_usd"] = 0.3  # the planner's $0.25 is under it; the build takes it to $0.50
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build"])
+        self.assertIn("issue edit 12 --add-label loop:blocked", "\n".join(self.calls()))
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertIn("spent $0.50 this run, over max_issue_cost_usd $0.30", self.comments()[0])
+        self.assertIn("round 1", git(self.work, "log", "--format=%s|%b", "main..loop/issue-12").stdout)
+
+    def test_with_both_budgets_the_one_passed_names_the_block(self):
+        self.report_usage()
+        self.cfg.update(max_issue_tokens=100, max_issue_cost_usd=5)
+        (self.state / "input-plan").write_text("50")  # 150 tokens and $0.25 after the planner
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan"])
+        self.assertIn("used 150 tokens this run, over max_issue_tokens 100", self.comments()[0])
+        self.assertNotIn("max_issue_cost_usd", self.comments()[0])
+        self.tearDown()
+        self.setUp()
+        self.report_usage()
+        self.cfg.update(max_issue_tokens=10_000_000, max_issue_cost_usd=0.3)
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build"])
+        self.assertIn("spent $0.50 this run, over max_issue_cost_usd $0.30", self.comments()[0])
+
+    def test_no_cost_budget_changes_nothing_and_says_nothing(self):
+        for value in (None, 0, 0.0):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                self.report_usage()
+                if value is None:
+                    self.cfg.pop("max_issue_cost_usd", None)
+                else:
+                    self.cfg["max_issue_cost_usd"] = value
+                self.assertEqual(self.go(), 0)
+                self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+                self.assertEqual(self.status()["issues"][0]["state"], "pr")
+                self.assertEqual([l for l in self.raw_lines() if l.split()[2] == "BUDGET"], [])
+                self.assertNotIn("max_issue_cost_usd", "\n".join(self.raw_lines()))
+
+    def test_a_cost_budget_that_isnt_dollars_above_zero_stops_the_run_before_any_issue_is_taken(self):
+        for value in (-1, "abc", "", True, False, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.cfg["max_issue_cost_usd"] = value
+                self.assertEqual(self.go(), 1)
+                self.assertIn("ERROR max_issue_cost_usd in loop.json: ", self.lines()[-1])
+                self.assertIn(repr(value), self.lines()[-1])
+                gh = self.state / "gh-calls"
+                self.assertNotIn("issue edit", gh.read_text() if gh.exists() else "")
+                self.assertEqual(self.started_steps(), [])
+
+    def test_cost_from_an_earlier_run_is_not_counted_and_not_deleted(self):
+        self.report_usage()
+        self.cfg["max_issue_cost_usd"] = 1
+        folder = self.work / ".loop" / "issue-12"
+        folder.mkdir(parents=True)
+        old = {"step": "build", "round": 1, "run_started": "2020-01-01T00:00:00", "reported": True,
+               "input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0,
+               "cost_usd": 50}
+        (folder / "usage.json").write_text(json.dumps([old]))
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        entries = json.loads((folder / "usage.json").read_text())
+        self.assertEqual(entries[0], old)
+        self.assertEqual(len(entries), 4)
+
+    def test_a_run_that_reports_no_cost_counts_as_nothing_and_says_so_once(self):
+        for value in (0.01, None):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                if value is not None:
+                    self.cfg["max_issue_cost_usd"] = value
+                self.assertEqual(self.go(), 0)
+                self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+                self.assertEqual(self.status()["issues"][0]["state"], "pr")
+                self.assertEqual(self.no_cost_lines(), ["plan round 0 " + self.NO_COST])
+
     def test_an_agent_that_will_not_start_is_recorded_as_not_reported(self):
         missing = str(Path(self.tmp.name) / "no-such-agent")
         self.cfg.update(agent=missing, reader_agent=missing)
@@ -3484,7 +3574,7 @@ class TestAPass(unittest.TestCase):
                     "verdicts", "fix_reasons", "tests_changed", "reversed", "conflict", "tokens", "cost_usd",
                     "agent", "reviewer", "ready_at", "first_seen", "held_seconds", "round_ends", "pr_opened_at",
                     "step_seconds", "validate_seconds", "model_rule", "models", "review_rules", "stepped_up_at",
-                    "step_back", "steps", "reason", "over_cap_tokens"}
+                    "step_back", "steps", "reason", "over_cap_tokens", "over_cap_cost_usd"}
 
     def history(self):
         path = self.work / ".loop" / "history.jsonl"
@@ -3627,6 +3717,19 @@ class TestAPass(unittest.TestCase):
         self.assertIn("over max_issue_tokens 250", self.comments()[0])
         # The tests ran before the budget check stopped the round, so they count; the review never started.
         self.assertEqual(line["validate_seconds"], {"tests": 3})
+
+    def test_the_history_line_gives_the_dollars_past_the_cost_budget(self):
+        for cap, outcome, over in ((0.3, "blocked", 0.2), (None, "pr", 0), (10, "pr", 0)):
+            with self.subTest(cap=cap):
+                self.tearDown()
+                self.setUp()
+                self.report_usage()
+                if cap is not None:
+                    self.cfg["max_issue_cost_usd"] = cap
+                self.go()
+                line = self.history()[0]
+                self.assertEqual(line["outcome"], outcome)
+                self.assertEqual(line["over_cap_cost_usd"], over)
 
     def test_each_issues_history_line_has_only_its_own_validate_parts(self):
         (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
@@ -7534,6 +7637,17 @@ class TestRunOne(unittest.TestCase):
         code, _ = self.one()
         self.assertEqual(code, 3)
         self.assertIn("used 150 tokens this run, over max_issue_tokens 100", self.row()["note"])
+
+    def test_a_block_over_max_issue_cost_usd_exits_3(self):
+        self.report_usage()
+        self.cfg["max_issue_cost_usd"] = 0.3  # $0.25 a run: the build takes it to $0.50
+        code, _ = self.one()
+        self.assertEqual(code, 3)
+        self.assertTrue(self.row()["note"].startswith("spent $0.50 this run, over max_issue_cost_usd $0.30"),
+                        self.row()["note"])
+        self.assertTrue(loop.OVER_BUDGET_NOTE.match("spent $1,234.50 this run, over max_issue_cost_usd $1,000.00"))
+        self.assertFalse(loop.OVER_BUDGET_NOTE.match("the reviewer said spent $0.50 this run, over "
+                                                     "max_issue_cost_usd $0.30"))
 
     def test_an_issue_it_cannot_read_exits_1_whatever_an_earlier_run_left_in_its_row(self):
         (self.work / ".loop").mkdir(exist_ok=True)
@@ -12423,6 +12537,24 @@ class TestProject(unittest.TestCase):
                 (self.project / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS, key: "mine"}))
                 self.assertEqual(loop.Loop(self.harness, project=self.project).cfg[key], "from entry")
                 (self.project / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS}))
+
+    def test_a_cost_budget_in_a_projects_entry_holds_that_project_alone(self):
+        cfg = json.loads((self.harness / "loop.json").read_text())
+        # The project's own loop.json is never read for it.
+        own = {"test_command": PROJECT_TESTS, "base": "develop"}
+        (self.project / "loop.json").write_text(json.dumps(dict(own, max_issue_cost_usd=0.01)))
+        self.assertEqual(loop.load_project_config(self.harness, self.project)["max_issue_cost_usd"], 0)
+        (self.project / "loop.json").write_text(json.dumps(own))
+        self.harness_config(dict(cfg, projects={"app": dict(cfg["projects"]["app"], max_issue_cost_usd=0.3)}))
+        self.assertEqual(loop.load_project_config(self.harness, self.project)["max_issue_cost_usd"], 0.3)
+        site = self.on_github("site")
+        (site / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS}))
+        self.assertEqual(loop.load_project_config(self.harness, site)["max_issue_cost_usd"], 0)
+        self.assertEqual(loop.load_config(self.harness)["max_issue_cost_usd"], 0)  # the factory's own loop
+        # The stand-in reports $0.25 a run: the plan and the build take this project's run to $0.50.
+        self.go()
+        self.assertEqual(self.budget_row()["state"], "blocked")
+        self.assertIn("spent $0.50 this run, over max_issue_cost_usd $0.30", self.budget_comment())
 
     def test_a_project_whose_loop_json_sets_a_machine_key_is_refused(self):
         site = self.on_github("site")

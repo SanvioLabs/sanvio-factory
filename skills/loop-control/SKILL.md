@@ -154,7 +154,22 @@ comment. A run already started finishes, so the overshoot is up to one run.
 Taking `loop:blocked` off and putting the ready label back starts a fresh
 budget. Say that only runs that report tokens count (`claude`), and that the
 loop warns at start-up about each agent that doesn't. Any other value stops
-`run` with an `ERROR` before it takes an issue.
+`run` with an `ERROR` before it takes an issue. Say too that the count includes
+cache reads, so it follows how much context the agents reread more than what
+they spent.
+
+`max_issue_cost_usd` (default 0, no budget) caps the dollars one run of an
+issue may spend, from the cost each agent reports. Set it to a number above 0,
+such as `5` or `2.50`, at the top level of the factory's `loop.json` or in a
+project's `projects` entry, never in the project's own `loop.json`. The loop
+checks it at the same points as `max_issue_tokens`, before each agent starts,
+and over the cap it blocks the issue with `spent $X.XX this run, over
+max_issue_cost_usd $Y.YY`. Say that it's checked only between agents, so a run
+can go over by up to one agent's spend, and that an agent that reports no cost
+counts as $0, with one `BUDGET` line a run saying so. With both set, whichever
+is passed first blocks the issue, and `run-one` exits 3 for either. Text,
+`true`, `false`, an empty string or a negative number stops `run` with an
+`ERROR` before it takes an issue.
 
 ## A project under projects/
 

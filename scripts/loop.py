@@ -31,7 +31,8 @@ review --pr never merges.
 changes nothing: try a rubric with it before auto_merge relies on it. docs/review-rubric.md has the rubric.
 
 `run-one --issue N` works that one open, ready-labelled issue from pickup to a pull request or a block,
-then exits: 0 for a pull request, 2 for a block, 3 for a block over max_issue_tokens, 1 for anything else.
+then exits: 0 for a pull request, 2 for a block, 3 for a block over max_issue_tokens or max_issue_cost_usd,
+1 for anything else.
 It lists no issues, takes no lock and opens no tmux window, for a container or CI job that runs one issue
 each, and refuses to start while a loop holds the lock here.
 
@@ -72,6 +73,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import platform
 import plistlib
@@ -252,6 +254,10 @@ DEFAULTS = {
     # Tokens one run of an issue may use, summed over its agents. Once a run is over, its next agent
     # isn't started and the issue is blocked. 0 means no budget. Only an agent that reports its usage is counted.
     "max_issue_tokens": 0,
+    # Dollars one run of an issue may spend, summed over what its agents report as their cost. Checked
+    # before each agent starts, as max_issue_tokens is: once a run is over, the issue is blocked. 0 means
+    # no budget. An agent that reports no cost counts as $0.
+    "max_issue_cost_usd": 0,
     # Whether each lessons.md entry also gets findings on why the lesson reached the agent late, from one
     # more reader_agent run over the run's session logs. Only true turns it on.
     "retro": False,
@@ -382,9 +388,11 @@ REFUSED = 125
 OVER_BUDGET = 1000
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
 STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
-# How a block note begins when this run went over max_issue_tokens: over_budget()'s reason, or
-# budget_reason()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
-OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
+# How a block note begins when this run went over max_issue_tokens or max_issue_cost_usd: over_budget()'s
+# reason, or budget_reason()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit
+# isn't one.
+OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens "
+                              r"|spent \$[\d,]+\.\d\d this run, over max_issue_cost_usd ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
 AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
 # A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
@@ -1139,6 +1147,20 @@ def budget(cfg):
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value, None
     return None, "isn't a whole number of tokens above 0 ({!r})".format(value)
+
+
+def cost_budget(cfg):
+    """(limit, None) from max_issue_cost_usd: None for no budget (absent, 0 or 0.0), else dollars above 0.
+
+    (None, why) for anything else, text, a bool, NaN and infinity included, so a typo never turns it off unseen.
+    """
+    value = cfg.get("max_issue_cost_usd")
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if value is None or (number and value == 0):
+        return None, None
+    if number and math.isfinite(value) and value > 0:
+        return value, None
+    return None, "isn't a number of dollars above 0 ({!r})".format(value)
 
 
 def duration(text):
@@ -5988,6 +6010,7 @@ class Loop:
                 # up to or null (#826): they only add keys, which a v 2 reader skips.
                 roles = self.role_cfg()
                 cap = budget(self.cfg)[0]
+                cost_cap = cost_budget(self.cfg)[0]
                 line = {"v": 2, "run": "{}-{}".format(number, started), "issue": number,
                         "project": self.project.name if self.project else None,
                         "started": started, "ended": datetime.now().isoformat(timespec="seconds"),
@@ -6001,6 +6024,10 @@ class Loop:
                         "tokens": tokens, "cost_usd": cost,
                         # Still v 2 (#871): the tokens past max_issue_tokens, 0 with no cap or tokens not reported.
                         "over_cap_tokens": max(0, tokens - cap) if cap and tokens is not None else 0,
+                        # Still v 2 (#974): the dollars past max_issue_cost_usd, to the cent, 0 with no cap or no
+                        # cost reported.
+                        "over_cap_cost_usd": (round(max(0, cost - cost_cap), 2)
+                                              if cost_cap and cost is not None else 0),
                         "agent": command_name(roles.get("agent")),
                         "reviewer": command_name(roles.get(self.reviewer())),
                         "model_rule": self.picked_rule(),
@@ -8038,7 +8065,7 @@ class Loop:
                 timer.cancel()
                 self.agents.discard(proc)
                 try:
-                    self.record_usage(number, step, round_no, usage, model, session)
+                    self.record_usage(number, step, round_no, usage, model, session, stopped=stopped)
                 except OSError as err:
                     # Never hides the run's own result.
                     self.log("ERROR", "could not record usage: {}".format(err.strerror or err), number)
@@ -8050,13 +8077,17 @@ class Loop:
             said = stray
         return proc.returncode, "".join(said)
 
-    def record_usage(self, number, step, round_no, usage, model=None, session=None):
+    def record_usage(self, number, step, round_no, usage, model=None, session=None, stopped=False):
         """Append one run to .loop/issue-N/usage.json, then put the issue's totals on its status row.
 
         usage is result_line()'s, or None when the run reported nothing: its entry says so, with null
         numbers, never 0. The totals cover every entry, so runs before a relabel count too. model is
         the one the run used, or None when nothing said which: the entry has null, the log "model unknown".
         session is the run's session id: the entry has it only when there is one.
+
+        The first entry of a run with no cost writes one BUDGET line, budget or not (#974): max_issue_cost_usd
+        counts it as $0. stopped is stream()'s stop over max_issue_tokens, whose null cost is the stop's, not
+        the agent's, and which has a BUDGET line of its own.
         """
         if number is None:
             return  # a review of someone else's pull request: no issue to record it on
@@ -8069,6 +8100,9 @@ class Loop:
             if session:
                 entry["session_id"] = session
             entries = self.usage(number)
+            # Read from usage.json, not kept in memory, so a restarted loop still says it once a run.
+            no_cost = entry.get("cost_usd") is None and not stopped and not any(
+                e.get("run_started") == started and e.get("cost_usd") is None for e in entries)
             entries.append(entry)
             folder = self.dir / "issue-{}".format(number)
             folder.mkdir(exist_ok=True)
@@ -8082,6 +8116,9 @@ class Loop:
             step, round_no, model or "model unknown", "not reported" if usage is None else
             "tokens {} cost {}".format("not reported" if tokens is None else "{:,}".format(tokens),
                                        "not reported" if cost is None else "${:,.2f}".format(cost))), number)
+        if no_cost:
+            self.log("BUDGET", "{} round {} reported no cost, so max_issue_cost_usd can't see its spend".format(
+                step, round_no), number)
 
     def run_tokens(self, number):
         """Tokens the issue's current run has used: the entries stamped with this run's start. A relabelled
@@ -8090,8 +8127,15 @@ class Loop:
             started = next((r.get("started") for r in self.status["issues"] if r["number"] == number), None)
             return usage_totals([e for e in self.usage(number) if e.get("run_started") == started])[0] or 0
 
-    def over_budget(self, number):
-        """Why the issue's next agent must not start, or None when it may."""
+    def run_cost(self, number):
+        """Dollars the issue's current run has spent, as run_tokens() counts tokens: a run that reported
+        no cost adds $0."""
+        with self.write_lock:
+            started = next((r.get("started") for r in self.status["issues"] if r["number"] == number), None)
+            return usage_totals([e for e in self.usage(number) if e.get("run_started") == started])[1] or 0
+
+    def over_tokens(self, number):
+        """Why the issue's next agent must not start under max_issue_tokens, or None when it may."""
         limit = budget(self.cfg)[0]
         if limit is None:
             return None
@@ -8100,10 +8144,25 @@ class Loop:
             return None
         return "used {:,} tokens this run, over max_issue_tokens {:,}".format(used, limit)
 
+    def over_budget(self, number):
+        """Why the issue's next agent must not start, or None when it may. Tokens are checked first, so
+        when a run is over both, the note is the tokens'."""
+        why = self.over_tokens(number)
+        if why:
+            return why
+        limit = cost_budget(self.cfg)[0]
+        if limit is None:
+            return None
+        spent = self.run_cost(number)
+        if spent <= limit:
+            return None
+        return "spent ${:,.2f} this run, over max_issue_cost_usd ${:,.2f}".format(spent, limit)
+
     def budget_reason(self, number):
-        """The block note after stream() stopped one of the issue's agents over max_issue_tokens: over_budget()'s
-        reason, or, when the stopped run's usage couldn't be written, what is known."""
-        return self.over_budget(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
+        """The block note after stream() stopped one of the issue's agents over max_issue_tokens: the token
+        reason, or, when the stopped run's usage couldn't be written, what is known. stream() stops only on
+        tokens, so this never names the cost budget."""
+        return self.over_tokens(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
 
     def budget_stop(self, number, step, round_no):
         """Block the issue after stream() stopped a reader (planner, reviewer or evaluator) over max_issue_tokens:
@@ -8812,7 +8871,8 @@ class Loop:
         folder = self.dir / "issue-{}".format(number)
         (folder / "evidence.md").unlink(missing_ok=True)  # an earlier run's
         if self.over_budget(number):
-            self.log("RETRO", "unclassified: over max_issue_tokens", number)
+            self.log("RETRO", "unclassified: over {}".format(
+                "max_issue_tokens" if self.over_tokens(number) else "max_issue_cost_usd"), number)
             return UNCLASSIFIED
         tree = self.worktrees() / "issue-{}".format(number)
         rounds = self.retro_rounds(number, outcomes, tree)
@@ -10488,6 +10548,10 @@ class Loop:
         if why:
             self.log("ERROR", "max_issue_tokens in loop.json: {}, so no issue is taken".format(why)[:200])
             return 1
+        why = cost_budget(self.cfg)[1]
+        if why:
+            self.log("ERROR", "max_issue_cost_usd in loop.json: {}, so no issue is taken".format(why)[:200])
+            return 1
         # Before the sandbox's own check, so a caller project missing network_allow is told it's a caller's need.
         found = caller_config_problem(self.cfg)
         if found:
@@ -11420,7 +11484,8 @@ def build_parser():
     run.add_argument("--hours", metavar="HOURS",
                      help='take issues only in these local hours, such as "Mon-Fri 09:00-17:00"; overrides loop.json')
     one_help = ("work one open, ready-labelled issue to a pull request or a block, then exit: 0 pull request, "
-                "2 blocked, 3 over max_issue_tokens, 1 anything else; lists no issues and takes no lock")
+                "2 blocked, 3 over max_issue_tokens or max_issue_cost_usd, 1 anything else; lists no issues "
+                "and takes no lock")
     one = sub.add_parser("run-one", help=one_help, description=one_help)
     one.add_argument("--issue", type=int, required=True, metavar="N", help="the issue to work")
     review = sub.add_parser("review", help="review each pull request that asks for you, once per commit")
