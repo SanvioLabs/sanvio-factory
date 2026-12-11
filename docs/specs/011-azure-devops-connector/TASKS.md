@@ -19,9 +19,10 @@ On Python 3.9 a `-k` that matches no test prints `Ran 0 tests` and exits 0, so e
 command below passes today. A task is proved only when its command runs the tests it
 names: read the count, and check the test fails before the change.
 
-This list covers Goal 4, the read-only session connector, which ships first
-(Q6). The loop, review and report goals get their tasks, from T009 on, in a
-later pass of plan-spec.
+Phase 1 is Goal 4, the read-only session connector, which shipped first (Q6).
+Phase 2 is Goal 1, the loop on Azure Repos, planned in plan-spec's second pass
+on 2026-12-10 (PLAN.md, *Second pass*). Reviews (Goal 2), and standup and
+work-report (Goal 3), get their tasks in a third pass.
 
 ## Phase 1: The read-only session connector (Goal 4)
 
@@ -74,11 +75,81 @@ later pass of plan-spec.
   - Verification: `python3 -m unittest tests.test_agent_hooks -k a_wiki_url -k options_anywhere -k any_depth_and_by_glob -k AzureDevOpsScopeFiles && python3 -m unittest tests.test_azure_devops_example`
   - Evidence: the 7 new tests failed before the change (failures=8, errors=1) and pass after. Ten mutations, one per change, each fail them. The reviewer's re-check found the token-command and scope-file fixes partial and the cache's name unmatched; the second round's tests failed before it (failures=4, errors=1) and pass after, and eight more mutations each fail them. The full hooks suite passes. The example's test passes with an untracked `.mcp.json` naming the server, and fails, naming the file without printing it, when one is tracked. test_agent_hooks, test_kiro_guard, test_usage_scrub, test_usage, test_check_setup, test_azure_devops_example, test_context_connector, test_steering, test_skills, test_devcontainer: OK. SEC-004's sign-in half deferred by Pat (2026-12-10)
 
+## Phase 2: The loop on Azure Repos (Goal 1)
+
+T011 to T020's commands name test files that don't exist yet, so each fails today. T021 and T022 name
+`-k` filters that match nothing today, so they run 0 tests and pass: read the count, as the note above says. T011 and T012 move code and nothing else: each also runs the
+loop's existing suites, which must pass with no test edited.
+
+- [ ] T011 The host seam, issue side: `discover`, `read_issue`, `dependencies`, `comment`, `block`, `retry_blocks`, `clear_blocked`, `run_one`'s checks, `scale`'s issue edits, `missing_labels`, `whoami` and `private_repo_problem` call named operations on a `GitHubHost`, which makes the same `gh` calls with the same argv. No behaviour changes
+  - Requirements: FS-003, REQ-011, US-005
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_loop_host -k IssueSide && python3 -m unittest tests.test_loop tests.test_loop_windows`
+- [ ] T012 The host seam, everything else: the pull request calls on `run`'s path (`open_pr`, `pr_review`, `scale`, `label_pr`, `tidy`, `close_tidied`, `update_pr`, `comment_on_pr`, `check_fork`), and `review`, `grade` and `auto_merge`'s calls, move into `GitHubHost` the same way. A test reads `loop.py`'s syntax tree and fails on any `self.gh(` outside `GitHubHost`
+  - Requirements: FS-003, REQ-011
+  - Depends on: T011
+  - Verification: `python3 -m unittest tests.test_loop_host -k NoGhOutsideTheHost && python3 -m unittest tests.test_loop tests.test_loop_windows`
+- [ ] T013 `scripts/azure_devops.py` reads an Azure Repos origin as organisation, project and repository: `https://dev.azure.com/...`, with or without a user, the SSH form, the older `<organisation>.visualstudio.com`, and a project or repository name with spaces percent-encoded. Anything else, github.com included, is not Azure Repos
+  - Requirements: REQ-001, AC-001
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureOrigin`
+- [ ] T014 The client and the fake backend. The client calls only its fixed list of method, path template and api-version, refusing any other unsent. Its base address is `https://dev.azure.com/<organisation>`, settable by no config or variable. It takes the token from `az` for Azure DevOps' resource in a subprocess of its own, keeps only its exit code when that fails, and sends it in a header only. It honours `Retry-After` and `X-RateLimit-Delay`, retries a 429 once, and logs one line per failed call naming the operation and status. `tests/fake_azure_devops.py` serves exactly the list, records each call, and fails the test on a 405. Confirm the resource ID against `az`'s own documentation and record its source here
+  - Requirements: FS-002, SEC-001, NFR-001, NFR-002, OBS-002, REQ-009, AC-007
+  - Depends on: T013
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureClient`
+- [ ] T015 A work item's description and comments become the text the loop reads: Markdown as it comes, HTML through a reader on `html.parser` that keeps headings, lists, links and code, so `## Scope`, `Depends on` and a caller's sections parse. Hidden content (HTML comments, `display:none`, `<script>`, `<style>`) is flagged as `<!--` is. Confirm from the REST reference how a response says a field's format
+  - Requirements: SEC-003, REQ-002
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_loop_azure -k WorkItemText`
+- [ ] T016 `AzureHost`'s issue side, against the fake. It finds ready work items by WIQL and matches the tag exactly itself. It reads open and done from each type's state categories, and skips one assigned to someone else. It reads a work item with its links and comments. Dependencies come from `Depends on` lines and Predecessor links: met when Completed and a linked pull request was completed into `base`. It comments in Markdown, and changes tags with a `test` on `/rev`. Each project needs both tags, or the identity's right to create them. Visibility comes from the project. Confirm `System.Tags`' patch format and the tag permission, and record both here
+  - Requirements: REQ-002, REQ-004, FS-004, US-001
+  - Depends on: T011, T014, T015
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureIssues`
+- [ ] T017 `AzureHost`'s pull request side, against the fake. It finds an open pull request by source branch and opens one into `base` with `workItemRefs`. It comments on a pull request as a new thread, and reads a pull request's state for `tidy` and `update_prs`. Once one is open, it reads the policy evaluations and logs one `POLICY` line per required policy that's rejected or running, doing nothing about them. The push stays `git push`
+  - Requirements: REQ-003, REQ-009, AC-007
+  - Depends on: T012, T014
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzurePulls`
+- [ ] T018 Wiring. `project_root()` accepts an Azure Repos origin and still refuses every other host with today's line. A project gets its host from origin, and the factory's own loop stays on GitHub. An Azure DevOps project is refused at start, with one `ERROR` line each, for: no cleared `company/DATA.md` row for its organisation and project (through `guard.ado_cleared()`), `fork`, `auto_merge`, `review_label` or `label_own_prs`, or caller mode. `review` and `grade` refuse it too (Goal 2)
+  - Requirements: REQ-001, AC-001, PRIV-002, US-005, FS-001
+  - Depends on: T013, T016, T017
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureProject`
+- [ ] T019 One run end to end against the fake. A work item tagged ready ends with one pull request into `base` linked to it, and the ready tag is off. A work item whose rounds run out ends tagged `loop:blocked`, with one comment saying why, and no pull request. `loop.log` names work items `#N` and pull requests `!N`, and `START` names the host. Confirm `!N` is Azure DevOps' pull request mention
+  - Requirements: AC-002, AC-003, REQ-002, REQ-003, REQ-004, OBS-001, US-001
+  - Depends on: T018
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureRun`
+- [ ] T020 Sign-in and secrets. Each of these stops `run` with one line before anything is taken, and the fake records no write: no `az`, a signed-out `az`, a 401, a 403, and an identity lacking a permission in the plan's table (read through Azure DevOps' permission-evaluation call; confirm it). A fake `az` prints a sentinel token, and the sentinel never shows in `.loop/`, `loop.log` or a prompt. `AZURE_DEVOPS_EXT_PAT` is stripped from agents' environment, and `AZURE_CONFIG_DIR`'s folder is denied in the sandbox. Every command, run against a fake that refuses completing, approving and voting, never asks for one
+  - Requirements: REQ-010, AC-008, SEC-001, SEC-002, REQ-009, AC-007
+  - Depends on: T019
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureSignIn -k AzureSecrets -k NeverCompletes`
+- [ ] T021 `check_setup.py`, for a project with an Azure Repos origin, checks that its `company/DATA.md` row is cleared, that `az` is signed in, and that `git` can reach origin (exit codes only). It warns when the sign-in sees projects no row clears, giving the count and never the names. That is SEC-004's sign-in half, deferred from Phase 1
+  - Requirements: SEC-004, REQ-010, PRIV-002, NFR-002
+  - Depends on: T018
+  - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsLoop`
+- [ ] T022 The docs: [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) gets the loop on Azure Repos (tags, the host per project, what's refused, the request rate); [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md) gets tagging a work item in place of `gh issue edit`; [`steering/tickets.md`](../../../steering/tickets.md) gets a work item's description; [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md) gets the loop's setup, the permissions table and Git Credential Manager; [`CHANGELOG.md`](../../../CHANGELOG.md) gets an entry with its `**Controls:**` line
+  - Requirements: US-001, SEC-004, PRIV-002
+  - Depends on: T019, T020, T021
+  - Verification: `python3 -m unittest tests.test_azure_devops_example -k loop && python3 -m unittest tests.test_steering tests.test_skills`
+- [ ] T023 The full suite and bandit pass, and no GitHub test's expected result changed since T011's parent commit
+  - Requirements: REQ-011, AC-009
+  - Depends on: T022
+  - Verification: `python3 -m unittest discover -s tests && uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
+
 ## Final Verification
 
 Run each applicable check fresh, read the exit code and the full output, and
 record passing-with-evidence or failing-with-evidence under Verification
 Evidence, never "probably passes". The `verify-done` skill does exactly this.
+
+Phase 2 (Goal 1):
+
+- [ ] Acceptance criteria pass (AC-001, AC-002, AC-003, AC-007, AC-008's `run` half, AC-009)
+- [ ] Unit tests pass: `python3 -m unittest discover -s tests`
+- [ ] Security requirements verified (SEC-001 to SEC-004)
+- [ ] Linting passes: the bandit line below
+- [ ] Documentation updated
+- [ ] Independent review completed (`review-spec`), from a session that didn't build Phase 2
+
+Phase 1 (Goal 4):
 
 - [x] Acceptance criteria pass (AC-006, AC-008's sign-in part, AC-009)
 - [x] Unit tests pass: `python3 -m unittest discover -s tests`
@@ -145,52 +216,52 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 
 ## Requirement Traceability
 
-`DEFERRED` means planned in the next pass of plan-spec, after Goal 4 ships
-(Q6), not dropped.
+`PLANNED` means a Phase 2 task covers it and hasn't run yet. `DEFERRED` means planned in the third pass of
+plan-spec (Goals 2 and 3), not dropped.
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| REQ-001 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-001 | DEFERRED |
-| REQ-002 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-002 | DEFERRED |
-| REQ-003 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-002 | DEFERRED |
-| REQ-004 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) | AC-003 | DEFERRED |
-| REQ-005 | later pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
-| REQ-006 | later pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
-| REQ-007 | later pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
+| REQ-001 | T013, T018 | `scripts/azure_devops.py`, [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
+| REQ-002 | T015, T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureIssues`, `-k AzureRun` | PLANNED |
+| REQ-003 | T017, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzurePulls`, `-k AzureRun` | PLANNED |
+| REQ-004 | T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| REQ-005 | third pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
+| REQ-006 | third pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
+| REQ-007 | third pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| REQ-009 | later pass | the backend's calls | AC-007 | DEFERRED |
-| REQ-010 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
-| REQ-011 | T008 | the whole suite | `python3 -m unittest discover -s tests` | PASS |
-| AC-001 | later pass | | | DEFERRED |
-| AC-002 | later pass | | | DEFERRED |
-| AC-003 | later pass | | | DEFERRED |
-| AC-004 | later pass | | | DEFERRED |
-| AC-005 | later pass | | | DEFERRED |
+| REQ-009 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| REQ-010 | T005; `run`'s half T020, T021; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
+| REQ-011 | T008; Phase 2 T011, T012, T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
+| AC-001 | T013, T018 | `scripts/azure_devops.py`, [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
+| AC-002 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| AC-003 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| AC-004 | third pass | | | DEFERRED |
+| AC-005 | third pass | | | DEFERRED |
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| AC-007 | later pass | | | DEFERRED |
-| AC-008 | T005; the commands' half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
-| AC-009 | T008 | the whole suite | `python3 -m unittest discover -s tests` | PASS |
-| FS-001 | later pass | | | DEFERRED |
-| FS-002 | later pass | | | DEFERRED |
-| FS-003 | later pass | | | DEFERRED |
-| FS-004 | later pass | | | DEFERRED |
-| SEC-001 | T003, T004, T009, T010 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials` | PASS |
-| SEC-002 | later pass | | | DEFERRED |
-| SEC-003 | later pass | | | DEFERRED |
-| SEC-004 | T004; the sign-in's half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | IN PROGRESS |
+| AC-007 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| AC-008 | T005; `run`'s half T020; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
+| AC-009 | T008; Phase 2 T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
+| FS-001 | T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
+| FS-002 | T014 | `tests/fake_azure_devops.py` | `-k AzureClient` | PLANNED |
+| FS-003 | T011, T012 | [`scripts/loop.py`](../../../scripts/loop.py) `GitHubHost` | `tests.test_loop_host` | PLANNED |
+| FS-004 | T016 | [`scripts/loop.py`](../../../scripts/loop.py) `AzureHost` | `-k AzureIssues` | PLANNED |
+| SEC-001 | T003, T004, T009, T010; the loop's token T014, T020 | `guard.py`, `check_setup.py`, `scripts/azure_devops.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials`; `-k AzureSecrets` | IN PROGRESS |
+| SEC-002 | T020 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureSecrets` | PLANNED |
+| SEC-003 | T015 | `scripts/azure_devops.py` | `-k WorkItemText` | PLANNED |
+| SEC-004 | T004; the sign-in's half T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | SEC-005 | T002, T010 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | PASS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
-| PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | PASS |
+| PRIV-002 | T002, T005, T007; the loop's refusal T018, T021 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn`, `-k AzureProject`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
-| OBS-001 | later pass | | | DEFERRED |
-| OBS-002 | later pass | | | DEFERRED |
-| NFR-001 | later pass | | | DEFERRED |
-| NFR-002 | T004, T005 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOps` | PASS |
-| US-001 | later pass | | | DEFERRED |
-| US-002 | later pass | | | DEFERRED |
-| US-003 | later pass | | | DEFERRED |
+| OBS-001 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| OBS-002 | T014 | `scripts/azure_devops.py` | `-k AzureClient` | PLANNED |
+| NFR-001 | T014 | `scripts/azure_devops.py` | `-k AzureClient` | PLANNED |
+| NFR-002 | T004, T005; Phase 2 T014, T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py), `scripts/azure_devops.py` | `-k AzureDevOps`, `-k AzureClient` | IN PROGRESS |
+| US-001 | T016, T019, T022 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| US-002 | third pass | | | DEFERRED |
+| US-003 | third pass | | | DEFERRED |
 | US-004 | T001, T006 | `guard.py`, [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
-| US-005 | later pass | | | DEFERRED |
+| US-005 | T011, T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
 
 ## Review Findings
 
