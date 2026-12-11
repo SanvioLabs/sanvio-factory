@@ -13764,7 +13764,8 @@ class TestLabelOwnPrs(unittest.TestCase):
     OPENED = "https://example.test/pull/1"
 
     def adds(self):
-        return [c for c in self.calls() if "--add-label" in c]
+        """review_label's adds alone: review_hold_label's are TestReviewHold's."""
+        return [c for c in self.calls() if "--add-label needs-review" in c]
 
     def opened_then_pushed_to(self):
         """A pull request opened, then the issue put back while it's open and pushed to."""
@@ -13807,6 +13808,188 @@ class TestLabelOwnPrs(unittest.TestCase):
         self.opened_then_pushed_to()
         self.assertFalse(any(c.startswith("issue edit") and "--add-label needs-review" in c for c in self.calls()),
                          self.calls())
+
+
+class TestReviewHold(unittest.TestCase):
+    """review_hold_label (#967): a round on the loop's open pull request puts the label on as it starts and takes it
+    off just before its push, so outside review agents that skip by label review only the finished change. A pull
+    request the loop opens gets none, one the loop blocks keeps it, and a label that can't be added or removed is
+    one WARN line, never a block."""
+
+    setUp, tearDown, lines, raw_lines, status, calls, go = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.lines, TestAPass.raw_lines, TestAPass.status,
+        TestAPass.calls, TestAPass.go)
+    other, push_from_other, pr, open_pr, origin_head = (
+        TestRoundOnOpenPullRequest.other, TestRoundOnOpenPullRequest.push_from_other, TestRoundOnOpenPullRequest.pr,
+        TestRoundOnOpenPullRequest.open_pr, TestRoundOnOpenPullRequest.origin_head)
+    opened_then_pushed_to = TestLabelOwnPrs.opened_then_pushed_to
+    URL = TestRoundOnOpenPullRequest.URL
+    ADD = "pr edit {} --add-label skip-review".format(URL)
+    REMOVE = "pr edit {} --remove-label skip-review".format(URL)
+    PUSH = "GIT push"
+
+    def pushes(self, fail=False):
+        """From here on, each git push the loop makes is a line of its own among the gh calls, so its order against
+        them shows; with fail, the push is refused without reaching origin."""
+        real, state = loop.Loop.git, self.state
+
+        def git(run, *args, cwd=None):
+            if args[:1] == ("push",):
+                with open(state / "gh-calls", "a") as calls:
+                    calls.write(self.PUSH + "\n")
+                if fail:
+                    return 1, "! [rejected] loop/issue-12 (fetch first)"
+            return real(run, *args, cwd=cwd)
+        patcher = mock.patch.object(loop.Loop, "git", git)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def round_on_the_open_pr(self, **flags):
+        """A pull request opened, then the issue put back while it's open: the round's run. Each flag in flags is a
+        state file written before that run."""
+        self.assertEqual(self.go(), 0)
+        self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        for name in flags:
+            (self.state / name.replace("_", "-")).write_text("")
+        return self.go()
+
+    def held(self):
+        return [c for c in self.calls() if "skip-review" in c]
+
+    def row(self):
+        return [r for r in self.status()["issues"] if r["number"] == 12][0]
+
+    def warns(self):
+        return [l for l in self.lines() if l.split()[2] == "WARN" and "skip-review" in l]
+
+    def fresh(self):
+        """A fresh clone and state, for a test's second case."""
+        self.doCleanups()
+        self.tearDown()
+        self.setUp()
+
+    def test_it_is_on_by_default_and_a_machine_key(self):
+        self.assertEqual(loop.DEFAULTS["review_hold_label"], "skip-review")
+        self.assertIn("review_hold_label", loop.MACHINE_KEYS)
+        self.assertNotIn("review_hold_label", loop.PROJECT_KEYS)
+
+    def test_a_round_puts_it_on_then_takes_it_off_just_before_its_push(self):
+        self.assertEqual(self.go(), 0)
+        self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        self.pushes()
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any("PR updated " + self.URL in l for l in self.lines()), self.lines())
+        calls = self.calls()
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        add, remove = calls.index(self.ADD), calls.index(self.REMOVE)
+        self.assertLess(add, remove)
+        self.assertNotIn(self.PUSH, calls[add:remove], "a push went out while the label was on")
+        self.assertEqual(calls[remove + 1:].count(self.PUSH), 1, calls[remove:])
+        self.assertEqual(self.warns(), [])
+
+    def test_a_pull_request_the_loop_opens_gets_no_label(self):
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any("PR opened" in l for l in self.lines()), self.lines())
+        self.assertEqual(self.held(), [])
+
+    def test_a_round_the_loop_blocks_before_its_push_keeps_it(self):
+        head = self.push_from_other(name="feature.txt")  # the tests pass on the head as it is
+        self.open_pr()
+        (self.state / "build-noop").write_text("")
+        self.go()
+        self.assertEqual(self.origin_head(), head)
+        self.assertEqual(self.row()["state"], "blocked")
+        self.assertIn("changed nothing", self.row()["note"])
+        self.assertEqual(self.held(), [self.ADD])
+
+    def test_a_push_that_fails_puts_it_back_and_blocks_as_before(self):
+        self.assertEqual(self.go(), 0)
+        before = self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        self.pushes(fail=True)
+        self.go()
+        self.assertEqual(self.origin_head(), before)
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE, self.ADD])
+        calls = self.calls()
+        adds = [i for i, c in enumerate(calls) if c == self.ADD]
+        self.assertLess(calls.index(self.REMOVE), calls.index(self.PUSH))
+        self.assertLess(calls.index(self.PUSH), adds[-1], "the label wasn't put back after the failed push")
+        self.assertEqual(self.row()["state"], "blocked")
+        self.assertTrue(self.row()["note"].startswith("push failed: "), self.row()["note"])
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+
+    def test_an_empty_label_turns_it_off(self):
+        self.cfg["review_hold_label"] = ""
+        self.opened_then_pushed_to()
+        self.assertEqual(self.held(), [])
+
+    def test_it_is_independent_of_label_own_prs_and_review_label(self):
+        self.opened_then_pushed_to()  # the defaults: label_own_prs off, review_label empty
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertFalse(any("needs-review" in c for c in self.calls()), self.calls())
+        self.fresh()
+        self.cfg.update(review_label="needs-review", label_own_prs=True)
+        self.opened_then_pushed_to()
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertIn("pr edit {} --add-label needs-review".format(self.URL), self.calls())
+
+    def test_it_touches_only_the_issue_s_own_pull_request_and_none_of_the_issue_s_labels(self):
+        self.opened_then_pushed_to()
+        self.assertFalse(any(c.startswith("issue edit") and "skip-review" in c for c in self.calls()), self.calls())
+        self.assertTrue(all(c.startswith("pr edit {} ".format(self.URL)) for c in self.calls()
+                            if c.startswith("pr edit")), self.calls())
+
+    def issue_edits(self, run):
+        """The issue's label calls from run(), with the hold on and then off, each on a fresh clone and state."""
+        found = []
+        for i, label in enumerate(("skip-review", "")):
+            if i:
+                self.fresh()
+            self.cfg["review_hold_label"] = label
+            run()
+            found.append([c for c in self.calls() if c.startswith("issue edit")])
+        return found
+
+    def test_the_ready_and_blocked_labels_are_moved_as_they_are_without_it(self):
+        held, plain = self.issue_edits(self.opened_then_pushed_to)
+        self.assertEqual(held, plain)
+        self.assertIn("issue edit 12 --remove-label loop-ready", held)
+
+        def changed_nothing():
+            self.push_from_other(name="feature.txt")
+            self.open_pr()
+            (self.state / "build-noop").write_text("")
+            self.go()
+        self.fresh()
+        held, plain = self.issue_edits(changed_nothing)
+        self.assertEqual(held, plain)
+        self.assertIn("issue edit 12 --add-label loop:blocked", held)
+
+    def test_a_label_that_can_t_be_added_or_removed_is_one_warn_and_the_round_still_pushes(self):
+        self.assertEqual(self.round_on_the_open_pr(pr_edit_fails=True), 0)
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertTrue(any("PR updated " + self.URL in l for l in self.lines()), self.lines())
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertFalse(any("BLOCKED" in l for l in self.lines()), self.lines())
+        warns = self.warns()
+        self.assertEqual(len(warns), 1, self.lines())
+        self.assertIn("couldn't add label skip-review to " + self.URL, warns[0])
+
+    def test_a_host_that_labels_no_pull_request_gets_no_call_and_no_warn(self):
+        # The Azure DevOps host against its fake is test_loop_azure's. Here, an AzureHost stand-in that records its
+        # label calls, so what's shown is that the loop never asks, not that the host refuses.
+        run = loop.Loop(self.work, self.cfg)
+        asked = []
+        host = mock.create_autospec(loop.AzureHost, instance=True)
+        host.add_pr_label.side_effect = host.remove_pr_label.side_effect = lambda *a: asked.append(a) or (1, "no")
+        run.__dict__["_host"] = host
+        for on in (True, False):
+            run.hold_pr(self.URL, 12, on)
+        self.assertEqual(asked, [])
+        log = self.work / ".loop" / "loop.log"
+        self.assertFalse(log.exists() and "WARN" in log.read_text())
 
 
 class TestReviewLabelIsAMachineKey(unittest.TestCase):

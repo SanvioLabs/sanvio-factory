@@ -272,6 +272,11 @@ DEFAULTS = {
     # Whether run puts review_label on each pull request it opens or pushes to, so `review` picks it up. Only
     # true turns it on, and only with review_label set. A machine key.
     "label_own_prs": False,
+    # A label run puts on its open pull request when a round on it starts, and takes off just before that round's
+    # push, so outside review agents that skip by label review only the finished change (#967). A pull request
+    # the loop blocks keeps it. An empty string turns it off. Independent of label_own_prs and review_label.
+    # GitHub only. A machine key: a clone anyone can push to mustn't choose what outside review agents skip.
+    "review_hold_label": "skip-review",
     # The GitHub logins whose marked review comment a round reads, such as the person who dispatched an issue
     # to this loop as a factory. Empty means the login the loop runs as. A machine key: a clone anyone can
     # push to mustn't choose whose words reach the planner.
@@ -5222,6 +5227,9 @@ class GitHubHost:
     def add_pr_label(self, pr, label):
         return self.gh("pr", "edit", pr, "--add-label", label)
 
+    def remove_pr_label(self, pr, label):
+        return self.gh("pr", "edit", pr, "--remove-label", label)
+
     def pr_closed(self, pr):
         """'STATE CLOSEDAT', CLOSEDAT empty while it's open."""
         return self.gh("pr", "view", pr, "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
@@ -5613,6 +5621,9 @@ class AzureHost:
         return self.not_here("a fork")
 
     def add_pr_label(self, pr, label):
+        return self.not_here("labelling a pull request")
+
+    def remove_pr_label(self, pr, label):
         return self.not_here("labelling a pull request")
 
     def comment_kinds(self, number):
@@ -9068,6 +9079,7 @@ class Loop:
             if not self.from_remote(number, tree, branch, pr):
                 return
             self.reopened[number] = pr
+            self.hold_pr(pr["url"], number, True)  # outside review agents wait for this round's push (#967)
             _, head = self.git("rev-parse", "HEAD", cwd=tree)
             review = self.pr_review(pr, head.strip())
         if not self.setup(number, tree):
@@ -9599,9 +9611,15 @@ class Loop:
             self.reopened.pop(number, None)
             return self.block(number, "the round changed nothing on pull request #{}, so it pushed nothing".format(
                 reopened["number"]))
+        if reopened:
+            # Off before the push, not after: GitHub's push event carries the labels the pull request has then,
+            # and an agent that skips by label would skip the finished change (#967).
+            self.hold_pr(reopened["url"], number, False)
         with self.git_lock:  # -u writes the clone's one config file, which two pushes can't both lock
             code, out = self.git("push", "-q", "-u", self.remote(), branch)
         if code != 0:
+            if reopened:
+                self.hold_pr(reopened["url"], number, True)  # not ready: the issue blocks
             return self.block(number, "push failed: " + out.strip()[:200])
         if sha_code == 0 and sha.strip():
             self.mark(number, pushed=sha.strip())  # tidy() needs it if the pull request is rebased
@@ -9665,6 +9683,25 @@ class Loop:
         code, out = self.host.add_pr_label(url, label)
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
+
+    def hold_pr(self, url, number, on):
+        """Put review_hold_label on the pull request at url, on true, or take it off, so outside review agents that
+        skip by label wait while a round works on it (#967). Off with the label empty, and on Azure DevOps, which
+        labels no pull request, so it would only ever warn. A label that can't be added or removed is one WARN line
+        per run and nothing else: the round goes on, and only the agents' wait is lost."""
+        label = self.cfg.get("review_hold_label")
+        if not label or isinstance(self.host, AzureHost):
+            return
+        code, out = (self.host.add_pr_label if on else self.host.remove_pr_label)(url, label)
+        if code == 0:
+            return
+        with self.write_lock:
+            if "review_hold_label" in self.said:
+                return
+            self.said.add("review_hold_label")
+            self.log("WARN", "couldn't {} label {} {} {}, so outside review agents that skip by it {}: {} (said once "
+                     "per run)".format("add" if on else "take", label, "to" if on else "off", url,
+                                       "won't wait" if on else "may skip this push", out.strip()[:200]), number)
 
     def record_closed(self, row, state, closed):
         """Keep on the issue's row that its pull request was merged or closed, and GitHub's time for it, so the

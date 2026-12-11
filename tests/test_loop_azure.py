@@ -789,7 +789,8 @@ class AzurePulls(OnTheFake, unittest.TestCase):
 
     def test_what_goal_1_doesnt_do_is_refused_without_a_call(self):
         for name, args in (("fork_repo", ("o/r",)), ("add_pr_label", (self.URL.format(11), "review")),
-                           ("comment_kinds", (11,)), ("edit_comment", (1, "x")), ("post_comment", (11, "x")),
+                           ("remove_pr_label", (self.URL.format(11), "review")), ("comment_kinds", (11,)),
+                           ("edit_comment", (1, "x")), ("post_comment", (11, "x")),
                            ("open_pulls", ([], [])), ("pull", (11,)), ("named_runs", ("a" * 40,)),
                            ("check_runs", ("a" * 40,)), ("statuses", ("a" * 40,)), ("pr_head", (11,)),
                            ("pr_merge_state", (11,)), ("merge", (11, "squash", "a" * 40)),
@@ -798,6 +799,16 @@ class AzurePulls(OnTheFake, unittest.TestCase):
             self.assertEqual(code, 1, name)
             self.assertIn("Azure DevOps", out, name)
         self.assertEqual(self.fake.recorded, [])
+
+    def test_the_review_hold_label_is_off_quietly_on_azure_devops(self):
+        # #967: review_hold_label is on by default, and Azure DevOps labels no pull request, so a round there makes
+        # no call for it and logs no WARN it could do nothing about.
+        self.assertEqual(self.loop.cfg["review_hold_label"], "skip-review")
+        for on in (True, False):
+            self.loop.hold_pr(self.URL.format(11), 12, on)
+        self.assertEqual(self.fake.recorded, [])
+        log = self.loop.dir / "loop.log"
+        self.assertFalse(log.exists() and "WARN" in log.read_text(), log.read_text() if log.exists() else "")
 
     def test_github_host_takes_the_work_item_and_asks_gh_the_same(self):
         calls = []
