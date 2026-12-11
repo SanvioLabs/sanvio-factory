@@ -130,7 +130,14 @@ class Boards:
     add(id, title, ...) puts a work item in. Its tags are a list; its state a name the type's states map to a
     category, as Azure Boards' Basic process does unless states says otherwise. depends_on lists its
     predecessors, prs the pull request ids it links to. A tag change carrying a stale /rev test gets the 412 a
-    failed JSON Patch test gets."""
+    failed JSON Patch test gets.
+
+    pull(id, ...) puts a pull request in, in the shape Azure Repos returns, and evaluation(id, ...) a policy
+    evaluation on one. Opening a pull request with no workItemRefs, or a description over DESCRIPTION_MOST, is
+    refused with a 400, and a second active one from the same branch into the same target with a 409. fail[name]
+    = (status, body) makes that call fail."""
+
+    DESCRIPTION_MOST = 4000
 
     STATES = {"Issue": [{"name": "To Do", "category": "Proposed"}, {"name": "Doing", "category": "InProgress"},
                         {"name": "Done", "category": "Completed"}, {"name": "Removed", "category": "Removed"}]}
@@ -138,12 +145,42 @@ class Boards:
     def __init__(self, fake, organisation="fabrikam-example", project="Fabrikam Fiber", visibility="private"):
         self.fake, self.organisation, self.project, self.visibility = fake, organisation, project, visibility
         self.items, self.pulls, self.comments, self.tags = {}, {}, {}, []
+        self.threads, self.policies, self.fail = {}, {}, {}
+        self.project_id, self.repo_id, self.next_pr = "p-guid", "r-guid", 100
         self.states = dict(self.STATES)
         for name, fn in (("wiql", self.wiql), ("work_items", self.work_items), ("work_item", self.work_item),
                          ("update_work_item", self.update), ("add_comment", self.add_comment),
                          ("type_states", self.type_states), ("tags", self.list_tags), ("project", self.read_project),
-                         ("pull_request", self.pull_request)):
-            fake.handle(name, fn)
+                         ("pull_request", self.pull_request), ("pull_requests", self.pull_requests),
+                         ("create_pull_request", self.create_pull_request), ("create_thread", self.create_thread),
+                         ("policy_evaluations", self.policy_evaluations)):
+            fake.handle(name, self.failing(name, fn))
+
+    def failing(self, name, fn):
+        return lambda call: (*self.fail[name], {}) if name in self.fail else fn(call)
+
+    def web_url(self):
+        return "https://dev.azure.com/{}/{}/_git/web".format(self.organisation, self.project.replace(" ", "%20"))
+
+    def pull(self, id, source="loop/issue-3", target="main", status="active", head="a" * 40, fork=False,
+             closed=None, **more):
+        pr = {"pullRequestId": id, "status": status, "sourceRefName": "refs/heads/" + source,
+              "targetRefName": "refs/heads/" + target, "lastMergeSourceCommit": {"commitId": head},
+              "repository": {"id": self.repo_id, "name": "web", "webUrl": self.web_url(),
+                             "project": {"id": self.project_id, "name": self.project}}}
+        if closed:
+            pr["closedDate"] = closed
+        if fork:
+            pr["forkSource"] = {"name": "refs/heads/" + source, "repository": {"id": "someone-elses"}}
+        pr.update(more)
+        self.pulls[id] = pr
+        return pr
+
+    def evaluation(self, pr, name, status, blocking=True):
+        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(self.project_id, pr)
+        self.policies.setdefault(artifact, []).append({
+            "evaluationId": "e{}".format(len(self.policies.get(artifact, []))), "artifactId": artifact,
+            "status": status, "configuration": {"isBlocking": blocking, "type": {"displayName": name}}})
 
     def add(self, id, title="A work item", description="", tags=(), state="To Do", kind="Issue", assigned=None,
             depends_on=(), prs=()):
@@ -214,3 +251,40 @@ class Boards:
     def pull_request(self, call):
         pr = self.pulls.get(int(call["params"]["id"])) if call["params"]["id"].isdigit() else None
         return (200, pr, {}) if pr else (404, {"message": "not found"}, {})
+
+    def pull_requests(self, call):
+        query = call["query"]
+        source = query.get("searchCriteria.sourceRefName")
+        status = query.get("searchCriteria.status", "active")
+        found = [pr for _, pr in sorted(self.pulls.items())
+                 if (source is None or pr.get("sourceRefName") == source)
+                 and (status == "all" or pr.get("status") == status)]
+        found = found[:int(query.get("$top", "101"))]
+        return 200, {"count": len(found), "value": found}, {}
+
+    def create_pull_request(self, call):
+        body = call["body"] or {}
+        if not body.get("workItemRefs"):
+            return 400, {"message": "the fake refuses a pull request linked to no work item"}, {}
+        if len(body.get("description") or "") > self.DESCRIPTION_MOST:
+            return 400, {"message": "description too long"}, {}
+        for pr in self.pulls.values():
+            if pr.get("status") == "active" and pr.get("sourceRefName") == body.get("sourceRefName") and \
+                    pr.get("targetRefName") == body.get("targetRefName"):
+                return 409, {"message": "an active pull request for the source and target branch already exists"}, {}
+        self.next_pr += 1
+        source, target = (body.get(k, "")[len("refs/heads/"):] for k in ("sourceRefName", "targetRefName"))
+        pr = self.pull(self.next_pr, source, target, title=body.get("title"), description=body.get("description"),
+                       workItemRefs=body.get("workItemRefs"))
+        return 201, pr, {}
+
+    def create_thread(self, call):
+        id = int(call["params"]["id"]) if call["params"]["id"].isdigit() else None
+        if id not in self.pulls:
+            return 404, {"message": "not found"}, {}
+        self.threads.setdefault(id, []).append(call["body"])
+        return 200, dict(call["body"], id=len(self.threads[id])), {}
+
+    def policy_evaluations(self, call):
+        found = self.policies.get(call["query"].get("artifactId"), [])
+        return 200, {"count": len(found), "value": found}, {}

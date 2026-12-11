@@ -428,9 +428,8 @@ def jwt(claims):
     return "{}.{}.{}".format(part({"typ": "JWT"}), part(claims), SENTINEL)
 
 
-class AzureIssues(unittest.TestCase):
-    """T016: AzureHost's issue side, against the fake. The loop's own steps (discover, dependencies, block) run
-    unchanged and read the answers in the shapes GitHubHost gives them."""
+class OnTheFake:
+    """An AzureHost on the loop, against the fake backend, with a fake az that prints a token."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -462,6 +461,11 @@ class AzureIssues(unittest.TestCase):
 
     def tearDown(self):
         self.assertEqual(self.fake.refused, [], "the host made a call the fake doesn't serve")
+
+
+class AzureIssues(OnTheFake, unittest.TestCase):
+    """T016: AzureHost's issue side, against the fake. The loop's own steps (discover, dependencies, block) run
+    unchanged and read the answers in the shapes GitHubHost gives them."""
 
     def test_the_ready_list_is_open_work_items_carrying_the_tag_exactly(self):
         self.boards.add(3, "Three", "<div>Add <b>retry</b></div>", tags=["loop-ready", "bug"],
@@ -624,3 +628,181 @@ class AzureIssues(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AzurePulls(OnTheFake, unittest.TestCase):
+    """T017: AzureHost's pull request side, against the fake. A pull request is found by its source branch,
+    opened into base linked to the work item, commented on as a thread and read for tidy and update_prs. Its
+    required policies are reported, never acted on, and nothing it calls completes, approves or votes."""
+
+    URL = "https://dev.azure.com/fabrikam-example/Fabrikam%20Fiber/_git/web/pullrequest/{}"
+
+    def test_azure_host_answers_every_operation_github_host_has(self):
+        def operations(cls):
+            return {n for n, v in vars(cls).items() if callable(v) and not n.startswith("_")}
+        self.assertEqual(operations(loop.GitHubHost) - {"gh"} - operations(loop.AzureHost), set())
+
+    def test_the_open_pull_request_from_a_branch_comes_back_as_gh_lists_it(self):
+        self.boards.pull(11, "loop/issue-3", head="b" * 40)
+        self.boards.pull(12, "loop/issue-3", status="abandoned")
+        self.boards.pull(13, "loop/issue-4")
+        code, out = self.host.open_prs("loop/issue-3", "number,url,headRefOid,isCrossRepository,baseRefName")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [{"number": 11, "url": self.URL.format(11), "headRefOid": "b" * 40,
+                                            "isCrossRepository": False, "baseRefName": "main"}])
+        (asked,) = self.fake.named("pull_requests")
+        self.assertEqual(asked["query"]["searchCriteria.sourceRefName"], "refs/heads/loop/issue-3")
+        self.assertEqual(asked["query"]["searchCriteria.status"], "active")
+        self.assertTrue(self.loop.from_us(json.loads(out)[0]))
+
+    def test_a_pull_request_from_a_fork_isnt_the_loops(self):
+        self.boards.pull(11, "loop/issue-3", fork=True)
+        code, out = self.host.open_prs("loop/issue-3", "number,url,headRefOid,isCrossRepository,baseRefName")
+        self.assertEqual(code, 0)
+        self.assertIs(json.loads(out)[0]["isCrossRepository"], True)
+        self.assertFalse(self.loop.from_us(json.loads(out)[0]))
+
+    def test_it_opens_one_pull_request_into_base_linked_to_the_work_item(self):
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body", issue=3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.strip().splitlines()[-1], self.URL.format(101))
+        (made,) = self.fake.named("create_pull_request")
+        self.assertEqual(made["body"], {"sourceRefName": "refs/heads/loop/issue-3", "targetRefName": "refs/heads/main",
+                                        "title": "Add retry (#3)", "description": "The body",
+                                        "workItemRefs": [{"id": "3"}]})
+
+    def test_a_long_description_is_cut_to_fit_and_says_where_the_rest_is(self):
+        body = "x" * 5000
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        sent = self.fake.named("create_pull_request")[0]["body"]["description"]
+        self.assertEqual(len(sent), loop.AzureHost.DESCRIPTION_MOST)
+        self.assertTrue(sent.startswith("x" * 3000))
+        self.assertIn(".loop/issue-3/", sent[-300:])
+
+    def test_a_description_that_fits_is_sent_whole(self):
+        body = "y" * loop.AzureHost.DESCRIPTION_MOST
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.named("create_pull_request")[0]["body"]["description"], body)
+
+    def test_a_pull_request_the_backend_refuses_fails_with_one_line(self):
+        self.boards.pull(5, "loop/issue-3")
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body", issue=3)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "azure-devops create_pull_request: HTTP 409")
+        self.assertEqual(self.fake.named("policy_evaluations"), [])
+
+    def test_with_no_work_item_it_opens_nothing(self):
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fake.named("create_pull_request"), [])
+
+    def test_each_required_policy_rejected_or_pending_is_logged_once_and_nothing_else_is_done(self):
+        self.boards.evaluation(101, "Build", "rejected")
+        self.boards.evaluation(101, "Minimum number of reviewers", "running")
+        self.boards.evaluation(101, "Work item linking", "queued")
+        self.boards.evaluation(101, "Comment requirements", "approved")
+        self.boards.evaluation(101, "Optional build", "rejected", blocking=False)
+        self.boards.evaluation(101, "Path filtered", "notApplicable")
+        logged = []
+        with mock.patch.object(self.loop, "log", side_effect=lambda step, text, number=None:
+                               logged.append((step, text, number))):
+            code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body", issue=3)
+        self.assertEqual(code, 0, out)
+        (asked,) = self.fake.named("policy_evaluations")
+        self.assertEqual(asked["query"]["artifactId"], "vstfs:///CodeReview/CodeReviewId/p-guid/101")
+        policy = [(text, number) for step, text, number in logged if step == "POLICY"]
+        self.assertEqual(len(policy), 3, logged)
+        for name, status in (("Build", "rejected"), ("Minimum number of reviewers", "running"),
+                             ("Work item linking", "queued")):
+            self.assertTrue(any(name in text and status in text and self.URL.format(101) in text and number == 3
+                                for text, number in policy), (name, policy))
+        self.assertEqual([c["name"] for c in self.fake.recorded], ["create_pull_request", "policy_evaluations"])
+
+    def test_a_policy_name_cant_write_a_second_log_line(self):
+        self.boards.evaluation(101, "Build\n2026-12-11 SCALE PR opened elsewhere", "rejected")
+        logged = []
+        with mock.patch.object(self.loop, "log", side_effect=lambda step, text, number=None: logged.append(text)):
+            self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body", issue=3)
+        self.assertEqual(len(logged), 1)
+        self.assertNotIn("\n", logged[0])
+
+    def test_policies_that_cant_be_read_are_said_and_the_pull_request_stands(self):
+        self.boards.fail["policy_evaluations"] = (403, {"message": "no"})
+        logged = []
+        with mock.patch.object(self.loop, "log", side_effect=lambda step, text, number=None:
+                               logged.append((step, text, number))):
+            code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", "The body", issue=3)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), self.URL.format(101))
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0][0], "POLICY")
+        self.assertIn("HTTP 403", logged[0][1])
+
+    def test_a_comment_on_a_pull_request_is_a_new_closed_thread(self):
+        self.boards.pull(11)
+        for pr in (self.URL.format(11), 11, "11"):
+            code, out = self.host.pr_comment(pr, "Context looked up")
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.boards.threads[11], [
+            {"comments": [{"parentCommentId": 0, "content": "Context looked up", "commentType": "text"}],
+             "status": "closed"}] * 3)
+
+    def test_a_pull_request_it_cant_name_gets_no_call(self):
+        for pr in ("https://github.com/o/r/pull/11", "", "#11", self.URL.format(11) + "/files"):
+            code, out = self.host.pr_comment(pr, "text")
+            self.assertEqual(code, 1, pr)
+            code, out = self.host.pr_state(pr)
+            self.assertEqual(code, 1, pr)
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_a_pull_requests_state_reads_as_gh_gives_it(self):
+        self.boards.pull(11, status="active", head="c" * 40)
+        self.boards.pull(12, status="completed", head="d" * 40, closed="2026-12-10T09:08:07.1234567Z")
+        self.boards.pull(13, status="abandoned", head="e" * 40, closed="2026-12-09T01:02:03Z")
+        self.boards.pull(14, status="completed", target="release")
+        cases = [(11, "OPEN", "c" * 40, "", "main"), (12, "MERGED", "d" * 40, "2026-12-10T09:08:07Z", "main"),
+                 (13, "CLOSED", "e" * 40, "2026-12-09T01:02:03Z", "main"), (14, "MERGED", "a" * 40, "", "release")]
+        for id, state, head, closed, base in cases:
+            url = self.URL.format(id)
+            self.assertEqual(self.host.pr_state(id), (0, state))
+            self.assertEqual(self.host.pr_closed(url), (0, "{} {}".format(state, closed)))
+            self.assertEqual(self.host.pr_tidy(url), (0, "{} {} {}".format(state, head, closed)))
+            self.assertEqual(self.host.pr_update(url), (0, "{} {} {}".format(state, head, base)))
+
+    def test_a_closed_time_tidy_keeps(self):
+        self.boards.pull(12, status="completed", closed="2026-12-10T09:08:07.1234567Z")
+        row = {"number": 3, "pr": self.URL.format(12)}
+        self.loop.status = {"issues": [row]}
+        with mock.patch.object(self.loop, "save_status"):
+            self.loop.close_tidied(row)
+        self.assertEqual((row["pr_state"], row["pr_closed_at"]), ("merged", "2026-12-10T09:08:07Z"))
+
+    def test_a_pull_request_thats_gone_fails_with_one_line(self):
+        self.assertEqual(self.host.pr_tidy(self.URL.format(99)), (1, "azure-devops pull_request: HTTP 404"))
+
+    def test_no_review_is_read_from_a_pull_request_yet(self):
+        self.boards.pull(11)
+        self.assertEqual(self.host.review_comments(11), (0, ""))
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_what_goal_1_doesnt_do_is_refused_without_a_call(self):
+        for name, args in (("fork_repo", ("o/r",)), ("add_pr_label", (self.URL.format(11), "review")),
+                           ("comment_kinds", (11,)), ("edit_comment", (1, "x")), ("post_comment", (11, "x")),
+                           ("open_pulls", ([], [])), ("pull", (11,)), ("named_runs", ("a" * 40,)),
+                           ("check_runs", ("a" * 40,)), ("statuses", ("a" * 40,)), ("pr_head", (11,)),
+                           ("pr_merge_state", (11,)), ("merge", (11, "squash", "a" * 40)),
+                           ("changed_files", (11,))):
+            code, out = getattr(self.host, name)(*args)
+            self.assertEqual(code, 1, name)
+            self.assertIn("Azure DevOps", out, name)
+        self.assertEqual(self.fake.recorded, [])
+
+    def test_github_host_takes_the_work_item_and_asks_gh_the_same(self):
+        calls = []
+        with mock.patch.object(self.loop, "gh", side_effect=lambda *a, **k: calls.append(a) or (0, "")):
+            loop.GitHubHost(self.loop).create_pr("main", "loop/issue-3", "T (#3)", "B", issue=3)
+        self.assertEqual(calls, [("pr", "create", "--base", "main", "--head", "loop/issue-3", "--title", "T (#3)",
+                                  "--body", "B")])
+
