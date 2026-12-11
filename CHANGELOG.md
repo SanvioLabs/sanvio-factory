@@ -42,6 +42,24 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-10: The guard reads Azure DevOps input as the server does, and asks before the connector's scope changes
+
+The fixes for SPEC-011's independent review. [`.claude/hooks/guard.py`](.claude/hooks/guard.py) refused some Azure DevOps input only when it was spelled one way, while the program reading it accepts other spellings. It now reads each the way its consumer does:
+
+- A wiki page `url` is refused when a url parser would rewrite it, so the project the guard checks is the project the server reads.
+- The Azure CLI's token commands are refused however they're spelled out: options anywhere, quoted values, a continued line, or the CLI run as a Python module.
+- Any file under `.azure/` is refused, globs included, and the token cache by its name wherever it's copied.
+
+An agent's change to `company/DATA.md` or `.mcp.json`, which set what the connector may read, now asks you first, and the loop can't make one: through the file tools, a link, a shell write, a script's inline code, or moving the `company` folder. The example's test reads only the configs git tracks, so your own `.mcp.json` no longer fails it.
+
+**Needs:** 2026-12-10: The guard refuses az's token files, and the setup check looks for npx
+
+**Controls:** AU-9, SA-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`tests/test_azure_devops_example.py`](tests/test_azure_devops_example.py), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`docs/specs/011-azure-devops-connector/TASKS.md`](docs/specs/011-azure-devops-connector/TASKS.md)
+
+**Do:** take it today if you've set up the Azure DevOps connector. `/orientation` now asks before each write to `company/DATA.md`.
+
 ## 2026-12-10: AGENTS.md points an agent at the Azure DevOps example
 
 The last part of SPEC-011's read-only connector. The Examples table in [`AGENTS.md`](AGENTS.md) lists [`examples/azure-devops/`](examples/azure-devops/), and says to read it when someone works in Azure DevOps and wants the agent to read it, or before adding an Azure DevOps MCP server. The full test suite passes with the connector in place.

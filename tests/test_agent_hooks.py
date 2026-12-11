@@ -244,6 +244,25 @@ class AzureDevOpsScope(AzureDevOpsFixture):
                     "https://dev.azure.com/fabrikam-example/Web%20Site%20/_wiki/wikis/W.wiki/1/Home"):
             self.assertRefused(call(wiki, action="get_page_content", url=url, project="Web Site"), "url")
 
+    def test_azure_devops_scope_a_wiki_url_is_read_as_the_server_reads_it(self):
+        """The server parses the url as a browser does, resolving dot segments, encoded dots and backslashes
+        and dropping tabs and newlines, then takes the project before _wiki. A url the guard can't read the
+        same way is refused, so the project it checks is the project the server reads."""
+        wiki = "mcp__azure-devops__wiki"
+        base = "https://dev.azure.com/fabrikam-example/"
+        for path in ("Website/_wiki/../../Payroll/_wiki/wikis/P.wiki/1/Home",
+                     "Website/_wiki/%2e%2e/%2E%2E/Payroll/_wiki/wikis/P.wiki/1/Home",
+                     "Website/_wiki/..\\..\\Payroll/_wiki/wikis/P.wiki/1/Home",
+                     "Website/./_wiki/wikis/W.wiki/1/Home",
+                     "Website/_wiki/.\t./.\n./Payroll/_wiki/wikis/P.wiki/1/Home",
+                     "Website%2f_wiki/wikis/W.wiki/1/Home",
+                     "Website/_wiki/wikis/W.wiki/1/Home ",
+                     " Website/_wiki/wikis/W.wiki/1/Home"):
+            with self.subTest(path=path):
+                self.assertRefused(call(wiki, action="get_page_content", url=base + path, project="Website"), "url")
+        self.assertIsNone(call(wiki, action="get_page_content", project="Website",
+                               url=base + "Website/_wiki/wikis/W.wiki/1/Home?pagePath=/Home#top"))
+
     def test_azure_devops_scope_everything_is_refused_without_a_cleared_organisation(self):
         tool = "mcp__azure-devops__wit_work_item"
         (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("Website | Work items, repos, wiki | "
@@ -277,8 +296,21 @@ class AzureToken(unittest.TestCase):
             self.assertIsNotNone(verdict, command)
             self.assertEqual(verdict[0], "deny", command)
 
+    def test_azure_token_commands_are_refused_with_options_anywhere(self):
+        """az and azd take their global options before the command as well as after it."""
+        for command in ("az --only-show-errors account get-access-token", "az --output tsv account get-access-token",
+                        "az -o json account get-access-token", "az account --subscription x get-access-token",
+                        "az account 'get-access-token'", "azd --cwd . auth token", "azd auth --debug token",
+                        "/usr/local/bin/az account get-access-token",
+                        "az \\\n  account get-access-token", "azd \\\n auth token",
+                        "az --query 'a || b' account get-access-token", "az --subscription 'a;b' account get-access-token",
+                        "azd auth --cwd 'x|y' token", "python3 -m azure.cli account get-access-token"):
+            verdict = call("Bash", command=command)
+            self.assertEqual(verdict[0] if verdict else None, "deny", command)
+
     def test_azure_sign_in_checks_and_reads_run(self):
         for command in ("az account show", "az account show >/dev/null && echo signed-in", "az login",
+                        "az --output tsv account show", "azd auth login", "echo token && az version",
                         "az devops project list --organization https://dev.azure.com/fabrikam-example",
                         "az version"):
             self.assertIsNone(call("Bash", command=command), command)
@@ -445,6 +477,71 @@ class TheLogs(unittest.TestCase):
         self.assertIsNone(call("Write", file_path=".sanvio/prices.json", content="{}"))
         self.assertIsNone(call("Bash", command="rm .loop/issue-3/plan.md"))
 
+
+
+class AzureDevOpsScopeFiles(unittest.TestCase):
+    """SPEC-011 review: company/DATA.md clears the azure-devops connector's projects and .mcp.json names its
+    organisation, so an agent's change to either asks the person, and where nobody can answer it's refused."""
+
+    WRITES = [("Write", {"file_path": "company/DATA.md", "content": "x"}),
+              ("Edit", {"file_path": "/repo/company/DATA.md", "old_string": "no", "new_string": "yes"}),
+              ("Edit", {"file_path": "/repo/company/data.md", "old_string": "no", "new_string": "yes"}),
+              ("Write", {"file_path": "/repo/.mcp.json", "content": "{}"}),
+              ("Edit", {"file_path": ".mcp.json", "old_string": "a", "new_string": "b"})]
+    COMMANDS = ["echo '| Azure DevOps: o/p | yes |' >> company/DATA.md",
+                "printf x | tee -a company/DATA.md",
+                "sed -i '' 's/| no |/| yes |/' company/DATA.md",
+                "cp /tmp/other.json .mcp.json",
+                "cd company && echo x >> DATA.md",
+                "python3 -c 'import json; json.dump({}, open(\".mcp.json\", \"w\"))'",
+                "node -e 'require(\"fs\").writeFileSync(\".mcp.json\", \"{}\")'",
+                "python3 - <<'EOF'\nopen('company/DATA.md', 'a').write('x')\nEOF",
+                "python3 - <<'EOF'\nimport json\njson.dump({}, open('.mcp.json', 'w'))\nEOF",
+                "ln -s company c", "ln -s .mcp.json notes.json", "mv company c2", "cp -r /tmp/c company"]
+    READS = ["cat company/DATA.md", "cat .mcp.json", "python3 -m json.tool .mcp.json",
+             "command grep -n Azure company/DATA.md", "ls company", "python3 scripts/check_setup.py"]
+
+    def test_a_link_to_either_file_is_asked_about_through_the_file_tools(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "company").mkdir()
+            (Path(root) / "company" / "DATA.md").write_text("x")
+            (Path(root) / ".mcp.json").write_text("{}")
+            os.symlink(str(Path(root) / "company"), str(Path(root) / "c"))
+            os.symlink(str(Path(root) / ".mcp.json"), str(Path(root) / "notes.json"))
+            with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
+                for path in ("c/DATA.md", "notes.json"):
+                    verdict = guard.decide({"tool_name": "Edit", "cwd": root, "tool_input": {
+                        "file_path": os.path.join(root, path), "old_string": "x", "new_string": "y"}})
+                    self.assertEqual(verdict[0] if verdict else None, "ask", path)
+
+    def test_a_person_is_asked_before_a_change(self):
+        with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
+            for tool, tool_input in self.WRITES:
+                verdict = call(tool, **tool_input)
+                self.assertEqual(verdict[0] if verdict else None, "ask", (tool, tool_input))
+                self.assertIn("azure-devops", verdict[1])
+            for command in self.COMMANDS:
+                verdict = call("Bash", command=command)
+                self.assertEqual(verdict[0] if verdict else None, "ask", command)
+
+    def test_a_loop_agent_is_refused(self):
+        with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "1"}):
+            for tool, tool_input in self.WRITES:
+                verdict = call(tool, **tool_input)
+                self.assertEqual(verdict[0] if verdict else None, "deny", (tool, tool_input))
+            for command in self.COMMANDS:
+                verdict = call("Bash", command=command)
+                self.assertEqual(verdict[0] if verdict else None, "deny", command)
+
+    def test_reading_them_and_other_files_is_fine(self):
+        with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
+            self.assertIsNone(call("Read", file_path="company/DATA.md"))
+            for command in self.READS:
+                self.assertIsNone(call("Bash", command=command), command)
+            for tool, tool_input in (("Write", {"file_path": "company/COMPANY.md", "content": "x"}),
+                                     ("Write", {"file_path": "docs/DATA.md", "content": "x"}),
+                                     ("Write", {"file_path": "examples/azure-devops/mcp-config.json", "content": "{}"})):
+                self.assertIsNone(call(tool, **tool_input), tool_input)
 
 
 class TheMachinesFile(unittest.TestCase):
@@ -862,6 +959,19 @@ class AzureCredentials(unittest.TestCase):
         for folder in ("/home/me/.azure", "~/.azure/", ".azure"):
             self.assertEqual(call("Grep", pattern="x", path=folder)[0], "deny", folder)
         self.assertEqual(call("Grep", pattern="x", glob=".azure/*")[0], "deny")
+
+    def test_its_files_at_any_depth_and_by_glob_are_refused(self):
+        for command in ("cat ~/.azure/cliextensions/azure-devops/config.json", "cat ~/.azure/*.json",
+                        "head /home/me/.azure/a/b/c.bin", "cp ~/.azure/msal_token_cache.json /tmp/x"):
+            self.assertEqual(call("Bash", command=command)[0], "deny", command)
+        for name in ("/home/me/.azure/cliextensions/x/y.json", "~/.azure/a/b"):
+            self.assertEqual(call("Read", file_path=name)[0], "deny", name)
+
+    def test_the_token_cache_is_refused_by_its_name_alone(self):
+        for command in ("cd ~/.azure && cat msal_token_cache.json", "cat msal_token_cache.bin",
+                        "find ~ -name msal_token_cache.json -exec cat {} +"):
+            self.assertEqual(call("Bash", command=command)[0], "deny", command)
+        self.assertEqual(call("Read", file_path="/tmp/copy/msal_token_cache.json")[0], "deny")
 
     def test_azure_pipelines_and_devops_files_stay_readable(self):
         for name in ("azure-pipelines.yml", ".azure-pipelines/build.yml", ".azuredevops/pull_request_template.md",

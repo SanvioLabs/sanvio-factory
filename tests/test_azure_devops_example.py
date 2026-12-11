@@ -4,6 +4,7 @@ SPEC-011 T006: examples/azure-devops/ sets up the server the way check_setup.py 
 README names no tool the guard wouldn't treat as it says."""
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,12 +107,15 @@ class Example(unittest.TestCase):
         self.assertIn("sees only the projects", text)
 
     def test_the_organisation_is_invented_and_no_tracked_config_names_one(self):
-        """PRIV-001: the example's organisation is invented, and the factory's own configs carry none."""
+        """PRIV-001: the example's organisation is invented, and no config git tracks names a server. A person's
+        own untracked .mcp.json, set up as the README says, is theirs: it isn't read, and a failure prints no
+        file's contents."""
         self.assertIn("fabrikam-example", server()["args"])
         for name in check_setup.MCP_SOURCES:
-            path = ROOT / name
-            if path.is_file():
-                self.assertNotIn("@azure-devops/mcp", path.read_text())
+            tracked = subprocess.run(["git", "-C", str(ROOT), "show", ":" + name], capture_output=True, text=True)
+            if tracked.returncode == 0:
+                self.assertFalse("@azure-devops/mcp" in tracked.stdout,
+                                 "{} is tracked and names an Azure DevOps server".format(name))
 
     def test_the_example_is_listed_in_agents_md(self):
         """T008: AGENTS.md's Examples table points an agent at this folder, and says when to read it."""

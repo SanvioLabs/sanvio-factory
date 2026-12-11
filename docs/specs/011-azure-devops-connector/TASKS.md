@@ -68,6 +68,11 @@ later pass of plan-spec.
   - Depends on: T005, T006
   - Verification: `python3 -m unittest tests.test_agent_hooks -k AzureCredentials -k wiki_url && python3 -m unittest tests.test_check_setup -k npx`
   - Evidence: added after the reviewer agent read T006's README against the code on 2026-12-10. `AzureCredentials` (3 tests), the `%20` wiki test and `test_no_npx_warns` failed before the change and pass after. `~/.azure/` files are refused to Read, Edit, Grep and `cat`, any case, and the folder to a search and a `.azure/*` glob; `azure-pipelines.yml`, `.azure-pipelines/`, `.azuredevops/` and `docs/azure.md` stay readable. Five mutations, one per change, each fail the tests. [`.claude/settings.json`](../../../.claude/settings.json)'s `permissions.deny` refuses `**/.azure/**` and `~/.azure/**` to Read and Edit as well (Pat, 2026-12-10); the deny-list tests fail without those rules (2026-12-10)
+- [x] T010 The independent review's findings: the guard reads a wiki url, the Azure token commands and the files under `.azure/` as what consumes them does; an agent's change to `company/DATA.md` or `.mcp.json` asks the person and refuses the loop; the example's test reads only tracked configs
+  - Requirements: SEC-001, SEC-005, PRIV-001, PRIV-002
+  - Depends on: T009
+  - Verification: `python3 -m unittest tests.test_agent_hooks -k a_wiki_url -k options_anywhere -k any_depth_and_by_glob -k AzureDevOpsScopeFiles && python3 -m unittest tests.test_azure_devops_example`
+  - Evidence: the 7 new tests failed before the change (failures=8, errors=1) and pass after. Ten mutations, one per change, each fail them. The reviewer's re-check found the token-command and scope-file fixes partial and the cache's name unmatched; the second round's tests failed before it (failures=4, errors=1) and pass after, and eight more mutations each fail them. The full hooks suite passes. The example's test passes with an untracked `.mcp.json` naming the server, and fails, naming the file without printing it, when one is tracked. test_agent_hooks, test_kiro_guard, test_usage_scrub, test_usage, test_check_setup, test_azure_devops_example, test_context_connector, test_steering, test_skills, test_devcontainer: OK. SEC-004's sign-in half deferred by Pat (2026-12-10)
 
 ## Final Verification
 
@@ -80,7 +85,7 @@ Evidence, never "probably passes". The `verify-done` skill does exactly this.
 - [x] Security requirements verified (SEC-001, SEC-004, SEC-005)
 - [x] Linting passes: `uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
 - [x] Documentation updated
-- [ ] Independent review completed (`review-spec`)
+- [x] Independent review completed (`review-spec`): 2026-12-10, Not Complete on three HIGH rows, all fixed in T010; see Review Findings
 
 ## Verification Evidence
 
@@ -169,11 +174,11 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 | FS-002 | later pass | | | DEFERRED |
 | FS-003 | later pass | | | DEFERRED |
 | FS-004 | later pass | | | DEFERRED |
-| SEC-001 | T003, T004, T009 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials` | PASS |
+| SEC-001 | T003, T004, T009, T010 | `guard.py`, `check_setup.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials` | PASS |
 | SEC-002 | later pass | | | DEFERRED |
 | SEC-003 | later pass | | | DEFERRED |
-| SEC-004 | T004 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | PASS |
-| SEC-005 | T002 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | IN PROGRESS |
+| SEC-004 | T004; the sign-in's half in a later pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | IN PROGRESS |
+| SEC-005 | T002, T010 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | PASS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
 | PRIV-002 | T002, T005, T007 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | PASS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
@@ -189,5 +194,21 @@ no project. The real hook, with no `.mcp.json`, refused a lookup naming the orga
 
 ## Review Findings
 
+Independent review, 2026-12-10, Goal 4 only (T001 to T009), from a fresh session given the spec ID and the diff
+from 372eaad~1 to f0ac14c over the files SPEC-011's commits touched. DEFERRED rows weren't reviewed as missing.
+Recommendation: **Not Complete**, blocked by the three HIGH rows. All three, and the MEDIUM and LOW rows but the deferred one, are fixed in T010 (2026-12-10).
+
 | Severity | Finding | File | Source | Status |
 |---|---|---|---|---|
+| HIGH | Systemic: the guard's Azure DevOps checks matched the raw text an agent sent, while what consumes it (the server's url parser, `az`'s argument parser, the filesystem) rewrites it first, so a differently spelled input reached what the check refused. The next three rows and the LOW row are instances | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | Security: `decide()` probes | FIXED in T010: each check now reads its input as its consumer does, or refuses what it can't read that way |
+| HIGH | SEC-005's second layer: a wiki `url` whose path the server's url parser resolves to another project (dot segments, encoded dots, backslashes, dropped whitespace) passed the guard's project check, and the server reads the url's project over `project` | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) `ado_refusal()`; [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md) | Security: `decide()` probe and the server 2.11.1's url parsing, run under node | FIXED in T010: `ado_wiki_url()` refuses a url carrying anything a url parser rewrites, and any `.` or `..` path segment; tested with each spelling |
+| HIGH | SEC-001: the token commands were refused only with their words adjacent, while `az` and `azd` take global options before the command too | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) `SECRET_COMMANDS` | Security: `decide()` probe; knack 0.14.0's parser | FIXED in T010, after a re-check found the first fix partial: the token command's own word is refused anywhere in a command, and `azd`'s words anywhere in order, so options, quoted values, line continuations and running the CLI as a Python module are all covered. Not run against a real `az`. A word the shell rebuilds is the INFO row's class |
+| MEDIUM | The guard read its scope from two files an agent could change unchecked: `company/DATA.md` (which projects are cleared) and `.mcp.json` (which organisation) | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | Security: `decide()` probe | FIXED in T010, after a re-check found the first fix partial: an agent's change to either asks the person and the loop is refused (Pat, 2026-12-10), through the file tools (links resolved), shell writes, an interpreter's inline code naming either file, and a move, link or copy over the `company` folder or `.mcp.json`. A name the shell rebuilds is the INFO row's class |
+| MEDIUM | `test_the_organisation_is_invented_and_no_tracked_config_names_one` read the person's own `.mcp.json`, so on a clone set up as the README says it failed and printed that file | [`tests/test_azure_devops_example.py`](../../../tests/test_azure_devops_example.py) | Test run with the example copied to `.mcp.json` | FIXED in T010: it reads only what git tracks, and its failure names the file without printing it |
+| MEDIUM | SEC-004 was marked PASS, but the check covers the server's `-d` domains, not what the `az` sign-in can see | `docs/specs/011-azure-devops-connector/TASKS.md`; [`scripts/check_setup.py`](../../../scripts/check_setup.py) | Requirement walk | DEFERRED (Pat, 2026-12-10): the sign-in half goes to the next pass, as REQ-010's commands half does; the README asks the person to confirm the account |
+| LOW | Files more than one level under `~/.azure/`, or named by a glob, weren't refused to the shell, though the README says the files under it are | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) `CREDENTIAL` | Security: `decide()` probe | FIXED in T010: any path under `.azure/`, globs included, and the token cache's file name on its own, wherever it's copied |
+| INFO | Pre-existing, outside this spec: shell globs and quoting pass the guard for the other credential folders and token commands alike | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | Security: `decide()` probe | OPEN, outside SPEC-011. T010 closes it for `.azure/` and the Azure token commands only |
+| INFO | [Unverified] The guard reads the organisation from `.mcp.json` and the two settings files. A server of the same name configured in the person's home folder may be the one Claude Code starts | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) `ado_organisation()`; [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md) | Code read | DOCUMENTED in T010: the README says to configure it in `.mcp.json` and nowhere else, and why. The guard doesn't read the home folder's config, which holds other servers' settings |
+| INFO | Traceability: SEC-005 was IN PROGRESS with nothing named as left, while Final Verification ticked it | `docs/specs/011-azure-devops-connector/TASKS.md` | Requirement walk | FIXED in T010: SEC-005 is PASS, with the wiki url gap closed |
+
+Lenses. Correctness and security: a line-by-line read of the diff and adversarial probes of `decide()`, not `/code-review` or `/security-review`, which take pending changes and `main` is clean. Secret scan: a pattern scan of the diff's added lines, clean; Stelliad's `secret-scan` not run. Test coverage: five mutations to `ado_refusal()` and `decide()` in a scratch copy each failed `tests.test_agent_hooks` and `tests.test_azure_devops_example`; `coverage-gaps` not run. Structure (`review-principles`) skipped: 13 files, mostly docs and tests, and the plan's architecture impact is one server. Dead code skipped: the diff removes nothing. UI surface skipped: no screen. Fresh verification: `python3 -m unittest tests.test_agent_hooks tests.test_check_setup tests.test_steering tests.test_azure_devops_example` ran 305 tests, OK. The full suite wasn't re-run, since the HIGH rows already decide the recommendation.
