@@ -77,15 +77,15 @@ work-report (Goal 3), get their tasks in a third pass.
 
 ## Phase 2: The loop on Azure Repos (Goal 1)
 
-Every command below names a test file or class that doesn't exist yet, so each
-one fails today. T011 and T012 move code and nothing else: each also runs the
+T011 to T020's commands name test files that don't exist yet, so each fails today. T021 and T022 name
+`-k` filters that match nothing today, so they run 0 tests and pass: read the count, as the note above says. T011 and T012 move code and nothing else: each also runs the
 loop's existing suites, which must pass with no test edited.
 
-- [ ] T011 The host seam, issue side: `discover`, `read_issue`, `read`, `needs`, `merged`, `comment`, `block`, `retry_blocks`, `clear_blocked`, `run_one`'s checks, `scale`'s issue edits, `missing_labels`, `whoami` and `private_repo_problem` call named operations on a `GitHubHost`, which makes the same `gh` calls with the same argv. No behaviour changes
+- [ ] T011 The host seam, issue side: `discover`, `read_issue`, `dependencies`, `comment`, `block`, `retry_blocks`, `clear_blocked`, `run_one`'s checks, `scale`'s issue edits, `missing_labels`, `whoami` and `private_repo_problem` call named operations on a `GitHubHost`, which makes the same `gh` calls with the same argv. No behaviour changes
   - Requirements: FS-003, REQ-011, US-005
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop_host -k IssueSide && python3 -m unittest tests.test_loop tests.test_loop_windows`
-- [ ] T012 The host seam, everything else: the pull request calls on `run`'s path (`open_pr`, `pr_review`, `scale`, `label_pr`, `tidy`, `close_tidied`, `update_prs` and what it calls, `check_fork`), and `review`, `grade` and `auto_merge`'s calls, move into `GitHubHost` the same way. A test reads `loop.py`'s syntax tree and fails on any `self.gh(` outside `GitHubHost`
+- [ ] T012 The host seam, everything else: the pull request calls on `run`'s path (`open_pr`, `pr_review`, `scale`, `label_pr`, `tidy`, `close_tidied`, `update_pr`, `comment_on_pr`, `check_fork`), and `review`, `grade` and `auto_merge`'s calls, move into `GitHubHost` the same way. A test reads `loop.py`'s syntax tree and fails on any `self.gh(` outside `GitHubHost`
   - Requirements: FS-003, REQ-011
   - Depends on: T011
   - Verification: `python3 -m unittest tests.test_loop_host -k NoGhOutsideTheHost && python3 -m unittest tests.test_loop tests.test_loop_windows`
@@ -109,7 +109,7 @@ loop's existing suites, which must pass with no test edited.
   - Requirements: REQ-003, REQ-009, AC-007
   - Depends on: T012, T014
   - Verification: `python3 -m unittest tests.test_loop_azure -k AzurePulls`
-- [ ] T018 Wiring. `project_root()` accepts an Azure Repos origin and still refuses every other host with today's line. A project gets its host from origin, and the factory's own loop stays on GitHub. An Azure DevOps project is refused at start, with one `ERROR` line each, for: no cleared `company/DATA.md` row for its organisation and project (through `guard.ado_cleared()`), `fork`, `auto_merge`, `review_label` or `label_own_prs`, or caller mode. `review`, `grade` and `dispatch` refuse it too (Goal 2)
+- [ ] T018 Wiring. `project_root()` accepts an Azure Repos origin and still refuses every other host with today's line. A project gets its host from origin, and the factory's own loop stays on GitHub. An Azure DevOps project is refused at start, with one `ERROR` line each, for: no cleared `company/DATA.md` row for its organisation and project (through `guard.ado_cleared()`), `fork`, `auto_merge`, `review_label` or `label_own_prs`, or caller mode. `review` and `grade` refuse it too (Goal 2)
   - Requirements: REQ-001, AC-001, PRIV-002, US-005, FS-001
   - Depends on: T013, T016, T017
   - Verification: `python3 -m unittest tests.test_loop_azure -k AzureProject`
@@ -230,7 +230,7 @@ plan-spec (Goals 2 and 3), not dropped.
 | REQ-007 | third pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | REQ-009 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
-| REQ-010 | T005; `run`'s half T020, T021; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
+| REQ-010 | T005; `run`'s half T020, T021; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | REQ-011 | T008; Phase 2 T011, T012, T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
 | AC-001 | T013, T018 | `scripts/azure_devops.py`, [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
 | AC-002 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
@@ -239,7 +239,7 @@ plan-spec (Goals 2 and 3), not dropped.
 | AC-005 | third pass | | | DEFERRED |
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
 | AC-007 | T014, T017, T020 | `scripts/azure_devops.py`'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
-| AC-008 | T005; `run`'s half T020; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn` | IN PROGRESS |
+| AC-008 | T005; `run`'s half T020; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | AC-009 | T008; Phase 2 T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
 | FS-001 | T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
 | FS-002 | T014 | `tests/fake_azure_devops.py` | `-k AzureClient` | PLANNED |
@@ -248,10 +248,10 @@ plan-spec (Goals 2 and 3), not dropped.
 | SEC-001 | T003, T004, T009, T010; the loop's token T014, T020 | `guard.py`, `check_setup.py`, `scripts/azure_devops.py` | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials`; `-k AzureSecrets` | IN PROGRESS |
 | SEC-002 | T020 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureSecrets` | PLANNED |
 | SEC-003 | T015 | `scripts/azure_devops.py` | `-k WorkItemText` | PLANNED |
-| SEC-004 | T004; the sign-in's half T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig` | IN PROGRESS |
+| SEC-004 | T004; the sign-in's half T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | SEC-005 | T002, T010 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | PASS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
-| PRIV-002 | T002, T005, T007; the loop's refusal T018, T021 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn` | IN PROGRESS |
+| PRIV-002 | T002, T005, T007; the loop's refusal T018, T021 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn`, `-k AzureProject`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
 | OBS-001 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
 | OBS-002 | T014 | `scripts/azure_devops.py` | `-k AzureClient` | PLANNED |

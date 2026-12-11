@@ -228,7 +228,7 @@ Revert the change. A factory with no `azure-devops` server sees no difference.
 | Inspected | What it showed |
 |---|---|
 | [`scripts/loop.py`](../../../scripts/loop.py) `Loop.gh()` (l. 6732) and its 46 call sites | Every GitHub call goes through `gh()`, but `gh()` is only the transport. Each caller builds GitHub's own REST paths, GraphQL and jq, so a second transport under `gh()` changes nothing. The seam has to sit above it, at operations |
-| The call sites, by what reaches them | `run`'s path reaches 30 of them: `discover`, `read_issue`, `read`, `needs`, `merged`, `open_pr`, `pr_review`, `comment`, `block`, `scale`, `label_pr`, `tidy`, `close_tidied`, `clear_blocked`, `retry_blocks`, `update_prs` (`kept`, `update_pr`, `merge_changelog`, `comment_on_pr`), `run_one`, `missing_labels`, `whoami`, `private_repo_problem` and `check_fork`. The other 16 belong to `review`, `grade` and `auto_merge` (`pulls`, `one_pull`, `post_review`, `pr_runs`, `regrade`, `grade_pr`, `hold`, `changed_paths`, `commit_checks`): Goal 2, or out of scope |
+| The call sites, by the method that holds them | `run`'s path reaches 33 of them, in `discover`, `read_issue`, `dependencies` (its inner reads of the issue, its blockers and their merges), `open_pr`, `pr_review`, `comment`, `block`, `scale`, `label_pr`, `tidy`, `close_tidied`, `clear_blocked`, `retry_blocks`, `update_pr`, `comment_on_pr`, `run_one`, `missing_labels`, `whoami`, `private_repo_problem` and `check_fork`. The other 13 belong to `review`, `grade` and `auto_merge`, in `pulls`, `one_pull`, `post_review`, `pr_runs`, `regrade`, `grade_pr`, `merge_held`, `changed_paths` and `commit_checks`: Goal 2, or out of scope |
 | `origin()`, `github_name()`, `project_root()` (l. 1313-1440) | One reader of origin, used by the review pin, `--project` and fork checks. An origin off github.com is refused with `ORIGIN_OFF_GITHUB` and today's line, which AC-001 keeps for every other host |
 | `DEPENDS_ON`, `needs()`, `merged()` (l. 426, 7685-7770) | A dependency is met when the issue is closed and its work merged into `base`. GitHub's `blocked_by` relation counts as well as `Depends on #N` lines |
 | `SANDBOX_HOME_DENIED`, `SANDBOX_DENY_READ` (l. 2307, 2982) | `~/.azure` is already unreadable to the sandboxed commands and agents. `AZURE_CONFIG_DIR`, which moves that folder, isn't followed, as `XDG_CONFIG_HOME` is |
@@ -264,7 +264,7 @@ line before anything is taken:
 - `auto_merge`
 - `review_label` and `label_own_prs`
 - caller mode
-- `loop.py review`, `grade` and `dispatch` (Goal 2)
+- `loop.py review` and `grade` (Goal 2)
 
 Each would otherwise call `gh` against a repo that isn't on GitHub. The
 Constraints section asks for exactly this: a feature that can't hold for the
@@ -323,7 +323,9 @@ The client is a new module beside `loop.py`, on the standard library only
 - **One base address.** Every call goes to `https://dev.azure.com/<organisation>`
   from origin. No `loop.json` key or environment variable can change it, so a
   clone can't send the token somewhere else. Tests point it at the fake by
-  patching the module, nothing else.
+  patching the module, nothing else. The loop's tests run it in-process
+  (`loop.Loop`, `loop.main`), so a patch reaches every call, the end-to-end
+  run in T019 included.
 - **A fixed list of calls.** The client makes only the calls on a list of
   method, path template and api-version. A call off the list is refused before
   anything is sent. The list has no `PATCH` on a pull request and no
@@ -352,7 +354,10 @@ The loop keeps its calls per poll small: one WIQL query and one batch read of
 the work items it returns. `poll_seconds` stays the knob. The pipelines limit on
 the same page doesn't apply: the loop runs no pipeline.
 
-**Calls, from Microsoft's REST reference (7.1), read 2026-12-10:**
+**The calls whose shape matters, from Microsoft's REST reference (7.1), read 2026-12-10.** The full list
+also holds plain reads: the signed-in identity, a work item type's states, the project, a batch of work
+items, a pull request and a list of them, the project's tags, and the permission evaluation. T014 fixes the
+whole list, and it is the one the fake serves.
 
 | Operation | Call |
 |---|---|
