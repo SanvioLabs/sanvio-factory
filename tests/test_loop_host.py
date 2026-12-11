@@ -110,5 +110,82 @@ class IssueSide(unittest.TestCase):
                 self.assertEqual(self.calls, [(argv, timeout)])
 
 
+class NoGhOutsideTheHost(unittest.TestCase):
+    """T012: every gh call the loop makes is GitHubHost's, so the loop's steps can't fork per forge (FS-003)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.loop = loop.Loop(Path(self.tmp.name), {"ready_label": "loop-ready", "blocked_label": "loop:blocked",
+                                                    "base": "main"})
+        self.calls = []
+
+        def gh(*args, **kwargs):
+            self.calls.append((list(args), kwargs))
+            return 0, "out"
+        patched = mock.patch.object(self.loop, "gh", side_effect=gh)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_no_gh_call_outside_the_host(self):
+        tree = ast.parse(SOURCE)
+        host = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GitHubHost")
+        inside = {id(n) for n in ast.walk(host)}
+        outside = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr == "gh" and id(n) not in inside]
+        self.assertEqual(outside, [], "gh called outside GitHubHost at these lines of loop.py")
+
+    def test_each_operation_makes_the_call_the_loop_made(self):
+        host = self.loop.host
+        o = "repos/{owner}/{repo}"
+        cases = [
+            (lambda: host.fork_repo("me/r"), ["api", "repos/me/r"], {}),
+            (lambda: host.open_prs("b", "url,number"),
+             ["pr", "list", "--head", "b", "--state", "open", "--json", "url,number", "--limit", "20"], {}),
+            (lambda: host.review_comments(4),
+             ["api", "--paginate", o + "/issues/4/comments", "--jq", loop.REVIEW_COMMENTS_JQ], {}),
+            (lambda: host.comment_kinds(4),
+             ["api", "--paginate", o + "/issues/4/comments", "--jq", loop.COMMENT_KINDS_JQ], {}),
+            (lambda: host.edit_comment(9, "text"),
+             ["api", "--method", "PATCH", o + "/issues/comments/9", "-F", "body=@-"], {"stdin": "text"}),
+            (lambda: host.post_comment(4, "text"), ["pr", "comment", "4", "--body-file", "-"], {"stdin": "text"}),
+            (lambda: host.pr_state(4), ["pr", "view", "4", "--json", "state", "-q", ".state"], {}),
+            (lambda: host.pr_comment("u", "hi"), ["pr", "comment", "u", "--body", "hi"], {}),
+            (lambda: host.create_pr("main", "b", "T (#5)", "body"),
+             ["pr", "create", "--base", "main", "--head", "b", "--title", "T (#5)", "--body", "body"], {}),
+            (lambda: host.add_pr_label("u", "l"), ["pr", "edit", "u", "--add-label", "l"], {}),
+            (lambda: host.pr_closed("u"),
+             ["pr", "view", "u", "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")'], {}),
+            (lambda: host.pr_tidy("u"),
+             ["pr", "view", "u", "--json", "state,headRefOid,closedAt", "-q",
+              '.state + " " + .headRefOid + " " + (.closedAt // "")'], {}),
+            (lambda: host.pr_update("u"),
+             ["pr", "view", "u", "--json", "state,headRefOid,baseRefName", "-q",
+              '.state + " " + .headRefOid + " " + .baseRefName'], {}),
+            (lambda: host.open_pulls(["--search", "x"], ["--json", "number"]),
+             ["pr", "list", "--state", "open", "--search", "x", "--json", "number"], {}),
+            (lambda: host.pull(4),
+             ["pr", "view", "4", "--json", "number,title,headRefOid,baseRefName,isDraft,state"], {}),
+            (lambda: host.named_runs("abc"),
+             ["api", o + "/commits/abc/check-runs", "--paginate", "--jq", loop.NAMED_RUNS_JQ], {}),
+            (lambda: host.check_runs("abc"),
+             ["api", o + "/commits/abc/check-runs", "--paginate", "--jq", loop.CHECK_RUNS_JQ], {}),
+            (lambda: host.statuses("abc"), ["api", o + "/commits/abc/status", "--paginate", "--jq", loop.STATUSES_JQ],
+             {}),
+            (lambda: host.pr_head(4), ["pr", "view", "4", "--json", "headRefOid"], {}),
+            (lambda: host.pr_merge_state(4),
+             ["pr", "view", "4", "--json", "state,headRefOid,baseRefName,isDraft,isCrossRepository,author"], {}),
+            (lambda: host.merge(4, "squash", "abc"), ["pr", "merge", "4", "--squash", "--match-head-commit", "abc"],
+             {}),
+            (lambda: host.changed_files(4),
+             ["api", o + "/pulls/4/files", "--paginate", "--jq", loop.CHANGED_FILES_JQ], {}),
+        ]
+        for call, argv, kwargs in cases:
+            self.calls.clear()
+            with self.subTest(argv=argv[:3]):
+                self.assertEqual(call(), (0, "out"))
+                self.assertEqual(self.calls, [(argv, kwargs)])
+
+
 if __name__ == "__main__":
     unittest.main()

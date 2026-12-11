@@ -5179,6 +5179,103 @@ class GitHubHost:
         """A JSON object whose labels is a list of objects, each with a name."""
         return self.gh("issue", "view", str(number), "--json", "labels")
 
+    def fork_repo(self, fork):
+        """The fork, OWNER/NAME, as GitHub's REST API has it, as JSON."""
+        return self.gh("api", "repos/" + fork)
+
+    def open_prs(self, branch, fields):
+        """A JSON list of the open pull requests from branch, with fields."""
+        return self.gh("pr", "list", "--head", branch, "--state", "open", "--json", fields, "--limit", "20")
+
+    def review_comments(self, number):
+        """The pull request's comments, each as REVIEW_COMMENTS_JQ prints it."""
+        return self.gh("api", "--paginate", "repos/{{owner}}/{{repo}}/issues/{}/comments".format(number),
+                       "--jq", REVIEW_COMMENTS_JQ)
+
+    def comment_kinds(self, number):
+        """The pull request's comments, each as COMMENT_KINDS_JQ prints it."""
+        return self.gh(
+            "api", "--paginate", "repos/{{owner}}/{{repo}}/issues/{}/comments".format(number), "--jq", COMMENT_KINDS_JQ)
+
+    def edit_comment(self, comment, body):
+        """Replace comment's text, by its id, with body."""
+        return self.gh("api", "--method", "PATCH", "repos/{{owner}}/{{repo}}/issues/comments/{}".format(comment),
+                       "-F", "body=@-", stdin=body)
+
+    def post_comment(self, number, body):
+        """One comment on the pull request, its text on stdin."""
+        return self.gh("pr", "comment", str(number), "--body-file", "-", stdin=body)
+
+    def pr_state(self, number):
+        """OPEN, CLOSED or MERGED."""
+        return self.gh("pr", "view", str(number), "--json", "state", "-q", ".state")
+
+    def pr_comment(self, pr, text):
+        """One comment on the pull request, named by its number or url."""
+        return self.gh("pr", "comment", pr, "--body", text)
+
+    def create_pr(self, base, head, title, body):
+        """A new pull request from head into base; its url is the output's last line."""
+        return self.gh("pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
+
+    def add_pr_label(self, pr, label):
+        return self.gh("pr", "edit", pr, "--add-label", label)
+
+    def pr_closed(self, pr):
+        """'STATE CLOSEDAT', CLOSEDAT empty while it's open."""
+        return self.gh("pr", "view", pr, "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
+
+    def pr_tidy(self, pr):
+        """'STATE HEADSHA CLOSEDAT', CLOSEDAT empty while it's open."""
+        return self.gh("pr", "view", pr, "--json", "state,headRefOid,closedAt", "-q",
+                       '.state + " " + .headRefOid + " " + (.closedAt // "")')
+
+    def pr_update(self, pr):
+        """'STATE HEADSHA BASE'."""
+        return self.gh("pr", "view", pr, "--json", "state,headRefOid,baseRefName", "-q",
+                       '.state + " " + .headRefOid + " " + .baseRefName')
+
+    def open_pulls(self, ask, fields):
+        """A JSON list of the open pull requests ask selects, with fields: both lists of gh's arguments."""
+        return self.gh("pr", "list", "--state", "open", *ask, *fields)
+
+    def pull(self, number):
+        """The pull request as JSON: number, title, headRefOid, baseRefName, isDraft, state."""
+        return self.gh("pr", "view", str(number), "--json", "number,title,headRefOid,baseRefName,isDraft,state")
+
+    def named_runs(self, sha):
+        """The commit's check runs, each as NAMED_RUNS_JQ prints it."""
+        return self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/check-runs".format(sha), "--paginate",
+                       "--jq", NAMED_RUNS_JQ)
+
+    def check_runs(self, sha):
+        """The commit's check runs, each as CHECK_RUNS_JQ prints it."""
+        return self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/check-runs".format(sha), "--paginate",
+                       "--jq", CHECK_RUNS_JQ)
+
+    def statuses(self, sha):
+        """The commit's statuses, each as STATUSES_JQ prints it."""
+        return self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/status".format(sha), "--paginate",
+                       "--jq", STATUSES_JQ)
+
+    def pr_head(self, number):
+        """A JSON object with the pull request's headRefOid."""
+        return self.gh("pr", "view", str(number), "--json", "headRefOid")
+
+    def pr_merge_state(self, number):
+        """The pull request as JSON: state, headRefOid, baseRefName, isDraft, isCrossRepository, author."""
+        return self.gh("pr", "view", str(number), "--json",
+                       "state,headRefOid,baseRefName,isDraft,isCrossRepository,author")
+
+    def merge(self, number, method, sha):
+        """Merge the pull request by method, only while its head is sha. Only auto_merge's merge_held calls it."""
+        return self.gh("pr", "merge", str(number), "--" + method, "--match-head-commit", sha)
+
+    def changed_files(self, number):
+        """The pull request's changed files, each as CHANGED_FILES_JQ prints it."""
+        return self.gh("api", "repos/{{owner}}/{{repo}}/pulls/{}/files".format(number), "--paginate",
+                       "--jq", CHANGED_FILES_JQ)
+
 
 class Loop:
     def __init__(self, root=ROOT, cfg=None, project=None):
@@ -7958,7 +8055,7 @@ class Loop:
         if not me:
             return "couldn't read the login the loop runs as, so fork {} wasn't checked and nothing was " \
                    "pushed".format(fork), False
-        code, out = self.gh("api", "repos/" + fork)
+        code, out = self.host.fork_repo(fork)
         if code != 0:
             return "fork {} can't be reached, so nothing was pushed: {}".format(fork, out.strip()[:200]), \
                 "HTTP 404" in out
@@ -8028,7 +8125,7 @@ class Loop:
         fields = "number,url,headRefOid,isCrossRepository,baseRefName"
         if self.cfg.get("fork") is not None:
             fields += ",headRepository,headRepositoryOwner"
-        code, out = self.gh("pr", "list", "--head", branch, "--state", "open", "--json", fields, "--limit", "20")
+        code, out = self.host.open_prs(branch, fields)
         try:
             listed = json.loads(out) if code == 0 else []
         except ValueError:
@@ -8099,8 +8196,7 @@ class Loop:
                 self.said.add("review_logins")
                 self.log("ERROR", "review_logins in loop.json isn't a list of logins, so a round reads no review")
             return ""
-        code, out = self.gh("api", "--paginate", "repos/{{owner}}/{{repo}}/issues/{}/comments".format(pr["number"]),
-                            "--jq", REVIEW_COMMENTS_JQ)
+        code, out = self.host.review_comments(pr["number"])
         found = newest_review(out, logins, head) if code == 0 else None
         return found[0][len(REVIEW_MARKER):].strip()[:REVIEW_CAP] if found else ""
 
@@ -9109,7 +9205,7 @@ class Loop:
         reopened = self.reopened.get(number)
         if reopened:
             # A round pushes only to a pull request still open: one a person closed stays closed.
-            code, state = self.gh("pr", "view", str(reopened["number"]), "--json", "state", "-q", ".state")
+            code, state = self.host.pr_state(reopened["number"])
             if code != 0:
                 self.reopened.pop(number, None)
                 return self.block(number, "couldn't read whether pull request #{} is still open, so the round "
@@ -9144,8 +9240,7 @@ class Loop:
             looked = self.rounds.get(number, {}).get("context")
             if looked:
                 # The description is the first round's; this round's lookup goes on the pull request (REQ-010).
-                code, _ = self.gh("pr", "comment", reopened["url"], "--body",
-                                  "## Context looked up for this round\n\n{}".format(
+                code, _ = self.host.pr_comment(reopened["url"], "## Context looked up for this round\n\n{}".format(
                                       safe_to_post(context_section(number, looked))))
                 if code != 0:
                     self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
@@ -9172,8 +9267,7 @@ class Loop:
                        merges=self.merge_grade(), evaluation=evaluation, step_back=step_backs,
                        reversed=self.rounds.get(number, {}).get("reversals", []),
                        context=self.rounds.get(number, {}).get("context"))
-        code, out = self.gh("pr", "create", "--base", self.cfg["base"], "--head", self.head_ref(branch),
-                            "--title", "{} (#{})".format(issue["title"], number), "--body", body)
+        code, out = self.host.create_pr(self.cfg["base"], self.head_ref(branch), "{} (#{})".format(issue["title"], number), body)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
         self.host.remove_label(number, self.cfg["ready_label"])
@@ -9192,7 +9286,7 @@ class Loop:
         label = self.cfg.get("review_label")
         if self.cfg.get("label_own_prs") is not True or not label:
             return
-        code, out = self.gh("pr", "edit", url, "--add-label", label)
+        code, out = self.host.add_pr_label(url, label)
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
 
@@ -9213,7 +9307,7 @@ class Loop:
         if row.get("pr_state") or row["number"] in seen:
             return
         seen.add(row["number"])
-        code, out = self.gh("pr", "view", row["pr"], "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
+        code, out = self.host.pr_closed(row["pr"])
         state, _, closed = out.strip().partition(" ")
         if code == 0 and state in ("MERGED", "CLOSED"):
             self.record_closed(row, state, closed)
@@ -9238,8 +9332,7 @@ class Loop:
                 self.close_tidied(row)
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid,closedAt",
-                                "-q", '.state + " " + .headRefOid + " " + (.closedAt // "")')
+            code, out = self.host.pr_tidy(row["pr"])
             if code != 0:
                 self.log_once("ERROR", "could not read the pull request's state: " + out.strip()[:200], number)
                 continue
@@ -9434,8 +9527,7 @@ class Loop:
             # Opened before fork was set, its branch is on origin: a merge pushed to the fork would miss it.
             return kept("its pull request is from origin, from before fork was set")
 
-        code, out = self.gh("pr", "view", row["pr"], "--json", "state,headRefOid,baseRefName",
-                            "-q", '.state + " " + .headRefOid + " " + .baseRefName')
+        code, out = self.host.pr_update(row["pr"])
         if code != 0:
             return self.update_error(number, out)
         fields = out.strip().split(" ")  # not split(): an empty head leaves an empty middle field
@@ -9565,7 +9657,7 @@ class Loop:
 
     def comment_on_pr(self, row, text):
         """One comment on the pull request. A failure is logged and not retried."""
-        code, out = self.gh("pr", "comment", row["pr"], "--body", text)
+        code, out = self.host.pr_comment(row["pr"], text)
         if code != 0:
             self.log("ERROR", UPDATE_FAILED + out.strip()[:200], row["number"])
 
@@ -10318,7 +10410,7 @@ class Loop:
         found = {}
         try:
             for ask in asks:
-                code, out = self.gh("pr", "list", "--state", "open", *ask, *fields)
+                code, out = self.host.open_pulls(ask, fields)
                 if code != 0:
                     raise ValueError(out.strip()[:200])
                 for pr in json.loads(out or "[]"):
@@ -10330,7 +10422,7 @@ class Loop:
 
     def one_pull(self, number):
         """review --pr: that pull request alone if it's open, [] if it isn't, None if GitHub couldn't be asked."""
-        code, out = self.gh("pr", "view", str(number), "--json", "number,title,headRefOid,baseRefName,isDraft,state")
+        code, out = self.host.pull(number)
         try:
             if code != 0:
                 raise ValueError(out.strip()[:200])
@@ -10504,19 +10596,16 @@ class Loop:
         """Edit this person's marked comment from the loop's own review on the pull request, or add it: one
         carrying the agent's header, or written before comments carried one. A marked comment with another
         header, such as a person's send-back, is left as it is. None on success, else why not."""
-        code, out = self.gh(
-            "api", "--paginate", "repos/{{owner}}/{{repo}}/issues/{}/comments".format(number), "--jq", COMMENT_KINDS_JQ)
+        code, out = self.host.comment_kinds(number)
         if code != 0:
             return "could not list the comments: " + out.strip()[:200]
         rows = [line.split("\t") for line in out.strip().split("\n") if line]
         ids = [r[0] for r in rows if len(r) == 3 and r[1] == self.whoami() and r[2] == "agent"]
         if ids:
             # The body goes on stdin: as an argument, a long report can pass the OS's size limit.
-            code, out = self.gh("api", "--method", "PATCH",
-                                "repos/{{owner}}/{{repo}}/issues/comments/{}".format(ids[-1]),
-                                "-F", "body=@-", stdin=body)
+            code, out = self.host.edit_comment(ids[-1], body)
         else:
-            code, out = self.gh("pr", "comment", str(number), "--body-file", "-", stdin=body)
+            code, out = self.host.post_comment(number, body)
         return None if code == 0 else "could not post the comment: " + out.strip()[:200]
 
     def rubric(self):
@@ -10530,8 +10619,7 @@ class Loop:
     def pr_runs(self, sha):
         """The check runs on commit sha, each (status, conclusion or '', name), or None when GitHub can't be
         asked or gives a line that isn't a run. A line with no name gets the name ''."""
-        code, out = self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/check-runs".format(sha), "--paginate",
-                            "--jq", NAMED_RUNS_JQ)
+        code, out = self.host.named_runs(sha)
         if code != 0:
             return None
         runs = [line.split("\t") for line in out.split("\n") if line.strip()]
@@ -10563,8 +10651,7 @@ class Loop:
         if checks == "pending" and not ladder:
             self.skip(number, sha, PENDING)
             return
-        code, out = self.gh("api", "--paginate", "repos/{{owner}}/{{repo}}/issues/{}/comments".format(number),
-                            "--jq", REVIEW_COMMENTS_JQ)
+        code, out = self.host.review_comments(number)
         if code != 0:
             self.skip(number, sha, "could not read its comment to grade it (will retry)")
             return
@@ -10608,7 +10695,7 @@ class Loop:
             print("{}, so grade can't name its repo to gh, and gh could pick another: nothing was read.".format(why),
                   file=sys.stderr)
             return 1
-        code, out = self.gh("pr", "view", str(number), "--json", "headRefOid")
+        code, out = self.host.pr_head(number)
         try:
             if code != 0:
                 raise ValueError(" ".join(out.split())[:200] or "gh exited {}".format(code))
@@ -10717,8 +10804,7 @@ class Loop:
         if checks != "passing":
             return hold({"none": "no checks ran", "failing": "a check failed", "pending": "checks still running"}.get(
                 checks, "its checks couldn't be read (will retry)"))
-        code, out = self.gh("pr", "view", str(number), "--json",
-                            "state,headRefOid,baseRefName,isDraft,isCrossRepository,author")
+        code, out = self.host.pr_merge_state(number)
         try:
             if code != 0:  # gh api and gh pr view can print an error as JSON: the exit status says which it is
                 raise ValueError
@@ -10757,7 +10843,7 @@ class Loop:
                 return hold("it changes held paths: {}{}{}".format(named, more, why))
         if again:
             self.log("MERGE", "#{} {} tried again: {}".format(number, sha[:7], again))
-        code, out = self.gh("pr", "merge", str(number), "--" + settings["method"], "--match-head-commit", sha)
+        code, out = self.host.merge(number, settings["method"], sha)
         if code != 0:
             why = marked(" ".join(out.split()), cap=300) or "gh exited {}".format(code)
             self.record_merge(number, row, sha, base, "refused", why, decision)
@@ -10818,8 +10904,7 @@ class Loop:
     def changed_paths(self, number):
         """Every path pull request number changes, both names of a rename, or None when GitHub's list couldn't be
         read whole: gh failed, a row isn't [name, previous name], or the list reached CHANGED_FILES_CAP rows."""
-        code, out = self.gh("api", "repos/{{owner}}/{{repo}}/pulls/{}/files".format(number), "--paginate",
-                            "--jq", CHANGED_FILES_JQ)
+        code, out = self.host.changed_files(number)
         if code != 0:
             return None
         paths, rows = [], 0
@@ -10838,15 +10923,13 @@ class Loop:
 
     def commit_checks(self, sha):
         """merge_checks() over commit sha's check runs and commit statuses, or None when GitHub couldn't say."""
-        code, out = self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/check-runs".format(sha), "--paginate",
-                            "--jq", CHECK_RUNS_JQ)
+        code, out = self.host.check_runs(sha)
         if code != 0:
             return None
         runs = [line.split("\t") for line in out.split("\n") if line.strip()]
         if any(len(run) != 2 for run in runs):
             return None
-        code, out = self.gh("api", "repos/{{owner}}/{{repo}}/commits/{}/status".format(sha), "--paginate",
-                            "--jq", STATUSES_JQ)
+        code, out = self.host.statuses(sha)
         if code != 0:
             return None
         return merge_checks(runs, [line.strip() for line in out.split("\n") if line.strip()])
