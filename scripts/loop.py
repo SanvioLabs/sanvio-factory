@@ -115,7 +115,7 @@ CALLER_READ_ALLOW = ("~/.nvm", "~/.pyenv", "~/.rbenv", "~/.rustup", "~/.volta", 
 
 DEFAULTS = {
     # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex or kiro,
-    # with an optional :model, stands for the right command (see command()).
+    # with an optional :model, or opencode:<provider>/<model>, stands for the right command (see command()).
     "agent": "claude -p --permission-mode acceptEdits",
     # The agent that plans and reviews. It is told not to edit, and any edit is thrown away.
     # claude, codex or ollama:<model> names one, as for agent.
@@ -125,7 +125,7 @@ DEFAULTS = {
     "review_agent": "",
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
-    # reader_agent and review_agent, each a name as above (claude, codex, ollama or kiro, with an optional :model),
+    # reader_agent and review_agent, each a name as above (claude, codex, ollama, kiro or opencode, with an optional :model),
     # never a command line. The first rule that matches sets those roles for the whole run, and the roles it
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
@@ -391,7 +391,7 @@ STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # budget_reason()'s fallback. run-one exits 3 for it. A block over an earlier run's stopped commit isn't one.
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
-AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
+AGENT_NAMES = ("claude", "codex", "ollama", "kiro", "opencode")
 # A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
 # after it: kiro-cli takes an agent by name, never by path, and looks in the session's own .kiro/agents/ before this
 # folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
@@ -402,6 +402,19 @@ KIRO_AGENT_PREFIX = "sanvio-factory-"
 # review flagged (its file tools can't delete), and the test command with builder_runs_tests. aws, delegate,
 # knowledge and any MCP server stay out.
 KIRO_BUILD_TOOLS = ("read", "write", "grep", "glob")
+# The providers a named opencode build may use (#960), always as opencode:<provider>/<model>: each one's commercial
+# terms bar training on what it's sent, or, for ollama, the model runs on this machine. Never opencode's own hosted
+# models, whose free ones a bare opencode can fall back to, nor a gateway such as OpenRouter.
+OPENCODE_PROVIDERS = ("anthropic", "openai", "amazon-bedrock", "ollama")
+# The environment every opencode session gets, on top of the agents' own and its config (Loop.opencode_env()).
+# Measured on OpenCode 2.5.1: without OPENCODE_DISABLE_PROJECT_CONFIG a checkout's own opencode.json or .opencode/
+# overrides the loop's permissions and loads its own plugins, which run outside every check. The others keep it from
+# updating itself mid-run, from offering its free hosted models, and from reading Claude Code's files, ~/.claude's
+# CLAUDE.md included, into the build's context.
+OPENCODE_FLAGS = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                  "OPENCODE_DISABLE_FREE_MODELS": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+# Where a named opencode:ollama/<model> reaches Ollama: the loop writes the provider itself, always on this machine.
+OPENCODE_OLLAMA_URL = "http://127.0.0.1:11434/v1"
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -1691,7 +1704,7 @@ def enabled_plugins(folder):
 
 
 def named(value):
-    """(name, model) when value is claude, codex, ollama or kiro with an optional :model, else (None, "").
+    """(name, model) when value is claude, codex, ollama, kiro or opencode with an optional :model, else (None, "").
 
     It splits on the first colon only, so an Ollama tag stays whole: ollama:qwen3:8b runs qwen3:8b.
     """
@@ -1713,8 +1726,9 @@ RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 def model_rules_problem(cfg):
     """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
     when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama or
-    kiro with an optional :model, never a command line, and one that can do that role's job, as command() says: so
-    never ollama for a build, never kiro for anything but a build, and never ollama with no model."""
+    kiro with an optional :model, or opencode:<provider>/<model>, never a command line, and one that can do that
+    role's job, as command() says: so never ollama for a build, never kiro or opencode for anything but a build, and
+    never ollama with no model."""
     rules = cfg.get("model_rules", [])
     if not isinstance(rules, list):
         return "{} isn't a list of rules".format(marked(repr(rules), cap=100))
@@ -1767,14 +1781,14 @@ def model_rules_problem(cfg):
 
 def roles_problem(cfg, roles, which):
     """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
-    must be a name, claude, codex, ollama or kiro with an optional :model, never a command line, and one command()
+    must be a name, claude, codex, ollama, kiro or opencode with an optional :model, never a command line, and one command()
     can run in that role."""
     for role in MODEL_ROLES:
         if role not in roles:
             continue
         value = roles[role]
         if not isinstance(value, str) or named(value)[0] is None:
-            return "{} gives {} {}, which isn't claude, codex, ollama or kiro with an optional :model".format(
+            return "{} gives {} {}, which isn't claude, codex, ollama, kiro or opencode with an optional :model".format(
                 which, role, marked(repr(value), cap=100))
         why = command(dict(cfg, **{role: value}), role)[1]
         if why:
@@ -1925,6 +1939,16 @@ def command(cfg, which):
         if not build:
             return None, "kiro runs only as a build or tester agent, since nothing here holds it to read tools"
         return ["kiro-cli", "chat", "--no-interactive"] + (["--model", model] if model else []), None
+    if name == "opencode":
+        # Its config, permissions and guard come with the environment Loop.opencode_env() gives the session. Always a
+        # private server (--standalone), so the config is this session's own, and never --auto, which approves every
+        # call no rule denies.
+        if not build:
+            return None, "opencode runs only as a build or tester agent, since nothing here holds it to read tools"
+        why = opencode_model_problem(model)
+        if why:
+            return None, why
+        return ["opencode", "run", "--standalone", "-m", model, "--format", "json"], None
     if build:
         return None, "Ollama has no tools to edit files with"
     if not model:
@@ -1949,12 +1973,42 @@ def kiro_shell_patterns(test_command=None):
     return patterns
 
 
-def uses_kiro(cfg):
-    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+def opencode_model_problem(model):
+    """Why model can't be a named opencode's, or None (#960): it must be <provider>/<model>, with the provider one of
+    OPENCODE_PROVIDERS, and for ollama a local model, never one tagged cloud."""
+    provider, _, name = (model or "").partition("/")
+    if not provider or not name.strip():
+        return "opencode needs its model as opencode:<provider>/<model>, so it never falls back to a hosted default"
+    if provider not in OPENCODE_PROVIDERS:
+        return "opencode's provider {} isn't one of {}".format(marked(repr(provider), cap=60),
+                                                               ", ".join(OPENCODE_PROVIDERS))
+    if provider == "ollama" and re.search(r"(^|[:-])cloud$", name.strip()):
+        return "opencode:ollama runs local models only, and {} is a cloud one".format(marked(repr(name.strip()), cap=80))
+    return None
+
+
+def uses_named(cfg, name):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is the named agent name."""
     sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
     sets += [found.get("on_fail") for found in list(sets)]
-    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == "kiro"
+    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == name
                for roles in sets for role in MODEL_ROLES)
+
+
+def uses_kiro(cfg):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+    return uses_named(cfg, "kiro")
+
+
+def opencode_session_env(env, extra):
+    """env as an agent session gets it, with extra on top. With extra, Loop.opencode_env()'s for a named opencode,
+    every OPENCODE_ setting env carries is dropped first, so only the loop's own reach the session: one from your
+    environment could name another config, config folder or flags."""
+    if extra is None:
+        return env
+    kept = {key: value for key, value in env.items() if not key.upper().startswith("OPENCODE_")}
+    kept.update(extra)
+    return kept
 
 
 def kiro_agent_name(cmd):
@@ -3255,7 +3309,9 @@ def account_problem(argv, env, run=None):
     """Why the account the agent argv starts runs on isn't one whose terms bar training on what it's sent, or None.
     claude: `claude auth status` names a Team or Enterprise plan, an API key, or Bedrock, Vertex or Foundry. codex:
     `codex login status` says an API key. kiro: `kiro-cli whoami` says IAM Identity Center, an organization's
-    login. ollama: a local model on a loopback server, where no vendor sees anything. Any other command can't be
+    login. ollama: a local model on a loopback server, where no vendor sees anything. opencode (#960): only its
+    ollama provider, which the loop points at this machine itself; which login one of its other providers runs on
+    can't be read without reading OpenCode's credentials file, which the loop never does. Any other command can't be
     told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
     word, ever reaches the message: never an account, an email or a key."""
     run = run or subprocess.run
@@ -3294,6 +3350,14 @@ def account_problem(argv, env, run=None):
         if said and re.search(r"IAM Identity Center", said, re.I):
             return None
         return "kiro isn't signed in through IAM Identity Center, an organization's login"
+    if tool == "opencode":
+        model = argv[argv.index("-m") + 1] if "-m" in argv[:-1] else ""
+        provider = model.partition("/")[0]
+        if provider == "ollama" and not opencode_model_problem(model):
+            return None
+        shown = provider if provider in OPENCODE_PROVIDERS else "provider's"
+        return ("opencode's {} login can't be told from here without reading OpenCode's credentials, so only "
+                "opencode:ollama/<model> runs with confidential_data").format(shown)
     if tool == "ollama":
         model = argv[2] if len(argv) > 2 else ""
         host = (env.get("OLLAMA_HOST") or "").strip()
@@ -4137,6 +4201,56 @@ def token_counts(counts):
             "cache_read_tokens": usage_number(counts.get("cache_read_input_tokens"))}
 
 
+def opencode_event(line):
+    """(kind, value) for a line that is one of opencode run --format json's events (#960), else None. kind is text,
+    with the text; tool, with a progress line for the log; step, with the step's usage as usage.json names it, and
+    cost_usd; error, with its message; or other, with None, for an event shown nowhere. Measured on OpenCode 2.5.1:
+    a step_finish carries tokens.input, .output, .reasoning, .cache.read, .cache.write and cost."""
+    if not line.lstrip().startswith("{"):
+        return None
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(found, dict) or not isinstance(found.get("type"), str):
+        return None
+    kind = found["type"]
+    part = found.get("part") if isinstance(found.get("part"), dict) else {}
+    if kind == "text":
+        text = part.get("text")
+        return ("text", text) if isinstance(text, str) and text else ("other", None)
+    if kind == "tool_use":
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        shown = json.dumps(state.get("input"), ensure_ascii=False)[:200] if "input" in state else ""
+        return "tool", "· {} {} {}".format(str(part.get("tool") or "tool")[:40], str(state.get("status") or "")[:20],
+                                           shown).rstrip()
+    if kind == "step_finish":
+        tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+        cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        output, reasoning = usage_number(tokens.get("output")), usage_number(tokens.get("reasoning"))
+        return "step", {"input_tokens": usage_number(tokens.get("input")),
+                        "output_tokens": None if output is None and reasoning is None else
+                        (output or 0) + (reasoning or 0),
+                        "cache_write_tokens": usage_number(cache.get("write")),
+                        "cache_read_tokens": usage_number(cache.get("read")),
+                        "cost_usd": usage_number(part.get("cost"))}
+    if kind == "error":
+        error = found.get("error") if isinstance(found.get("error"), dict) else {}
+        message = error.get("message") if isinstance(error.get("message"), str) else "error"
+        return "error", message[:500]
+    return "other", None
+
+
+def opencode_usage(steps):
+    """The usage of an opencode run from its steps' (opencode_event()'s), as result_line() gives claude's: each count
+    summed, None where no step reported it."""
+    usage = {}
+    for name in USAGE_TOKENS + ("cost_usd",):
+        values = [step[name] for step in steps if step.get(name) is not None]
+        usage[name] = sum(values) if values else None
+    return usage
+
+
 def stop_message(number, round_no):
     """The message of the commit that holds what a build or tester stopped over max_issue_tokens had made."""
     return "Loop: issue #{}, round {}, {}".format(number, round_no, STOPPED_OVER_BUDGET)
@@ -4263,7 +4377,10 @@ def output_format(cmd):
 
 
 def reports_usage(cmd):
-    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json."""
+    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
+    or a named opencode, which always runs with --format json (#960)."""
+    if cmd and Path(cmd[0]).name == "opencode":
+        return "--format" in cmd[:-1] and cmd[cmd.index("--format") + 1] == "json"
     if not cmd or Path(cmd[0]).name != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
@@ -7605,7 +7722,7 @@ class Loop:
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
         if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
-                and named(self.role_cfg()[which])[0] != "kiro"):  # argv() refuses that kiro build
+                and named(self.role_cfg()[which])[0] not in ("kiro", "opencode")):  # argv() refuses those builds
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -7618,20 +7735,23 @@ class Loop:
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
             return REFUSED, why
         cmd = cmd + list(extra)
+        # A named opencode's config and guard (#960). An opencode command line is run as it's written, as any is.
+        env = self.opencode_env(which, folders) if named(self.role_cfg()[which])[0] == "opencode" else None
         try:
-            return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no)
+            return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env)
         finally:
             drop_kiro_agent(cmd)  # a named kiro's agent is for this one session
 
-    def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no):
-        """The rest of agent(), once argv() has given cmd: the session itself, held and swept."""
+    def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env=None):
+        """The rest of agent(), once argv() has given cmd: the session itself, held and swept. env, for a named
+        opencode, is opencode_env()'s: what the session's environment gets on top of the agents' own."""
         hold = (lambda run: self.held_git("the {} agent".format("build" if which == "agent" else "tester"), cwd,
                                           run)) if builder else (lambda run: run())
         if number is None:  # never kept for a session retro either: see stream()
             with self.unattended(cwd):
                 return hold(lambda: self.agent_swept(marks, cwd, which, None, None, lambda: self.sh(
                     cmd, cwd=cwd, stdin=prompt, timeout=self.cfg["agent_timeout"], stderr=stderr,
-                    env=self.agents_env(cwd))))
+                    env=opencode_session_env(self.agents_env(cwd), env))))
         self.halt_if_interrupted()
         folder = self.dir / "issue-{}".format(number)
         folder.mkdir(exist_ok=True)
@@ -7639,7 +7759,7 @@ class Loop:
         with self.unattended(cwd):
             result = hold(lambda: self.agent_swept(marks, cwd, which, number, looked, lambda: self.stream(
                 cmd, cwd, prompt, folder / "agent.log", which, stderr, number, step, round_no,
-                marks=marks, looked=looked)))
+                marks=marks, looked=looked, env=env)))
         self.halt_if_interrupted()  # its exit code is the Ctrl-C's kill, not something it got wrong
         return result
 
@@ -7687,17 +7807,17 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. A named kiro build or tester is held to
-        the same folders in any project (kiro_agent()), since no permission mode or sandbox holds its file tools
-        to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro or opencode build or tester is
+        held to the same folders in any project (kiro_agent(), opencode_env()), since no permission mode or sandbox
+        holds its file tools to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
         reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
         if reader or which not in ("agent", "tester_agent"):
             return None
         cmd = command(self.role_cfg(), which)[0]
         if cmd is None:
             return None
-        kiro = named(self.role_cfg()[which])[0] == "kiro"
-        if not kiro and (not self.caller() or Path(cmd[0]).name != "claude"):
+        guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode")
+        if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -7745,6 +7865,19 @@ class Loop:
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
+        if name == "opencode":
+            # As for kiro: only Claude Code's sandbox holds a build's shell where the network is held (#960).
+            if self.caller():
+                return None, "{} is opencode, and a caller's build runs only in Claude Code's sandbox".format(which)
+            if isinstance(self.cfg.get("network_allow"), list):
+                return None, ("{} is opencode, and with network_allow set a build runs only in Claude Code's "
+                              "sandbox").format(which)
+            if not folders:
+                return None, "{} is opencode, and nothing says which worktree to hold it to".format(which)
+            why = self.opencode_guard_missing()
+            if why:
+                return None, "{} is opencode, and {}".format(which, why)
+            return cmd, None
         settings = {}
         sources = []
         if which in ("agent", "tester_agent") and claude:
@@ -7834,6 +7967,61 @@ class Loop:
                 which, KIRO_AGENTS, err.strerror or err)
         return name, None
 
+    def opencode_guard_missing(self):
+        """Why the factory can't hold a named opencode build, or None: its guard plugin's folder and
+        opencode_guard.py, both under .claude/hooks/."""
+        hooks = self.root.absolute() / ".claude" / "hooks"
+        for path in (hooks / "opencode_guard" / "server.js", hooks / "opencode_guard.py"):
+            if not path.is_file():
+                return "the factory has no {} to hold it".format(path.relative_to(self.root.absolute()).as_posix())
+        return None
+
+    def opencode_env(self, which, folders):
+        """What a named opencode build or tester session's environment gets on top of the agents' own (#960):
+        OPENCODE_FLAGS, and its config in OPENCODE_CONFIG_CONTENT. opencode_session_env() drops any other OPENCODE_
+        setting first, so none from your environment reaches it.
+
+        The config denies every action, then sets to ask the ones a build needs: read, edit, glob and grep, and for
+        a build the shell for the commands kiro_shell_patterns() names, git rm and the test command with
+        builder_runs_tests. OpenCode rejects an ask in a run nobody watches, unless the plugin in
+        .claude/hooks/opencode_guard/ answers it, and that answers allow only when opencode_guard.py does, which
+        puts the call to guard.py's rules held to folders, held_to()'s worktree and the clone's .git, as for kiro.
+        So a plugin that fails to load leaves every call refused, not open. For opencode:ollama/<model> the config
+        names Ollama on this machine as the provider; any other provider is OpenCode's own, signed in as it is.
+        Sharing and OpenCode's own updates are off."""
+        hooks = self.root.absolute() / ".claude" / "hooks"
+        model = named(self.role_cfg()[which])[1]
+        provider, _, name = model.partition("/")
+        shell = []
+        if which == "agent":  # a tester gets no shell, as for kiro
+            shell = kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
+        args = []
+        for folder in folders:
+            args += ["--confine", folder]
+        for pattern in shell:
+            args += ["--shell", pattern]
+        permission = {"*": "deny", "read": "ask", "edit": "ask", "glob": "ask", "grep": "ask"}
+        if shell:
+            bash = {"*": "deny", "git rm *": "ask"}
+            if self.builder_runs_tests():
+                tests = self.cfg["test_command"].strip()
+                bash.update({tests: "ask", tests + " *": "ask"})
+            permission["bash"] = bash
+        config = {
+            "$schema": "https://opencode.ai/config.json",
+            "share": "disabled",
+            "autoupdate": False,
+            "plugins": [{"package": str(hooks / "opencode_guard"),
+                         "options": {"python": sys.executable, "guard": str(hooks / "opencode_guard.py"),
+                                     "args": args}}],
+            "permission": permission,
+        }
+        if provider == "ollama":
+            config["provider"] = {"ollama": {"npm": "@ai-sdk/openai-compatible", "name": "Ollama",
+                                             "options": {"baseURL": OPENCODE_OLLAMA_URL},
+                                             "models": {name: {"name": name, "tool_call": True}}}}
+        return dict(OPENCODE_FLAGS, OPENCODE_CONFIG_CONTENT=json.dumps(config))
+
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
@@ -7858,7 +8046,7 @@ class Loop:
         return out
 
     def stream(self, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
-               looked=None):
+               looked=None, env=None):
         """sh() for an agent, with each line it says appended to path as it arrives, for its window to show.
 
         A claude command is asked for --output-format stream-json --verbose, which prints each event as
@@ -7883,6 +8071,10 @@ class Loop:
         With marks and looked, a caller's build or tester (#852): while a Bash call runs, sandbox_members() looks
         for the marks' sandbox every AGENT_LOOK_EVERY seconds, and looked["seen"] says whether it ever found one,
         looked["unseen"] the longest Bash call it never found one during. agent_swept() reads both.
+
+        A named opencode (#960) runs with --format json, one event per line (opencode_event()). Its text events are
+        its reply, its tool calls go to the log as progress, its step_finish events are its usage, watched against
+        max_issue_tokens as claude's are, and an error event is what a failed run says. env is opencode_env()'s.
         """
         timeout = self.cfg["agent_timeout"]
         # A step that holds itself to less, the context reader (SPEC-008 NFR-003), sets picked.timeout.
@@ -7893,6 +8085,9 @@ class Loop:
         if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
         streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
+        opencode = Path(cmd[0]).name == "opencode" and "--format" in cmd[:-1] and \
+            cmd[cmd.index("--format") + 1] == "json"
+        steps = []  # opencode: each step_finish's usage
         try:
             # A session of its own: a timeout kills whatever it started too, which would otherwise hold
             # its output open, and a Ctrl-C meant for the loop's terminal doesn't reach it. Its session
@@ -7907,7 +8102,8 @@ class Loop:
                                     # and off only ever records less.
                                     # A step that hands its server a credential, the context reader's, sets
                                     # picked.env: in the process's environment, never in its argv.
-                                    env=dict(self.agents_env(cwd), **(getattr(self.picked, "env", None) or {})))
+                                    env=opencode_session_env(dict(self.agents_env(cwd),
+                                                                  **(getattr(self.picked, "env", None) or {})), env))
         except FileNotFoundError:
             self.record_usage(number, step, round_no, None, model)
             return 127, "command not found: {}".format(cmd[0])
@@ -7940,7 +8136,7 @@ class Loop:
         answered = False
         stray = []  # stream-json: lines that weren't JSON, the reply when no result event comes
         # The budget's watch. base is read once: only one agent of an issue runs at a time.
-        limit = budget(self.cfg)[0] if streaming and number is not None else None
+        limit = budget(self.cfg)[0] if (streaming or opencode) and number is not None else None
         base = self.run_tokens(number) if limit else 0
         messages = {}  # message id, or a key of its own for an event with none -> its latest token counts
         stopped = False
@@ -7973,6 +8169,36 @@ class Loop:
                     for line in proc.stdout:
                         for value in handed:  # a server that echoes its credential (SPEC-008) has it masked
                             line = line.replace(value, "[credential]")
+                        if opencode:
+                            event = opencode_event(line)
+                            if event is None:  # not one of its events: the CLI's own words, kept as for claude
+                                stray.append(line)
+                                handle.write(line)
+                                handle.flush()
+                                continue
+                            kind, value = event
+                            if kind == "text":
+                                answered = True
+                                said.append(value if value.endswith("\n") else value + "\n")
+                                handle.write(said[-1])
+                            elif kind == "error":
+                                said.append("opencode ended: {}\n".format(value))
+                                handle.write(said[-1])
+                            elif kind == "tool":
+                                handle.write(value + "\n")
+                            elif kind == "step":
+                                steps.append(value)
+                                usage = opencode_usage(steps)
+                                tokens = sum(usage[name] or 0 for name in USAGE_TOKENS)
+                                if limit and base + tokens > limit:
+                                    stopped = True
+                                    try:
+                                        kill_tree(proc)
+                                    except (ProcessLookupError, PermissionError):
+                                        pass  # it ended on its own meanwhile
+                                    break
+                            handle.flush()
+                            continue
                         found = result_line(line)
                         if found:
                             line, usage = found
@@ -8058,6 +8284,8 @@ class Loop:
         if expired.is_set():
             return 124, "timed out after {}s".format(timeout)
         if streaming and not answered:
+            said = stray
+        if opencode and not said:  # no reply and no error event: what the CLI said, as for claude
             said = stray
         return proc.returncode, "".join(said)
 
@@ -10497,6 +10725,11 @@ class Loop:
         if uses_kiro(self.cfg) and not (self.root / ".claude" / "hooks" / "kiro_guard.py").is_file():
             self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
                      "so no issue is taken")
+            return 1
+        # The same for a named opencode, held by its plugin and opencode_guard.py (#960).
+        if uses_named(self.cfg, "opencode") and self.opencode_guard_missing():
+            self.log("ERROR", "loop.json names opencode, and {}, so no issue is taken".format(
+                self.opencode_guard_missing()))
             return 1
         # Here alone, as model_rules: review --pr takes no issue, so nothing steps back for it (#833).
         if not isinstance(self.cfg.get("step_back", False), bool):

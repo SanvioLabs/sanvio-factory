@@ -52,6 +52,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing, if your review agents skip pull requests labelled `skip-review`. Otherwise create that label, set `review_hold_label` to your agents' skip label, or set it to `""` to turn it off.
 
+## 2026-12-11: OpenCode builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `opencode:<provider>/<model>`, such as `opencode:ollama/qwen3.6:35b-coding`. It runs through `opencode run --standalone --format json`, with the provider always named and one of `anthropic`, `openai`, `amazon-bedrock` and `ollama`. For `ollama` the loop points the provider at Ollama on this machine itself. Each session's config denies every action and sets the few a build needs to *ask*: read, edit, glob, grep, and the shell for `git rm` and, with `builder_runs_tests`, the test command. A run with nobody watching rejects an ask, so each call runs only when the plugin in [`.claude/hooks/opencode_guard/`](.claude/hooks/opencode_guard/) answers it. The plugin answers *allow* only when [`opencode_guard.py`](.claude/hooks/opencode_guard.py) passes the call under [`guard.py`](.claude/hooks/guard.py)'s rules, held to the issue's worktree and the clone's `.git` as a Kiro build is, so a guard that fails to load leaves every call refused. The session gets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, because measured without it a checkout's own `opencode.json` overrode the loop's permissions. The guard also refuses writes to `.opencode/` and `opencode.json`. `opencode` can't plan, review or step back, can't build where `network_allow` is set, and runs with `confidential_data` only on a local Ollama model. Its tokens and cost are recorded, and `max_issue_tokens` counts them. `run` won't start where `loop.json` names `opencode` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/opencode_guard/server.js`](.claude/hooks/opencode_guard/server.js), [`.claude/hooks/opencode_guard/package.json`](.claude/hooks/opencode_guard/package.json), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_opencode_guard.py`](tests/test_opencode_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want OpenCode builds. Then install OpenCode (2.5.1 was measured), sign in to one of the four providers or run a local Ollama model, set `"agent": "opencode:<provider>/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-11: Review rules in one file
 
 [`review-rules.json`](review-rules.json) holds the security reviewer's look-for list and the API security rules, each copied word for word from its prose, tagged by kind and pointing at the file and heading it came from. A test fails when a rule's heading or words drift from that prose, so rewording the security reviewer's *Look for* or [`steering/api-security.md`](steering/api-security.md)'s *The model* or *Removing a feature removes its server side* now means updating the JSON in the same change.
