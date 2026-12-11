@@ -5277,6 +5277,206 @@ class GitHubHost:
                        "--jq", CHANGED_FILES_JQ)
 
 
+class AzureHost:
+    """The loop's Azure DevOps (SPEC-011 Goal 1): GitHubHost's operations over Azure Boards and Azure Repos, each
+    answering in the shape GitHubHost's docstring names, so the loop's steps run unchanged (FS-003). Every call
+    goes through azure_devops.Client, which makes only the calls on its list (REQ-009).
+
+    A work item is an issue: its id the number, its tags the labels (Q1), its description the body, read as
+    Markdown (azure_devops.markdown_of). Open and closed come from the state's category, since every process
+    template names its states differently: Completed and Removed are closed, as completed and as not planned.
+    Its Predecessor links are the issues blocking it, and a merged change closed it when a pull request linked
+    to it was completed into base. The work items come from the repo's own project. An operation whose call
+    fails answers (1, the client's one line), as a failed gh call answers (its exit code, what it said)."""
+
+    CLOSED = {"Completed": "completed", "Removed": "not_planned"}
+    PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
+    BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
+    MOST_READY = 1000  # as many as GitHubHost.list_ready asks gh for
+
+    def __init__(self, loop, repo, client):
+        # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
+        # loop.py with the modules it imports at the top alone.
+        import azure_devops
+        self.ado = azure_devops
+        self.loop, self.repo, self.client = loop, repo, client
+        self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.lock = threading.Lock()
+
+    def answer(self, fn):
+        try:
+            return 0, fn()
+        except self.ado.AzureDevOpsError as err:
+            return 1, str(err)
+
+    def category(self, item):
+        """The category of the work item's state: Proposed, InProgress, Resolved, Completed or Removed."""
+        fields = item.get("fields") or {}
+        kind, state = fields.get("System.WorkItemType"), fields.get("System.State")
+        with self.lock:
+            known = self.categories.get(kind)
+        if known is None:
+            states = self.client.call("type_states", type=kind) or {}
+            known = {s.get("name"): s.get("category") for s in states.get("value") or [] if isinstance(s, dict)}
+            with self.lock:
+                self.categories[kind] = known
+        return known.get(state)
+
+    def item(self, number, missing_ok=False):
+        return self.client.call("work_item", id=number, query={"$expand": "relations"}, missing_ok=missing_ok)
+
+    @staticmethod
+    def tags(item):
+        return [t.strip() for t in ((item.get("fields") or {}).get("System.Tags") or "").split(";") if t.strip()]
+
+    @staticmethod
+    def assignee(item):
+        who = (item.get("fields") or {}).get("System.AssignedTo")
+        name = who.get("uniqueName") if isinstance(who, dict) else None
+        return name.casefold() if isinstance(name, str) and name else None
+
+    def as_issue(self, item):
+        fields = item.get("fields") or {}
+        who = self.assignee(item)
+        return {"number": item.get("id"), "title": fields.get("System.Title") or "",
+                "body": self.ado.markdown_of(fields.get("System.Description")),
+                "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
+
+    def repo_privacy(self):
+        def read():
+            project = self.client.call("project") or {}
+            name = "/".join(urllib.parse.quote(part, safe="") for part in self.repo)
+            return "{} {}".format(name, "true" if project.get("visibility") == "private" else "false")
+        return self.answer(read)
+
+    def labels(self, timeout=None):
+        def read():
+            found = self.client.call("tags") or {}
+            return "\n".join(json.dumps(t.get("name")) for t in found.get("value") or [] if isinstance(t, dict))
+        return self.answer(read)
+
+    def login(self):
+        return self.answer(lambda: self.client.identity().casefold())
+
+    def list_ready(self, label):
+        def read():
+            query = ("SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.Tags] "
+                     "CONTAINS '{}' ORDER BY [System.Id]").format(label.replace("'", "''"))
+            found = self.client.call("wiql", query={"$top": self.MOST_READY}, body={"query": query}) or {}
+            ids = [w.get("id") for w in found.get("workItems") or [] if isinstance(w, dict)]
+            issues = []
+            for start in range(0, len(ids), self.BATCH):
+                chunk = ",".join(str(i) for i in ids[start:start + self.BATCH])
+                batch = self.client.call("work_items", query={"ids": chunk, "$expand": "relations"}) or {}
+                for item in batch.get("value") or []:
+                    # CONTAINS matches a part of a tag too, so the tag is matched whole here.
+                    if label.casefold() in (t.casefold() for t in self.tags(item)) and \
+                            self.category(item) not in self.CLOSED:
+                        issues.append(self.as_issue(item))
+            return json.dumps(issues)
+        return self.answer(read)
+
+    def read_issue(self, number):
+        """ISSUE_QUERY's shape. Only the project's members can write a work item, so its author is a member, and
+        Azure Boards keeps no label events the query reads, so there are none."""
+        def read():
+            item = self.item(number)
+            issue = self.as_issue(item)
+            return json.dumps({"data": {"repository": {"issue": {
+                "title": issue["title"], "body": issue["body"], "authorAssociation": "MEMBER", "lastEditedAt": None,
+                "timelineItems": {"nodes": []}}}}})
+        return self.answer(read)
+
+    def issue(self, number):
+        def read():
+            item = self.item(number, missing_ok=True)
+            closed = self.CLOSED.get(self.category(item))
+            issue = self.as_issue(item)
+            return json.dumps({"number": issue["number"], "title": issue["title"], "body": issue["body"],
+                               "state": "closed" if closed else "open", "state_reason": closed})
+        return self.answer(read)
+
+    def blocked_by(self, number):
+        def read():
+            found = []
+            for link in self.item(number).get("relations") or []:
+                if isinstance(link, dict) and link.get("rel") == self.PREDECESSOR:
+                    tail = str(link.get("url") or "").rstrip("/").rsplit("/", 1)[-1]
+                    if tail.isdigit():
+                        found.append(tail)
+            return "\n".join(found)
+        return self.answer(read)
+
+    def closing_commits(self, number):
+        """One line naming a pull request linked to the work item and completed into base, or nothing: a
+        merged change closed it. A linked pull request in another repo, or one that's gone, doesn't count."""
+        def read():
+            base = "refs/heads/" + self.loop.cfg["base"]
+            for link in self.item(number).get("relations") or []:
+                if not isinstance(link, dict) or link.get("rel") != "ArtifactLink":
+                    continue
+                url = urllib.parse.unquote(str(link.get("url") or ""))
+                if "/PullRequestId/" not in url:
+                    continue
+                pr = url.rstrip("/").rsplit("/", 1)[-1]
+                if not pr.isdigit():
+                    continue
+                try:
+                    found = self.client.call("pull_request", id=pr, missing_ok=True) or {}
+                except self.ado.AzureDevOpsError as err:
+                    if err.status == 404:
+                        continue
+                    raise
+                if found.get("status") == "completed" and found.get("targetRefName") == base:
+                    return "pull request " + pr
+            return ""
+        return self.answer(read)
+
+    def closed_by(self, number):
+        """None: closing_commits() already read the linked pull requests."""
+        return 0, json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}})
+
+    def merged_prs(self, base):
+        """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
+        return 0, "[]"
+
+    def comment(self, number, text):
+        def post():
+            self.client.call("add_comment", id=number, body={"text": text})
+            return ""
+        return self.answer(post)
+
+    def set_tag(self, number, label, on):
+        """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
+        operation tests the revision read, so an edit a person made in between fails the change rather than
+        being overwritten. Nothing is sent when the tag is already as asked."""
+        def change():
+            item = self.item(number)
+            tags = self.tags(item)
+            has = label.casefold() in (t.casefold() for t in tags)
+            if has == on:
+                return ""
+            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
+            self.client.call("update_work_item", id=number, body=[
+                {"op": "test", "path": "/rev", "value": item.get("rev")},
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            return ""
+        return self.answer(change)
+
+    def remove_label(self, number, label):
+        return self.set_tag(number, label, False)
+
+    def add_label(self, number, label):
+        return self.set_tag(number, label, True)
+
+    def issue_state(self, number):
+        return self.answer(lambda: "CLOSED" if self.category(self.item(number, missing_ok=True)) in self.CLOSED
+                           else "OPEN")
+
+    def issue_labels(self, number):
+        return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
+
+
 class Loop:
     def __init__(self, root=ROOT, cfg=None, project=None):
         """root is the factory. project, from project_root(), is a clone under projects/ to work instead.

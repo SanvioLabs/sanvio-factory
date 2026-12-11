@@ -6,6 +6,7 @@ Standard library only, as the rest of scripts/ is (NFR-002). Azure DevOps Servic
 older <organisation>.visualstudio.com; Azure DevOps Server is out of scope (Q4).
 """
 
+import base64
 import collections
 import json
 import re
@@ -288,13 +289,12 @@ def _call(method, path, version, content_type=JSON, query=None):
 # it always carries. A call not named here is refused before anything is sent, and the fake backend serves these
 # alone. None of them completes, approves or votes on a pull request (REQ-009): that would be a PATCH or PUT on
 # one, or its reviewers. This list is the barrier, not the identity's permissions, since contributing to a pull
-# request includes voting on it. Two are preview api-versions, pinned: comments and policy evaluations.
+# request includes voting on it. Two are preview api-versions, pinned: adding a comment and policy evaluations.
 CALLS = {
     "wiql": _call("POST", "{project}/_apis/wit/wiql", "7.1"),
     "work_items": _call("GET", "{project}/_apis/wit/workitems", "7.1"),
     "work_item": _call("GET", "{project}/_apis/wit/workitems/{id}", "7.1"),
     "update_work_item": _call("PATCH", "{project}/_apis/wit/workitems/{id}", "7.1", JSON_PATCH),
-    "comments": _call("GET", "{project}/_apis/wit/workItems/{id}/comments", "7.1-preview.4"),
     "add_comment": _call("POST", "{project}/_apis/wit/workItems/{id}/comments", "7.1-preview.4",
                          query={"format": "markdown"}),
     "type_states": _call("GET", "{project}/_apis/wit/workitemtypes/{type}/states", "7.1"),
@@ -357,14 +357,36 @@ class Client:
         self._token, self._fetched, self._ready_at = None, None, None
         self._opener = urllib.request.build_opener(_NoRedirect())
 
-    def call(self, name, query=None, body=None, **params):
+    def call(self, name, query=None, body=None, missing_ok=False, **params):
         """The parsed JSON a call on CALLS answers with, or None for an empty answer. Raises AzureDevOpsError,
-        after one log line, for a call off the list, a failed sign-in or a failed call."""
+        after one log line, for a call off the list, a failed sign-in or a failed call. With missing_ok, a 404
+        is an answer, not a failure: it raises unlogged, for a caller asking whether something exists."""
         try:
             return self._call(name, query, body, params)
         except AzureDevOpsError as err:
+            if not (missing_ok and err.status == 404):
+                self.log(str(err))
+            raise
+
+    def identity(self):
+        """The account az is signed in as, from the token's upn or unique_name claim, read here and sent nowhere:
+        the name Azure Boards gives an assignee. '' when the token names neither. Raises SignInError, after one
+        log line, when az can't give a token."""
+        try:
+            token = self._fresh_token()
+        except AzureDevOpsError as err:
             self.log(str(err))
             raise
+        try:
+            part = token.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        except (IndexError, ValueError):
+            return ""
+        for claim in ("upn", "unique_name"):
+            value = claims.get(claim) if isinstance(claims, dict) else None
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
 
     def _call(self, name, query, body, params):
         call = CALLS.get(name) if isinstance(name, str) else None
