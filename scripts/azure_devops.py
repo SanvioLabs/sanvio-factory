@@ -71,8 +71,7 @@ def repo_of(url):
     return None
 
 
-# A tag Azure Boards' rich text editor writes. Text with none is Markdown, a field set to Markdown, and comes through
-# as it is; text with one is read as HTML.
+# A tag Azure Boards' rich text editor writes, which the reader handles.
 HTML_TAG = re.compile(r"<(?:!--|/?(?:p|div|br|span|ul|ol|li|h[1-6]|a|b|strong|i|em|u|code|pre|table|tr|td|th|img|"
                       r"blockquote|hr|font|script|style|template|noscript)\b)", re.I)
 # Styles that keep an element's text off the page, while it stays in the field an agent reads.
@@ -81,6 +80,24 @@ HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size
 HIDDEN_TAGS = {"script", "style", "template", "noscript"}
 VOID_TAGS = {"br", "img", "hr", "input", "meta", "link", "col", "area", "base", "wbr", "source"}
 SPACE = re.compile(r"[ \t\r\n\f\v\xa0]+")
+
+# Whether text is the editor's HTML (T024). The editor wraps what it writes in block elements, so only one of
+# those, or markup that hides text, counts, and only outside code: a Markdown author's `<div>` in backticks, a
+# fenced example, a <b> in running text or a <!-- note --> leave Markdown as it is, with its lines.
+EDITOR_BLOCK = re.compile(r"<(?:/?(?:div|p|ul|ol|li|h[1-6]|table|tr|blockquote|pre)\b|br\b)", re.I)
+HIDING_TAG = re.compile(r"<(?:script|style|template|noscript)\b", re.I)
+A_TAG = re.compile(r"<[a-z][^<>]*>", re.I)
+HIDDEN_ATTRIBUTE = re.compile(r"\shidden(?=[\s=/>])", re.I)
+CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.S)
+
+
+def is_html(text):
+    """Whether a work item's text is HTML for the reader, rather than Markdown to pass through as it is."""
+    outside = CODE.sub("", text)
+    if EDITOR_BLOCK.search(outside) or HIDING_TAG.search(outside):
+        return True
+    return any(HIDDEN_STYLE.search(tag) or HIDDEN_ATTRIBUTE.search(tag) for tag in A_TAG.findall(outside))
+
 
 
 def _commented(text):
@@ -252,7 +269,7 @@ def markdown_of(text):
     kept as an HTML comment. None is empty."""
     if not isinstance(text, str):
         return ""
-    if not HTML_TAG.search(text):
+    if not is_html(text):
         return text
     reader = _Reader()
     reader.feed(text)

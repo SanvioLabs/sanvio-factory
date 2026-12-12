@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: A work item's Markdown description stays Markdown
+
+On a project on Azure Repos, the loop reads a work item's description as HTML only when it holds a block element Azure Boards' editor writes (`div`, `p`, `br`, a list, a heading or a table) or hidden markup, outside code. A tag named in a code span, a fenced block or running text, or an HTML comment, no longer turns Markdown into HTML and runs its lines together. Every `Depends on #N` line in the raw description now counts as a dependency whichever reading is taken, so a work item read the wrong way waits rather than builds before what it names.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+Files: [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: The docs cover the loop on Azure Repos
 
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*On a project on Azure Repos*) says how the loop works a project whose origin is on Azure Repos: work items and tags in place of issues and labels, the pull request a person completes, what it refuses at start, how it signs in and the request rate it keeps to. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has its setup: the `company/DATA.md` row, an `az` sign-in of the loop's own through `AZURE_CONFIG_DIR` so the session's stays read-only, Git Credential Manager, and the permissions table. [`steering/tickets.md`](steering/tickets.md) says what a work item needs, the criteria in its Description above all, and [`skills/loop-control/`](skills/loop-control/SKILL.md) how to put one on the loop and stop it.

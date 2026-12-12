@@ -5602,12 +5602,19 @@ class AzureHost:
 
     def blocked_by(self, number):
         def read():
+            item = self.item(number)
             found = []
-            for link in self.item(number).get("relations") or []:
+            for link in item.get("relations") or []:
                 if isinstance(link, dict) and link.get("rel") == self.PREDECESSOR:
                     tail = str(link.get("url") or "").rstrip("/").rsplit("/", 1)[-1]
                     if tail.isdigit():
                         found.append(tail)
+            # The raw description's Depends on lines count too, so a body read the wrong way waits rather than
+            # builds before what it names.
+            raw = (item.get("fields") or {}).get("System.Description")
+            for n in depends_on(raw if isinstance(raw, str) else ""):
+                if str(n) not in found:
+                    found.append(str(n))
             return "\n".join(found)
         return self.answer(read)
 
