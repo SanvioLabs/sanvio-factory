@@ -46,7 +46,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 A rule in `model_rules`, and a rule's or the machine's `on_fail`, can now set `step_back_agent`, so an issue's step-back runs on the model the rule names, as its planner and reviewer already do. A rule that doesn't set it leaves the step-back as it was: the project's `step_back_agent`, else the rule's `reader_agent`, else the project's. The same checks hold as for the other roles: never `kiro`, `opencode` or a command line, and in a caller project only `claude` or `ollama:<model>`. The `MODELS` line and the history line's `models` now name `step_back_agent` too.
 
-**Controls:** CONTROLS
+**Controls:** AC-5
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
 
