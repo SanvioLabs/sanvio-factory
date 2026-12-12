@@ -146,6 +146,7 @@ class Boards:
         self.fake, self.organisation, self.project, self.visibility = fake, organisation, project, visibility
         self.items, self.pulls, self.comments, self.tags = {}, {}, {}, []
         self.threads, self.policies, self.fail = {}, {}, {}
+        self.denied, self.drop_evaluation = set(), None  # permission bits the identity lacks; one left unanswered
         self.project_id, self.repo_id, self.next_pr = "p-guid", "r-guid", 100
         self.states = dict(self.STATES)
         for name, fn in (("wiql", self.wiql), ("work_items", self.work_items), ("work_item", self.work_item),
@@ -153,7 +154,8 @@ class Boards:
                          ("type_states", self.type_states), ("tags", self.list_tags), ("project", self.read_project),
                          ("pull_request", self.pull_request), ("pull_requests", self.pull_requests),
                          ("create_pull_request", self.create_pull_request), ("create_thread", self.create_thread),
-                         ("policy_evaluations", self.policy_evaluations)):
+                         ("policy_evaluations", self.policy_evaluations), ("repository", self.repository),
+                         ("permissions", self.permissions)):
             fake.handle(name, self.failing(name, fn))
 
     def failing(self, name, fn):
@@ -246,7 +248,17 @@ class Boards:
         return 200, {"count": len(self.tags), "value": [{"name": t} for t in self.tags]}, {}
 
     def read_project(self, call):
-        return 200, {"name": self.project, "visibility": self.visibility}, {}
+        return 200, {"id": self.project_id, "name": self.project, "visibility": self.visibility}, {}
+
+    def repository(self, call):
+        return 200, {"id": self.repo_id, "name": "web", "webUrl": self.web_url(),
+                     "project": {"id": self.project_id, "name": self.project}}, {}
+
+    def permissions(self, call):
+        asked = (call["body"] or {}).get("evaluations") or []
+        return 200, {"alwaysAllowAdministrators": (call["body"] or {}).get("alwaysAllowAdministrators"),
+                     "evaluations": [dict(e, value=e.get("permissions") not in self.denied) for e in asked
+                                     if e.get("permissions") != self.drop_evaluation]}, {}
 
     def pull_request(self, call):
         pr = self.pulls.get(int(call["params"]["id"])) if call["params"]["id"].isdigit() else None

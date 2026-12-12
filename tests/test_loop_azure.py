@@ -837,6 +837,8 @@ class AzureProject(unittest.TestCase):
         (self.harness / "projects").mkdir(parents=True)
         (self.harness / ".claude" / "hooks").mkdir(parents=True)
         shutil.copy(Path(loop.ROOT) / ".claude" / "hooks" / "guard.py", self.harness / ".claude" / "hooks")
+        (self.harness / "skills" / "review-pr").mkdir(parents=True)
+        shutil.copy(Path(loop.ROOT) / "skills" / "review-pr" / "SKILL.md", self.harness / "skills" / "review-pr")
         (self.harness / "company").mkdir()
         self.data("yes")
         self.harness_config({})
@@ -980,10 +982,12 @@ class AzureProject(unittest.TestCase):
         built.assert_not_called()
 
 
-class AzureRun(OnTheFake, unittest.TestCase):
-    """T019: one run of the loop, end to end, against the fake. The project's origin is a local bare repository,
-    so git pushes and fetches for real, and azure_origin() is patched to name the Azure Repos repository it
-    stands for. The stand-in agent is test_loop's. gh is on PATH only to record a call, and none may come."""
+class ARun(OnTheFake):
+    """A harness with one project on the fake, run by the real loop. The project's origin is a local bare
+    repository, so git pushes and fetches for real, and azure_origin() is patched to name the Azure Repos
+    repository it stands for. The stand-in agent is test_loop's. gh is on PATH only to record a call."""
+
+    WRITES = {"create_pull_request", "update_work_item", "add_comment", "create_thread"}
 
     def setUp(self):
         super().setUp()
@@ -1057,6 +1061,10 @@ class AzureRun(OnTheFake, unittest.TestCase):
     def log(self):
         return (self.loop.dir / "loop.log").read_text().splitlines()
 
+
+class AzureRun(ARun, unittest.TestCase):
+    """T019: one run of the loop, end to end, against the fake. gh is never run."""
+
     def test_a_ready_work_item_ends_with_one_pull_request_into_base_linked_to_it(self):
         self.go()
         (made,) = self.fake.named("create_pull_request")
@@ -1090,5 +1098,148 @@ class AzureRun(OnTheFake, unittest.TestCase):
         self.assertEqual(self.fake.named("create_pull_request"), [])
         self.assertEqual(self.boards.item_tags(3), ["loop:blocked"])
         self.assertEqual(len(self.boards.comments[3]), 1, self.boards.comments.get(3))
+        self.assertFalse((self.agent_state / "gh-called").exists())
+
+
+class AzureSignIn(ARun, unittest.TestCase):
+    """T020: before anything is taken, run and run-one stop with one ERROR line when az is missing or signed out,
+    a start-up read gets a 401 or a 403, or the identity lacks a repository permission the loop needs. The fake
+    records no write, and no agent starts."""
+
+    def stopped(self, said, command="run"):
+        self.loop = loop.Loop(self.harness, project=self.project)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.loop.run(once=True) if command == "run" else self.loop.run_one(3)
+        self.assertEqual(code, 1)
+        errors = [line for line in self.log() if " ERROR " in line]
+        self.assertEqual(len(errors), 1, self.log())
+        self.assertIn(said, errors[0])
+        self.assertIn("so no work item is taken", errors[0])
+        self.assertEqual({c["name"] for c in self.fake.recorded} & self.WRITES, set())
+        self.assertEqual(self.boards.item_tags(3), ["loop-ready"])
+        self.assertFalse((self.agent_state / "agents-started").exists())
+        return errors[0]
+
+    def test_no_az(self):
+        real = shutil.which
+        with mock.patch.object(azure_devops.shutil, "which",
+                               side_effect=lambda name, *a, **k: None if name == "az" else real(name, *a, **k)):
+            for command in ("run", "run-one"):
+                with self.subTest(command):
+                    self.setUp()
+                    self.stopped("az isn't installed", command)
+
+    def test_a_signed_out_az(self):
+        (self.state / "signed-out").write_text("")
+        line = self.stopped("run az login")
+        self.assertNotIn("detail-that-must-not-be-logged", line)
+
+    def test_a_401(self):
+        self.boards.fail["project"] = (401, {})
+        self.stopped("HTTP 401")
+        self.assertEqual(len(self.fake.named("project")), 2, "a 401 is retried once with a fresh token")
+
+    def test_a_403(self):
+        self.boards.fail["repository"] = (403, {})
+        self.stopped("HTTP 403")
+
+    def test_a_missing_permission_is_named(self):
+        for bit, name in ((4, "Contribute"), (16, "Create branch"), (16384, "Contribute to pull requests")):
+            with self.subTest(name):
+                self.setUp()
+                self.boards.denied = {bit}
+                line = self.stopped("lacks")
+                self.assertIn(name, line)
+                (asked,) = self.fake.named("permissions")
+                self.assertEqual(asked["body"]["alwaysAllowAdministrators"], False)
+                self.assertEqual({(e["securityNamespaceId"], e["token"], e["permissions"])
+                                  for e in asked["body"]["evaluations"]},
+                                 {("2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87", "repoV2/p-guid/r-guid", b)
+                                  for b in (4, 16, 16384)})
+
+    def test_an_answer_missing_an_evaluation_counts_as_lacking_it(self):
+        self.boards.drop_evaluation = 16384
+        self.assertIn("Contribute to pull requests", self.stopped("lacks"))
+
+    def test_a_missing_tag_warns_rather_than_stops(self):
+        self.boards.tags.remove("loop:blocked")
+        self.loop = loop.Loop(self.harness, project=self.project)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.loop.run(once=True)
+        warned = [line for line in self.log() if " WARN " in line and "loop:blocked" in line]
+        self.assertEqual(len(warned), 1, self.log())
+        self.assertIn("Create tag definition", warned[0])
+        self.assertEqual(len(self.fake.named("create_pull_request")), 1)
+
+
+class AzureSecrets(ARun, unittest.TestCase):
+    """T020: the token az prints never reaches .loop/, loop.log or an agent, AZURE_DEVOPS_EXT_PAT is taken out of
+    an agent's environment, and AZURE_CONFIG_DIR's folder is denied in the sandbox, as GH_CONFIG_DIR is."""
+
+    def test_the_token_never_shows_in_the_loops_files_or_an_agents_input(self):
+        token = jwt({"upn": "pat@fabrikam.example", "sentinel": "T020-SENTINEL-TOKEN"})
+        (self.state / "token").write_text(token)
+        with mock.patch.dict(os.environ, {"AZURE_DEVOPS_EXT_PAT": "T020-PLANTED-PAT"}):
+            self.go()
+        self.assertEqual(len(self.fake.named("create_pull_request")), 1)
+        seen = 0
+        for folder in (self.loop.dir, self.agent_state, self.harness / ".loop"):
+            for path in Path(folder).rglob("*"):
+                if path.is_file():
+                    seen += 1
+                    text = path.read_bytes().decode("utf-8", "replace")
+                    for secret in (token, token.split(".")[1], "T020-PLANTED-PAT"):
+                        self.assertNotIn(secret, text, path)
+        self.assertGreater(seen, 10)
+        self.assertNotIn("AZURE_DEVOPS_EXT_PAT", json.loads((self.agent_state / "build-env").read_text()))
+
+    def test_the_pat_variable_is_a_secret_name(self):
+        import names
+        self.assertTrue(names.SECRET_ENV.search("AZURE_DEVOPS_EXT_PAT"))
+
+    def test_azure_config_dir_is_denied_in_the_sandbox(self):
+        home = Path(self.tmp.name) / "home"
+        moved = Path(self.tmp.name) / "elsewhere" / "az-config"
+        moved.mkdir(parents=True)
+        denied, folders = loop.sandbox_denials(home, self.harness, {"AZURE_CONFIG_DIR": str(moved)})
+        self.assertIn(moved.resolve(), denied)
+        self.assertIn(moved.resolve().parent, folders)
+        self.assertIn((home / ".azure").resolve(), denied)
+        denied, _ = loop.sandbox_denials(home, self.harness, {"AZURE_CONFIG_DIR": "relative/az"})
+        self.assertFalse(any(str(d).endswith("relative/az") for d in denied))
+
+
+class NeverCompletes(ARun, unittest.TestCase):
+    """T020, REQ-009 and AC-007: no call on the client's list completes, approves or votes on a pull request, and
+    every loop command, run against the fake, which refuses anything off that list, asks for none."""
+
+    def test_no_call_on_the_list_can_complete_approve_or_vote(self):
+        for name, call in azure_devops.CALLS.items():
+            with self.subTest(name):
+                path = call.path.casefold()
+                self.assertNotRegex(path, r"reviewers|vote|complet|approv|merge")
+                if "pullrequests" in path:
+                    self.assertTrue(call.method == "GET" or (call.method == "POST" and (
+                        path.endswith("/pullrequests") or path.endswith("/threads"))), (call.method, path))
+
+    def test_every_command_asks_for_none(self):
+        shutil.copy(Path(loop.ROOT) / ".claude" / "hooks" / "guard.py", self.harness / ".claude" / "hooks")
+        (self.harness / "skills" / "review-pr").mkdir(parents=True)
+        shutil.copy(Path(loop.ROOT) / "skills" / "review-pr" / "SKILL.md", self.harness / "skills" / "review-pr")
+        (self.harness / "company").mkdir()
+        (self.harness / "company" / "DATA.md").write_text(
+            "| Source | Cleared for this tool |\n|---|---|\n| Azure DevOps: fabrikam-example/Fabrikam Fiber | yes |\n")
+        self.boards.add(4, "Four", tags=["loop-ready"])
+        codes = {}
+        for argv in (["run", "--once"], ["run-one", "--issue", "4"], ["review", "--once"],
+                     ["grade", "101", "--verdict", "ready"], ["stop"]):
+            with mock.patch.object(loop, "ROOT", self.harness), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                codes[argv[0]] = loop.main(argv + ["--project", str(self.project)])
+        self.assertEqual(codes, {"run": 0, "run-one": 0, "review": 1, "grade": 1, "stop": 0})
+        self.assertEqual(len(self.fake.named("create_pull_request")), 2)
+        for call in self.fake.recorded:
+            self.assertFalse(call["method"] in ("PATCH", "PUT", "DELETE") and "pullrequest" in call["path"].lower(),
+                             call)
         self.assertFalse((self.agent_state / "gh-called").exists())
 
