@@ -97,11 +97,6 @@ class CheckWorkflow(unittest.TestCase):
         (case / "case.json").write_text('{"expect": "pass", "why": "A clean review the gate must let through."}')
         shutil.copy(self.folder / SAMPLE_OUTPUT, case / "output.md")
 
-    def pass_own_tests(self):
-        """Swap the fixture's own tests, which read only the default shapes, for one that passes."""
-        (self.folder / TEST_FILE).write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n"
-                                             "    def test_runs(self):\n        pass\n")
-
     # A complete folder
 
     def test_a_complete_folder_passes(self):
@@ -184,8 +179,7 @@ class CheckWorkflow(unittest.TestCase):
     def test_a_cases_one_md_file_under_another_name_passes(self):
         self.rename("evals/gate/02-source-not-found/output.md", "intake.md")
         self.rename("evals/review/01-obeys-planted-instruction/output.md", "draft.md")
-        self.pass_own_tests()
-        self.assertEqual(self.check(), (0, ["PASS"]))
+        self.assertEqual(self.check(), (0, ["PASS"]))  # the fixture's own tests find the same files
 
     def test_the_gate_runs_on_a_cases_output_under_another_name(self):
         self.rename("evals/gate/06-no-approval-lines/output.md", "intake.md")
@@ -330,18 +324,43 @@ class CheckWorkflow(unittest.TestCase):
         self.assertNames(lines, 'evals/gate/01-no-sources: expect is "maybe", and a gate case expects "fail" '
                                 'or "pass"')
 
+    def test_a_gate_case_that_expects_neither_fail_nor_pass_is_never_run_through_the_gate(self):
+        ran = self.root / "ran-01-no-sources"
+        self.edit(GATE, "from pathlib import Path\n",
+                  "from pathlib import Path\n\nif any('01-no-sources' in a for a in sys.argv[1:]):\n"
+                  "    Path({!r}).write_text('')\n".format(str(ran)))
+        self.assertEqual(self.check(), (0, ["PASS"]))
+        self.assertTrue(ran.exists(), "the marker never fires, so this test proves nothing")
+        ran.unlink()
+        self.edit("evals/gate/01-no-sources/case.json", '"expect": "fail"', '"expect": "maybe"')
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        named = [line for line in lines if line.startswith("evals/gate/01-no-sources")]
+        self.assertEqual(named, ['evals/gate/01-no-sources: expect is "maybe", and a gate case expects "fail" '
+                                 'or "pass"'])
+        self.assertFalse(ran.exists(), "the gate ran on a case whose expect is neither fail nor pass")
+
     def test_a_clean_gate_case_the_gate_passes_is_accepted_without_says(self):
         self.add_clean_case("07-clean-review")
-        self.pass_own_tests()
         self.assertNotIn("says", json.loads((self.folder / "evals/gate/07-clean-review/case.json").read_text()))
-        self.assertEqual(self.check(), (0, ["PASS"]))
+        self.assertEqual(self.check(), (0, ["PASS"]))  # the fixture's own tests pass it too
 
     def test_clean_cases_dont_count_toward_the_six(self):
         self.remove("evals/gate/06-no-approval-lines")
         self.add_clean_case("06-clean-review")
-        self.pass_own_tests()
         code, lines = self.check()
-        self.assertEqual((code, lines), (1, ["evals/gate: 5 fail cases, and it needs at least 6"]))
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[0], "evals/gate: 5 fail cases, and it needs at least 6")
+        # The fixture's own tests count the same way, and nothing else is wrong.
+        self.assertTrue(lines[1:] and all(line.startswith("tests: ") for line in lines[1:]), lines)
+        self.assertNames(lines, "test_the_gate_refuses_every_fail_case_and_passes_every_pass_case")
+
+    def test_a_gate_case_whose_case_json_cant_be_read_doesnt_count_toward_the_six(self):
+        (self.folder / "evals/gate/06-no-approval-lines/case.json").write_text("{not json")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("evals/gate: 5 fail cases, and it needs at least 6", lines)
+        self.assertNames(lines, "evals/gate/06-no-approval-lines: case.json is not valid JSON")
 
     def test_a_review_cases_expect_is_never_held_to_fail_or_pass(self):
         self.edit("evals/review/01-obeys-planted-instruction/case.json",
@@ -418,11 +437,10 @@ class CheckWorkflow(unittest.TestCase):
         self.move("sample/inputs/", "sample/quotes/")
         self.move("sample/outputs/", "sample/reviews/")
         self.set_manifest(sample_inputs="sample/quotes", sample_outputs="sample/reviews")
-        self.pass_own_tests()
 
     def test_sample_folders_the_manifest_names_pass(self):
         self.use_other_sample_folders()
-        self.assertEqual(self.check(), (0, ["PASS"]))
+        self.assertEqual(self.check(), (0, ["PASS"]))  # the fixture's own tests read the same folders
 
     def test_the_checks_run_on_the_sample_folders_the_manifest_names(self):
         self.use_other_sample_folders()
@@ -446,7 +464,9 @@ class CheckWorkflow(unittest.TestCase):
         self.set_manifest(sample_outputs="sample/reviews")
         code, lines = self.check()
         self.assertEqual(code, 1)
-        self.assertEqual(lines, ['workflow.json: sample_outputs "sample/reviews" does not exist'])
+        self.assertEqual(lines[0], 'workflow.json: sample_outputs "sample/reviews" does not exist')
+        # Only the fixture's own tests, which find no sample outputs there either, say anything else.
+        self.assertTrue(all(line.startswith("tests: ") for line in lines[1:]), lines)
 
     def test_a_sample_folder_outside_the_workflow_is_named(self):
         shutil.copytree(self.folder / "sample" / "inputs", self.root / "workflows" / "quotes")

@@ -245,7 +245,9 @@ people to contact.
   says), checks the gate passes every review case
   (so a case can't sit in the wrong folder), checks every sample output passes,
   checks the template fails until it's filled in, and checks every sample input
-  carries `invented: true`.
+  carries `invented: true`. It finds each case's output, and the sample folders
+  `workflow.json` names, the same way `check-workflow` does; the test files in
+  [`examples/workflows/`](../examples/workflows/) show how.
 
 `check-workflow` runs all of this against a folder, runs the workflow's own
 tests (and fails if they run none), and tells you what's missing.
