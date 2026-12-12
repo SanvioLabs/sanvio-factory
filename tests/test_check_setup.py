@@ -699,9 +699,10 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True, env=ISOLATED)
         return path
 
-    def check(self):
+    def check(self, environ=None):
         with mock.patch.object(check_setup, "reaches", side_effect=self.reaches) as self.reached:
-            return check_setup.check_azure_devops_loop(self.root, which=self.which, projects_seen=self.projects)
+            return check_setup.check_azure_devops_loop(self.root, which=self.which, projects_seen=self.projects,
+                                                       environ={} if environ is None else environ)
 
     def reaches(self, folder):
         return Path(folder).name != "unreachable"
@@ -758,6 +759,28 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         self.assertEqual(status, "WARN")
         self.assertIn("az isn't installed", line)
         self.assertEqual(self.listed, [])
+
+    def test_the_line_names_the_az_profile_it_read(self):
+        status, line, fix = self.check()
+        self.assertIn("signed in through the default az profile", line)
+        status, line, fix = self.check({"AZURE_CONFIG_DIR": str(Path.home() / ".azure-loop")})
+        self.assertIn("signed in through the az profile in ~/.azure-loop", line)
+        self.fake_az("exit 1")
+        status, line, fix = self.check({"AZURE_CONFIG_DIR": "/srv/loop-az"})
+        self.assertIn("az isn't signed in in the az profile in /srv/loop-az", line)
+        self.assertIn("AZURE_CONFIG_DIR", fix)
+
+    def test_a_loop_json_that_cant_be_read_warns_rather_than_crashes(self):
+        for name, where, text in (("not JSON", self.web / "loop.json", "{not json"),
+                                  ("not an object", self.root / "loop.json", "[]")):
+            with self.subTest(name):
+                (self.root / "loop.json").write_text("{}")
+                (self.web / "loop.json").unlink(missing_ok=True)
+                where.write_text(text)
+                status, line, fix = self.check()
+                self.assertEqual(status, "WARN", line)
+                self.assertIn("projects/web: its loop.json or the factory's can't be read", line)
+                self.assertIn("JSON object", fix)
 
     def test_an_origin_git_cant_reach_warns(self):
         self.project("unreachable", "https://dev.azure.com/fabrikam-example/Website/_git/gone")

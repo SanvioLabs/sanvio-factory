@@ -42,6 +42,42 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
+
+For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.
+
+**Needs:** 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything; 2026-12-11: A work item's Markdown description stays Markdown
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), `CHANGELOG.md`.
+
+**Do:** nothing. Give the loop's identity *Edit work items in this node* on the work items' area, as the README's table says.
+
+## 2026-12-11: The setup check reads the loop's az profile
+
+`python3 scripts/check_setup.py`'s `azure-devops loop` line now names the `az` profile it read: the folder `AZURE_CONFIG_DIR` names, or the default. Run it with the same `AZURE_CONFIG_DIR` the loop starts with, as [`examples/azure-devops/README.md`](examples/azure-devops/README.md) now says, so it checks the loop's sign-in rather than the session's. A project on Azure Repos whose `loop.json` can't be read is now a warning on that line, not a traceback that ends the check.
+
+**Needs:** 2026-12-11: The setup check covers a loop on Azure Repos
+
+**Controls:** SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), `CHANGELOG.md`.
+
+**Do:** with the loop on its own `az` profile, run the setup check with `AZURE_CONFIG_DIR` set to it.
+
+## 2026-12-11: A work item's Markdown description stays Markdown
+
+On a project on Azure Repos, the loop reads a work item's description as HTML only when it holds a block element Azure Boards' editor writes (`div`, `p`, `br`, a list, a heading or a table) or hidden markup, outside code. A tag named in a code span, a fenced block or running text, or an HTML comment, no longer turns Markdown into HTML and runs its lines together. Every `Depends on #N` line in the raw description now counts as a dependency whichever reading is taken, so a work item read the wrong way waits rather than builds before what it names.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** AC-5
+
+Files: [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: The docs cover the loop on Azure Repos
 
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*On a project on Azure Repos*) says how the loop works a project whose origin is on Azure Repos: work items and tags in place of issues and labels, the pull request a person completes, what it refuses at start, how it signs in and the request rate it keeps to. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has its setup: the `company/DATA.md` row, an `az` sign-in of the loop's own through `AZURE_CONFIG_DIR` so the session's stays read-only, Git Credential Manager, and the permissions table. [`steering/tickets.md`](steering/tickets.md) says what a work item needs, the criteria in its Description above all, and [`skills/loop-control/`](skills/loop-control/SKILL.md) how to put one on the loop and stop it.

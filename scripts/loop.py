@@ -1448,14 +1448,17 @@ def azure_problems(root, project, repo):
                         "approves, in writing, sending its work items to a model first".format(*repo[:2]))
     cfg = load_project_config(root, project)
     merge = cfg.get("auto_merge")
-    for key, on in (("fork", cfg.get("fork") is not None),
-                    ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True),
-                    ("review_label", cfg.get("review_label") not in ("", None)),
-                    ("label_own_prs", cfg.get("label_own_prs") is True),
-                    ("caller", cfg.get("caller") is True)):
-        if on:
-            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 Goal "
-                            "2)".format(key))
+    for key, on, when in (("fork", cfg.get("fork") is not None, None),
+                          ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True, None),
+                          ("review_label", cfg.get("review_label") not in ("", None), "Goal 2"),
+                          ("label_own_prs", cfg.get("label_own_prs") is True, "Goal 2"),
+                          ("caller", cfg.get("caller") is True, "Goal 2")):
+        if on and when:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 {})".format(
+                key, when))
+        elif on:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps: SPEC-011 leaves it out "
+                            "of scope".format(key))
     return problems
 
 
@@ -5505,6 +5508,7 @@ class AzureHost:
         self.ado = azure_devops
         self.loop, self.repo, self.client = loop, repo, client
         self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.editable = set()  # work items can_take() was told yes for, this run
         self.lock = threading.Lock()
 
     def answer(self, fn):
@@ -5588,7 +5592,8 @@ class AzureHost:
             issue = self.as_issue(item)
             return json.dumps({"data": {"repository": {"issue": {
                 "title": issue["title"], "body": issue["body"], "authorAssociation": "MEMBER", "lastEditedAt": None,
-                "timelineItems": {"nodes": []}}}}})
+                "timelineItems": {"nodes": []},
+                "hidesText": self.ado.hides_text((item.get("fields") or {}).get("System.Description"))}}}})
         return self.answer(read)
 
     def issue(self, number):
@@ -5602,12 +5607,19 @@ class AzureHost:
 
     def blocked_by(self, number):
         def read():
+            item = self.item(number)
             found = []
-            for link in self.item(number).get("relations") or []:
+            for link in item.get("relations") or []:
                 if isinstance(link, dict) and link.get("rel") == self.PREDECESSOR:
                     tail = str(link.get("url") or "").rstrip("/").rsplit("/", 1)[-1]
                     if tail.isdigit():
                         found.append(tail)
+            # The raw description's Depends on lines count too, so a body read the wrong way waits rather than
+            # builds before what it names.
+            raw = (item.get("fields") or {}).get("System.Description")
+            for n in depends_on(raw if isinstance(raw, str) else ""):
+                if str(n) not in found:
+                    found.append(str(n))
             return "\n".join(found)
         return self.answer(read)
 
@@ -5685,8 +5697,8 @@ class AzureHost:
         project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
         An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
         admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
-        line. The work item permissions show in the reads the run makes, and a refused tag change blocks that one
-        item with its HTTP status."""
+        line. Editing work items is asked of each one before it's taken, by can_take(), since the permission
+        lives on its area."""
         held, self.client.log = self.client.log, lambda line: None
         try:
             project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
@@ -5694,15 +5706,38 @@ class AzureHost:
             found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
                 {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
                     project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
+            evaluated = {e.get("permissions") for e in found.get("evaluations") or []
+                         if isinstance(e, dict) and e.get("value") is True}
+            lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
+            if lacking:
+                return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+            return None
         except self.ado.AzureDevOpsError as err:
             return str(err)
         finally:
             self.client.log = held
-        held = {e.get("permissions") for e in found.get("evaluations") or []
-                if isinstance(e, dict) and e.get("value") is True}
-        lacking = [name for name, bit in self.GIT_NEEDED if bit not in held]
-        if lacking:
-            return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+
+    def can_take(self, number, label):
+        """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
+        off it, the change the loop makes when it opens the pull request. Sent with validateOnly, so nothing is
+        saved. Asked of each work item before any agent starts, since Edit work items is granted on an area and one
+        item's answer says nothing about another's. The client's own line is held back, so the caller's is the
+        one line. A yes is kept for the run, so each work item is asked once; a no is asked again at the next poll."""
+        if number in self.editable:
+            return None
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
+            self.client.call("validate_work_item", id=number, body=[
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+        except self.ado.AzureDevOpsError as err:
+            if err.status in (401, 403):
+                return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
+                        "node on its area").format(err)
+            return "couldn't ask Azure DevOps whether its tags can be changed ({})".format(err)
+        finally:
+            self.client.log = held
+        self.editable.add(number)
         return None
 
     # -- pull requests --------------------------------------------------
@@ -8579,6 +8614,12 @@ class Loop:
                     self.log("ORDER", "complete", number)
         else:
             why = vouch(data, self.cfg["ready_label"])
+            if not why and isinstance(self.host, AzureHost) and (data.get("hidesText") or unread(data, "") == "hidden"):
+                # Everyone who can edit a work item reads as a member, so vouch() trusts them all. What its page
+                # doesn't show, judged by the reader on the raw Description, never reaches an agent (SEC-003).
+                why = ("it holds text the work item's page doesn't show: an HTML comment, or markup Azure Boards "
+                       "hides. Take it out, or put what it asks where it shows, then tag it {} again").format(
+                           self.cfg["ready_label"])
         if why:
             self.block(number, "not taken: " + why)
             return None
@@ -8699,6 +8740,12 @@ class Loop:
                 self.save_status()
         elif verdict == "error":
             self.log_once("ERROR", "could not read its dependencies: " + detail.strip()[:200], number)
+        elif isinstance(self.host, AzureHost):
+            # Here rather than in fresh(), so a work item it can't edit is passed over and the next one is taken.
+            refused = self.host.can_take(number, self.cfg["ready_label"])
+            if refused:
+                self.log_once("ERROR", "work item #{} isn't taken: {}".format(number, refused)[:300], number)
+                return "error"
         return verdict
 
     def checkout_folders(self):
@@ -9963,7 +10010,7 @@ class Loop:
         reopened = self.reopened.pop(number, None)
         if reopened:
             # The push updated the pull request that's open: no second one.
-            self.host.remove_label(number, self.cfg["ready_label"])
+            self.take_ready_off(number)
             self.log("SCALE", "PR updated " + reopened["url"], number)
             looked = self.rounds.get(number, {}).get("context")
             if looked:
@@ -9999,7 +10046,7 @@ class Loop:
                                         "{} (#{})".format(issue["title"], number), body, issue=number)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
-        self.host.remove_label(number, self.cfg["ready_label"])
+        self.take_ready_off(number)
         url = out.strip().splitlines()[-1]
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
@@ -10007,6 +10054,15 @@ class Loop:
         self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
+
+    def take_ready_off(self, number):
+        """Take the ready label off once the pull request is open. On Azure DevOps a refusal is an ERROR line naming
+        the work item, since the item would otherwise stay ready with nothing said (REQ-010); GitHub's is as it
+        was."""
+        code, out = self.host.remove_label(number, self.cfg["ready_label"])
+        if code != 0 and isinstance(self.host, AzureHost):
+            self.log("ERROR", "couldn't take {} off work item #{}, so it still reads as ready: {}".format(
+                self.cfg["ready_label"], number, out.strip())[:300], number)
 
     def label_pr(self, url, number):
         """With label_own_prs true and review_label set, put review_label on the pull request at url, so
