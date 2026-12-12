@@ -8607,6 +8607,12 @@ class Loop:
                     self.log("ORDER", "complete", number)
         else:
             why = vouch(data, self.cfg["ready_label"])
+            if not why and isinstance(self.host, AzureHost) and unread(data, "") == "hidden":
+                # Everyone who can edit a work item reads as a member, so vouch() trusts them all. What its page
+                # doesn't show (an HTML comment, or markup the reading kept as one) never reaches an agent (SEC-003).
+                why = ("it holds text the work item's page doesn't show: an HTML comment, or markup Azure Boards "
+                       "hides. Take it out, or put what it asks where it shows, then tag it {} again").format(
+                           self.cfg["ready_label"])
         if why:
             self.block(number, "not taken: " + why)
             return None

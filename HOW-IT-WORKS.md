@@ -1118,7 +1118,9 @@ command gives its own `--settings` is left as it was, with a WARN naming it. The
 - **Open and done** come from each work item type's state categories, so any
   process template works: Completed is done, Removed is not planned.
 - **The body** is the work item's Description. Text from Azure Boards' editor
-  is read as Markdown, and hidden text is held back as an issue's `<!--` is.
+  is read as Markdown. A Description holding text its page doesn't show, an
+  HTML comment or hidden markup, is blocked rather than built, whoever wrote
+  it, so nothing hidden reaches an agent.
 - **Dependencies** are `Depends on #N` lines and the work item's Predecessor
   links, met when the other work item is done and a pull request linked to it
   was completed into `base`.
