@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: Checker accepts the contract's workflow shapes
+
+`python3 scripts/check_workflow.py` now accepts three shapes the workflow contract allows. An eval case's output can be named something other than `output.md` when it's the only `.md` file in the case folder. A case with two or more and no `output.md` is named, since it can't tell which one the gate runs on. A gate case can be a clean one, `"expect": "pass"`, which the gate must pass and which needs no `says`. The six-case minimum counts only `"expect": "fail"` cases, and any other `expect` is named. `workflow.json` can carry `sample_inputs` and `sample_outputs`, folders inside the workflow that stand in for `sample/inputs/` and `sample/outputs/`. One that doesn't exist, or sits outside the workflow, is named. A folder that passed before still passes. The count line now reads `evals/gate: <n> fail cases`, and a gate case whose `expect` is neither `fail` nor `pass` is named on its own and no longer counted or run.
+
+**Needs:** 2026-11-16: Check a workflow folder with one command; 2026-11-16: How to build a workflow; 2026-11-16: Build a workflow from a blueprint; 2026-12-05: Update a workflow from the repo it was installed from
+
+Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`skills/check-workflow/SKILL.md`](skills/check-workflow/SKILL.md), [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-12: Two managed settings hold, one process at a time
 
 [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) adds a run of #632's three settings at the managed tier, through Claude Code's `--managed-settings` flag, which applies managed settings to one process without touching the Mac's own file. The sandbox with `failIfUnavailable` and `allowUnsandboxedCommands: false` refused a command it couldn't sandbox, ignoring the retry's request to turn the sandbox off. A managed `allowedMcpServers` list matched on `serverCommand` kept an unlisted server from connecting, though the project had approved it. A managed `env` can't be tried this way, since that route never reaches a hook, but a settings `env` beats a person's `export` for the factory's own usage hook. The run on the administrator's file is still to do, and the doc's steps for it now match on `serverCommand`, since a `serverName` entry isn't a security control.

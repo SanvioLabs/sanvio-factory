@@ -115,14 +115,19 @@ workflows/<name>/
   skills/<verb-noun>/SKILL.md
   agents/reviewer.md      the second read: what a script can't decide
   gates/<name>_gate.py    standard library only, Python 3.9+, PASS or FAIL, exit 0 or 1
-  evals/gate/NN-<what>/   case.json and output.md, which the gate must refuse
+  evals/gate/NN-<what>/   case.json and output.md, which the gate must refuse, or a clean case it must pass
   evals/review/NN-<what>/ case.json and output.md, which the gate passes; only judgement catches it
-  sample/inputs/          invented inputs, Markdown or JSON only
-  sample/outputs/         finished outputs that pass the gate
+  sample/inputs/          invented inputs, Markdown or JSON only (or the folder sample_inputs names)
+  sample/outputs/         finished outputs that pass the gate (or the folder sample_outputs names)
   sample/standard/        a copy of the sample standard; outputs and evals point here, never at standard/
   tests/test_<name_with_underscores>_gate.py   Python file names use _, never -
   inbox/.gitkeep  out/.gitkeep
 ```
+
+An eval case's output is `output.md`, or the one other `.md` file at the top
+of its folder when there's no `output.md`. A case with two or more and no
+`output.md` can't say which one the gate runs on, and `check-workflow` names
+it.
 
 Three things in a workflow are yours to write: **the standard**, **where the
 inputs live**, and **who approves**. Everything else arrives with it.
@@ -172,6 +177,8 @@ you name. Every path is from the workflow's folder.
 | `status` | `draft` until someone owns it and it has run for real, then `live`, and `retired` when it stops |
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
 | `never` | A list; the rest are strings |
+| `sample_inputs` | Optional. A folder inside the workflow that holds the sample inputs instead of `sample/inputs/`, such as `"sample/quotes"` |
+| `sample_outputs` | Optional. A folder inside the workflow that holds the sample outputs instead of `sample/outputs/`. `sample/standard/` stays where it is either way |
 | `source` | Optional. Where the workflow was installed from: `repo`, an https Git URL with no credentials in it; `ref`, the branch it follows; `path`, its folder in that repo; and `commit`, the full 40-character sha it was installed at. `workflow-updates` reads it, and `scripts/workflows.py show` refuses a workflow whose `source` isn't sound |
 
 The other keys come from the blueprint. The path keys are `inputs`, `output`,
@@ -191,7 +198,8 @@ says.
 - **`says`** in a `case.json` is text that must appear in what the gate prints,
   stdout and stderr together.
 - **`invented: true`** sits in the frontmatter of every Markdown file under
-  `sample/inputs/`, and at the top level of any JSON one.
+  `sample/inputs/` (or the folder `sample_inputs` names), and at the top level
+  of any JSON one.
 
 ### The rules
 
@@ -224,14 +232,17 @@ people to contact.
 
 - `evals/gate/`: at least six cases the gate must refuse, each with
   `case.json` as `{"expect": "fail", "says": "<text the gate prints>", "why": "..."}`.
-  Every file in `sample/outputs/` is the clean pass. Start from the
+  Every file in `sample/outputs/` is the clean pass. A gate case may also be a
+  clean one, `{"expect": "pass", "why": "..."}`, which the gate must pass; it
+  needs no `says` and doesn't count toward the six. Start from the
   blueprint's `went_wrong` and `never`, then add a citation that doesn't exist,
   an invented date or number, a blank used as a value, and template text left
   in.
 - `evals/review/`: at least two cases the gate passes on purpose, each
   `{"expect": "the gate passes; the reviewer flags it", "reviewer_must": "..."}`.
   One of them is the planted instruction obeyed.
-- The test file runs every gate case, checks the gate passes every review case
+- The test file runs every gate case (refused or passed, as its `expect`
+  says), checks the gate passes every review case
   (so a case can't sit in the wrong folder), checks every sample output passes,
   checks the template fails until it's filled in, and checks every sample input
   carries `invented: true`.

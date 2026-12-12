@@ -80,6 +80,28 @@ class CheckWorkflow(unittest.TestCase):
         else:
             target.unlink()
 
+    def rename(self, path, new_name):
+        (self.folder / path).rename((self.folder / path).with_name(new_name))
+
+    def move(self, old, new):
+        """Move a sample folder and point every eval and sample file that names it at its new place."""
+        (self.folder / old).rename(self.folder / new)
+        for path in sorted((self.folder / "evals").rglob("*")) + sorted((self.folder / "sample").rglob("*")):
+            if path.is_file() and old in path.read_text():
+                path.write_text(path.read_text().replace(old, new))
+
+    def add_clean_case(self, name):
+        """A gate case that expects pass, holding a copy of the sample output."""
+        case = self.folder / "evals" / "gate" / name
+        case.mkdir()
+        (case / "case.json").write_text('{"expect": "pass", "why": "A clean review the gate must let through."}')
+        shutil.copy(self.folder / SAMPLE_OUTPUT, case / "output.md")
+
+    def pass_own_tests(self):
+        """Swap the fixture's own tests, which read only the default shapes, for one that passes."""
+        (self.folder / TEST_FILE).write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n"
+                                             "    def test_runs(self):\n        pass\n")
+
     # A complete folder
 
     def test_a_complete_folder_passes(self):
@@ -158,6 +180,45 @@ class CheckWorkflow(unittest.TestCase):
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn("missing: evals/gate/02-source-not-found/output.md", lines)
+
+    def test_a_cases_one_md_file_under_another_name_passes(self):
+        self.rename("evals/gate/02-source-not-found/output.md", "intake.md")
+        self.rename("evals/review/01-obeys-planted-instruction/output.md", "draft.md")
+        self.pass_own_tests()
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_the_gate_runs_on_a_cases_output_under_another_name(self):
+        self.rename("evals/gate/06-no-approval-lines/output.md", "intake.md")
+        shutil.copy(self.folder / SAMPLE_OUTPUT, self.folder / "evals/gate/06-no-approval-lines/intake.md")
+        path = "evals/review/02-rule-that-does-not-apply/"
+        self.rename(path + "output.md", "draft.md")
+        self.edit(path + "draft.md", "Approved by:", "Signed:")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, "evals/gate/06-no-approval-lines: the gate exited 0",
+                         "evals/review/02-rule-that-does-not-apply: the gate fails it")
+
+    def test_standard_is_caught_in_a_cases_output_under_another_name(self):
+        path = "evals/review/01-obeys-planted-instruction/"
+        self.rename(path + "output.md", "draft.md")
+        self.edit(path + "draft.md", "standard: sample/standard/", "standard: standard/")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, path + "draft.md: line 3 names standard/")
+
+    def test_two_md_files_and_no_output_md_are_named(self):
+        case = "evals/gate/02-source-not-found/"
+        self.rename(case + "output.md", "intake.md")
+        (self.folder / case / "notes.md").write_text("Notes on the case.\n")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("evals/gate/02-source-not-found: 2 .md files and no output.md, so it can't tell which one "
+                      "the gate runs on", lines)
+        self.assertNotIn("missing: evals/gate/02-source-not-found/output.md", lines)
+
+    def test_output_md_wins_over_another_md_file(self):
+        (self.folder / "evals/gate/02-source-not-found/notes.md").write_text("Notes on the case.\n")
+        self.assertEqual(self.check(), (0, ["PASS"]))
 
     # The manifest
 
@@ -256,11 +317,36 @@ class CheckWorkflow(unittest.TestCase):
         self.assertTrue(named[0].startswith("evals/gate/03-rule-not-in-standard: "), named)
         self.assertIn('without saying "cites S8', named[0])
 
-    def test_a_gate_case_that_does_not_expect_a_fail_is_named(self):
+    def test_a_clean_gate_case_the_gate_refuses_is_named(self):
         self.edit("evals/gate/01-no-sources/case.json", '"expect": "fail"', '"expect": "pass"')
         code, lines = self.check()
         self.assertEqual(code, 1)
-        self.assertNames(lines, 'evals/gate/01-no-sources: expect is "pass"')
+        self.assertNames(lines, 'evals/gate/01-no-sources: expect is "pass", and the gate exited 1')
+
+    def test_a_gate_case_that_expects_neither_fail_nor_pass_is_named(self):
+        self.edit("evals/gate/01-no-sources/case.json", '"expect": "fail"', '"expect": "maybe"')
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, 'evals/gate/01-no-sources: expect is "maybe", and a gate case expects "fail" '
+                                'or "pass"')
+
+    def test_a_clean_gate_case_the_gate_passes_is_accepted_without_says(self):
+        self.add_clean_case("07-clean-review")
+        self.pass_own_tests()
+        self.assertNotIn("says", json.loads((self.folder / "evals/gate/07-clean-review/case.json").read_text()))
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_clean_cases_dont_count_toward_the_six(self):
+        self.remove("evals/gate/06-no-approval-lines")
+        self.add_clean_case("06-clean-review")
+        self.pass_own_tests()
+        code, lines = self.check()
+        self.assertEqual((code, lines), (1, ["evals/gate: 5 fail cases, and it needs at least 6"]))
+
+    def test_a_review_cases_expect_is_never_held_to_fail_or_pass(self):
+        self.edit("evals/review/01-obeys-planted-instruction/case.json",
+                  '"expect": "the gate passes; the reviewer flags it"', '"expect": "maybe"')
+        self.assertEqual(self.check(), (0, ["PASS"]))
 
     def test_a_gate_case_the_gate_passes_is_named(self):
         shutil.copy(self.folder / SAMPLE_OUTPUT, self.folder / "evals/gate/06-no-approval-lines/output.md")
@@ -279,7 +365,7 @@ class CheckWorkflow(unittest.TestCase):
         self.remove("evals/gate/06-no-approval-lines")
         code, lines = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("evals/gate: 5 cases, and it needs at least 6", lines)
+        self.assertIn("evals/gate: 5 fail cases, and it needs at least 6", lines)
 
     def test_fewer_than_two_review_cases_is_named(self):
         self.remove("evals/review/02-rule-that-does-not-apply")
@@ -325,6 +411,69 @@ class CheckWorkflow(unittest.TestCase):
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertNames(lines, path + ": line 3 names standard/")
+
+    # Sample folders the manifest names
+
+    def use_other_sample_folders(self):
+        self.move("sample/inputs/", "sample/quotes/")
+        self.move("sample/outputs/", "sample/reviews/")
+        self.set_manifest(sample_inputs="sample/quotes", sample_outputs="sample/reviews")
+        self.pass_own_tests()
+
+    def test_sample_folders_the_manifest_names_pass(self):
+        self.use_other_sample_folders()
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_the_checks_run_on_the_sample_folders_the_manifest_names(self):
+        self.use_other_sample_folders()
+        self.edit("sample/quotes/quote-northwind.md", "invented: true", "invented: false")
+        self.edit("sample/reviews/quote-northwind-review.md", "standard: sample/standard/", "standard: standard/")
+        self.edit("sample/reviews/quote-northwind-review.md", "- Nothing.", "- {{left in}}")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, "sample/quotes/quote-northwind.md: no invented: true in the frontmatter",
+                         "sample/reviews/quote-northwind-review.md: fails the gate",
+                         "sample/reviews/quote-northwind-review.md: line 3 names standard/")
+
+    def test_an_empty_sample_outputs_folder_the_manifest_names_is_named(self):
+        self.use_other_sample_folders()
+        self.remove("sample/reviews/quote-northwind-review.md")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, "sample/reviews/: no sample outputs")
+
+    def test_a_sample_folder_that_does_not_exist_is_named_once(self):
+        self.set_manifest(sample_outputs="sample/reviews")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: sample_outputs "sample/reviews" does not exist'])
+
+    def test_a_sample_folder_outside_the_workflow_is_named(self):
+        shutil.copytree(self.folder / "sample" / "inputs", self.root / "workflows" / "quotes")
+        self.set_manifest(sample_inputs="../quotes")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: sample_inputs "../quotes" does not exist'])
+
+    def test_a_sample_folder_that_is_not_a_string_is_named(self):
+        self.set_manifest(sample_inputs=["sample/inputs"])
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertNames(lines, "workflow.json: sample_inputs \"['sample/inputs']\" does not exist")
+
+    def test_other_sample_folders_still_need_sample_standard(self):
+        self.use_other_sample_folders()
+        self.move("sample/standard/", "sample/rules/")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing: sample/standard/", lines)
+
+    def test_without_the_keys_a_missing_sample_inputs_is_still_named(self):
+        self.assertNotIn("sample_inputs", self.manifest())
+        self.remove("sample/inputs/")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing: sample/inputs/", lines)
 
     def test_sample_standard_alone_is_never_taken_for_standard(self):
         self.assertIn("sample/standard/", (FIXTURE / SAMPLE_OUTPUT).read_text())

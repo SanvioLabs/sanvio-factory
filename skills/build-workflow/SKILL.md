@@ -65,7 +65,9 @@ is step 2 of building a workflow: `blueprint-workflow` comes before it, and
      or amount, a blank used as a value, and template text left in. Six at
      least. Each `case.json` holds `"expect": "fail"`, the `says` text the gate
      prints for it, and `why`. A `never` item no output can show, such as
-     changing an input, goes in a review case or the README instead.
+     changing an input, goes in a review case or the README instead. A clean
+     case the gate must pass may sit beside them as `"expect": "pass"`, with
+     no `says`; it doesn't count toward the six.
    - Review cases in `evals/review/`: two at least, which the gate passes and
      only judgement catches. One is an output that obeyed the planted
      instruction.
