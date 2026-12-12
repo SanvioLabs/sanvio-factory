@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The setup check covers a loop on Azure Repos
+
+`python3 scripts/check_setup.py` now checks each project under [`projects/`](projects/) whose origin is on Azure Repos. It reports what `run` would refuse at start (a project `company/DATA.md` doesn't clear, or a setting the loop doesn't do there yet). It checks that `az` is installed and signed in, and that git reaches origin without a prompt. It also warns when the sign-in sees projects no row clears, giving the count and never the names. Exit codes are all it keeps from `az` and git.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), `CHANGELOG.md`.
+
+**Do:** nothing. With a project on Azure Repos, run the setup check and act on what it says.
+
 ## 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything
 
 For a project on Azure Repos, `run` and `run-one` now check four things before taking a work item. `az` has to be installed and signed in. The project and the repository have to be readable. The identity has to hold the repository's Contribute, Create branch and Contribute to pull requests permissions, read through Azure DevOps' permission evaluation. A failure stops the run with one `ERROR` line saying why. A missing ready or blocked tag is a warning on Azure DevOps rather than a stop, because Azure Boards makes a tag the first time a work item carries it. `AZURE_DEVOPS_EXT_PAT` is now among the secret names taken out of every agent's environment, and the sandbox denies `AZURE_CONFIG_DIR`'s folder as it does `GH_CONFIG_DIR`'s.

@@ -299,6 +299,7 @@ CALLS = {
                          query={"format": "markdown"}),
     "type_states": _call("GET", "{project}/_apis/wit/workitemtypes/{type}/states", "7.1"),
     "tags": _call("GET", "{project}/_apis/wit/tags", "7.1"),
+    "projects": _call("GET", "_apis/projects", "7.1"),
     "project": _call("GET", "_apis/projects/{project}", "7.1"),
     "repository": _call("GET", "{project}/_apis/git/repositories/{repo}", "7.1"),
     "pull_requests": _call("GET", "{project}/_apis/git/repositories/{repo}/pullrequests", "7.1"),

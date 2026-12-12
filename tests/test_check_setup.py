@@ -678,6 +678,135 @@ class AzureDevOpsSignIn(AzureDevOpsFixture):
         return args
 
 
+class AzureDevOpsLoop(AzureDevOpsFixture):
+    """SPEC-011 T021: for each project under projects/ whose origin is on Azure Repos, what the loop would refuse
+    at start, az signed in, and git reaching origin, each by exit code alone. The projects the sign-in sees
+    beyond the cleared ones are a count, never their names (SEC-004)."""
+
+    URL = "https://dev.azure.com/fabrikam-example/Website/_git/web"
+
+    def setUp(self):
+        super().setUp()
+        self.origin = self.root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True, env=ISOLATED)
+        (self.root / "loop.json").write_text("{}")
+        self.web = self.project("web", self.URL)
+        self.seen, self.listed = ["Website"], []
+
+    def project(self, name, url):
+        path = self.root / "projects" / name
+        subprocess.run(["git", "init", "-q", str(path)], check=True, env=ISOLATED)
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True, env=ISOLATED)
+        return path
+
+    def check(self):
+        with mock.patch.object(check_setup, "reaches", side_effect=self.reaches) as self.reached:
+            return check_setup.check_azure_devops_loop(self.root, which=self.which, projects_seen=self.projects)
+
+    def reaches(self, folder):
+        return Path(folder).name != "unreachable"
+
+    def projects(self, repo, az):
+        self.listed.append(repo.organisation)
+        if self.seen is None:
+            raise check_setup.azure_devops.AzureDevOpsError("projects", 403)
+        return self.seen
+
+    def test_a_cleared_signed_in_reachable_project_passes(self):
+        status, line, fix = self.check()
+        self.assertEqual(status, "PASS", line)
+        self.assertIn("1 project", line)
+        self.assertEqual((self.root / "az.args").read_text(), "account show\n")
+        self.reached.assert_called_once_with(self.web)
+        self.assertEqual(self.listed, ["fabrikam-example"])
+
+    def test_no_project_on_azure_repos_passes_without_asking_anything(self):
+        import shutil as sh
+        sh.rmtree(self.web)
+        self.project("hub", "https://github.com/acme/hub.git")
+        status, line, fix = self.check()
+        self.assertEqual(status, "PASS")
+        self.assertIn("no project under projects/ is on Azure Repos", line)
+        self.assertFalse((self.root / "az.args").exists())
+
+    def test_a_project_no_row_clears_warns(self):
+        self.project("payroll", "https://dev.azure.com/fabrikam-example/Payroll/_git/pay")
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("projects/payroll", line)
+        self.assertIn("company/DATA.md", line)
+        self.assertNotIn("projects/web", line)
+
+    def test_what_the_loop_refuses_at_start_warns_here_too(self):
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"web": {"fork": "pat/web"}}}))
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("projects/web: fork is set", line)
+
+    def test_a_signed_out_az_warns_once(self):
+        self.fake_az("exit 1")
+        self.project("web2", self.URL.replace("/web", "/web2"))
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertEqual(line.count("az isn't signed in"), 1)
+        self.assertIn("az login", fix)
+        self.assertEqual(self.listed, [], "a signed-out az lists nothing")
+
+    def test_no_az_warns(self):
+        self.az.unlink()
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("az isn't installed", line)
+        self.assertEqual(self.listed, [])
+
+    def test_an_origin_git_cant_reach_warns(self):
+        self.project("unreachable", "https://dev.azure.com/fabrikam-example/Website/_git/gone")
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("projects/unreachable: git can't reach origin", line)
+        self.assertIn("Git Credential Manager", fix)
+
+    def test_projects_the_sign_in_sees_beyond_the_cleared_ones_are_counted_never_named(self):
+        self.seen = ["Website", "Payroll", "HR Secret Project"]
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("sees 2 projects company/DATA.md doesn't clear", line)
+        for name in ("Payroll", "HR Secret Project"):
+            self.assertNotIn(name, line + (fix or ""))
+
+    def test_a_project_list_it_cant_read_is_said(self):
+        self.seen = None
+        status, line, fix = self.check()
+        self.assertEqual(status, "WARN")
+        self.assertIn("couldn't list the projects the sign-in sees", line)
+
+    def test_reaching_origin_asks_git_with_no_prompt_and_keeps_only_the_exit_code(self):
+        ran = []
+        real = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            ran.append((cmd, kwargs))
+            return real(cmd, *args, **kwargs)
+
+        local = self.project("local", str(self.origin))  # a bare repository here, so nothing leaves the machine
+        with mock.patch.object(check_setup.subprocess, "run", run):
+            self.assertTrue(check_setup.reaches(local))
+        subprocess.run(["git", "-C", str(local), "remote", "set-url", "origin", str(self.root / "gone.git")],
+                       check=True, env=ISOLATED)
+        self.assertFalse(check_setup.reaches(local))
+        (cmd, kwargs), = [r for r in ran if "ls-remote" in r[0]]
+        self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(kwargs["env"]["GCM_INTERACTIVE"], "never")
+        self.assertIn("timeout", kwargs)
+
+    def test_it_runs_in_the_setup_check(self):
+        with mock.patch.object(check_setup, "check_azure_devops_loop", return_value=("PASS", "x", None)) as ran:
+            check_setup.run(self.root)
+        ran.assert_called_once_with(self.root)
+
+
 class Mods(unittest.TestCase):
     """check_mods against a stand-in claude, on a PATH that holds only git and the stand-in."""
     SENTINEL = "/SENTINEL-install-path"

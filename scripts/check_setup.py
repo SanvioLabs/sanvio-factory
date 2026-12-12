@@ -10,6 +10,7 @@ doesn't fail: it's something to decide, not something broken.
 """
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -20,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / ".claude" / "hooks"))
 import guard  # noqa: E402 (the azure-devops server's name and package, so there's one copy)
+import azure_devops  # noqa: E402 (beside this file: the loop's Azure DevOps client)
 import names  # noqa: E402 (beside this file: the new names)
 import old_names  # noqa: E402 (beside it: the names from before Sanvio Factory)
 
@@ -483,6 +485,88 @@ def signed_in(root, which, problem):
                 "Run az login as an identity that sees only the cleared projects.")
 
 
+def reaches(folder):
+    """Whether git can reach folder's origin: git ls-remote's exit code alone, with every prompt off, so a
+    missing credential fails rather than waits, and nothing it prints kept."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    try:
+        done = subprocess.run(["git", "-C", str(folder), "ls-remote", "origin", "HEAD"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+def projects_seen(repo, az):
+    """The names of the projects the sign-in sees in repo's organisation, read through the loop's client. Raises
+    azure_devops.AzureDevOpsError when they can't be read. The names stay here: only a count is said."""
+    found = azure_devops.Client(repo, lambda line: None, az=az).call("projects", query={"$top": 1000}) or {}
+    return [p.get("name") for p in found.get("value") or [] if isinstance(p, dict) and p.get("name")]
+
+
+def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_seen):
+    """For each project under projects/ whose origin is on Azure Repos (SPEC-011 T021): what the loop would refuse
+    at start, from loop.py's own azure_problems(), az signed in, and git reaching origin, each by its exit code
+    alone. Then the projects the sign-in sees that company/DATA.md doesn't clear, as a count and never by name,
+    since the identity should see the cleared ones alone (SEC-004)."""
+    folders = sorted(f for f in (Path(root) / "projects").glob("*") if (f / ".git").exists())
+    import loop  # noqa: E402 (beside this file: one copy of which origin is Azure Repos and what's refused)
+    found = [(f, repo) for f, repo in ((f, loop.azure_origin(f)) for f in folders) if repo is not None]
+    if not found:
+        return ("PASS", "azure-devops loop: no project under projects/ is on Azure Repos", None)
+    said, fixes = [], []
+
+    def problem(line, fix):
+        said.append(line)
+        if fix not in fixes:
+            fixes.append(fix)
+
+    for folder, repo in found:
+        for why in loop.azure_problems(root, folder, repo):
+            problem("projects/{}: {}".format(folder.name, why),
+                    "Clear it in company/DATA.md once the customer approves in writing, and take out what "
+                    "Goal 1 doesn't do, as docs/specs/011-azure-devops-connector/ says.")
+    az = which("az")
+    signed = False
+    if not az:
+        problem("az isn't installed, so the loop can't sign in", "Install the Azure CLI, then run az login.")
+    else:
+        try:
+            answer = subprocess.run([az, "account", "show"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, timeout=30)
+            signed = answer.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not signed:
+            problem("az isn't signed in, so the loop can't sign in",
+                    "Run az login as an identity that sees only the cleared projects.")
+    for folder, repo in found:
+        if loop.load_project_config(root, folder).get("caller") is True:
+            continue  # a caller's repo is refused above, and its git runs nothing here
+        if not reaches(folder):
+            problem("projects/{}: git can't reach origin".format(folder.name),
+                    "Sign git in to Azure Repos as the identity az uses, usually through Git Credential Manager.")
+    if signed:
+        for organisation in dict.fromkeys(repo.organisation for _, repo in found):
+            repo = next(r for _, r in found if r.organisation == organisation)
+            try:
+                seen = projects_seen(repo, az)
+            except azure_devops.AzureDevOpsError as err:
+                problem("couldn't list the projects the sign-in sees in {}: {}".format(organisation, err),
+                        "Run az login, then run this check again.")
+                continue
+            cleared = guard.ado_cleared(organisation, str(root))
+            beyond = sum(1 for name in seen if name.casefold() not in cleared)
+            if beyond:
+                problem("the sign-in sees {} project{} company/DATA.md doesn't clear in {}".format(
+                    beyond, "" if beyond == 1 else "s", organisation),
+                    "Have the customer's admin give the identity az signs in as the cleared projects alone.")
+    if said:
+        return ("WARN", "azure-devops loop: " + "; ".join(said), " ".join(fixes))
+    return ("PASS", "azure-devops loop: {} project{} on Azure Repos, each cleared, signed in and reachable".format(
+        len(found), "" if len(found) == 1 else "s"), None)
+
+
 def check_old_names(root, environ=None):
     """The names this repo had before Sanvio Factory, still in use. Nothing reads them now."""
     said, fixes = [], []
@@ -670,7 +754,8 @@ def check_mods(root, which=shutil.which):
 def run(root, home=None):
     return [check_python(), check_hooks(root), check_links(root), check_gate(root),
             check_company(root), check_shadowed_skills(root, home), check_security_levels(root),
-            check_mcp(root), check_azure_devops(root), check_mods(root), check_remote(root), check_old_names(root)]
+            check_mcp(root), check_azure_devops(root), check_azure_devops_loop(root), check_mods(root),
+            check_remote(root), check_old_names(root)]
 
 
 def main(argv):
