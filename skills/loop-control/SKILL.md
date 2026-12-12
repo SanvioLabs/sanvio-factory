@@ -181,8 +181,8 @@ the harness root as above. Name the tmux session after the project,
    needn't exist, and `run` refuses it where `sandbox_commands` doesn't hold.
 2. The loop refuses, with one `ERROR` line and before it takes anything, a
    folder that isn't directly under [`projects/`](../../projects/), one that isn't a git clone of
-   its own, a clone whose `origin` isn't on github.com, a `loop.json` with
-   no `test_command`, or one that sets a machine key.
+   its own, a clone whose `origin` is on neither github.com nor Azure Repos, a
+   `loop.json` with no `test_command`, or one that sets a machine key.
 3. Issues, labels and pull requests are the project's GitHub repo's. Label
    with `gh issue edit <N> --repo <owner>/<repo> --add-label <ready label>`; with
    no `--repo`, `gh` from the harness root reaches this repo.
@@ -194,6 +194,28 @@ the harness root as above. Name the tmux session after the project,
    the top of each prompt. A `claude` build agent also runs the harness's
    `guard.py` before each tool call. Another build agent, such as `codex`, has
    no hook to put it in, so say it builds without the guard.
+6. **A project whose `origin` is on Azure Repos** takes work items in place of
+   issues, and tags in place of labels ([`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md), *On a project on
+   Azure Repos*). What changes in the jobs above:
+   - **Putting one on the loop:** read the work item through the
+     `azure-devops` connector's `wit_work_item` lookup where the session has
+     it, and show its Description verbatim, as step 1 shows an issue's body.
+     Without the connector, ask the person to paste it. Check it against
+     [`steering/tickets.md`](../../steering/tickets.md) (*On Azure Boards*). Then ask the person to add the
+     ready tag and the type tag in Azure Boards: a session can't change a
+     work item, since the connector only reads and the guard refuses the
+     rest.
+   - **Starting it:** `python3 scripts/check_setup.py` first. Its
+     `azure-devops loop` line says what `run` would refuse: no cleared
+     [`company/DATA.md`](../../company/DATA.md) row, a setting the loop doesn't do there yet, `az`
+     signed out, or git unable to reach origin. `run` checks the sign-in and
+     the repository permissions again before it takes anything.
+   - **Stopping it:** the person takes the ready tag off each working item
+     in Azure Boards, then `loop.py stop --project projects/<name>`.
+   - **What it did:** the log's `START` line names the repository. Pull
+     requests are named by their url, and `POLICY` lines name each branch
+     policy that holds one back. A person completes it.
+   - `review` and `grade` don't take a project on Azure Repos yet.
 
 ## Say what it did
 

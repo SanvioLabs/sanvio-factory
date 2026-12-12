@@ -1072,7 +1072,7 @@ because the default tests this repo. For a TypeScript project,
 script; [`examples/typescript/`](examples/typescript/) has a fuller one. The loop refuses, with one
 `ERROR` line and before it takes anything, a folder that isn't directly under
 [`projects/`](projects/), one that isn't a git clone of its own, a clone whose `origin`
-isn't on github.com, or a `loop.json` without `test_command`.
+isn't on github.com or Azure Repos, or a `loop.json` without `test_command`.
 
 Which `loop.json` sets what: the project's own sets only `test_command`,
 `test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command` and `setup_command`. Every other key,
@@ -1107,6 +1107,62 @@ settings enable, and syncs nothing from claude.ai. A plugin someone has enabled
 for all their sessions stays out of them. If the list can't be had, a `plugins:` WARN says the
 agents load every plugin the machine enables that run, and an agent whose `loop.json`
 command gives its own `--settings` is left as it was, with a WARN naming it. The loop pane shows the factory's own loop only.
+
+**On a project on Azure Repos.** A project whose `origin` is on Azure Repos
+(`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
+`--project`. Its work items are its issues:
+
+- **Ready** is the ready label as a tag. The loop finds the open work items in
+  the repository's own project that carry it, matching the tag whole, and
+  skips one assigned to someone other than the identity it signs in as.
+- **Open and done** come from each work item type's state categories, so any
+  process template works: Completed is done, Removed is not planned.
+- **The body** is the work item's Description. Text from Azure Boards' editor
+  is read as Markdown, and hidden text is held back as an issue's `<!--` is.
+- **Dependencies** are `Depends on #N` lines and the work item's Predecessor
+  links, met when the other work item is done and a pull request linked to it
+  was completed into `base`.
+- **Blocked** is the blocked label as a tag, with one comment saying why.
+
+It pushes with `git push`, through your own Git credential (usually Git
+Credential Manager), and opens one pull request into `base` linked to the
+work item. A description over 4000 characters is cut, and its last line
+says the whole text is in `.loop/issue-N/`: Microsoft's reference states no
+limit, so the loop keeps to the cautious one. The loop never completes, approves or votes on a pull
+request: a person completes it. Each required branch policy that holds
+completion back gets one `POLICY` line in the log, and nothing more. Its own
+comments on a pull request are threads it opens closed. The log's `START`
+line names the repository, so its `#N` are work items, and pull requests
+are named by their url.
+
+Before it takes anything, `run` and `run-one` refuse a project on Azure
+Repos, with one `ERROR` line each, for:
+
+- no row in [`company/DATA.md`](company/DATA.md) for `Azure DevOps: <organisation>/<project>`
+  with Cleared `yes`. The customer approves sending its work items to a model,
+  in writing, first.
+- `fork`, `auto_merge`, `review_label` or `label_own_prs` set for it, or
+  caller mode: none of them is done on Azure DevOps yet.
+- `az` missing or signed out, a 401 or 403 on its first reads, or an identity
+  without the repository's Contribute, Create branch and Contribute to pull
+  requests permissions, read through Azure DevOps' permission evaluation.
+
+`review` and `grade` refuse it too. The factory's own loop stays on GitHub.
+A missing ready or blocked tag is a warning, not a stop: Azure Boards makes a
+tag the first time a work item carries it, given *Create tag definition*,
+which Contributors have by default.
+
+It signs in through `az`. The token comes from `az account get-access-token`
+for Azure DevOps, is kept in memory and sent only in a header, never written
+or logged, and is fetched again after 50 minutes or on a 401. Every request
+goes to `https://dev.azure.com/<organisation>` and is one of a fixed list,
+which has nothing that completes, approves or votes. The request rate stays
+inside Azure DevOps' limits: a 429 waits the `Retry-After` it names and
+tries once more, a wait over 5 minutes fails the call at once, and a
+`Retry-After` or a spent `X-RateLimit-Remaining` on any answer holds the
+next call back. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has
+the setup and the permissions, and `python3 scripts/check_setup.py` checks
+them.
 
 **From a conversation,** the [`skills/loop-control/`](skills/loop-control/) skill does the same jobs:
 it checks an issue is ready before labelling it, starts the loop, says what
