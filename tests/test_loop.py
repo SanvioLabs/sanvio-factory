@@ -24219,6 +24219,15 @@ class TestGitHubTokenCommand(unittest.TestCase):
                       errors[0])
         self.assertEqual(self.tokens(), [])
 
+    def test_roles_the_token_cant_be_held_from_stop_the_run_before_any_gh_or_token(self):
+        with mock.patch.object(loop.Loop, "token_hold_problem", return_value="network_allow isn't set"):
+            self.assertEqual(self.go(), 1)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("github_token_command in loop.json: network_allow isn't set, so no issue is taken", errors[0])
+        self.assertEqual(self.tokens(), [])
+        self.assertEqual(self.token_calls(), 0)
+
     def test_a_command_that_isnt_a_string_stops_the_run(self):
         self.cfg["github_token_command"] = ["mint"]
         self.assertEqual(self.go(), 1)
