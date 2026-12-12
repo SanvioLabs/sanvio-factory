@@ -24035,20 +24035,67 @@ class TestGitHubTokenCommand(unittest.TestCase):
         self.assertTrue(live.exists())
         run.drop_gh_config()
 
-    def test_every_claude_session_is_denied_the_token_folder_and_without_the_key_none_is(self):
+    def test_a_folder_nothing_wrote_for_hours_is_swept_whoever_has_its_pid(self):
+        self.gh_home.mkdir(mode=0o700)
+        old = self.gh_home / "run-{}-abc".format(os.getppid())  # a live pid, as a reused one would be
+        old.mkdir()
+        then = time.time() - loop.TOKEN_FOLDER_STALE - 60
+        os.utime(old, (then, then))
+        recent = self.gh_home / "run-{}-def".format(os.getppid())
+        recent.mkdir()
+        loop.sweep_token_folders(self.gh_home)
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists())
+
+    def test_every_start_sweeps_even_without_the_key(self):
+        self.gh_home.mkdir(mode=0o700)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        left = self.gh_home / "run-{}-abc".format(dead.pid)
+        left.mkdir()
+        self.cfg["github_token_command"] = ""
+        self.go()
+        self.assertFalse(left.exists())
+
+    def test_a_folder_swept_from_under_a_running_loop_is_made_again(self):
+        run = loop.Loop(self.work, self.cfg)
+        self.assertEqual(run.github_token(), (MINTED, None))
+        first = run.gh_dir
+        shutil.rmtree(str(first))
+        run.token = None  # as after a failed refresh
+        self.assertEqual(run.github_token(), (MINTED, None))
+        self.assertTrue((run.gh_dir / "hosts.yml").exists())
+        run.drop_gh_config()
+
+    def test_a_link_above_the_token_folder_is_refused(self):
+        real = Path(self.tmp.name) / "real-config"
+        real.mkdir()
+        linked = Path(self.tmp.name) / "linked"
+        os.symlink(real, linked)
+        with mock.patch.object(loop, "gh_token_home", return_value=linked / "gh" / "sanvio-loop"):
+            token, why = loop.Loop(self.work, self.cfg).github_token()
+            self.assertIsNone(token)
+            self.assertIn("is a link", why)
+            self.assertIn("is a link", loop.token_home_problem())
+        self.assertEqual(list(real.iterdir()), [])
+
+    def test_every_claude_session_is_denied_ghs_whole_folder_both_ways_and_without_the_key_none_is(self):
         self.cfg.update(agent="claude", reader_agent="claude", network_allow=["github.com"])
+        folder = self.gh_home.parent
         for which, kwargs in (("agent", {}), ("reader_agent", {}), ("reader_agent", {"confine": True})):
             with self.subTest(which=which, **kwargs):
                 cmd, why = loop.Loop(self.work, self.cfg).argv(which, **kwargs)
                 self.assertIsNone(why)
                 settings = json.loads(cmd[cmd.index("--settings") + 1])
                 rules = settings["permissions"]["deny"]
-                self.assertIn("Read(/{})".format(self.gh_home), rules)
-                self.assertIn("Read(/{}/**)".format(self.gh_home), rules)
+                for path in (str(folder), os.path.realpath(str(folder))):
+                    self.assertIn("Read(/{})".format(path), rules)
+                    self.assertIn("Read(/{}/**)".format(path), rules)
+                    self.assertIn("Edit(/{}/**)".format(path), rules)
         self.cfg["github_token_command"] = ""
         cmd, _ = loop.Loop(self.work, self.cfg).argv("agent")
-        text = " ".join(cmd)
-        self.assertNotIn(str(self.gh_home), text)
+        rules = json.loads(cmd[cmd.index("--settings") + 1]).get("permissions", {}).get("deny", [])
+        self.assertNotIn("Read(/{})".format(folder), rules)
 
     def test_a_repo_config_changed_after_the_start_stops_the_push_itself(self):
         # Clean at run's start, where it's asked with no folder; then each push or fetch asks again, in its folder.
@@ -24215,7 +24262,7 @@ class TestGitHubTokenCommand(unittest.TestCase):
             self.assertEqual(self.go(), 1)
         errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("github_token_command in loop.json: the origin remote is elsewhere, so no issue is taken",
+        self.assertIn("github_token_command in loop.json: the origin remote is elsewhere, so nothing is taken",
                       errors[0])
         self.assertEqual(self.tokens(), [])
 
@@ -24224,7 +24271,22 @@ class TestGitHubTokenCommand(unittest.TestCase):
             self.assertEqual(self.go(), 1)
         errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("github_token_command in loop.json: network_allow isn't set, so no issue is taken", errors[0])
+        self.assertIn("github_token_command in loop.json: network_allow isn't set, so nothing is taken", errors[0])
+        self.assertEqual(self.tokens(), [])
+        self.assertEqual(self.token_calls(), 0)
+
+    def test_the_review_watcher_and_review_pr_refuse_it_the_same_way(self):
+        for how in ("watcher", "pr"):
+            with self.subTest(how=how), \
+                    mock.patch.object(loop.Loop, "token_hold_problem", return_value="network_allow isn't set"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                runner = loop.Loop(self.work, self.cfg)
+                code = runner.review(once=True) if how == "watcher" else runner.review_alone(7)
+                self.assertEqual(code, 1)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertTrue(errors)
+        for line in errors:
+            self.assertIn("github_token_command in loop.json: network_allow isn't set, so nothing is taken", line)
         self.assertEqual(self.tokens(), [])
         self.assertEqual(self.token_calls(), 0)
 
@@ -24250,6 +24312,9 @@ class TestGitHubTokenHold(unittest.TestCase):
         sandboxed = mock.patch.object(loop.Loop, "sandboxed", return_value=True)
         self.sandboxed = sandboxed.start()
         self.addCleanup(sandboxed.stop)
+        home = mock.patch.object(loop, "gh_token_home", return_value=self.work / "cfg" / "gh" / "sanvio-loop")
+        home.start()  # never the real ~/.config
+        self.addCleanup(home.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -24286,6 +24351,17 @@ class TestGitHubTokenHold(unittest.TestCase):
     def test_commands_outside_sandbox_exec_are_refused(self):
         self.sandboxed.return_value = False
         self.assertIn("sandbox_commands", self.problem())
+
+    def test_sandbox_allow_letting_ghs_folder_through_is_refused(self):
+        self.assertIn("sandbox_allow lets .config/gh through", self.problem(sandbox_allow=[".npmrc", ".config/gh"]))
+        self.assertIsNone(self.problem(sandbox_allow=[".npmrc"]))
+
+    def test_a_link_above_the_token_folder_is_refused(self):
+        real = self.work / "real"
+        real.mkdir()
+        os.symlink(real, self.work / "config")
+        with mock.patch.object(loop, "gh_token_home", return_value=self.work / "config" / "gh" / "sanvio-loop"):
+            self.assertIn("is a link", self.problem())
 
 
 class TestGitHubTokenConfig(unittest.TestCase):
@@ -24349,6 +24425,14 @@ class TestGitHubTokenConfig(unittest.TestCase):
                 why = self.problem("https://github.com/o/r.git", (key, value))
                 self.assertIsNotNone(why)
                 self.assertNotIn(value, why)
+
+    def test_a_value_with_a_newline_in_it_is_read_as_one_value(self):
+        # Read line by line, the second line would pass for a setting of its own.
+        self.assertIsNone(self.problem("https://github.com/o/r.git", ("user.note", "a\nlocal\thttp.proxy=x")))
+        shutil.rmtree(self.work / ".git")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        self.assertIn("http.proxy", self.problem("https://github.com/o/r.git", ("user.note", "a\nb"),
+                                                 ("http.proxy", "http://elsewhere.test")))
 
     def test_a_fork_remote_is_held_to_it_too(self):
         self.cfg["fork"] = "pat/r"

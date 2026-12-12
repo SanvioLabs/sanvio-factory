@@ -394,6 +394,8 @@ LABEL_CHECK_TIMEOUT = 30  # seconds run's start waits for gh to list the repo's 
 STATE_SINK_TIMEOUT = 30  # seconds state_sink_command has, each time it runs, before it's stopped (#870)
 GITHUB_TOKEN_TIMEOUT = 30  # seconds github_token_command has to print a token (#872)
 GITHUB_TOKEN_REUSE = 50 * 60  # seconds a token is used before the command is asked again: an App's lasts an hour
+# Seconds after which a token folder nothing has written is swept whoever holds its pid (#872): over twice the reuse.
+TOKEN_FOLDER_STALE = 2 * 60 * 60
 # What github_token_command may print: one word of a token's characters, so it can't carry a second header line.
 GITHUB_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_.~+/=-]{1,4096}")
 # The git subcommands that reach a remote, which get the token with github_token_command set (#872).
@@ -620,24 +622,44 @@ def token_git_env(env, fd):
 
 
 def sweep_token_folders(home):
-    """Remove each run-<pid>-* folder in home whose loop is no longer running (#872): one a crash or a kill left,
-    with a token in it."""
+    """Remove each run-<pid>-* folder in home whose loop is no longer running, or that nothing has written for
+    TOKEN_FOLDER_STALE seconds, whoever has its pid now (#872): one a crash or a kill left, with a token in it. A
+    running loop writes its folder at least every GITHUB_TOKEN_REUSE seconds while it has a token, and makes it
+    again if it's gone. Every run, review and review --pr sweeps at its start, set or not."""
     for folder in Path(home).glob("run-*-*"):
         pid = folder.name.split("-")[1]
         if not pid.isdigit() or int(pid) == os.getpid():
             continue
         try:
-            os.kill(int(pid), 0)
-        except ProcessLookupError:
-            shutil.rmtree(str(folder), ignore_errors=True)
-        except PermissionError:
-            pass  # someone else's process has the number: leave it
+            stale = time.time() - folder.stat().st_mtime > TOKEN_FOLDER_STALE
+        except OSError:
+            continue
+        if not stale:
+            try:
+                os.kill(int(pid), 0)
+                continue
+            except ProcessLookupError:
+                pass  # its loop is gone: the folder is removed below
+            except PermissionError:
+                continue  # someone else's process has the number, and the folder is recent: leave it
+        shutil.rmtree(str(folder), ignore_errors=True)
 
 
 def gh_token_home():
-    """Where the loop keeps gh's private config folders (#872): inside ~/.config/gh, which the sandbox already denies
-    to the loop's commands and its agents, as it does gh's own login. Its own name, so a test can move it."""
+    """Where the loop keeps gh's private config folders (#872): inside ~/.config/gh, which sandbox_commands denies
+    to test_command, setup_command and generate_command, and with_token_denied() to every claude session's file
+    tools. Its own name, so a test can move it."""
     return Path.home() / ".config" / "gh" / "sanvio-loop"
+
+
+def token_home_problem(home=None):
+    """None, or why the token can't be kept under home, gh_token_home() when None (#872): a link at either folder
+    above it, such as ~/.config to somewhere else, would put the token under a path no deny names as written."""
+    home = Path(home or gh_token_home())
+    for folder in (home.parent.parent, home.parent):
+        if folder.is_symlink():
+            return "{} is a link, so the token's folder isn't where the denials name it".format(folder)
+    return None
 
 
 class TokenDown(BaseException):
@@ -8026,9 +8048,21 @@ class Loop:
         return self.sh(["gh"] + args, cwd=self.repo, stdin=stdin, timeout=timeout, env=env)
 
     def token_command(self):
-        """github_token_command, or "" when it's unset or isn't a string (run refuses one that isn't)."""
+        """github_token_command, or "" when it's unset or isn't a string (start_checks() refuses one that isn't)."""
         command = self.cfg.get("github_token_command") or ""  # .get: a cfg can be built without DEFAULTS
         return command if isinstance(command, str) and command.strip() else ""
+
+    def token_start_problem(self):
+        """None, or why run, review or review --pr can't start on github_token_command (#872): a value that isn't a
+        string, Windows, where git can't be handed a pipe, or token_hold_problem() or token_config_problem()."""
+        value = self.cfg.get("github_token_command", "")
+        if not isinstance(value, str):
+            return "{} isn't a string".format(repr(value)[:100])
+        if not self.token_command():
+            return None
+        if on_windows():
+            return "the loop can't hand git a token through a pipe on Windows"
+        return self.token_hold_problem() or self.token_config_problem()
 
     def github_token(self):
         """(token, None) from github_token_command, or (None, why) (#872). The token is kept in memory alone, for
@@ -8063,10 +8097,14 @@ class Loop:
 
     def write_gh_config(self, token):
         """None once gh's private config folder holds token, or why it couldn't (#872). The folder is made once a run,
-        0700, under gh_token_home(), and removed when the loop exits; hosts.yml is replaced whole each time, 0600."""
+        0700, under gh_token_home(), and removed when the loop exits; hosts.yml is replaced whole each time, 0600. A
+        folder that has gone, as sweep_token_folders() takes one nothing has written for hours, is made again."""
         try:
-            if self.gh_dir is None:
+            if self.gh_dir is None or not self.gh_dir.is_dir():
                 home = gh_token_home()
+                why = token_home_problem(home)
+                if why:
+                    return "github_token_command's token couldn't be given to gh: " + why
                 home.mkdir(mode=0o700, parents=True, exist_ok=True)
                 found = os.lstat(str(home))
                 # Never a link, never someone else's or open to anyone else: a folder planted there would see it.
@@ -8095,23 +8133,35 @@ class Loop:
             self.gh_dir, self.token, self.token_at = None, None, None
 
     def with_token_denied(self, settings):
-        """settings, a claude session's --settings, with Read and Edit denied on gh_token_home() when
-        github_token_command is set (#872): the token's folder, which Claude Code's sandbox denies only to the
-        shell, and only where network_allow sets one."""
+        """settings, a claude session's --settings, with Read and Edit denied on the folder holding gh_token_home(),
+        ~/.config/gh, when github_token_command is set (#872): the whole folder, as written and as it resolves, so
+        neither a path through it nor the folder itself reaches the token. Claude Code's sandbox applies a Read deny
+        to the shell too, and only where network_allow sets one."""
         if not self.token_command():
             return settings
+        folder = gh_token_home().parent
+        paths = list(dict.fromkeys((str(folder), os.path.realpath(str(folder)))))
         settings = dict(settings)
         permissions = dict(settings.get("permissions") or {})
-        permissions["deny"] = list(permissions.get("deny") or []) + caller_deny_rules([str(gh_token_home())])
+        permissions["deny"] = list(permissions.get("deny") or []) + caller_deny_rules(paths)
         settings["permissions"] = permissions
         return settings
 
     def token_hold_problem(self):
         """None, or why github_token_command can't be used with the roles and commands loop.json gives (#872). The
-        token is in a file that only a sandbox keeps from code running as you, so every place model-written code
-        runs has to be held: each role claude, or ollama, which runs no tools, never with a --settings of its own;
-        network_allow set, so a claude build's shell is in Claude Code's sandbox; and sandbox_commands on and
-        working, so test_command, setup_command and generate_command run in sandbox-exec. Pat, 2026-12-12."""
+        token is in a file that only a sandbox keeps from code running as you, so the places the loop runs
+        model-written code directly are held: each role claude, or ollama, which runs no tools, never with a
+        --settings of its own, so with_token_denied() reaches its file tools; network_allow set, so a claude build's
+        shell is in Claude Code's sandbox; sandbox_commands on and working, so test_command, setup_command and
+        generate_command run in sandbox-exec; sandbox_allow not letting ~/.config/gh through; and no link above the
+        token's folder. Pat, 2026-12-12. It isn't a boundary against code written to get out: hooks in a worktree's
+        own .claude settings, and writes outside the worktree where sandbox_strict is off, run later outside any
+        sandbox, as on main, where the same code reaches the machine's own gh login."""
+        if ".config/gh" in (self.cfg.get("sandbox_allow") or []):
+            return "sandbox_allow lets .config/gh through, so test_command and the others could read the token"
+        why = token_home_problem()
+        if why:
+            return why
         if not isinstance(self.cfg.get("network_allow"), list):
             return ("network_allow isn't set, so a claude build's shell isn't in Claude Code's sandbox and code it "
                     "writes could read the token")
@@ -8155,14 +8205,16 @@ class Loop:
         Global and system config don't apply: the token's git runs without them (token_git_env())."""
         clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")}
         clean.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        code, out = self.sh(["git", "config", "--show-scope", "--list"], cwd=cwd or self.repo, env=clean,
+        code, out = self.sh(["git", "config", "-z", "--show-scope", "--list"], cwd=cwd or self.repo, env=clean,
                             stderr=False)
         if code != 0:
             return "its git config couldn't be read (git exit {})".format(code)
         urls = {}
-        for line in out.splitlines():
-            scope, _, item = line.partition("\t")
-            key, _, value = item.partition("=")
+        # -z: scope NUL key, then a newline and the value where it has one, NUL. A value with a newline in it
+        # can't pass for another line, as it could with the plain listing.
+        fields = out.split("\0")
+        for scope, item in zip(fields[0::2], fields[1::2]):
+            key, _, value = item.partition("\n")
             if scope not in ("local", "worktree"):
                 continue
             key = key.lower()
@@ -11452,6 +11504,12 @@ class Loop:
                 why = "sandbox-exec can't apply a profile here ({}), so nothing is taken".format(self.sandbox_error)
             self.log("ERROR", "sandbox_strict is true for this project, but " + why)
             return 1
+        # #872: a token folder a killed loop left is swept whether or not this loop uses one.
+        sweep_token_folders(gh_token_home())
+        why = self.token_start_problem()
+        if why:
+            self.log("ERROR", "github_token_command in loop.json: {}, so nothing is taken".format(why)[:400])
+            return 1
         dropped = dropped_provider_env(os.environ, self.cfg.get("agent_env") or ())
         if dropped:
             one = len(dropped) == 1
@@ -11695,20 +11753,6 @@ class Loop:
                 why = "its command line can't be split"
             if why:
                 self.log("ERROR", "step_back_agent in loop.json: {}, so no issue is taken".format(why)[:300])
-                return 1
-        token_command = self.cfg.get("github_token_command", "")
-        if not isinstance(token_command, str):
-            self.log("ERROR", "github_token_command in loop.json: {} isn't a string, so no issue is taken".format(
-                repr(token_command)[:100]))
-            return 1
-        if self.token_command() and on_windows():
-            self.log("ERROR", "github_token_command in loop.json: the loop can't hand git a token through a pipe on "
-                              "Windows, so no issue is taken")
-            return 1
-        if self.token_command():
-            why = self.token_hold_problem() or self.token_config_problem()
-            if why:
-                self.log("ERROR", "github_token_command in loop.json: {}, so no issue is taken".format(why)[:400])
                 return 1
         paths = self.cfg.get("test_paths")
         if test_first and not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):

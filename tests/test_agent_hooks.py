@@ -996,8 +996,15 @@ class MoreCredentials(unittest.TestCase):
                 self.assertEqual(verdict[0] if verdict else None, "deny", name)
 
     def test_a_folder_of_them_is_refused_to_a_search(self):
-        for folder in ("/home/me/.gnupg", "/home/me/.kube/", "~/.gnupg"):
+        for folder in ("/home/me/.gnupg", "/home/me/.kube/", "~/.gnupg", "~/.config/gh", "/home/me/.config/gh/"):
             self.assertEqual(call("Grep", pattern="x", path=folder)[0], "deny", folder)
+
+    def test_ghs_folder_is_refused_whole_and_its_neighbours_are_not(self):
+        # #872: the loop's token folder is inside it, so listing or copying the folder itself reads it.
+        for command in ("ls ~/.config/gh", "cp -r ~/.config/gh /tmp/x", "tar cf - /home/me/.config/gh"):
+            self.assertEqual(call("Bash", command=command)[0], "deny", command)
+        for command in ("ls ~/.config/ghostty", "cat ~/.config/gh-dash.yml"):
+            self.assertIsNone(call("Bash", command=command), command)
 
     def test_a_glob_that_can_only_match_one_is_refused(self):
         for glob in ("*.p12", "*.P12", ".kube/*", "*.{pfx,jks}", "service-account*.json"):
