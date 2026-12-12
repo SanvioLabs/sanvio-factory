@@ -28,7 +28,9 @@ class FakeAzureDevOps:
 
     def __init__(self, calls):
         self.calls = calls
-        self.routes = [(name, call.method, _route(call.path)) for name, call in calls.items()]
+        # A call whose query is fixed is matched on it too, and before one at the same path that has none.
+        self.routes = sorted(((name, call.method, _route(call.path)) for name, call in calls.items()),
+                             key=lambda route: -len(calls[route[0]].query))
         self.recorded, self.refused = [], []
         self.replies, self.handlers = {}, {}
         self.lock = threading.Lock()
@@ -89,9 +91,9 @@ class FakeAzureDevOps:
                 "authorization": request.headers.get("Authorization")}
         for name, want, route in self.routes:
             found = route.fullmatch(split.path)
-            if not found or method != want:
-                continue
             call = self.calls[name]
+            if not found or method != want or any(query.get(k) != v for k, v in call.query.items()):
+                continue
             if query.get("api-version") != call.version or \
                     (raw and seen["content_type"] != call.content_type):
                 break
@@ -130,7 +132,9 @@ class Boards:
     add(id, title, ...) puts a work item in. Its tags are a list; its state a name the type's states map to a
     category, as Azure Boards' Basic process does unless states says otherwise. depends_on lists its
     predecessors, prs the pull request ids it links to. A tag change carrying a stale /rev test gets the 412 a
-    failed JSON Patch test gets.
+    failed JSON Patch test gets. With edit_denied True, or a set holding its id, a change to a work item,
+    validated or saved, gets the 403 an identity without Edit work items in this node gets; a validated one is
+    never saved.
 
     pull(id, ...) puts a pull request in, in the shape Azure Repos returns, and evaluation(id, ...) a policy
     evaluation on one. Opening a pull request with no workItemRefs, or a description over DESCRIPTION_MOST, is
@@ -146,14 +150,18 @@ class Boards:
         self.fake, self.organisation, self.project, self.visibility = fake, organisation, project, visibility
         self.items, self.pulls, self.comments, self.tags = {}, {}, {}, []
         self.threads, self.policies, self.fail = {}, {}, {}
+        self.denied, self.drop_evaluation = set(), None  # permission bits the identity lacks; one left unanswered
+        self.edit_denied = False
         self.project_id, self.repo_id, self.next_pr = "p-guid", "r-guid", 100
         self.states = dict(self.STATES)
         for name, fn in (("wiql", self.wiql), ("work_items", self.work_items), ("work_item", self.work_item),
-                         ("update_work_item", self.update), ("add_comment", self.add_comment),
+                         ("update_work_item", self.update), ("validate_work_item", self.validate),
+                         ("add_comment", self.add_comment),
                          ("type_states", self.type_states), ("tags", self.list_tags), ("project", self.read_project),
                          ("pull_request", self.pull_request), ("pull_requests", self.pull_requests),
                          ("create_pull_request", self.create_pull_request), ("create_thread", self.create_thread),
-                         ("policy_evaluations", self.policy_evaluations)):
+                         ("policy_evaluations", self.policy_evaluations), ("repository", self.repository),
+                         ("permissions", self.permissions)):
             fake.handle(name, self.failing(name, fn))
 
     def failing(self, name, fn):
@@ -220,11 +228,21 @@ class Boards:
         item = self.items.get(int(call["params"]["id"])) if call["params"]["id"].isdigit() else None
         return (200, item, {}) if item else (404, {"message": "not found"}, {})
 
+    def validate(self, call):
+        item = self.items.get(int(call["params"]["id"]))
+        if item is None:
+            return 404, {}, {}
+        if self.edit_denied is True or item["id"] in (self.edit_denied or ()):
+            return 403, {"message": "no permission to edit work items in this area"}, {}
+        return 200, json.loads(json.dumps(item)), {}
+
     def update(self, call):
         id = int(call["params"]["id"])
         item = self.items.get(id)
         if item is None:
             return 404, {}, {}
+        if self.edit_denied is True or item["id"] in (self.edit_denied or ()):
+            return 403, {"message": "no permission to edit work items in this area"}, {}
         for op in call["body"]:
             if op["op"] == "test" and op["path"] == "/rev" and op["value"] != item["rev"]:
                 return 412, {"message": "rev mismatch"}, {}
@@ -246,7 +264,17 @@ class Boards:
         return 200, {"count": len(self.tags), "value": [{"name": t} for t in self.tags]}, {}
 
     def read_project(self, call):
-        return 200, {"name": self.project, "visibility": self.visibility}, {}
+        return 200, {"id": self.project_id, "name": self.project, "visibility": self.visibility}, {}
+
+    def repository(self, call):
+        return 200, {"id": self.repo_id, "name": "web", "webUrl": self.web_url(),
+                     "project": {"id": self.project_id, "name": self.project}}, {}
+
+    def permissions(self, call):
+        asked = (call["body"] or {}).get("evaluations") or []
+        return 200, {"alwaysAllowAdministrators": (call["body"] or {}).get("alwaysAllowAdministrators"),
+                     "evaluations": [dict(e, value=e.get("permissions") not in self.denied) for e in asked
+                                     if e.get("permissions") != self.drop_evaluation]}, {}
 
     def pull_request(self, call):
         pr = self.pulls.get(int(call["params"]["id"])) if call["params"]["id"].isdigit() else None

@@ -154,6 +154,7 @@ class NoGhOutsideTheHost(unittest.TestCase):
             (lambda: host.create_pr("main", "b", "T (#5)", "body"),
              ["pr", "create", "--base", "main", "--head", "b", "--title", "T (#5)", "--body", "body"], {}),
             (lambda: host.add_pr_label("u", "l"), ["pr", "edit", "u", "--add-label", "l"], {}),
+            (lambda: host.remove_pr_label("u", "l"), ["pr", "edit", "u", "--remove-label", "l"], {}),
             (lambda: host.pr_closed("u"),
              ["pr", "view", "u", "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")'], {}),
             (lambda: host.pr_tidy("u"),

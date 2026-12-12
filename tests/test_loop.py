@@ -920,6 +920,20 @@ class TestPureParts(unittest.TestCase):
             ("agent", "kiro", "kiro-cli chat --no-interactive", None),
             ("agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
             ("tester_agent", "kiro:amazon-ergo", "kiro-cli chat --no-interactive --model amazon-ergo", None),
+            ("agent", "opencode:ollama/qwen3.6:35b-coding",
+             "opencode run --standalone -m ollama/qwen3.6:35b-coding --format json", None),
+            ("tester_agent", "opencode:anthropic/claude-sonnet-5-5",
+             "opencode run --standalone -m anthropic/claude-sonnet-5-5 --format json", None),
+            ("agent", "opencode", None, "opencode needs its model as opencode:<provider>/<model>, so it never falls "
+                                        "back to a hosted default"),
+            ("agent", "opencode:ollama", None, "opencode needs its model as opencode:<provider>/<model>, so it "
+                                               "never falls back to a hosted default"),
+            ("agent", "opencode:opencode/some-free-model", None,
+             "opencode's provider 'opencode' isn't one of anthropic, openai, amazon-bedrock, ollama"),
+            ("agent", "opencode:openrouter/x", None,
+             "opencode's provider 'openrouter' isn't one of anthropic, openai, amazon-bedrock, ollama"),
+            ("agent", "opencode:ollama/gpt-oss:120b-cloud", None,
+             "opencode:ollama runs local models only, and 'gpt-oss:120b-cloud' is a cloud one"),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -935,6 +949,8 @@ class TestPureParts(unittest.TestCase):
                                       "read tools"),
                 (which, "kiro:amazon-ergo", None, "kiro runs only as a build or tester agent, since nothing here "
                                                   "holds it to read tools"),
+                (which, "opencode:ollama/qwen3.6:35b-coding", None, "opencode runs only as a build or tester agent, "
+                                                                    "since nothing here holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -3125,6 +3141,173 @@ class TestAPass(unittest.TestCase):
         # And should it go between the start and a build, argv() refuses the build.
         self.assertEqual(loop.Loop(self.work, dict(self.cfg, agent="kiro")).argv("agent", folders=[str(self.work)])[1],
                          "agent is kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it")
+
+    def opencode(self):
+        """An opencode stand-in on PATH and the factory's guard plugin and opencode_guard.py in place. The stand-in
+        runs as AGENT, and with --format json says what it would have said as opencode run's events (#960): a
+        tool call, its text, and one step_finish, whose input tokens a test can set in input-<step>."""
+        stand_in = Path(self.tmp.name) / "bin" / "opencode"
+        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+            "prompt = sys.stdin.read()\n"
+            "if '--format' in sys.argv and sys.argv[sys.argv.index('--format') + 1:][:1] == ['json']:\n"
+            "    import atexit, io\n"
+            "    real, said = sys.stdout, io.StringIO()\n"
+            "    sys.stdout = said\n"
+            "    def emit():\n"
+            "        own = os.path.join(os.environ['LOOP_TEST_STATE'], 'input-' + step)\n"
+            "        events = [{'type': 'step_start', 'part': {}},\n"
+            "                  {'type': 'tool_use', 'part': {'tool': 'write', 'state': {'status': 'completed',\n"
+            "                                                                     'input': {'path': 'feature.txt'}}}},\n"
+            "                  {'type': 'text', 'part': {'type': 'text', 'text': said.getvalue()}},\n"
+            "                  {'type': 'step_finish', 'part': {'cost': 0.01, 'tokens': {\n"
+            "                      'input': int(open(own).read()) if os.path.exists(own) else 100, 'output': 40,\n"
+            "                      'reasoning': 10, 'cache': {'read': 20, 'write': 30}}}}]\n"
+            "        real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
+            "        real.flush()\n"
+            "    atexit.register(emit)\n"), 1))
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        (hooks / "opencode_guard").mkdir(parents=True, exist_ok=True)
+        (hooks / "opencode_guard" / "server.js").write_text("")
+        (hooks / "opencode_guard.py").write_text("")
+        return hooks
+
+    def opencode_config(self, step="build"):
+        environ = json.loads((self.state / (step + "-environ")).read_text())
+        return environ, json.loads(environ["OPENCODE_CONFIG_CONTENT"])
+
+    def test_a_named_opencode_build_runs_with_a_config_of_its_own_held_by_the_guard(self):
+        hooks = self.opencode()
+        self.cfg.update(agent="opencode:ollama/qwen3.6:35b-coding")
+        # Your own OpenCode settings never reach it: they could name another config, config folder or flags.
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG": "/elsewhere.json", "OPENCODE_CONFIG_DIR": "/elsewhere",
+                                          "OPENCODE_DISABLE_PROJECT_CONFIG": "0"}):
+            self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        self.assertEqual(argv, ["run", "--standalone", "-m", "ollama/qwen3.6:35b-coding", "--format", "json"])
+        self.assertNotIn("--auto", argv)
+        environ, config = self.opencode_config()
+        self.assertNotIn("OPENCODE_CONFIG", environ)
+        self.assertNotIn("OPENCODE_CONFIG_DIR", environ)
+        for name, value in loop.OPENCODE_FLAGS.items():
+            self.assertEqual(environ[name], value, name)
+        self.assertEqual(environ["SANVIO_UNATTENDED"], "1")
+        # Everything denied, and what a build needs asked, never allowed: an ask nobody answers is rejected, so a
+        # guard that fails to load leaves every call refused.
+        self.assertEqual(config["permission"], {"*": "deny", "read": "ask", "edit": "ask", "glob": "ask", "grep": "ask",
+                                                "bash": {"*": "deny", "git rm *": "ask"}})
+        self.assertNotIn("allow", json.dumps(config["permission"]))
+        self.assertEqual((config["share"], config["autoupdate"]), ("disabled", False))
+        [plugin] = config["plugins"]
+        self.assertEqual(plugin["package"], str((hooks / "opencode_guard").absolute()))
+        options = plugin["options"]
+        self.assertEqual((options["python"], options["guard"]),
+                         (sys.executable, str((hooks / "opencode_guard.py").absolute())))
+        # Held to the issue's worktree and the clone's .git, as a kiro build is, and its shell to git rm.
+        args = options["args"]
+        self.assertEqual(args[0::2], ["--confine", "--confine", "--shell"])
+        tree, git_dir, shell = args[1::2]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
+        self.assertEqual([shell], loop.kiro_shell_patterns())
+        # Ollama on this machine, which the loop names itself.
+        self.assertEqual(config["provider"]["ollama"]["options"]["baseURL"], "http://127.0.0.1:11434/v1")
+        self.assertEqual(list(config["provider"]["ollama"]["models"]), ["qwen3.6:35b-coding"])
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        self.assertEqual([(e["model"], e["reported"], e["input_tokens"], e["output_tokens"], e["cache_read_tokens"],
+                           e["cache_write_tokens"], e["cost_usd"]) for e in built],
+                         [("ollama/qwen3.6:35b-coding", True, 100, 50, 20, 30, 0.01)])
+        log = (self.work / ".loop" / "issue-12" / "agent.log").read_text()
+        self.assertIn('· write completed {"path": "feature.txt"}', log)
+
+    def test_another_providers_opencode_names_no_provider_of_its_own(self):
+        self.opencode()
+        self.cfg.update(agent="opencode:anthropic/claude-sonnet-5-5")
+        self.go()
+        self.assertNotIn("provider", self.opencode_config()[1])
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+
+    def test_an_opencode_build_that_runs_tests_may_ask_for_the_test_command_and_git_rm_alone(self):
+        self.opencode()
+        self.cfg.update(agent="opencode:ollama/qwen3.6:35b-coding", builder_runs_tests=True)
+        self.go()
+        _, config = self.opencode_config()
+        tests = self.cfg["test_command"].strip()
+        self.assertEqual(config["permission"]["bash"], {"*": "deny", "git rm *": "ask", tests: "ask",
+                                                        tests + " *": "ask"})
+        args = config["plugins"][0]["options"]["args"]
+        self.assertEqual([args[i + 1] for i in range(len(args)) if args[i] == "--shell"],
+                         loop.kiro_shell_patterns(tests))
+
+    def test_an_opencode_build_over_the_budget_is_stopped(self):
+        self.opencode()
+        self.report_usage()
+        self.cfg.update(agent="opencode:ollama/qwen3.6:35b-coding", max_issue_tokens=1000)
+        (self.state / "input-build").write_text("5000")
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build"])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertEqual([l for l in self.lines() if l.split()[2] == "WARN" and "opencode" in l], [])  # counted
+        # The plan's 200, then the build's 5,000 in, 40 out and 10 reasoning, 20 read and 30 written from cache.
+        self.assertIn("BUDGET build round 1 stopped at 5,300 tokens", "\n".join(self.lines()))
+
+    def test_an_opencode_build_is_refused_without_the_factorys_guard(self):
+        hooks = self.opencode()
+        for missing in (hooks / "opencode_guard" / "server.js", hooks / "opencode_guard.py"):
+            with self.subTest(missing=missing.name):
+                missing.unlink()
+                for where in ({"agent": "opencode:ollama/qwen3.6:35b-coding"},
+                              {"model_rules": [{"name": "docs", "labels": ["documentation"],
+                                                "agent": "opencode:anthropic/claude-sonnet-5-5"}]},
+                              {"on_fail": {"tester_agent": "opencode:ollama/qwen3.6:35b-coding"}}):
+                    cfg = dict(self.cfg, **where)
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+                    errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                    self.assertIn("loop.json names opencode, and the factory has no .claude/hooks/{} to hold it, so "
+                                  "no issue is taken".format(missing.relative_to(hooks).as_posix()), errors[-1])
+                    self.assertFalse((self.state / "agents-started").exists())
+                missing.write_text("")
+        built = dict(self.cfg, agent="opencode:ollama/qwen3.6:35b-coding")
+        self.assertEqual(loop.Loop(self.work, dict(built, network_allow=[])).argv("agent", folders=[str(self.work)])[1],
+                         "agent is opencode, and with network_allow set a build runs only in Claude Code's sandbox")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent")[1],
+                         "agent is opencode, and nothing says which worktree to hold it to")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(self.work)]),
+                         (["opencode", "run", "--standalone", "-m", "ollama/qwen3.6:35b-coding", "--format", "json"],
+                          None))
+        (hooks / "opencode_guard.py").unlink()
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(self.work)])[1],
+                         "agent is opencode, and the factory has no .claude/hooks/opencode_guard.py to hold it")
+
+    def test_opencodes_events_are_its_reply_its_progress_and_its_usage(self):
+        line = lambda event: json.dumps(event) + "\n"
+        self.assertEqual(loop.opencode_event(line({"type": "text", "part": {"text": "Done."}})), ("text", "Done."))
+        self.assertEqual(loop.opencode_event(line({"type": "text", "part": {"text": ""}})), ("other", None))
+        self.assertEqual(loop.opencode_event(line({"type": "tool_use", "part": {"tool": "shell", "state": {
+            "status": "error", "input": {"command": "curl x"}}}})), ("tool", '· shell error {"command": "curl x"}'))
+        self.assertEqual(loop.opencode_event(line({"type": "error", "error": {"message": "model 'x' not found"}})),
+                         ("error", "model 'x' not found"))
+        step = loop.opencode_event(line({"type": "step_finish", "part": {"cost": 0, "tokens": {
+            "input": 2032, "output": 129, "reasoning": 7, "cache": {"read": 4, "write": 0}}}}))
+        self.assertEqual(step, ("step", {"input_tokens": 2032, "output_tokens": 136, "cache_write_tokens": 0,
+                                         "cache_read_tokens": 4, "cost_usd": 0}))
+        self.assertEqual(loop.opencode_event(line({"type": "step_start", "part": {}})), ("other", None))
+        for not_an_event in ("timestamp=x level=INFO", "{not json", "[]", line({"part": {}})):
+            self.assertIsNone(loop.opencode_event(not_an_event), not_an_event)
+        steps = [step[1], dict(step[1], cost_usd=None), loop.opencode_event(line({"type": "step_finish",
+                                                                                   "part": {}}))[1]]
+        self.assertEqual(loop.opencode_usage(steps), {"input_tokens": 4064, "output_tokens": 272,
+                                                      "cache_write_tokens": 0, "cache_read_tokens": 8, "cost_usd": 0})
+        self.assertEqual(loop.opencode_usage([]), dict.fromkeys(loop.USAGE_TOKENS + ("cost_usd",)))
+
+    def test_an_opencode_session_gets_no_opencode_setting_but_the_loops(self):
+        env = {"PATH": "/bin", "OPENCODE_CONFIG": "/x", "opencode_flags": "y", "OPENCODE_DISABLE_PROJECT_CONFIG": "0"}
+        self.assertIs(loop.opencode_session_env(env, None), env)
+        self.assertEqual(loop.opencode_session_env(env, {"OPENCODE_DISABLE_PROJECT_CONFIG": "1"}),
+                         {"PATH": "/bin", "OPENCODE_DISABLE_PROJECT_CONFIG": "1"})
 
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):
         folder = self.work / ".loop"
@@ -13992,7 +14175,8 @@ class TestLabelOwnPrs(unittest.TestCase):
     OPENED = "https://example.test/pull/1"
 
     def adds(self):
-        return [c for c in self.calls() if "--add-label" in c]
+        """review_label's adds alone: review_hold_label's are TestReviewHold's."""
+        return [c for c in self.calls() if "--add-label needs-review" in c]
 
     def opened_then_pushed_to(self):
         """A pull request opened, then the issue put back while it's open and pushed to."""
@@ -14035,6 +14219,188 @@ class TestLabelOwnPrs(unittest.TestCase):
         self.opened_then_pushed_to()
         self.assertFalse(any(c.startswith("issue edit") and "--add-label needs-review" in c for c in self.calls()),
                          self.calls())
+
+
+class TestReviewHold(unittest.TestCase):
+    """review_hold_label (#967): a round on the loop's open pull request puts the label on as it starts and takes it
+    off just before its push, so outside review agents that skip by label review only the finished change. A pull
+    request the loop opens gets none, one the loop blocks keeps it, and a label that can't be added or removed is
+    one WARN line, never a block."""
+
+    setUp, tearDown, lines, raw_lines, status, calls, go = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.lines, TestAPass.raw_lines, TestAPass.status,
+        TestAPass.calls, TestAPass.go)
+    other, push_from_other, pr, open_pr, origin_head = (
+        TestRoundOnOpenPullRequest.other, TestRoundOnOpenPullRequest.push_from_other, TestRoundOnOpenPullRequest.pr,
+        TestRoundOnOpenPullRequest.open_pr, TestRoundOnOpenPullRequest.origin_head)
+    opened_then_pushed_to = TestLabelOwnPrs.opened_then_pushed_to
+    URL = TestRoundOnOpenPullRequest.URL
+    ADD = "pr edit {} --add-label skip-review".format(URL)
+    REMOVE = "pr edit {} --remove-label skip-review".format(URL)
+    PUSH = "GIT push"
+
+    def pushes(self, fail=False):
+        """From here on, each git push the loop makes is a line of its own among the gh calls, so its order against
+        them shows; with fail, the push is refused without reaching origin."""
+        real, state = loop.Loop.git, self.state
+
+        def git(run, *args, cwd=None):
+            if args[:1] == ("push",):
+                with open(state / "gh-calls", "a") as calls:
+                    calls.write(self.PUSH + "\n")
+                if fail:
+                    return 1, "! [rejected] loop/issue-12 (fetch first)"
+            return real(run, *args, cwd=cwd)
+        patcher = mock.patch.object(loop.Loop, "git", git)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def round_on_the_open_pr(self, **flags):
+        """A pull request opened, then the issue put back while it's open: the round's run. Each flag in flags is a
+        state file written before that run."""
+        self.assertEqual(self.go(), 0)
+        self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        for name in flags:
+            (self.state / name.replace("_", "-")).write_text("")
+        return self.go()
+
+    def held(self):
+        return [c for c in self.calls() if "skip-review" in c]
+
+    def row(self):
+        return [r for r in self.status()["issues"] if r["number"] == 12][0]
+
+    def warns(self):
+        return [l for l in self.lines() if l.split()[2] == "WARN" and "skip-review" in l]
+
+    def fresh(self):
+        """A fresh clone and state, for a test's second case."""
+        self.doCleanups()
+        self.tearDown()
+        self.setUp()
+
+    def test_it_is_on_by_default_and_a_machine_key(self):
+        self.assertEqual(loop.DEFAULTS["review_hold_label"], "skip-review")
+        self.assertIn("review_hold_label", loop.MACHINE_KEYS)
+        self.assertNotIn("review_hold_label", loop.PROJECT_KEYS)
+
+    def test_a_round_puts_it_on_then_takes_it_off_just_before_its_push(self):
+        self.assertEqual(self.go(), 0)
+        self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        self.pushes()
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any("PR updated " + self.URL in l for l in self.lines()), self.lines())
+        calls = self.calls()
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        add, remove = calls.index(self.ADD), calls.index(self.REMOVE)
+        self.assertLess(add, remove)
+        self.assertNotIn(self.PUSH, calls[add:remove], "a push went out while the label was on")
+        self.assertEqual(calls[remove + 1:].count(self.PUSH), 1, calls[remove:])
+        self.assertEqual(self.warns(), [])
+
+    def test_a_pull_request_the_loop_opens_gets_no_label(self):
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any("PR opened" in l for l in self.lines()), self.lines())
+        self.assertEqual(self.held(), [])
+
+    def test_a_round_the_loop_blocks_before_its_push_keeps_it(self):
+        head = self.push_from_other(name="feature.txt")  # the tests pass on the head as it is
+        self.open_pr()
+        (self.state / "build-noop").write_text("")
+        self.go()
+        self.assertEqual(self.origin_head(), head)
+        self.assertEqual(self.row()["state"], "blocked")
+        self.assertIn("changed nothing", self.row()["note"])
+        self.assertEqual(self.held(), [self.ADD])
+
+    def test_a_push_that_fails_puts_it_back_and_blocks_as_before(self):
+        self.assertEqual(self.go(), 0)
+        before = self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        self.pushes(fail=True)
+        self.go()
+        self.assertEqual(self.origin_head(), before)
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE, self.ADD])
+        calls = self.calls()
+        adds = [i for i, c in enumerate(calls) if c == self.ADD]
+        self.assertLess(calls.index(self.REMOVE), calls.index(self.PUSH))
+        self.assertLess(calls.index(self.PUSH), adds[-1], "the label wasn't put back after the failed push")
+        self.assertEqual(self.row()["state"], "blocked")
+        self.assertTrue(self.row()["note"].startswith("push failed: "), self.row()["note"])
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+
+    def test_an_empty_label_turns_it_off(self):
+        self.cfg["review_hold_label"] = ""
+        self.opened_then_pushed_to()
+        self.assertEqual(self.held(), [])
+
+    def test_it_is_independent_of_label_own_prs_and_review_label(self):
+        self.opened_then_pushed_to()  # the defaults: label_own_prs off, review_label empty
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertFalse(any("needs-review" in c for c in self.calls()), self.calls())
+        self.fresh()
+        self.cfg.update(review_label="needs-review", label_own_prs=True)
+        self.opened_then_pushed_to()
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertIn("pr edit {} --add-label needs-review".format(self.URL), self.calls())
+
+    def test_it_touches_only_the_issue_s_own_pull_request_and_none_of_the_issue_s_labels(self):
+        self.opened_then_pushed_to()
+        self.assertFalse(any(c.startswith("issue edit") and "skip-review" in c for c in self.calls()), self.calls())
+        self.assertTrue(all(c.startswith("pr edit {} ".format(self.URL)) for c in self.calls()
+                            if c.startswith("pr edit")), self.calls())
+
+    def issue_edits(self, run):
+        """The issue's label calls from run(), with the hold on and then off, each on a fresh clone and state."""
+        found = []
+        for i, label in enumerate(("skip-review", "")):
+            if i:
+                self.fresh()
+            self.cfg["review_hold_label"] = label
+            run()
+            found.append([c for c in self.calls() if c.startswith("issue edit")])
+        return found
+
+    def test_the_ready_and_blocked_labels_are_moved_as_they_are_without_it(self):
+        held, plain = self.issue_edits(self.opened_then_pushed_to)
+        self.assertEqual(held, plain)
+        self.assertIn("issue edit 12 --remove-label loop-ready", held)
+
+        def changed_nothing():
+            self.push_from_other(name="feature.txt")
+            self.open_pr()
+            (self.state / "build-noop").write_text("")
+            self.go()
+        self.fresh()
+        held, plain = self.issue_edits(changed_nothing)
+        self.assertEqual(held, plain)
+        self.assertIn("issue edit 12 --add-label loop:blocked", held)
+
+    def test_a_label_that_can_t_be_added_or_removed_is_one_warn_and_the_round_still_pushes(self):
+        self.assertEqual(self.round_on_the_open_pr(pr_edit_fails=True), 0)
+        self.assertEqual(self.held(), [self.ADD, self.REMOVE])
+        self.assertTrue(any("PR updated " + self.URL in l for l in self.lines()), self.lines())
+        self.assertEqual(self.row()["state"], "pr")
+        self.assertFalse(any("BLOCKED" in l for l in self.lines()), self.lines())
+        warns = self.warns()
+        self.assertEqual(len(warns), 1, self.lines())
+        self.assertIn("couldn't add label skip-review to " + self.URL, warns[0])
+
+    def test_a_host_that_labels_no_pull_request_gets_no_call_and_no_warn(self):
+        # The Azure DevOps host against its fake is test_loop_azure's. Here, an AzureHost stand-in that records its
+        # label calls, so what's shown is that the loop never asks, not that the host refuses.
+        run = loop.Loop(self.work, self.cfg)
+        asked = []
+        host = mock.create_autospec(loop.AzureHost, instance=True)
+        host.add_pr_label.side_effect = host.remove_pr_label.side_effect = lambda *a: asked.append(a) or (1, "no")
+        run.__dict__["_host"] = host
+        for on in (True, False):
+            run.hold_pr(self.URL, 12, on)
+        self.assertEqual(asked, [])
+        log = self.work / ".loop" / "loop.log"
+        self.assertFalse(log.exists() and "WARN" in log.read_text())
 
 
 class TestReviewLabelIsAMachineKey(unittest.TestCase):
@@ -16293,8 +16659,66 @@ class TestHeldCommands(unittest.TestCase):
                 mock.patch.object(loop.os, "killpg", lambda pgid, sig: groups.append(pgid)):
             self.assertIs(loop.end_session(leader, sweeps=3), False)
         self.assertEqual(run.call_count, 3)
-        self.assertEqual(groups, [leader, group, group, group])
+        # The leader's group first, then the member's, killed again between sweeps (#914), and no other.
+        self.assertEqual(groups[:2], [leader, group])
+        self.assertEqual(set(groups), {leader, group})
+        self.assertGreater(groups.count(group), 3, "the member's group wasn't killed again between sweeps")
         self.assertEqual(killed, [member] * 3)
+
+    def test_a_group_found_counts_while_it_lives_though_no_listing_shows_it(self):
+        # #914: the member the snapshot listed has gone by the next sweep, but its group lives on, so that sweep
+        # doesn't confirm the session empty; the one after, with the group gone, does.
+        leader, member, group = 424242, 424243, 424250
+        probes, sids = [], iter([leader])
+
+        def killpg(pgid, sig):
+            if pgid == group and sig == 0:
+                probes.append(pgid)
+                if len(probes) > 1:
+                    raise ProcessLookupError
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="1\n", stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing) as run, \
+                mock.patch.object(loop, "kernel_groups", return_value={member: group}), \
+                mock.patch.object(loop.os, "getsid", lambda pid: next(sids, 1) if pid == member else 1), \
+                mock.patch.object(loop.os, "getpgid", return_value=group), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "killpg", killpg):
+            self.assertIs(loop.end_session(leader, sweeps=5), True)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(probes, [group, group])
+
+    def test_kill_groups_drops_a_gone_group_and_stops_once_none_is_left(self):
+        groups = {424250}
+        with mock.patch.object(loop.os, "killpg", side_effect=ProcessLookupError):
+            started = time.monotonic()
+            loop.kill_groups(groups, 5)
+        self.assertEqual(groups, set())
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_group_that_never_goes_is_given_up_on_in_bounded_time(self):
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="5\n", stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing), \
+                mock.patch.object(loop, "kernel_groups", return_value={}), \
+                mock.patch.object(loop.os, "getsid", return_value=424242), \
+                mock.patch.object(loop.os, "getpgid", return_value=7), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "killpg"):
+            started = time.monotonic()
+            self.assertIs(loop.end_session(424242, sweeps=10_000, limit=0.5), False)
+            self.assertLess(time.monotonic() - started, 2)
+
+    def test_on_a_mac_the_kernel_lists_this_process_in_its_group(self):
+        groups = loop.kernel_groups()
+        if sys.platform != "darwin":
+            self.assertIsNone(groups)
+            return
+        self.assertIsNotNone(groups)
+        self.assertEqual(groups.get(os.getpid()), os.getpgrp())
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        # A child in a session of its own leads its group.
+        self.assertEqual(loop.kernel_groups().get(child.pid), child.pid)
 
     def test_the_leader_is_left_unreaped_while_its_session_is_swept(self):
         seen = []
@@ -16984,7 +17408,7 @@ class TestAgentEscapes(unittest.TestCase):
         lp, seen = self.loop(), {}
 
         def streamed(this, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
-                     looked=None):
+                     looked=None, env=None):
             seen.update(cmd=cmd, marks=marks, looked=looked)
             return 0, "done"
 
@@ -20469,9 +20893,9 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or opencode'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro or opencode'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
@@ -20996,9 +21420,9 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama or kiro'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or opencode'),
         ({"review_agent": 5},
-         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama or kiro'),
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro or opencode'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -21009,7 +21433,7 @@ class TestOnFail(unittest.TestCase):
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
         ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama or kiro"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro or opencode"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
@@ -22819,6 +23243,14 @@ class TestConfidentialData(unittest.TestCase):
                  (["kiro-cli", "chat"], {"kiro-cli": (0, "Logged in with Google")}, "IAM Identity Center"),
                  (["ollama", "run", "qwen3:8b"], {}, None),
                  (["ollama", "run", "gpt-oss:120b-cloud"], {}, "cloud model"),
+                 # opencode (#960): its ollama alone, on this machine; another provider's login can't be read
+                 # without reading OpenCode's credentials, which the loop never does.
+                 (["opencode", "run", "--standalone", "-m", "ollama/qwen3:8b", "--format", "json"], {}, None),
+                 (["opencode", "run", "--standalone", "-m", "anthropic/claude-sonnet-5-5", "--format", "json"], {},
+                  "opencode's anthropic login can't be told from here"),
+                 (["opencode", "run", "--standalone", "-m", "zen/free", "--format", "json"], {},
+                  "opencode's provider's login can't be told"),
+                 (["opencode", "run"], {}, "only opencode:ollama/<model> runs with confidential_data"),
                  (["/usr/local/bin/my-agent"], {}, "my-agent is a command whose account can't be told"))
         for argv, answers, said in cases:
             with self.subTest(argv=argv, answers=answers):

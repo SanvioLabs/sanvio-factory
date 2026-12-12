@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: The loop ends a forking process group under load
+
+When a command the loop runs leaves a process behind that keeps forking, the loop now ends it even on a Mac under heavy load. Before, `ps` could be slow enough that every pid it listed had exited before the loop asked its session, so the sweep found nothing and the forker ran on. Each sweep now also reads one kernel snapshot of every process and its group (`sysctl`, a few milliseconds, on a Mac). Each group found in the command's session is killed again and again between sweeps until it's gone, and while one is still alive the session isn't confirmed empty, so the folder stays unconfirmed as before. The sweep gives up after 5 seconds whatever happens. Linux is unchanged apart from the repeated kills.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: A dollar budget per issue with max_issue_cost_usd
 
 `max_issue_cost_usd` in the factory's `loop.json`, or in a project's `projects` entry, caps the dollars one run of an issue may spend, from the cost its agents report. Before each agent starts, a run over it is blocked with `spent $X.XX this run, over max_issue_cost_usd $Y.YY`, and `run-one` exits 3 for it as it does for `max_issue_tokens`. It's checked only between agents, so a run can go over by up to one agent's spend. An agent that reports no cost counts as $0, and the first one in each run now gets a `BUDGET` line in `loop.log` saying so, whether or not a cost budget is set. Each history line gains `over_cap_cost_usd`. `0` or leaving it out means no budget, and any value that isn't a number above 0 stops `run` before it takes an issue. `max_issue_tokens` is unchanged; its docs now say it counts cache reads.
@@ -51,6 +61,96 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`README.md`](README.md), `CHANGELOG.md`.
 
 **Do:** nothing. To cap an issue's spend, set `max_issue_cost_usd` to a number of dollars above 0 in the factory's `loop.json`.
+
+## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
+
+For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.
+
+**Needs:** 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything; 2026-12-11: A work item's Markdown description stays Markdown
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), `CHANGELOG.md`.
+
+**Do:** nothing. Give the loop's identity *Edit work items in this node* on the work items' area, as the README's table says.
+
+## 2026-12-11: The setup check reads the loop's az profile
+
+`python3 scripts/check_setup.py`'s `azure-devops loop` line now names the `az` profile it read: the folder `AZURE_CONFIG_DIR` names, or the default. Run it with the same `AZURE_CONFIG_DIR` the loop starts with, as [`examples/azure-devops/README.md`](examples/azure-devops/README.md) now says, so it checks the loop's sign-in rather than the session's. A project on Azure Repos whose `loop.json` can't be read is now a warning on that line, not a traceback that ends the check.
+
+**Needs:** 2026-12-11: The setup check covers a loop on Azure Repos
+
+**Controls:** SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), `CHANGELOG.md`.
+
+**Do:** with the loop on its own `az` profile, run the setup check with `AZURE_CONFIG_DIR` set to it.
+
+## 2026-12-11: A work item's Markdown description stays Markdown
+
+On a project on Azure Repos, the loop reads a work item's description as HTML only when it holds a block element Azure Boards' editor writes (`div`, `p`, `br`, a list, a heading or a table) or hidden markup, outside code. A tag named in a code span, a fenced block or running text, or an HTML comment, no longer turns Markdown into HTML and runs its lines together. Every `Depends on #N` line in the raw description now counts as a dependency whichever reading is taken, so a work item read the wrong way waits rather than builds before what it names.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** AC-5
+
+Files: [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-11: The docs cover the loop on Azure Repos
+
+[`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*On a project on Azure Repos*) says how the loop works a project whose origin is on Azure Repos: work items and tags in place of issues and labels, the pull request a person completes, what it refuses at start, how it signs in and the request rate it keeps to. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has its setup: the `company/DATA.md` row, an `az` sign-in of the loop's own through `AZURE_CONFIG_DIR` so the session's stays read-only, Git Credential Manager, and the permissions table. [`steering/tickets.md`](steering/tickets.md) says what a work item needs, the criteria in its Description above all, and [`skills/loop-control/`](skills/loop-control/SKILL.md) how to put one on the loop and stop it.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos; 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything; 2026-12-11: The setup check covers a loop on Azure Repos
+
+Files: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), `CHANGELOG.md`.
+
+**Do:** nothing. Before a loop on Azure Repos, read the README's section and give the loop its own `az` sign-in.
+
+## 2026-12-11: The setup check covers a loop on Azure Repos
+
+`python3 scripts/check_setup.py` now checks each project under [`projects/`](projects/) whose origin is on Azure Repos. It reports what `run` would refuse at start (a project `company/DATA.md` doesn't clear, or a setting the loop doesn't do there yet). It checks that `az` is installed and signed in, and that git reaches origin without a prompt. It also warns when the sign-in sees projects no row clears, giving the count and never the names. Exit codes are all it keeps from `az` and git.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** SA-9
+
+Files: [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), `CHANGELOG.md`.
+
+**Do:** nothing. With a project on Azure Repos, run the setup check and act on what it says.
+
+## 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything
+
+For a project on Azure Repos, `run` and `run-one` now check four things before taking a work item. `az` has to be installed and signed in. The project and the repository have to be readable. The identity has to hold the repository's Contribute, Create branch and Contribute to pull requests permissions, read through Azure DevOps' permission evaluation. A failure stops the run with one `ERROR` line saying why. A missing ready or blocked tag is a warning on Azure DevOps rather than a stop, because Azure Boards makes a tag the first time a work item carries it. `AZURE_DEVOPS_EXT_PAT` is now among the secret names taken out of every agent's environment, and the sandbox denies `AZURE_CONFIG_DIR`'s folder as it does `GH_CONFIG_DIR`'s.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/names.py`](scripts/names.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), `CHANGELOG.md`.
+
+**Do:** nothing for a GitHub project. For one on Azure Repos, if `run` now stops at start, give the identity `az` signs in as the permission the line names.
+
+## 2026-12-11: Outside review agents wait while the loop works on its pull request
+
+When the loop puts an issue back for another round on its open pull request, it labels that pull request `skip-review` as the round starts and takes the label off just before the round's push. Outside review agents that skip labelled pull requests then review the finished change rather than work in progress. The label comes off before the push, not after, because GitHub's push event carries the labels the pull request has at that moment. A pull request the loop opens gets no label, since it opens only after a round passed. One the loop blocks keeps the label, including after a push that fails. The new `review_hold_label` setting names the label. It's independent of `label_own_prs` and `review_label`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own, and an empty string turns it off. A label that can't be added or removed is one `WARN` line per run, never a block. GitHub only: on Azure DevOps it's off without a word.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, if your review agents skip pull requests labelled `skip-review`. Otherwise create that label, set `review_hold_label` to your agents' skip label, or set it to `""` to turn it off.
+
+## 2026-12-11: OpenCode builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `opencode:<provider>/<model>`, such as `opencode:ollama/qwen3.6:35b-coding`. It runs through `opencode run --standalone --format json`, with the provider always named and one of `anthropic`, `openai`, `amazon-bedrock` and `ollama`. For `ollama` the loop points the provider at Ollama on this machine itself. Each session's config denies every action and sets the few a build needs to *ask*: read, edit, glob, grep, and the shell for `git rm` and, with `builder_runs_tests`, the test command. A run with nobody watching rejects an ask, so each call runs only when the plugin in [`.claude/hooks/opencode_guard/`](.claude/hooks/opencode_guard/) answers it. The plugin answers *allow* only when [`opencode_guard.py`](.claude/hooks/opencode_guard.py) passes the call under [`guard.py`](.claude/hooks/guard.py)'s rules, held to the issue's worktree and the clone's `.git` as a Kiro build is, so a guard that fails to load leaves every call refused. The session gets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, because measured without it a checkout's own `opencode.json` overrode the loop's permissions. The guard also refuses writes to `.opencode/` and `opencode.json`. `opencode` can't plan, review or step back, can't build where `network_allow` is set, and runs with `confidential_data` only on a local Ollama model. Its tokens and cost are recorded, and `max_issue_tokens` counts them. `run` won't start where `loop.json` names `opencode` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/opencode_guard/server.js`](.claude/hooks/opencode_guard/server.js), [`.claude/hooks/opencode_guard/package.json`](.claude/hooks/opencode_guard/package.json), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_opencode_guard.py`](tests/test_opencode_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want OpenCode builds. Then install OpenCode (2.5.1 was measured), sign in to one of the four providers or run a local Ollama model, set `"agent": "opencode:<provider>/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
 
 ## 2026-12-11: Review rules in one file
 

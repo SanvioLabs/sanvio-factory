@@ -47,7 +47,8 @@ class T(unittest.TestCase):
         pass
 """
 
-# test_a finishes at once; test_b waits for the file named in WAIT_FOR, or for `seconds`.
+# test_a finishes at once; test_b makes the file named in STARTED, if any, then waits for the file named in
+# WAIT_FOR, or for `seconds`.
 SLOW = """import os, time, unittest
 
 class T(unittest.TestCase):
@@ -55,6 +56,8 @@ class T(unittest.TestCase):
         pass
 
     def test_b(self):
+        if os.environ.get("STARTED"):
+            open(os.environ["STARTED"], "w").close()
         end = time.time() + {seconds}
         while time.time() < end and not os.path.exists(os.environ.get("WAIT_FOR", "")):
             time.sleep(0.05)
@@ -242,17 +245,17 @@ class RunTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "Ctrl-C is a POSIX signal here")
     def test_ctrl_c_records_failed_with_exit_code_130(self):
         repo = self.repo(files={"test_x.py": SLOW.format(seconds=30)})
-        proc = subprocess.Popen(self.command(), cwd=repo, env=self.env,
+        started = self.tmp / "test_b-started"
+        proc = subprocess.Popen(self.command(), cwd=repo, env=dict(self.env, STARTED=str(started)),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(proc.kill)
+        # Once test_b is running, not once test_a is counted: in between, Ctrl-C would stop the run before
+        # unittest counted test_b (#911).
         deadline = time.time() + 20
-        while time.time() < deadline:
-            found = self.statuses(repo) if (repo / ".sanvio" / "tests").is_dir() else []
-            if found and found[0]["ran"] == 1:
-                break
+        while time.time() < deadline and not started.exists():
             time.sleep(0.05)
-        else:
-            self.fail("test_a never finished")
+        if not started.exists():
+            self.fail("test_b never started within 20 seconds")
         proc.send_signal(signal.SIGINT)
         self.assertEqual(proc.wait(timeout=20), 130)
         status = self.only_status(repo)

@@ -117,7 +117,7 @@ CALLER_READ_ALLOW = ("~/.nvm", "~/.pyenv", "~/.rbenv", "~/.rustup", "~/.volta", 
 
 DEFAULTS = {
     # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex or kiro,
-    # with an optional :model, stands for the right command (see command()).
+    # with an optional :model, or opencode:<provider>/<model>, stands for the right command (see command()).
     "agent": "claude -p --permission-mode acceptEdits",
     # The agent that plans and reviews. It is told not to edit, and any edit is thrown away.
     # claude, codex or ollama:<model> names one, as for agent.
@@ -127,7 +127,7 @@ DEFAULTS = {
     "review_agent": "",
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
-    # reader_agent and review_agent, each a name as above (claude, codex, ollama or kiro, with an optional :model),
+    # reader_agent and review_agent, each a name as above (claude, codex, ollama, kiro or opencode, with an optional :model),
     # never a command line. The first rule that matches sets those roles for the whole run, and the roles it
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
@@ -278,6 +278,11 @@ DEFAULTS = {
     # Whether run puts review_label on each pull request it opens or pushes to, so `review` picks it up. Only
     # true turns it on, and only with review_label set. A machine key.
     "label_own_prs": False,
+    # A label run puts on its open pull request when a round on it starts, and takes off just before that round's
+    # push, so outside review agents that skip by label review only the finished change (#967). A pull request
+    # the loop blocks keeps it. An empty string turns it off. Independent of label_own_prs and review_label.
+    # GitHub only. A machine key: a clone anyone can push to mustn't choose what outside review agents skip.
+    "review_hold_label": "skip-review",
     # The GitHub logins whose marked review comment a round reads, such as the person who dispatched an issue
     # to this loop as a factory. Empty means the login the loop runs as. A machine key: a clone anyone can
     # push to mustn't choose whose words reach the planner.
@@ -394,7 +399,7 @@ STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens "
                               r"|spent \$[\d,]+\.\d\d this run, over max_issue_cost_usd ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
-AGENT_NAMES = ("claude", "codex", "ollama", "kiro")
+AGENT_NAMES = ("claude", "codex", "ollama", "kiro", "opencode")
 # A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
 # after it: kiro-cli takes an agent by name, never by path, and looks in the session's own .kiro/agents/ before this
 # folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
@@ -405,6 +410,19 @@ KIRO_AGENT_PREFIX = "sanvio-factory-"
 # review flagged (its file tools can't delete), and the test command with builder_runs_tests. aws, delegate,
 # knowledge and any MCP server stay out.
 KIRO_BUILD_TOOLS = ("read", "write", "grep", "glob")
+# The providers a named opencode build may use (#960), always as opencode:<provider>/<model>: each one's commercial
+# terms bar training on what it's sent, or, for ollama, the model runs on this machine. Never opencode's own hosted
+# models, whose free ones a bare opencode can fall back to, nor a gateway such as OpenRouter.
+OPENCODE_PROVIDERS = ("anthropic", "openai", "amazon-bedrock", "ollama")
+# The environment every opencode session gets, on top of the agents' own and its config (Loop.opencode_env()).
+# Measured on OpenCode 2.5.1: without OPENCODE_DISABLE_PROJECT_CONFIG a checkout's own opencode.json or .opencode/
+# overrides the loop's permissions and loads its own plugins, which run outside every check. The others keep it from
+# updating itself mid-run, from offering its free hosted models, and from reading Claude Code's files, ~/.claude's
+# CLAUDE.md included, into the build's context.
+OPENCODE_FLAGS = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                  "OPENCODE_DISABLE_FREE_MODELS": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+# Where a named opencode:ollama/<model> reaches Ollama: the loop writes the provider itself, always on this machine.
+OPENCODE_OLLAMA_URL = "http://127.0.0.1:11434/v1"
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -657,6 +675,61 @@ def libproc_pids():
     return None
 
 
+# macOS's struct kinfo_proc, as sysctl's KERN_PROC_ALL returns one a process: its size, and where p_pid and
+# e_pgid sit in it. Measured on macOS 26 (#914); kernel_groups() checks the size against what sysctl returns.
+KINFO_PROC_SIZE, KINFO_PID_AT, KINFO_PGID_AT = 648, 40, 564
+
+
+def kernel_groups():
+    """{pid: process group} for every process macOS has now, read in one sysctl call with no program started, or
+    None off a Mac or where it can't be read (#914). Where /bin/ps under load takes long enough that a process it
+    listed has exited before end_session() asks its session, this is a few milliseconds old when asked."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        mib = (ctypes.c_int * 3)(1, 14, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
+        for _ in range(3):
+            size = ctypes.c_size_t(0)
+            if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+                return None
+            size = ctypes.c_size_t(size.value + KINFO_PROC_SIZE * 64)  # room for processes started meanwhile
+            buffer = ctypes.create_string_buffer(size.value)
+            if lib.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) == 0:
+                break
+            if ctypes.get_errno() != errno.ENOMEM:
+                return None
+        else:
+            return None
+    except (OSError, AttributeError):
+        return None  # no libSystem, or no sysctl in it
+    raw = buffer.raw[:size.value]
+    if not raw or len(raw) % KINFO_PROC_SIZE:
+        return None  # not the layout measured: say nothing rather than misread it
+    found = {}
+    for at in range(0, len(raw), KINFO_PROC_SIZE):
+        pid = int.from_bytes(raw[at + KINFO_PID_AT:at + KINFO_PID_AT + 4], sys.byteorder, signed=True)
+        if pid > 0:
+            found[pid] = int.from_bytes(raw[at + KINFO_PGID_AT:at + KINFO_PGID_AT + 4], sys.byteorder, signed=True)
+    return found
+
+
+def kill_groups(groups, seconds):
+    """SIGKILL each process group in groups, over and over for up to seconds, dropping each once the kernel says it
+    has no process left (#914). A group whose member forks as the kill is delivered can keep a child the kill
+    missed; the next kill, a few milliseconds later, takes it. A group's id isn't reused while it has a process, so
+    a kill that lands is on the group that was found."""
+    end = time.monotonic() + seconds
+    while groups and time.monotonic() < end:
+        for group in list(groups):
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                groups.discard(group)  # no process left in it, or not one of ours
+        time.sleep(0.005)
+
+
 def listed_pids():
     """Every pid running now, as /bin/ps lists them, by its full path so PATH can't stand in for it, or, where it
     can't start or exits other than 0, as under sandbox-exec, as libproc_pids() lists them; None where neither can
@@ -677,7 +750,7 @@ def listed_pids():
     return pids
 
 
-def end_session(leader, sweeps=5):
+def end_session(leader, sweeps=5, limit=5.0):
     """SIGKILL every process left in the session leader started (#639), and say whether none is left (#765): True
     only once a sweep lists no process in it but leader, False when listed_pids() can't list them, neither /bin/ps
     nor, on a Mac, libproc, or when the last of sweeps still found one. First leader's process group, then, for each
@@ -689,20 +762,30 @@ def end_session(leader, sweeps=5):
     reaped before the next look. The loop's own group is never killed. A process that started a session of its own,
     with setsid, is in none of these and isn't found here: end_sandbox() finds a caller's command's (#805). leader is a child that has exited but
     isn't reaped yet (wait_unreaped()), so its pid, and so its session's and its group's id, can't be taken by a new
-    process while this sweeps, and leader itself is never killed by the sweep."""
+    process while this sweeps, and leader itself is never killed by the sweep.
+
+    Under load (#914), each sweep also reads kernel_groups(), whose processes are still running when their session
+    is asked, where ps's may not be. Each group found in the session is remembered and killed again and again
+    between sweeps, rather than waiting, and while one is still alive the session isn't confirmed empty. It gives
+    up after limit seconds, whatever sweeps says, so a session that can't be emptied doesn't hold the loop."""
     try:
         os.killpg(leader, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # the group has no process left: what the kill was for
     own = os.getpgrp()
+    groups = set()  # every group found in the session, other than the loop's own, until it has no process left
+    deadline = time.monotonic() + limit
     for sweep in range(sweeps):
         if sweep:
-            time.sleep(0.1)  # the last sweep found one: give its kill time to land
+            if time.monotonic() >= deadline:
+                break
+            kill_groups(groups, 0.1)  # the last sweep found one: keep killing what it found while its kill lands
         listed = listed_pids()
         if listed is None:
             return False  # no listing: the group's kill above is all there is, and nothing says the session is empty
+        snapshot = kernel_groups() or {}
         found = 0
-        for pid in listed:
+        for pid in dict.fromkeys(list(listed) + list(snapshot)):
             try:
                 if pid == leader or os.getsid(pid) != leader:
                     continue
@@ -712,6 +795,7 @@ def end_session(leader, sweeps=5):
             try:
                 group = os.getpgid(pid)
                 if group != own:
+                    groups.add(group)
                     os.killpg(group, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass  # its group has gone already
@@ -719,6 +803,13 @@ def end_session(leader, sweeps=5):
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass  # gone already: still counted, so the next sweep looks again
+        if not found:
+            for group in list(groups):
+                try:
+                    os.killpg(group, 0)
+                    found += 1  # still has a process, which no listing put in the session in time
+                except (ProcessLookupError, PermissionError):
+                    groups.discard(group)
         if not found:
             return True
     return False
@@ -1452,14 +1543,17 @@ def azure_problems(root, project, repo):
                         "approves, in writing, sending its work items to a model first".format(*repo[:2]))
     cfg = load_project_config(root, project)
     merge = cfg.get("auto_merge")
-    for key, on in (("fork", cfg.get("fork") is not None),
-                    ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True),
-                    ("review_label", cfg.get("review_label") not in ("", None)),
-                    ("label_own_prs", cfg.get("label_own_prs") is True),
-                    ("caller", cfg.get("caller") is True)):
-        if on:
-            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 Goal "
-                            "2)".format(key))
+    for key, on, when in (("fork", cfg.get("fork") is not None, None),
+                          ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True, None),
+                          ("review_label", cfg.get("review_label") not in ("", None), "Goal 2"),
+                          ("label_own_prs", cfg.get("label_own_prs") is True, "Goal 2"),
+                          ("caller", cfg.get("caller") is True, "Goal 2")):
+        if on and when:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 {})".format(
+                key, when))
+        elif on:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps: SPEC-011 leaves it out "
+                            "of scope".format(key))
     return problems
 
 
@@ -1708,7 +1802,7 @@ def enabled_plugins(folder):
 
 
 def named(value):
-    """(name, model) when value is claude, codex, ollama or kiro with an optional :model, else (None, "").
+    """(name, model) when value is claude, codex, ollama, kiro or opencode with an optional :model, else (None, "").
 
     It splits on the first colon only, so an Ollama tag stays whole: ollama:qwen3:8b runs qwen3:8b.
     """
@@ -1730,8 +1824,9 @@ RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 def model_rules_problem(cfg):
     """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
     when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama or
-    kiro with an optional :model, never a command line, and one that can do that role's job, as command() says: so
-    never ollama for a build, never kiro for anything but a build, and never ollama with no model."""
+    kiro with an optional :model, or opencode:<provider>/<model>, never a command line, and one that can do that
+    role's job, as command() says: so never ollama for a build, never kiro or opencode for anything but a build, and
+    never ollama with no model."""
     rules = cfg.get("model_rules", [])
     if not isinstance(rules, list):
         return "{} isn't a list of rules".format(marked(repr(rules), cap=100))
@@ -1784,14 +1879,14 @@ def model_rules_problem(cfg):
 
 def roles_problem(cfg, roles, which):
     """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
-    must be a name, claude, codex, ollama or kiro with an optional :model, never a command line, and one command()
+    must be a name, claude, codex, ollama, kiro or opencode with an optional :model, never a command line, and one command()
     can run in that role."""
     for role in MODEL_ROLES:
         if role not in roles:
             continue
         value = roles[role]
         if not isinstance(value, str) or named(value)[0] is None:
-            return "{} gives {} {}, which isn't claude, codex, ollama or kiro with an optional :model".format(
+            return "{} gives {} {}, which isn't claude, codex, ollama, kiro or opencode with an optional :model".format(
                 which, role, marked(repr(value), cap=100))
         why = command(dict(cfg, **{role: value}), role)[1]
         if why:
@@ -1942,6 +2037,16 @@ def command(cfg, which):
         if not build:
             return None, "kiro runs only as a build or tester agent, since nothing here holds it to read tools"
         return ["kiro-cli", "chat", "--no-interactive"] + (["--model", model] if model else []), None
+    if name == "opencode":
+        # Its config, permissions and guard come with the environment Loop.opencode_env() gives the session. Always a
+        # private server (--standalone), so the config is this session's own, and never --auto, which approves every
+        # call no rule denies.
+        if not build:
+            return None, "opencode runs only as a build or tester agent, since nothing here holds it to read tools"
+        why = opencode_model_problem(model)
+        if why:
+            return None, why
+        return ["opencode", "run", "--standalone", "-m", model, "--format", "json"], None
     if build:
         return None, "Ollama has no tools to edit files with"
     if not model:
@@ -1966,12 +2071,42 @@ def kiro_shell_patterns(test_command=None):
     return patterns
 
 
-def uses_kiro(cfg):
-    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+def opencode_model_problem(model):
+    """Why model can't be a named opencode's, or None (#960): it must be <provider>/<model>, with the provider one of
+    OPENCODE_PROVIDERS, and for ollama a local model, never one tagged cloud."""
+    provider, _, name = (model or "").partition("/")
+    if not provider or not name.strip():
+        return "opencode needs its model as opencode:<provider>/<model>, so it never falls back to a hosted default"
+    if provider not in OPENCODE_PROVIDERS:
+        return "opencode's provider {} isn't one of {}".format(marked(repr(provider), cap=60),
+                                                               ", ".join(OPENCODE_PROVIDERS))
+    if provider == "ollama" and re.search(r"(^|[:-])cloud$", name.strip()):
+        return "opencode:ollama runs local models only, and {} is a cloud one".format(marked(repr(name.strip()), cap=80))
+    return None
+
+
+def uses_named(cfg, name):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is the named agent name."""
     sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
     sets += [found.get("on_fail") for found in list(sets)]
-    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == "kiro"
+    return any(isinstance(roles, dict) and isinstance(roles.get(role), str) and named(roles[role])[0] == name
                for roles in sets for role in MODEL_ROLES)
+
+
+def uses_kiro(cfg):
+    """Whether any role cfg sets, its model rules' and on_fails' included, is a named kiro."""
+    return uses_named(cfg, "kiro")
+
+
+def opencode_session_env(env, extra):
+    """env as an agent session gets it, with extra on top. With extra, Loop.opencode_env()'s for a named opencode,
+    every OPENCODE_ setting env carries is dropped first, so only the loop's own reach the session: one from your
+    environment could name another config, config folder or flags."""
+    if extra is None:
+        return env
+    kept = {key: value for key, value in env.items() if not key.upper().startswith("OPENCODE_")}
+    kept.update(extra)
+    return kept
 
 
 def kiro_agent_name(cmd):
@@ -2523,8 +2658,8 @@ def sandbox_profile(home, root, environ=None, extra=(), allow=(), strict=False, 
                     held_folders=(), no_git_under=(), sockets=(), write_extra=(), write_areas=(), write_back=()):
     """sandbox-exec's profile: everything allowed, then reading and writing denied for each path in
     SANDBOX_HOME_DENIED under home and SANDBOX_ROOT_DENIED under root, and for the folders environ moves some
-    of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR itself, where either is an
-    absolute path. environ is os.environ unless given.
+    of them to: each .config/ entry under XDG_CONFIG_HOME, and GH_CONFIG_DIR and AZURE_CONFIG_DIR themselves,
+    where each is an absolute path. environ is os.environ unless given.
 
     allow is sandbox_allow's names: each one on either list is left out, and a .config/ one under
     XDG_CONFIG_HOME too. GH_CONFIG_DIR, extra and every other path stay denied.
@@ -2626,9 +2761,10 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
     if os.path.isabs(xdg):
         paths += [(Path(xdg) / name.split("/", 1)[1], Path(xdg))
                   for name in SANDBOX_HOME_DENIED if name.startswith(".config/") and name not in allow]
-    gh = environ.get("GH_CONFIG_DIR") or ""
-    if os.path.isabs(gh):
-        paths.append((Path(gh), None))  # None: its parent is its base
+    for moved in ("GH_CONFIG_DIR", "AZURE_CONFIG_DIR"):  # gh's and az's sign-ins, where they've been moved
+        where = environ.get(moved) or ""
+        if os.path.isabs(where):
+            paths.append((Path(where), None))  # None: its parent is its base
     paths += [(Path(root) / name, root_base) for name in SANDBOX_ROOT_DENIED if name not in allow]
     for path in extra:
         real = Path(path).resolve()
@@ -3272,7 +3408,9 @@ def account_problem(argv, env, run=None):
     """Why the account the agent argv starts runs on isn't one whose terms bar training on what it's sent, or None.
     claude: `claude auth status` names a Team or Enterprise plan, an API key, or Bedrock, Vertex or Foundry. codex:
     `codex login status` says an API key. kiro: `kiro-cli whoami` says IAM Identity Center, an organization's
-    login. ollama: a local model on a loopback server, where no vendor sees anything. Any other command can't be
+    login. ollama: a local model on a loopback server, where no vendor sees anything. opencode (#960): only its
+    ollama provider, which the loop points at this machine itself; which login one of its other providers runs on
+    can't be read without reading OpenCode's credentials file, which the loop never does. Any other command can't be
     told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
     word, ever reaches the message: never an account, an email or a key."""
     run = run or subprocess.run
@@ -3311,6 +3449,14 @@ def account_problem(argv, env, run=None):
         if said and re.search(r"IAM Identity Center", said, re.I):
             return None
         return "kiro isn't signed in through IAM Identity Center, an organization's login"
+    if tool == "opencode":
+        model = argv[argv.index("-m") + 1] if "-m" in argv[:-1] else ""
+        provider = model.partition("/")[0]
+        if provider == "ollama" and not opencode_model_problem(model):
+            return None
+        shown = provider if provider in OPENCODE_PROVIDERS else "provider's"
+        return ("opencode's {} login can't be told from here without reading OpenCode's credentials, so only "
+                "opencode:ollama/<model> runs with confidential_data").format(shown)
     if tool == "ollama":
         model = argv[2] if len(argv) > 2 else ""
         host = (env.get("OLLAMA_HOST") or "").strip()
@@ -4154,6 +4300,56 @@ def token_counts(counts):
             "cache_read_tokens": usage_number(counts.get("cache_read_input_tokens"))}
 
 
+def opencode_event(line):
+    """(kind, value) for a line that is one of opencode run --format json's events (#960), else None. kind is text,
+    with the text; tool, with a progress line for the log; step, with the step's usage as usage.json names it, and
+    cost_usd; error, with its message; or other, with None, for an event shown nowhere. Measured on OpenCode 2.5.1:
+    a step_finish carries tokens.input, .output, .reasoning, .cache.read, .cache.write and cost."""
+    if not line.lstrip().startswith("{"):
+        return None
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(found, dict) or not isinstance(found.get("type"), str):
+        return None
+    kind = found["type"]
+    part = found.get("part") if isinstance(found.get("part"), dict) else {}
+    if kind == "text":
+        text = part.get("text")
+        return ("text", text) if isinstance(text, str) and text else ("other", None)
+    if kind == "tool_use":
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        shown = json.dumps(state.get("input"), ensure_ascii=False)[:200] if "input" in state else ""
+        return "tool", "· {} {} {}".format(str(part.get("tool") or "tool")[:40], str(state.get("status") or "")[:20],
+                                           shown).rstrip()
+    if kind == "step_finish":
+        tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+        cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        output, reasoning = usage_number(tokens.get("output")), usage_number(tokens.get("reasoning"))
+        return "step", {"input_tokens": usage_number(tokens.get("input")),
+                        "output_tokens": None if output is None and reasoning is None else
+                        (output or 0) + (reasoning or 0),
+                        "cache_write_tokens": usage_number(cache.get("write")),
+                        "cache_read_tokens": usage_number(cache.get("read")),
+                        "cost_usd": usage_number(part.get("cost"))}
+    if kind == "error":
+        error = found.get("error") if isinstance(found.get("error"), dict) else {}
+        message = error.get("message") if isinstance(error.get("message"), str) else "error"
+        return "error", message[:500]
+    return "other", None
+
+
+def opencode_usage(steps):
+    """The usage of an opencode run from its steps' (opencode_event()'s), as result_line() gives claude's: each count
+    summed, None where no step reported it."""
+    usage = {}
+    for name in USAGE_TOKENS + ("cost_usd",):
+        values = [step[name] for step in steps if step.get(name) is not None]
+        usage[name] = sum(values) if values else None
+    return usage
+
+
 def stop_message(number, round_no):
     """The message of the commit that holds what a build or tester stopped over max_issue_tokens had made."""
     return "Loop: issue #{}, round {}, {}".format(number, round_no, STOPPED_OVER_BUDGET)
@@ -4280,7 +4476,10 @@ def output_format(cmd):
 
 
 def reports_usage(cmd):
-    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json."""
+    """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
+    or a named opencode, which always runs with --format json (#960)."""
+    if cmd and Path(cmd[0]).name == "opencode":
+        return "--format" in cmd[:-1] and cmd[cmd.index("--format") + 1] == "json"
     if not cmd or Path(cmd[0]).name != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
@@ -5307,6 +5506,9 @@ class GitHubHost:
     def add_pr_label(self, pr, label):
         return self.gh("pr", "edit", pr, "--add-label", label)
 
+    def remove_pr_label(self, pr, label):
+        return self.gh("pr", "edit", pr, "--remove-label", label)
+
     def pr_closed(self, pr):
         """'STATE CLOSEDAT', CLOSEDAT empty while it's open."""
         return self.gh("pr", "view", pr, "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")')
@@ -5389,6 +5591,10 @@ class AzureHost:
     # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
     DESCRIPTION_MOST = 4000
     PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
+    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
+    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
+    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
+    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
 
     def __init__(self, loop, repo, client):
         # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
@@ -5397,6 +5603,7 @@ class AzureHost:
         self.ado = azure_devops
         self.loop, self.repo, self.client = loop, repo, client
         self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.editable = set()  # work items can_take() was told yes for, this run
         self.lock = threading.Lock()
 
     def answer(self, fn):
@@ -5480,7 +5687,8 @@ class AzureHost:
             issue = self.as_issue(item)
             return json.dumps({"data": {"repository": {"issue": {
                 "title": issue["title"], "body": issue["body"], "authorAssociation": "MEMBER", "lastEditedAt": None,
-                "timelineItems": {"nodes": []}}}}})
+                "timelineItems": {"nodes": []},
+                "hidesText": self.ado.hides_text((item.get("fields") or {}).get("System.Description"))}}}})
         return self.answer(read)
 
     def issue(self, number):
@@ -5494,12 +5702,19 @@ class AzureHost:
 
     def blocked_by(self, number):
         def read():
+            item = self.item(number)
             found = []
-            for link in self.item(number).get("relations") or []:
+            for link in item.get("relations") or []:
                 if isinstance(link, dict) and link.get("rel") == self.PREDECESSOR:
                     tail = str(link.get("url") or "").rstrip("/").rsplit("/", 1)[-1]
                     if tail.isdigit():
                         found.append(tail)
+            # The raw description's Depends on lines count too, so a body read the wrong way waits rather than
+            # builds before what it names.
+            raw = (item.get("fields") or {}).get("System.Description")
+            for n in depends_on(raw if isinstance(raw, str) else ""):
+                if str(n) not in found:
+                    found.append(str(n))
             return "\n".join(found)
         return self.answer(read)
 
@@ -5571,6 +5786,54 @@ class AzureHost:
 
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
+
+    def ready_to_run(self):
+        """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
+        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
+        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
+        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
+        line. Editing work items is asked of each one before it's taken, by can_take(), since the permission
+        lives on its area."""
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
+            repo = self.client.call("repository") or {}
+            found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
+                {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
+                    project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
+            evaluated = {e.get("permissions") for e in found.get("evaluations") or []
+                         if isinstance(e, dict) and e.get("value") is True}
+            lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
+            if lacking:
+                return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+            return None
+        except self.ado.AzureDevOpsError as err:
+            return str(err)
+        finally:
+            self.client.log = held
+
+    def can_take(self, number, label):
+        """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
+        off it, the change the loop makes when it opens the pull request. Sent with validateOnly, so nothing is
+        saved. Asked of each work item before any agent starts, since Edit work items is granted on an area and one
+        item's answer says nothing about another's. The client's own line is held back, so the caller's is the
+        one line. A yes is kept for the run, so each work item is asked once; a no is asked again at the next poll."""
+        if number in self.editable:
+            return None
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
+            self.client.call("validate_work_item", id=number, body=[
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+        except self.ado.AzureDevOpsError as err:
+            if err.status in (401, 403):
+                return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
+                        "node on its area").format(err)
+            return "couldn't ask Azure DevOps whether its tags can be changed ({})".format(err)
+        finally:
+            self.client.log = held
+        self.editable.add(number)
+        return None
 
     # -- pull requests --------------------------------------------------
 
@@ -5698,6 +5961,9 @@ class AzureHost:
         return self.not_here("a fork")
 
     def add_pr_label(self, pr, label):
+        return self.not_here("labelling a pull request")
+
+    def remove_pr_label(self, pr, label):
         return self.not_here("labelling a pull request")
 
     def comment_kinds(self, number):
@@ -7435,6 +7701,12 @@ class Loop:
         if missing is None:
             self.log("WARN", "couldn't check {}'s labels ({}), so run goes on without the check".format(where, why))
             return None
+        if isinstance(self.host, AzureHost):
+            # A tag exists in Azure Boards once a work item carries it, so a missing one isn't fatal: tagging makes
+            # it, given the project's Create tag definition, which Contributors have by default.
+            self.log("WARN", "the Azure DevOps project has no {} tag yet; the loop's first tag change makes it, "
+                             "which needs Create tag definition".format(" or ".join(missing))[:300])
+            return None
         made = ["gh label create {}{}".format(shell_quote(label), " -R " + repo if repo else "") for label in missing]
         self.log("ERROR", "{} has no {} label: {} {}, so no issue is taken".format(
             where, " or ".join(missing), " and ".join(made), "makes it" if len(made) == 1 else "make them")[:300])
@@ -7621,7 +7893,7 @@ class Loop:
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
         if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
-                and named(self.role_cfg()[which])[0] != "kiro"):  # argv() refuses that kiro build
+                and named(self.role_cfg()[which])[0] not in ("kiro", "opencode")):  # argv() refuses those builds
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -7634,20 +7906,23 @@ class Loop:
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
             return REFUSED, why
         cmd = cmd + list(extra)
+        # A named opencode's config and guard (#960). An opencode command line is run as it's written, as any is.
+        env = self.opencode_env(which, folders) if named(self.role_cfg()[which])[0] == "opencode" else None
         try:
-            return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no)
+            return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env)
         finally:
             drop_kiro_agent(cmd)  # a named kiro's agent is for this one session
 
-    def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no):
-        """The rest of agent(), once argv() has given cmd: the session itself, held and swept."""
+    def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env=None):
+        """The rest of agent(), once argv() has given cmd: the session itself, held and swept. env, for a named
+        opencode, is opencode_env()'s: what the session's environment gets on top of the agents' own."""
         hold = (lambda run: self.held_git("the {} agent".format("build" if which == "agent" else "tester"), cwd,
                                           run)) if builder else (lambda run: run())
         if number is None:  # never kept for a session retro either: see stream()
             with self.unattended(cwd):
                 return hold(lambda: self.agent_swept(marks, cwd, which, None, None, lambda: self.sh(
                     cmd, cwd=cwd, stdin=prompt, timeout=self.cfg["agent_timeout"], stderr=stderr,
-                    env=self.agents_env(cwd))))
+                    env=opencode_session_env(self.agents_env(cwd), env))))
         self.halt_if_interrupted()
         folder = self.dir / "issue-{}".format(number)
         folder.mkdir(exist_ok=True)
@@ -7655,7 +7930,7 @@ class Loop:
         with self.unattended(cwd):
             result = hold(lambda: self.agent_swept(marks, cwd, which, number, looked, lambda: self.stream(
                 cmd, cwd, prompt, folder / "agent.log", which, stderr, number, step, round_no,
-                marks=marks, looked=looked)))
+                marks=marks, looked=looked, env=env)))
         self.halt_if_interrupted()  # its exit code is the Ctrl-C's kill, not something it got wrong
         return result
 
@@ -7703,17 +7978,17 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. A named kiro build or tester is held to
-        the same folders in any project (kiro_agent()), since no permission mode or sandbox holds its file tools
-        to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro or opencode build or tester is
+        held to the same folders in any project (kiro_agent(), opencode_env()), since no permission mode or sandbox
+        holds its file tools to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
         reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
         if reader or which not in ("agent", "tester_agent"):
             return None
         cmd = command(self.role_cfg(), which)[0]
         if cmd is None:
             return None
-        kiro = named(self.role_cfg()[which])[0] == "kiro"
-        if not kiro and (not self.caller() or Path(cmd[0]).name != "claude"):
+        guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode")
+        if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -7761,6 +8036,19 @@ class Loop:
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
+        if name == "opencode":
+            # As for kiro: only Claude Code's sandbox holds a build's shell where the network is held (#960).
+            if self.caller():
+                return None, "{} is opencode, and a caller's build runs only in Claude Code's sandbox".format(which)
+            if isinstance(self.cfg.get("network_allow"), list):
+                return None, ("{} is opencode, and with network_allow set a build runs only in Claude Code's "
+                              "sandbox").format(which)
+            if not folders:
+                return None, "{} is opencode, and nothing says which worktree to hold it to".format(which)
+            why = self.opencode_guard_missing()
+            if why:
+                return None, "{} is opencode, and {}".format(which, why)
+            return cmd, None
         settings = {}
         sources = []
         if which in ("agent", "tester_agent") and claude:
@@ -7850,6 +8138,61 @@ class Loop:
                 which, KIRO_AGENTS, err.strerror or err)
         return name, None
 
+    def opencode_guard_missing(self):
+        """Why the factory can't hold a named opencode build, or None: its guard plugin's folder and
+        opencode_guard.py, both under .claude/hooks/."""
+        hooks = self.root.absolute() / ".claude" / "hooks"
+        for path in (hooks / "opencode_guard" / "server.js", hooks / "opencode_guard.py"):
+            if not path.is_file():
+                return "the factory has no {} to hold it".format(path.relative_to(self.root.absolute()).as_posix())
+        return None
+
+    def opencode_env(self, which, folders):
+        """What a named opencode build or tester session's environment gets on top of the agents' own (#960):
+        OPENCODE_FLAGS, and its config in OPENCODE_CONFIG_CONTENT. opencode_session_env() drops any other OPENCODE_
+        setting first, so none from your environment reaches it.
+
+        The config denies every action, then sets to ask the ones a build needs: read, edit, glob and grep, and for
+        a build the shell for the commands kiro_shell_patterns() names, git rm and the test command with
+        builder_runs_tests. OpenCode rejects an ask in a run nobody watches, unless the plugin in
+        .claude/hooks/opencode_guard/ answers it, and that answers allow only when opencode_guard.py does, which
+        puts the call to guard.py's rules held to folders, held_to()'s worktree and the clone's .git, as for kiro.
+        So a plugin that fails to load leaves every call refused, not open. For opencode:ollama/<model> the config
+        names Ollama on this machine as the provider; any other provider is OpenCode's own, signed in as it is.
+        Sharing and OpenCode's own updates are off."""
+        hooks = self.root.absolute() / ".claude" / "hooks"
+        model = named(self.role_cfg()[which])[1]
+        provider, _, name = model.partition("/")
+        shell = []
+        if which == "agent":  # a tester gets no shell, as for kiro
+            shell = kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
+        args = []
+        for folder in folders:
+            args += ["--confine", folder]
+        for pattern in shell:
+            args += ["--shell", pattern]
+        permission = {"*": "deny", "read": "ask", "edit": "ask", "glob": "ask", "grep": "ask"}
+        if shell:
+            bash = {"*": "deny", "git rm *": "ask"}
+            if self.builder_runs_tests():
+                tests = self.cfg["test_command"].strip()
+                bash.update({tests: "ask", tests + " *": "ask"})
+            permission["bash"] = bash
+        config = {
+            "$schema": "https://opencode.ai/config.json",
+            "share": "disabled",
+            "autoupdate": False,
+            "plugins": [{"package": str(hooks / "opencode_guard"),
+                         "options": {"python": sys.executable, "guard": str(hooks / "opencode_guard.py"),
+                                     "args": args}}],
+            "permission": permission,
+        }
+        if provider == "ollama":
+            config["provider"] = {"ollama": {"npm": "@ai-sdk/openai-compatible", "name": "Ollama",
+                                             "options": {"baseURL": OPENCODE_OLLAMA_URL},
+                                             "models": {name: {"name": name, "tool_call": True}}}}
+        return dict(OPENCODE_FLAGS, OPENCODE_CONFIG_CONTENT=json.dumps(config))
+
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
@@ -7874,7 +8217,7 @@ class Loop:
         return out
 
     def stream(self, cmd, cwd, prompt, path, which, stderr=True, number=None, step="", round_no=0, marks=None,
-               looked=None):
+               looked=None, env=None):
         """sh() for an agent, with each line it says appended to path as it arrives, for its window to show.
 
         A claude command is asked for --output-format stream-json --verbose, which prints each event as
@@ -7899,6 +8242,10 @@ class Loop:
         With marks and looked, a caller's build or tester (#852): while a Bash call runs, sandbox_members() looks
         for the marks' sandbox every AGENT_LOOK_EVERY seconds, and looked["seen"] says whether it ever found one,
         looked["unseen"] the longest Bash call it never found one during. agent_swept() reads both.
+
+        A named opencode (#960) runs with --format json, one event per line (opencode_event()). Its text events are
+        its reply, its tool calls go to the log as progress, its step_finish events are its usage, watched against
+        max_issue_tokens as claude's are, and an error event is what a failed run says. env is opencode_env()'s.
         """
         timeout = self.cfg["agent_timeout"]
         # A step that holds itself to less, the context reader (SPEC-008 NFR-003), sets picked.timeout.
@@ -7909,6 +8256,9 @@ class Loop:
         if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
         streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
+        opencode = Path(cmd[0]).name == "opencode" and "--format" in cmd[:-1] and \
+            cmd[cmd.index("--format") + 1] == "json"
+        steps = []  # opencode: each step_finish's usage
         try:
             # A session of its own: a timeout kills whatever it started too, which would otherwise hold
             # its output open, and a Ctrl-C meant for the loop's terminal doesn't reach it. Its session
@@ -7923,7 +8273,8 @@ class Loop:
                                     # and off only ever records less.
                                     # A step that hands its server a credential, the context reader's, sets
                                     # picked.env: in the process's environment, never in its argv.
-                                    env=dict(self.agents_env(cwd), **(getattr(self.picked, "env", None) or {})))
+                                    env=opencode_session_env(dict(self.agents_env(cwd),
+                                                                  **(getattr(self.picked, "env", None) or {})), env))
         except FileNotFoundError:
             self.record_usage(number, step, round_no, None, model)
             return 127, "command not found: {}".format(cmd[0])
@@ -7956,7 +8307,7 @@ class Loop:
         answered = False
         stray = []  # stream-json: lines that weren't JSON, the reply when no result event comes
         # The budget's watch. base is read once: only one agent of an issue runs at a time.
-        limit = budget(self.cfg)[0] if streaming and number is not None else None
+        limit = budget(self.cfg)[0] if (streaming or opencode) and number is not None else None
         base = self.run_tokens(number) if limit else 0
         messages = {}  # message id, or a key of its own for an event with none -> its latest token counts
         stopped = False
@@ -7989,6 +8340,36 @@ class Loop:
                     for line in proc.stdout:
                         for value in handed:  # a server that echoes its credential (SPEC-008) has it masked
                             line = line.replace(value, "[credential]")
+                        if opencode:
+                            event = opencode_event(line)
+                            if event is None:  # not one of its events: the CLI's own words, kept as for claude
+                                stray.append(line)
+                                handle.write(line)
+                                handle.flush()
+                                continue
+                            kind, value = event
+                            if kind == "text":
+                                answered = True
+                                said.append(value if value.endswith("\n") else value + "\n")
+                                handle.write(said[-1])
+                            elif kind == "error":
+                                said.append("opencode ended: {}\n".format(value))
+                                handle.write(said[-1])
+                            elif kind == "tool":
+                                handle.write(value + "\n")
+                            elif kind == "step":
+                                steps.append(value)
+                                usage = opencode_usage(steps)
+                                tokens = sum(usage[name] or 0 for name in USAGE_TOKENS)
+                                if limit and base + tokens > limit:
+                                    stopped = True
+                                    try:
+                                        kill_tree(proc)
+                                    except (ProcessLookupError, PermissionError):
+                                        pass  # it ended on its own meanwhile
+                                    break
+                            handle.flush()
+                            continue
                         found = result_line(line)
                         if found:
                             line, usage = found
@@ -8074,6 +8455,8 @@ class Loop:
         if expired.is_set():
             return 124, "timed out after {}s".format(timeout)
         if streaming and not answered:
+            said = stray
+        if opencode and not said:  # no reply and no error event: what the CLI said, as for claude
             said = stray
         return proc.returncode, "".join(said)
 
@@ -8363,6 +8746,12 @@ class Loop:
                     self.log("ORDER", "complete", number)
         else:
             why = vouch(data, self.cfg["ready_label"])
+            if not why and isinstance(self.host, AzureHost) and (data.get("hidesText") or unread(data, "") == "hidden"):
+                # Everyone who can edit a work item reads as a member, so vouch() trusts them all. What its page
+                # doesn't show, judged by the reader on the raw Description, never reaches an agent (SEC-003).
+                why = ("it holds text the work item's page doesn't show: an HTML comment, or markup Azure Boards "
+                       "hides. Take it out, or put what it asks where it shows, then tag it {} again").format(
+                           self.cfg["ready_label"])
         if why:
             self.block(number, "not taken: " + why)
             return None
@@ -8483,6 +8872,12 @@ class Loop:
                 self.save_status()
         elif verdict == "error":
             self.log_once("ERROR", "could not read its dependencies: " + detail.strip()[:200], number)
+        elif isinstance(self.host, AzureHost):
+            # Here rather than in fresh(), so a work item it can't edit is passed over and the next one is taken.
+            refused = self.host.can_take(number, self.cfg["ready_label"])
+            if refused:
+                self.log_once("ERROR", "work item #{} isn't taken: {}".format(number, refused)[:300], number)
+                return "error"
         return verdict
 
     def checkout_folders(self):
@@ -9199,6 +9594,7 @@ class Loop:
             if not self.from_remote(number, tree, branch, pr):
                 return
             self.reopened[number] = pr
+            self.hold_pr(pr["url"], number, True)  # outside review agents wait for this round's push (#967)
             _, head = self.git("rev-parse", "HEAD", cwd=tree)
             review = self.pr_review(pr, head.strip())
         if not self.setup(number, tree):
@@ -9730,9 +10126,15 @@ class Loop:
             self.reopened.pop(number, None)
             return self.block(number, "the round changed nothing on pull request #{}, so it pushed nothing".format(
                 reopened["number"]))
+        if reopened:
+            # Off before the push, not after: GitHub's push event carries the labels the pull request has then,
+            # and an agent that skips by label would skip the finished change (#967).
+            self.hold_pr(reopened["url"], number, False)
         with self.git_lock:  # -u writes the clone's one config file, which two pushes can't both lock
             code, out = self.git("push", "-q", "-u", self.remote(), branch)
         if code != 0:
+            if reopened:
+                self.hold_pr(reopened["url"], number, True)  # not ready: the issue blocks
             return self.block(number, "push failed: " + out.strip()[:200])
         if sha_code == 0 and sha.strip():
             self.mark(number, pushed=sha.strip())  # tidy() needs it if the pull request is rebased
@@ -9741,7 +10143,7 @@ class Loop:
         reopened = self.reopened.pop(number, None)
         if reopened:
             # The push updated the pull request that's open: no second one.
-            self.host.remove_label(number, self.cfg["ready_label"])
+            self.take_ready_off(number)
             self.log("SCALE", "PR updated " + reopened["url"], number)
             looked = self.rounds.get(number, {}).get("context")
             if looked:
@@ -9777,7 +10179,7 @@ class Loop:
                                         "{} (#{})".format(issue["title"], number), body, issue=number)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
-        self.host.remove_label(number, self.cfg["ready_label"])
+        self.take_ready_off(number)
         url = out.strip().splitlines()[-1]
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
@@ -9785,6 +10187,15 @@ class Loop:
         self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
+
+    def take_ready_off(self, number):
+        """Take the ready label off once the pull request is open. On Azure DevOps a refusal is an ERROR line naming
+        the work item, since the item would otherwise stay ready with nothing said (REQ-010); GitHub's is as it
+        was."""
+        code, out = self.host.remove_label(number, self.cfg["ready_label"])
+        if code != 0 and isinstance(self.host, AzureHost):
+            self.log("ERROR", "couldn't take {} off work item #{}, so it still reads as ready: {}".format(
+                self.cfg["ready_label"], number, out.strip())[:300], number)
 
     def label_pr(self, url, number):
         """With label_own_prs true and review_label set, put review_label on the pull request at url, so
@@ -9796,6 +10207,25 @@ class Loop:
         code, out = self.host.add_pr_label(url, label)
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
+
+    def hold_pr(self, url, number, on):
+        """Put review_hold_label on the pull request at url, on true, or take it off, so outside review agents that
+        skip by label wait while a round works on it (#967). Off with the label empty, and on Azure DevOps, which
+        labels no pull request, so it would only ever warn. A label that can't be added or removed is one WARN line
+        per run and nothing else: the round goes on, and only the agents' wait is lost."""
+        label = self.cfg.get("review_hold_label")
+        if not label or isinstance(self.host, AzureHost):
+            return
+        code, out = (self.host.add_pr_label if on else self.host.remove_pr_label)(url, label)
+        if code == 0:
+            return
+        with self.write_lock:
+            if "review_hold_label" in self.said:
+                return
+            self.said.add("review_hold_label")
+            self.log("WARN", "couldn't {} label {} {} {}, so outside review agents that skip by it {}: {} (said once "
+                     "per run)".format("add" if on else "take", label, "to" if on else "off", url,
+                                       "won't wait" if on else "may skip this push", out.strip()[:200]), number)
 
     def record_closed(self, row, state, closed):
         """Keep on the issue's row that its pull request was merged or closed, and GitHub's time for it, so the
@@ -10521,6 +10951,11 @@ class Loop:
             self.log("ERROR", "loop.json names kiro, and the factory has no .claude/hooks/kiro_guard.py to hold it, "
                      "so no issue is taken")
             return 1
+        # The same for a named opencode, held by its plugin and opencode_guard.py (#960).
+        if uses_named(self.cfg, "opencode") and self.opencode_guard_missing():
+            self.log("ERROR", "loop.json names opencode, and {}, so no issue is taken".format(
+                self.opencode_guard_missing()))
+            return 1
         # Here alone, as model_rules: review --pr takes no issue, so nothing steps back for it (#833).
         if not isinstance(self.cfg.get("step_back", False), bool):
             self.log("ERROR", "step_back in loop.json: {} isn't true or false, so no issue is taken".format(
@@ -10640,6 +11075,13 @@ class Loop:
             self.pinned, why, _ = origin(self.repo)
             if not self.pinned:
                 self.log("ERROR", "fork in loop.json: {}, so no issue is taken".format(why)[:200])
+                return 1
+        if isinstance(self.host, AzureHost):
+            why = self.host.ready_to_run()
+            if why:
+                self.log("ERROR", "Azure DevOps: {}, so no work item is taken. The loop needs az installed and "
+                                  "signed in as an identity with the repository's {}".format(
+                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:300])
                 return 1
         # After the fork's pin, which settles whose labels gh lists. Without the ready label nothing is ever
         # listed, and without the blocked one every block fails, so neither waits for an issue to show it (#717).

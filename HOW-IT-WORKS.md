@@ -281,8 +281,9 @@ that's `json`.
 
 **Which model ran.** Each run also records its model: the one `claude`'s
 `init` event names, or, without one, the model the setting names, so
-`ollama:qwen3:8b` records `qwen3:8b` and `kiro:amazon-ergo` records
-`amazon-ergo`. A bare `codex` or `kiro`, or a command line, records `null`.
+`ollama:qwen3:8b` records `qwen3:8b`, `kiro:amazon-ergo` records
+`amazon-ergo` and `opencode:ollama/qwen3:8b` records `ollama/qwen3:8b`. A bare
+`codex` or `kiro`, or a command line, records `null`.
 Kiro bills in credits and prints no usage when nobody's watching, so a `kiro`
 run's tokens and cost are always `not reported`. For a `claude` run, the issue's window shows `· model <id>` ahead of
 its first tool call and the status row's `model` takes it, so the row holds the
@@ -431,11 +432,11 @@ keeps its default:
 
 | Key | Default | Is |
 |---|---|---|
-| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* below has what a named `kiro` gets |
-| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, which builds only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
-| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* and *An OpenCode build* below have what each gets |
+| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `state_sink_command` | empty | A command the script runs each time an issue run's state changes, so the state can be copied off a machine that's thrown away. It runs through the shell with two more arguments: `status N` after each write of `status.json` from issue N's run, `history N` after its `.loop/history.jsonl` line is written, and `done N` once, after the run's last write to `.loop/issue-N/`, whether the run opened a pull request, was blocked or failed. An issue that never got past the pick gets no `done`, and a run stopped with Ctrl-C may not get one, since the loop doesn't wait for its worker. It runs in the state folder, `.loop/` or a project's folder under it, with nothing on stdin, and its output is never logged. It gets the agents' environment: nothing named like a secret, but the model's own sign-in variables, such as `ANTHROPIC_API_KEY`, and the `agent_env` names do reach it. Where and how it sends the state is up to the command. Each call has 30 seconds, and one that runs longer is stopped. A call that exits non-zero, can't start or is stopped logs one `WARN` line, `state sink failed: exit N`, once per run for each different code: `127` for a command that isn't there, `126` for one that can't start, and `124` for one stopped at the limit. The run carries on. The script waits for each call, so a slow command slows the loop. Empty runs nothing. It doesn't run for `review`. Only the factory's `loop.json` or its `projects` entry sets it, and a project's own that sets it is refused, since it chooses what runs on this machine and where the state goes |
@@ -465,6 +466,7 @@ keeps its default:
 | `review_query` | `review-requested:@me` | The GitHub search `loop.py review` runs to find pull requests that ask for you |
 | `review_label` | empty | A label whose open pull requests `loop.py review` also takes, as well as the ones `review_query` finds, each once per head commit. Empty means off. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `label_own_prs` | `false` | Whether `run` puts `review_label` on each pull request it opens or pushes to, so `review` takes it. Needs `review_label` set. A label that isn't added is an `ERROR` line in the log, and the issue isn't blocked. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
+| `review_hold_label` | `skip-review` | A label the loop puts on its open pull request when a round on it starts, and takes off just before that round's push, so outside review agents that skip by label review the finished change. A pull request the loop blocks keeps it. Empty means off. Independent of `label_own_prs` and `review_label`. A label that can't be added or removed is one `WARN` line per run, never a block. GitHub only |
 | `review_logins` | empty | The GitHub logins whose review a round reads, such as the person who hands this loop issues as a factory. Empty means the login the loop runs as. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `agent_env` | empty | Variables every agent keeps although their names look like a secret's, for a provider that signs in through them, such as `["AWS_PROFILE", "AWS_REGION"]` for Bedrock. Each is kept only where it's set. A value that isn't a list of strings, such as `"AWS_PROFILE"` or `["A", 3]`, is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. An empty list is fine. When one of the provider settings `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_PROFILE`, `GOOGLE_APPLICATION_CREDENTIALS` or a `CLAUDE_CODE_*_TOKENS` limit is set where the loop starts but isn't listed here, the loop logs one `WARN` line at start naming each one, never its value. No agent gets it, so list it here to pass it through. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `network_allow` | `null` | A list of domains, an empty one included, runs a `claude` build and tester agent's shell commands in Claude Code's sandbox: network only to those domains, writes only to the worktree and temp, and the home folder's credential folders (`~/.ssh`, `~/.aws`, `~/.config/gh` and others) unreadable. It fails closed and never auto-approves a command. `null` leaves it off. On Windows, on Linux without `bwrap` and `socat`, or with another build agent, the loop logs an `ERROR` and takes no issue. With it set, `run` also checks at start that the sandbox can start: `bwrap` making a network namespace on Linux, `sandbox-exec` applying a profile on macOS. Where it can't, as inside another sandbox or a container, the loop logs one `ERROR` and takes no issue; setting it to `null` leaves containment to the outer sandbox. That doesn't apply to a caller project, whose agents run only in Claude Code's sandbox: there the `ERROR` says it can't run on this machine. A pass doesn't prove Claude Code's sandbox will start. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
@@ -578,6 +580,56 @@ reported` and `max_issue_tokens` can't count them (`run` logs one `WARN` naming
 it, as for `codex`). Run [`scripts/eval_factory.py`](scripts/eval_factory.py)
 on a Kiro model against your usual one before a rule sends real work to it.
 Measured on kiro-cli 3.1.0.
+
+**An OpenCode build.** `"agent": "opencode:<provider>/<model>"`, or
+`tester_agent`, or a rule's or an `on_fail`'s build, runs
+`opencode run --standalone -m <provider>/<model> --format json` with the prompt
+on stdin. The provider is one of `anthropic`, `openai`, `amazon-bedrock` and
+`ollama`, always named: a bare `opencode` is refused, since its default can be
+one of OpenCode's own free hosted models, and so are OpenCode's own provider
+and gateways such as OpenRouter. For `opencode:ollama/<model>` the loop names
+Ollama on this machine (`http://127.0.0.1:11434/v1`) as the provider itself;
+another provider is OpenCode's own, signed in with `opencode auth login`.
+`--standalone` gives each session a private server, so its config is its own,
+and the loop never passes `--auto`.
+
+Each session's config goes in `OPENCODE_CONFIG_CONTENT`. It denies every
+action, then sets to *ask*, never allow, the ones a build needs: `read`,
+`edit`, `glob` and `grep`, and for a build the shell for `git rm` and, with
+`builder_runs_tests`, the test command. A tester gets no shell. Nobody answers
+an ask in `opencode run`, so OpenCode rejects it, unless the plugin in
+[`.claude/hooks/opencode_guard/`](.claude/hooks/opencode_guard/), which the
+config names, answers first. The plugin answers *allow* only when
+[`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py) says so.
+That puts each call to `guard.py`'s rules, held to the issue's worktree and the
+clone's `.git` as a Kiro build is, and holds a shell call to `git rm` with
+plain arguments or the test command, matched whole, so `git rm a && curl ...`
+and `git rm $(...)` are refused. It also refuses a write to an `.opencode`
+folder or an `opencode.json` or `opencode.jsonc` file, in any case, and
+anywhere under OpenCode's own config, data and cache folders. The plugin
+answers *deny* on anything it can't check, and never throws: a throw from that
+hook was measured to hang the run. So a guard that fails to load leaves every
+call refused, not open. The session also gets
+`OPENCODE_DISABLE_PROJECT_CONFIG=1`, since without it a checkout's own
+`opencode.json` or `.opencode/` folder overrides the loop's permissions and
+loads its own plugins, which run outside every check. It gets
+`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_FREE_MODELS` and
+`OPENCODE_DISABLE_CLAUDE_CODE` too, the last so it doesn't read
+`~/.claude/CLAUDE.md` into the build. No other `OPENCODE_` setting from your
+environment reaches it.
+
+`opencode` builds only, and like `kiro` it runs only where `network_allow` is
+unset, and never in a caller project. `run` refuses to start, with one `ERROR`
+line, where `loop.json` names `opencode` and the plugin or
+`opencode_guard.py` is missing. Its `step_finish` events carry its tokens and
+cost, so `usage.json` records them and `max_issue_tokens` counts them as they
+come. With `confidential_data: true`, only `opencode:ollama/<model>` runs:
+which login another provider is on can't be read without reading OpenCode's
+credentials file, which the loop never does. OpenCode keeps each session's
+history in its own database under `~/.local/share/opencode/`. Run
+[`scripts/eval_factory.py`](scripts/eval_factory.py) on an OpenCode model
+against your usual one before a rule sends real work to it. Measured on
+OpenCode 2.5.1 with a local Ollama model.
 
 **Moving up after a failed round.** To build small changes on a mid-tier
 model and move one up to the strongest when its tests fail or its review says
@@ -1048,7 +1100,7 @@ because the default tests this repo. For a TypeScript project,
 script; [`examples/typescript/`](examples/typescript/) has a fuller one. The loop refuses, with one
 `ERROR` line and before it takes anything, a folder that isn't directly under
 [`projects/`](projects/), one that isn't a git clone of its own, a clone whose `origin`
-isn't on github.com, or a `loop.json` without `test_command`.
+isn't on github.com or Azure Repos, or a `loop.json` without `test_command`.
 
 Which `loop.json` sets what: the project's own sets only `test_command`,
 `test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command` and `setup_command`. Every other key,
@@ -1083,6 +1135,64 @@ settings enable, and syncs nothing from claude.ai. A plugin someone has enabled
 for all their sessions stays out of them. If the list can't be had, a `plugins:` WARN says the
 agents load every plugin the machine enables that run, and an agent whose `loop.json`
 command gives its own `--settings` is left as it was, with a WARN naming it. The loop pane shows the factory's own loop only.
+
+**On a project on Azure Repos.** A project whose `origin` is on Azure Repos
+(`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
+`--project`. Its work items are its issues:
+
+- **Ready** is the ready label as a tag. The loop finds the open work items in
+  the repository's own project that carry it, matching the tag whole, and
+  skips one assigned to someone other than the identity it signs in as.
+- **Open and done** come from each work item type's state categories, so any
+  process template works: Completed is done, Removed is not planned.
+- **The body** is the work item's Description. Text from Azure Boards' editor
+  is read as Markdown. A Description holding text its page doesn't show, an
+  HTML comment or hidden markup, is blocked rather than built, whoever wrote
+  it, so nothing hidden reaches an agent.
+- **Dependencies** are `Depends on #N` lines and the work item's Predecessor
+  links, met when the other work item is done and a pull request linked to it
+  was completed into `base`.
+- **Blocked** is the blocked label as a tag, with one comment saying why.
+
+It pushes with `git push`, through your own Git credential (usually Git
+Credential Manager), and opens one pull request into `base` linked to the
+work item. A description over 4000 characters is cut, and its last line
+says the whole text is in `.loop/issue-N/`: Microsoft's reference states no
+limit, so the loop keeps to the cautious one. The loop never completes, approves or votes on a pull
+request: a person completes it. Each required branch policy that holds
+completion back gets one `POLICY` line in the log, and nothing more. Its own
+comments on a pull request are threads it opens closed. The log's `START`
+line names the repository, so its `#N` are work items, and pull requests
+are named by their url.
+
+Before it takes anything, `run` and `run-one` refuse a project on Azure
+Repos, with one `ERROR` line each, for:
+
+- no row in [`company/DATA.md`](company/DATA.md) for `Azure DevOps: <organisation>/<project>`
+  with Cleared `yes`. The customer approves sending its work items to a model,
+  in writing, first.
+- `fork`, `auto_merge`, `review_label` or `label_own_prs` set for it, or
+  caller mode: none of them is done on Azure DevOps yet.
+- `az` missing or signed out, a 401 or 403 on its first reads, or an identity
+  without the repository's Contribute, Create branch and Contribute to pull
+  requests permissions, read through Azure DevOps' permission evaluation.
+
+`review` and `grade` refuse it too. The factory's own loop stays on GitHub.
+A missing ready or blocked tag is a warning, not a stop: Azure Boards makes a
+tag the first time a work item carries it, given *Create tag definition*,
+which Contributors have by default.
+
+It signs in through `az`. The token comes from `az account get-access-token`
+for Azure DevOps, is kept in memory and sent only in a header, never written
+or logged, and is fetched again after 50 minutes or on a 401. Every request
+goes to `https://dev.azure.com/<organisation>` and is one of a fixed list,
+which has nothing that completes, approves or votes. The request rate stays
+inside Azure DevOps' limits: a 429 waits the `Retry-After` it names and
+tries once more, a wait over 5 minutes fails the call at once, and a
+`Retry-After` or a spent `X-RateLimit-Remaining` on any answer holds the
+next call back. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has
+the setup and the permissions, and `python3 scripts/check_setup.py` checks
+them.
 
 **From a conversation,** the [`skills/loop-control/`](skills/loop-control/) skill does the same jobs:
 it checks an issue is ready before labelling it, starts the loop, says what
@@ -1361,7 +1471,7 @@ here knows how to confine another tool, so with any other command it reviews
 nothing and logs why. That includes `codex`: its read-only sandbox can still
 read files outside the checkout, and what it read could end up in the posted
 comment. When `review_agent` is set, it's the one that reviews, so the same
-holds for it. The issue loop still takes Codex or Kiro, because the issues it
+holds for it. The issue loop still takes Codex, Kiro or OpenCode, because the issues it
 builds from are checked first.
 
 The comment opens with a line saying an agent wrote it from the pull request's

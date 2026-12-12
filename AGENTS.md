@@ -130,7 +130,8 @@ If a commit is blocked, fix what it names. Never commit with `--no-verify`.
 In Claude Code, [`.claude/hooks/guard.py`](.claude/hooks/guard.py) also runs before every tool call: it
 refuses credential files and asks the human before any connector changes
 something. A Kiro build the loop starts gets the same rules through
-[`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py). If it refuses, don't look for another way to do the same thing. Say
+[`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), and an OpenCode build through
+[`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py). If it refuses, don't look for another way to do the same thing. Say
 what you needed and ask.
 
 ## Changing the factory
