@@ -22197,7 +22197,8 @@ class TestStepBackRule(unittest.TestCase):
 
     def test_a_rule_that_gives_the_step_back_a_build_only_agent_or_a_command_stops_the_run(self):
         for value, said in (("kiro", "kiro runs only as a build or tester agent"),
-                            ("claude -p --model x", "which isn't claude, codex, ollama, kiro or opencode")):
+                            ("copilot:gpt-5", "copilot runs only as a build or tester agent"),
+                            ("claude -p --model x", "which isn't claude, codex, ollama, kiro, opencode or copilot")):
             with self.subTest(value=value):
                 self.tearDown()
                 self.setUp()
