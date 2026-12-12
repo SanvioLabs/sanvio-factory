@@ -192,10 +192,12 @@ loop's existing suites, which must pass with no test edited.
     - [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md) step 6 says how to put a work item on the loop: read through the connector, tagged by the person in Azure Boards, since a session can't change a work item.
   - The loop's own sign-in: the session connector's README asks for a Reader, and the loop needs Contribute, so the README has the loop sign in through its own `AZURE_CONFIG_DIR`. One identity for both would give the session's sign-in write access within the cleared projects, and the guard would be its only barrier against writes. That's the owner's call, raised with this change.
   - The CHANGELOG entry, *The docs cover the loop on Azure Repos*, has no `**Controls:**` line: `controls.py touched` finds no control whose evidence these files are (2026-12-11)
-- [ ] T023 The full suite and bandit pass, and no GitHub test's expected result changed since T011's parent commit
+- [x] T023 The full suite and bandit pass, and no GitHub test's expected result changed since T011's parent commit
   - Requirements: REQ-011, AC-009
   - Depends on: T022
   - Verification: `python3 -m unittest discover -s tests && uvx bandit==1.9.4 -q -r scripts .claude/hooks tools examples -x '*/tests/*,*/node_modules/*' --severity-level medium --confidence-level medium`
+  - Evidence: `python3 -m unittest discover -s tests`: 4461 tests in 2129 s, OK (skipped=35). The bandit command as given exits 0; its only output is `nosec` notes on lines that already carry one. Run on the T022 branch, which holds T011 to T022 on main as of #972.
+  - No GitHub test changed: since T011's parent commit, no SPEC-011 commit touches [`tests/test_loop.py`](../../../tests/test_loop.py) or [`tests/test_loop_windows.py`](../../../tests/test_loop_windows.py). The only test lines SPEC-011 removed are in [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) and [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py), which this spec created, where fixtures moved into shared mixins. Its other test changes add classes and leave the existing ones as they were (2026-12-11)
 
 ## Final Verification
 
