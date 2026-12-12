@@ -116,7 +116,9 @@ ticket. Everything above holds, with these differences:
   have a separate *Acceptance Criteria* field, such as Agile's, needs the
   criteria in the Description too, or the loop never sees them.
 - Text from Azure Boards' editor is read as Markdown, so headings, lists and
-  code come through. Text hidden by its formatting is held back as hidden.
+  code come through. A Description holding text its page doesn't show, an
+  HTML comment or text hidden by its formatting, is blocked, not built: put
+  what it asks where it shows.
 - Labels are tags. `loop-ready` and the type go in the Tags field.
 - Dependencies are `Depends on #N` lines and the work item's Predecessor
   links, where `#N` is a work item's id.
