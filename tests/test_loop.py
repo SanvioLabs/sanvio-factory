@@ -8893,7 +8893,7 @@ class TestSandbox(unittest.TestCase):
         if not loop.sandbox_available():
             self.skipTest("needs macOS's sandbox-exec")
         if loop.sandbox_probe() is not None:
-            self.skipTest("sandbox-exec can't start a sandbox here, as inside a nested sandbox")
+            self.skipTest("sandbox-exec can't start a sandbox here, as inside another sandbox")
 
     def real_home(self):
         """(home, tree, a Loop) for a real-Mac test, home holding a key, gh's folder, and git's global config,
@@ -22797,7 +22797,9 @@ class TestContextConnector(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(loop.SANDBOX_EXEC), "sandbox-exec is macOS's")
     def test_the_server_s_sandbox_holds_when_run(self):
         # A profile can't be applied inside another sandbox, as the loop's own test run is: every read would fail.
-        TestSandbox.real_sandbox(self)
+        nested = loop.sandbox_probe()
+        if nested is not None:
+            self.skipTest("sandbox-exec can't apply a profile inside a nested sandbox: " + nested)
         # Run, not read: the N1 check found an allow placed before the denials voided them, which no test of the
         # profile's text caught. The factory sits under a stand-in home, beside another factory's worktree.
         home = Path(self.tmp.name).resolve() / "home"
@@ -22821,6 +22823,32 @@ class TestContextConnector(unittest.TestCase):
                                      capture_output=True).returncode == 0 for name, path in files.items()}
         self.assertEqual(read, {"own": True, "toolchain": True, "other_project": False, "company": False,
                                 "git": False, "other_factory": False, "documents": False})
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(loop.SANDBOX_EXEC), "sandbox-exec is macOS's")
+    def test_a_nested_sandbox_skips_the_run_check_and_only_then(self):
+        with mock.patch.object(loop, "sandbox_probe", return_value="sandbox_apply: Operation not permitted"), \
+                self.assertRaises(unittest.SkipTest) as skipped:
+            self.test_the_server_s_sandbox_holds_when_run()
+        self.assertIn("nested sandbox", str(skipped.exception))
+        self.assertIn("sandbox_apply: Operation not permitted", str(skipped.exception))
+        # Outside one it checks the whole dict: a sandbox-exec that lets every read through fails it, not skips it.
+        real_run = subprocess.run
+
+        def every_read_allowed(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == loop.SANDBOX_EXEC:
+                return subprocess.CompletedProcess(cmd, 0, b"x", b"")
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(loop, "sandbox_probe", return_value=None), \
+                mock.patch.object(subprocess, "run", side_effect=every_read_allowed):
+            try:
+                self.test_the_server_s_sandbox_holds_when_run()
+            except unittest.SkipTest as err:
+                self.fail("skipped with the probe passing: {}".format(err))
+            except AssertionError:
+                pass
+            else:
+                self.fail("passed with every read allowed")
 
     def test_what_the_context_step_left_running_is_swept(self):
         # The final requirement walk: nothing failed with "context" taken out of the sweep.

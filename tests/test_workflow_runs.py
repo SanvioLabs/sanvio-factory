@@ -1485,15 +1485,16 @@ class EvalCases(unittest.TestCase):
         self.copy = self.tmp / "copy"
         self.copy.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_", "GIT_"))}
+        (self.tmp / "gitconfig").write_text("")
         self.env.update(GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
                         GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_COUNT="4",
                         GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0="/dev/null",
                         GIT_CONFIG_KEY_1="commit.gpgsign", GIT_CONFIG_VALUE_1="false",
                         GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=os.devnull,
                         GIT_CONFIG_KEY_3="core.attributesFile", GIT_CONFIG_VALUE_3=os.devnull,
-                        # As the loop's sandbox does: no global config, so git never opens ~/.gitconfig, which
-                        # the sandbox denies, and the user's own config can't reach these tests either.
-                        GIT_CONFIG_GLOBAL=os.devnull, PYTHONDONTWRITEBYTECODE="1")
+                        # An empty global config of its own, so git never opens ~/.gitconfig, which the loop's
+                        # sandbox denies, and the user's own config can't reach these tests either.
+                        GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"), PYTHONDONTWRITEBYTECODE="1")
         self.git("init", "-q", "-b", "main")
         (self.copy / ".gitignore").write_text("local-data/\n")
         self.git("add", "-A")
@@ -1508,7 +1509,7 @@ class EvalCases(unittest.TestCase):
     def test_git_reads_no_config_from_the_home_folder(self):
         # The loop's sandbox denies ~/.gitconfig and ~/.config/git: git must not open them here, or setUp's
         # `git init` stops with "Operation not permitted", and outside the sandbox the user's own config must not leak in.
-        self.assertEqual(self.git("config", "--global", "--list").strip(), "")
+        self.assertEqual(self.git("config", "--list", "--show-origin", "--global").strip(), "")
         origins = self.git("config", "--list", "--show-origin")
         for name in ("~/.gitconfig", "~/.config/git/config"):
             self.assertNotIn(os.path.expanduser(name), origins)
