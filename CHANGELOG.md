@@ -62,6 +62,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/opencode_guard.py`]
 
 **Do:** nothing unless you want OpenCode builds. Then install OpenCode (2.5.1 was measured), sign in to one of the four providers or run a local Ollama model, set `"agent": "opencode:<provider>/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
 
+## 2026-12-11: Exceptions with a reason, a date and an issue
+
+A review finding the team won't fix is now recorded as an exception rather than silenced. `python3 scripts/review_rules.py except` opens an issue for the finding with `gh`, then adds an `ignore` rule to [`review-rules.json`](review-rules.json) with the reason, the date, a `review_by` date 90 days later and the issue's number. If `gh` fails, nothing is written. Every `ignore` rule now needs `issue` (a number, or `"none"` with an `issue_reason`) and `review_by`, and the test on the real file enforces both. `due` lists the exceptions past their `review_by` date and never removes them. [`docs/review-rubric.md`](docs/review-rubric.md)'s *Filing an exception instead of a fix* says when to file one, and that the rule goes in by its own reviewed pull request.
+
+**Needs:** 2026-12-11: Review rules in one file
+
+**Controls:** AC-5
+
+Files: [`scripts/review_rules.py`](scripts/review_rules.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`docs/review-rubric.md`](docs/review-rubric.md), `CHANGELOG.md`.
+
+**Do:** nothing until the team accepts a finding; then run `python3 scripts/review_rules.py except --finding "<text>" --reason "<why>"`, and run `python3 scripts/review_rules.py due` now and then.
+
 ## 2026-12-11: Review rules in one file
 
 [`review-rules.json`](review-rules.json) holds the security reviewer's look-for list and the API security rules, each copied word for word from its prose, tagged by kind and pointing at the file and heading it came from. A test fails when a rule's heading or words drift from that prose, so rewording the security reviewer's *Look for* or [`steering/api-security.md`](steering/api-security.md)'s *The model* or *Removing a feature removes its server side* now means updating the JSON in the same change.
