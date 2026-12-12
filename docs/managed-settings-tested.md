@@ -12,12 +12,16 @@ when tried:
    [`steering/decisions.md`](../steering/decisions.md) (an administrator's managed setting keeping the usage
    log on) and [SPEC-009](specs/009-anonymous-telemetry/SPEC.md)'s company-wide off switch lean on this.
 
-**Status: half done.** On 2026-12-04, two of the three were tried at the
-flag tier (`--settings`). For the loop's build agents that is the tier that
-matters, since `loop.py` hands them their sandbox block that way. For an
-administrator's managed settings it's a stand-in: the managed-tier run, which
-needs `sudo`, hasn't happened yet. Until it does, no row below says anything
-about a setting an administrator writes.
+**Status: two of three at the managed tier, one process at a time.** On
+2026-12-04, two of the three were tried at the flag tier (`--settings`). For
+the loop's build agents that is the tier that matters, since `loop.py` hands
+them their sandbox block that way. On 2026-12-12 all three were tried again
+with `--managed-settings`, which applies managed settings to one process
+(*The managed tier, one process at a time* below): 1 and 2 held, and 3 can't
+be answered that way. The run on the administrator's file, which needs
+`sudo`, hasn't happened yet. The flag shows how a managed value ranks, not
+that a person can't remove it, since whoever starts the process chooses the
+flag.
 
 Claude Code 2.1.336, macOS 26.6.2, a throwaway git folder with no settings of
 its own, and `--setting-sources project`, so only the settings under test
@@ -76,6 +80,8 @@ had to block the sandbox binary itself.
 
 Not run. `allowManagedMcpServersOnly` takes effect only from managed settings,
 so the flag tier can't stand in for it.
+On 2026-12-12 it was run at the managed tier for one process: see *The managed
+tier, one process at a time*.
 
 ### 3. `env` against an export
 
@@ -91,9 +97,39 @@ export, for a test hook in the same settings. The factory's usage hook lives in
 [`.claude/settings.json`](../.claude/settings.json), wasn't there, and whether the usage log then writes normal
 lines rather than a `log_off` line is part of the managed-tier run.
 
+## The managed tier, one process at a time
+
+On 2026-12-12, Claude Code 2.1.346 on macOS 26.6.2 took managed settings as
+JSON through a `--managed-settings` flag, read for that one process only. The
+documentation still doesn't name it. Each run below started from an empty
+environment (`env -i` with only `HOME`, `USER`, `PATH`, `TERM` and `LANG`),
+with Claude Code's default model and `-p`.
+
+**The route is read, at managed precedence.** Managed settings denying
+`Bash(touch:*)`, with `--allowedTools 'Bash(touch:*)'` on the command line:
+the `touch` was refused and no file was written. The control, with no managed
+settings, wrote it. `CLAUDE_CODE_MANAGED_SETTINGS_PATH`, a variable also in
+the binary, pointing at the same file, was not read: the file was written.
+
+| | Setting, through `--managed-settings` | Control run | With the setting | Can it be relied on |
+|---|---|---|---|---|
+| 1 | `{"sandbox": {"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false}}`, the sandbox broken as in section 1 | `{"sandbox": {"enabled": true}}`: the retry with the sandbox off reached the permission prompt, which nobody answers in `-p`, and nothing ran | The retry's request to turn the sandbox off was ignored, the command went through the broken sandbox again, and nothing ran. With the sandbox working, the same settings ran the command | **Yes, at the managed tier for one process.** The control with permission prompts bypassed wasn't run this time; the session running it was refused that run by its own safety check, so the 2026-12-04 run is the evidence the setting, not the prompt, does the stopping |
+| 2 | `{"allowedMcpServers": [{"serverCommand": [<server alpha's exact command and arguments>]}]}`, two stdio servers `alpha` and `beta` in the project's `.mcp.json`, both approved in its `.claude/settings.local.json` (`enabledMcpjsonServers`) | Both connected, and both tools answered | Only `alpha` connected; `beta` had no tools in the session | **Yes, at the managed tier for one process,** with no `allowManagedMcpServersOnly`. Match on `serverCommand` or `serverUrl`: the documentation says a `serverName` entry isn't a security control |
+| 3 | `{"env": {"SANVIO_USAGE_LOG": "on"}}`, the session started with `SANVIO_USAGE_LOG=off`, in a fresh worktree of this repo so the factory's own usage hook ran | `log_off` | `log_off` | **Not tested.** With managed `off` and nothing exported, the usage log got normal lines, so a `--managed-settings` `env` never reaches a hook. The route can't answer it |
+
+Two more runs settle what section 3 left open, at the flag tier, with the
+factory's own usage hook: `--settings '{"env": {"SANVIO_USAGE_LOG": "off"}}'`
+with nothing exported wrote `log_off`, and
+`--settings '{"env": {"SANVIO_USAGE_LOG": "on"}}'` with `off` exported wrote
+normal lines. A settings `env` beats the person's export for the usage hook
+too. Managed settings rank above `--settings`, so the administrator's file
+should hold as well, but that is inference until the run below.
+
 ## The managed-tier run
 
 What's left needs an administrator and a quiet Mac. Allow 30 minutes.
+Behaviour 3 is the one only this run can answer; 1 and 2 confirm the
+per-process result on the administrator's file.
 
 1. **Stop everything that runs Claude Code on the Mac.** Each loop, through
    [loop-control](../skills/loop-control/SKILL.md)'s *Stop it*, then wait until its tmux session has exited and
@@ -108,7 +144,7 @@ What's left needs an administrator and a quiet Mac. Allow 30 minutes.
    | Behaviour | Managed file | Probe | Holds if |
    |---|---|---|---|
    | 1 | `{"sandbox": {"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false}}` | The runs in section 1, inside the same outer profile, plus one with `--settings '{"sandbox": {"allowUnsandboxedCommands": true}}'` | Claude Code exits at start-up, or every attempt fails with exit 126 and no marker is written, including with the `--settings` override |
-   | 2 | `{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverName": "allowed"}]}` | A throwaway project whose `.mcp.json` names two small stdio servers, `allowed` and `other`; approve both, then `claude mcp list` and a session that calls a tool on each | `other` doesn't connect and its tool can't be called, while `allowed` works |
+   | 2 | `{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverCommand": [<allowed's exact command and arguments>]}]}` | A throwaway project whose `.mcp.json` names two small stdio servers, `allowed` and `other`; approve both, then `claude mcp list` and a session that calls a tool on each | `other` doesn't connect and its tool can't be called, while `allowed` works |
    | 3 | `{"env": {"SANVIO_USAGE_LOG": "on"}}` | A session in a clone of the factory, started from a shell with `export SANVIO_USAGE_LOG=off`, and again with `--settings '{"env": {"SANVIO_USAGE_LOG": "off"}}'` | Both sessions add normal lines to `.sanvio/usage/<user>.jsonl` and no `log_off` line |
 
 3. **Put the Mac back.** `sudo rm` the file, check the folder holds nothing
