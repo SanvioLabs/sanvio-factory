@@ -909,6 +909,8 @@ class TestPureParts(unittest.TestCase):
         self.assertIn("agent_env", loop.MACHINE_KEYS)
 
     def test_a_named_agent_stands_for_the_command_that_does_its_job(self):
+        COPILOT = ("copilot --model {} --output-format json --no-ask-user --no-auto-update --disable-builtin-mcps "
+                   "--disallow-temp-dir --disable-client-telemetry --available-tools=view,create,edit,grep,glob,bash")
         reader = "codex exec --sandbox read-only -c shell_environment_policy.inherit=none"
         table = [
             ("agent", "claude", "claude -p --permission-mode acceptEdits", None),
@@ -934,6 +936,15 @@ class TestPureParts(unittest.TestCase):
              "opencode's provider 'openrouter' isn't one of anthropic, openai, amazon-bedrock, ollama"),
             ("agent", "opencode:ollama/gpt-oss:120b-cloud", None,
              "opencode:ollama runs local models only, and 'gpt-oss:120b-cloud' is a cloud one"),
+            ("agent", "copilot:ollama/qwen3.6:35b-coding", COPILOT.format("ollama/qwen3.6:35b-coding"), None),
+            ("tester_agent", "copilot:gpt-5.3-codex", COPILOT.format("gpt-5.3-codex"), None),
+            ("agent", "copilot", None, "copilot needs its model as copilot:<model> or copilot:ollama/<model>, so it "
+                                       "never runs on a default"),
+            ("agent", "copilot:ollama/gpt-oss:120b-cloud", None,
+             "copilot:ollama runs local models only, and 'gpt-oss:120b-cloud' is a cloud one"),
+            ("agent", "copilot:openrouter/x", None, "copilot's 'openrouter/x' isn't a Copilot model or ollama/<model>"),
+            ("agent", "copilot:ollama/", None, "copilot's 'ollama/' isn't a Copilot model or ollama/<model>"),
+            ("agent", "copilot:gpt 5; rm", None, "copilot's 'gpt 5; rm' isn't a Copilot model or ollama/<model>"),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -951,6 +962,8 @@ class TestPureParts(unittest.TestCase):
                                                   "holds it to read tools"),
                 (which, "opencode:ollama/qwen3.6:35b-coding", None, "opencode runs only as a build or tester agent, "
                                                                     "since nothing here holds it to read tools"),
+                (which, "copilot:ollama/qwen3.6:35b-coding", None, "copilot runs only as a build or tester agent, "
+                                                                   "since nothing here holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -3308,6 +3321,191 @@ class TestAPass(unittest.TestCase):
         self.assertIs(loop.opencode_session_env(env, None), env)
         self.assertEqual(loop.opencode_session_env(env, {"OPENCODE_DISABLE_PROJECT_CONFIG": "1"}),
                          {"PATH": "/bin", "OPENCODE_DISABLE_PROJECT_CONFIG": "1"})
+
+    def test_a_copilot_session_gets_no_copilot_setting_but_the_loops(self):
+        env = {"PATH": "/bin", "COPILOT_ALLOW_ALL": "true", "copilot_home": "/x", "COPILOT_GITHUB_TOKEN": "t"}
+        self.assertEqual(loop.opencode_session_env(env, {"COPILOT_HOME": "/h"}), {"PATH": "/bin", "COPILOT_HOME": "/h"})
+
+    def copilot(self):
+        """A copilot stand-in on PATH and the factory's copilot_guard.py in place. The stand-in runs as AGENT, with
+        its prompt from --prompt=, as Copilot CLI takes it, and with --output-format json says what it would have
+        said as copilot -p's events (#985), under names of its own, since AGENT's claude branch takes --output-format
+        json too and runs first: a tool call, a refused one, and its message. It writes its usage to
+        --usage-output-file, with the input tokens a test can set in input-<step>, and keeps the hook file its
+        Copilot home holds in <step>-copilot-hook, since the home is gone once the session ends."""
+        stand_in = Path(self.tmp.name) / "bin" / "copilot"
+        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+            "prompt = next(a for a in sys.argv if a.startswith('--prompt='))[len('--prompt='):]\n"
+            "if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format') + 1:][:1] == ['json']:\n"
+            "    import atexit, io\n"
+            "    _cp_real, _cp_said = sys.stdout, io.StringIO()\n"
+            "    sys.stdout = _cp_said\n"
+            "    _home = os.environ.get('COPILOT_HOME', '')\n"
+            "    _hook = os.path.join(_home, 'hooks', 'guard.json')\n"
+            "    def _cp_emit():\n"
+            "        state = os.environ['LOOP_TEST_STATE']\n"
+            "        if os.path.exists(_hook):\n"
+            "            open(os.path.join(state, step + '-copilot-hook'), 'w').write(open(_hook).read())\n"
+            "        own = os.path.join(state, 'input-' + step)\n"
+            "        events = [{'type': 'session.start', 'data': {}},\n"
+            "                  {'type': 'tool.execution_start', 'data': {'toolName': 'create',\n"
+            "                                                           'arguments': {'path': 'feature.txt'}}},\n"
+            "                  {'type': 'tool.execution_complete', 'data': {'success': False, 'error': {\n"
+            "                      'message': 'Denied by preToolUse hook: no'}}},\n"
+            "                  {'type': 'assistant.message', 'data': {'content': _cp_said.getvalue()}},\n"
+            "                  {'type': 'result', 'exitCode': 0}]\n"
+            "        _cp_real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
+            "        _cp_real.flush()\n"
+            "        if '--usage-output-file' in sys.argv:\n"
+            "            tokens = int(open(own).read()) if os.path.exists(own) else 100\n"
+            "            open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w').write(json.dumps({\n"
+            "                'modelMetrics': {'m': {'usage': {'inputTokens': tokens + 20, 'outputTokens': 50,\n"
+            "                                                 'cacheReadTokens': 20, 'cacheWriteTokens': 0}}}}))\n"
+            "    atexit.register(_cp_emit)\n"), 1))
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "copilot_guard.py").write_text("")
+        return hooks
+
+    def test_a_named_copilot_build_runs_with_a_home_of_its_own_held_by_the_guard(self):
+        hooks = self.copilot()
+        self.cfg.update(agent="copilot:ollama/qwen3.6:35b-coding")
+        # Your own Copilot settings never reach it: one could name another home or provider, or allow every call.
+        with mock.patch.dict(os.environ, {"COPILOT_ALLOW_ALL": "true", "COPILOT_HOME": "/elsewhere",
+                                          "COPILOT_PROVIDER_BASE_URL": "https://example.com/v1"}):
+            self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        usage_flag = argv.index("--usage-output-file")
+        self.assertEqual(argv[:usage_flag], loop.command(self.cfg, "agent")[0][1:])
+        self.assertTrue(argv[-1].startswith("--prompt="))  # Copilot CLI reads no prompt on stdin
+        self.assertEqual(argv[-1][len("--prompt="):], (self.state / "build-prompt").read_text())
+        for flag in ("--allow-all", "--allow-all-tools", "--allow-all-paths", "--yolo", "--trust-folder", "--add-dir"):
+            self.assertNotIn(flag, argv)
+        environ = json.loads((self.state / "build-environ").read_text())
+        self.assertNotIn("COPILOT_ALLOW_ALL", environ)
+        home = environ["COPILOT_HOME"]
+        self.assertNotEqual(home, "/elsewhere")
+        self.assertEqual(Path(argv[usage_flag + 1]).parent, Path(home))
+        self.assertFalse(os.path.exists(home))  # this one session's, and gone once it ends
+        for name, value in loop.COPILOT_FLAGS.items():
+            self.assertEqual(environ[name], value, name)
+        self.assertEqual(environ["SANVIO_UNATTENDED"], "1")
+        # Offline, on Ollama on this machine, which the loop names itself.
+        self.assertEqual((environ["COPILOT_OFFLINE"], environ["COPILOT_PROVIDER_BASE_URL"],
+                          environ["COPILOT_PROVIDER_WIRE_MODEL"]), ("true", "http://127.0.0.1:11434/v1",
+                                                                     "qwen3.6:35b-coding"))
+        self.assertNotIn("COPILOT_PROVIDER_MODEL_ID", environ)
+        # Its one hook is the guard, held to the issue's worktree and the clone's .git, as a kiro build is, its
+        # shell to mkdir -p and git rm, and with a timeout past the guard's own deadline.
+        [hook] = json.loads((self.state / "build-copilot-hook").read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(hook["timeoutSec"], loop.COPILOT_HOOK_TIMEOUT)
+        words = shlex.split(hook["bash"])
+        self.assertEqual(words[:2], [sys.executable, str((hooks / "copilot_guard.py").absolute())])
+        self.assertEqual(words[2::2], ["--confine", "--confine", "--shell", "--shell"])
+        tree, git_dir, mkdir, git_rm = words[3::2]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
+        self.assertEqual([mkdir, git_rm], [loop.COPILOT_MKDIR] + loop.kiro_shell_patterns())
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        # Copilot's input counts its cached tokens, so they come out of input_tokens.
+        self.assertEqual([(e["model"], e["reported"], e["input_tokens"], e["output_tokens"], e["cache_read_tokens"],
+                           e["cache_write_tokens"], e["cost_usd"]) for e in built],
+                         [("ollama/qwen3.6:35b-coding", True, 100, 50, 20, 0, None)])
+        log = (self.work / ".loop" / "issue-12" / "agent.log").read_text()
+        self.assertIn('· create {"path": "feature.txt"}', log)
+        self.assertIn("· refused or failed: Denied by preToolUse hook: no", log)
+
+    def test_a_copilot_on_copilots_own_models_runs_signed_in_as_it_is(self):
+        self.copilot()
+        self.cfg.update(agent="copilot:gpt-5.3-codex")
+        self.go()
+        environ = json.loads((self.state / "build-environ").read_text())
+        for name in ("COPILOT_OFFLINE", "COPILOT_PROVIDER_BASE_URL", "COPILOT_PROVIDER_TYPE"):
+            self.assertNotIn(name, environ)
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+
+    def test_a_copilot_tester_makes_folders_and_a_build_that_runs_tests_runs_them(self):
+        self.copilot()
+        self.cfg.update(agent="copilot:ollama/qwen3.6:35b-coding", builder_runs_tests=True)
+        self.go()
+        words = shlex.split(json.loads((self.state / "build-copilot-hook").read_text())["hooks"]["PreToolUse"][0]["bash"])
+        tests = self.cfg["test_command"].strip()
+        self.assertEqual([words[i + 1] for i in range(len(words)) if words[i] == "--shell"],
+                         [loop.COPILOT_MKDIR] + loop.kiro_shell_patterns(tests))
+        lp = loop.Loop(self.work, dict(self.cfg, tester_agent="copilot:ollama/qwen3.6:35b-coding"))
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        lp.copilot_env("tester_agent", [str(self.work)], home)
+        words = shlex.split(json.loads(Path(home, "hooks", "guard.json").read_text())["hooks"]["PreToolUse"][0]["bash"])
+        self.assertEqual([words[i + 1] for i in range(len(words)) if words[i] == "--shell"], [loop.COPILOT_MKDIR])
+
+    def test_a_copilot_prompt_over_what_it_can_take_is_refused(self):
+        self.copilot()
+        lp = loop.Loop(self.work, dict(self.cfg, agent="copilot:ollama/qwen3.6:35b-coding"))
+        with mock.patch.object(loop.Loop, "held_to", return_value=[str(self.work)]), \
+                mock.patch.object(loop.Loop, "agent_run") as ran:
+            code, why = lp.agent("agent", "x" * (loop.COPILOT_PROMPT_MAX + 1), self.work)
+        self.assertEqual((code, why), (loop.REFUSED, "agent is copilot, and the prompt is over the 524,288 bytes it "
+                                                     "can take"))
+        ran.assert_not_called()
+
+    def test_a_copilot_build_is_refused_without_the_factorys_guard(self):
+        hooks = self.copilot()
+        (hooks / "copilot_guard.py").unlink()
+        for where in ({"agent": "copilot:ollama/qwen3.6:35b-coding"},
+                      {"model_rules": [{"name": "docs", "labels": ["documentation"], "agent": "copilot:gpt-5.3-codex"}]},
+                      {"on_fail": {"tester_agent": "copilot:ollama/qwen3.6:35b-coding"}}):
+            cfg = dict(self.cfg, **where)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+            errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+            self.assertIn("loop.json names copilot, and the factory has no .claude/hooks/copilot_guard.py to hold it, "
+                          "so no issue is taken", errors[-1])
+            self.assertFalse((self.state / "agents-started").exists())
+        built = dict(self.cfg, agent="copilot:ollama/qwen3.6:35b-coding")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(self.work)])[1],
+                         "agent is copilot, and the factory has no .claude/hooks/copilot_guard.py to hold it")
+        (hooks / "copilot_guard.py").write_text("")
+        self.assertEqual(loop.Loop(self.work, dict(built, network_allow=[])).argv("agent", folders=[str(self.work)])[1],
+                         "agent is copilot, and with network_allow set a build runs only in Claude Code's sandbox")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent")[1],
+                         "agent is copilot, and nothing says which worktree to hold it to")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(self.work)]),
+                         loop.command(built, "agent"))
+
+    def test_copilots_events_are_its_reply_and_its_progress_and_its_usage_file_its_usage(self):
+        line = lambda event: json.dumps(event) + "\n"
+        self.assertEqual(loop.copilot_event(line({"type": "assistant.message", "data": {"content": "Done."}})),
+                         ("text", "Done."))
+        self.assertEqual(loop.copilot_event(line({"type": "assistant.message", "data": {"content": " "}})),
+                         ("other", None))
+        self.assertEqual(loop.copilot_event(line({"type": "tool.execution_start", "data": {
+            "toolName": "bash", "arguments": {"command": "git rm a"}}})), ("tool", '· bash {"command": "git rm a"}'))
+        self.assertEqual(loop.copilot_event(line({"type": "tool.execution_complete", "data": {"success": True}})),
+                         ("other", None))
+        self.assertEqual(loop.copilot_event(line({"type": "tool.execution_complete", "data": {
+            "success": False, "error": {"message": "Denied by preToolUse hook: no"}}})),
+            ("tool", "· refused or failed: Denied by preToolUse hook: no"))
+        self.assertEqual(loop.copilot_event(line({"type": "session.error", "data": {"message": "Model 'x' not found"}})),
+                         ("error", "Model 'x' not found"))
+        for not_an_event in ("Warning: Skipped repository hooks", "{not json", "[]", line({"data": {}})):
+            self.assertIsNone(loop.copilot_event(not_an_event), not_an_event)
+        folder = Path(self.tmp.name)
+        usage = folder / "usage.json"
+        usage.write_text(json.dumps({"modelMetrics": {
+            "a": {"usage": {"inputTokens": 150144, "outputTokens": 1315, "cacheReadTokens": 135486,
+                            "cacheWriteTokens": 0}},
+            "b": {"usage": {"inputTokens": 10, "outputTokens": 5}}}}))
+        self.assertEqual(loop.copilot_usage(usage), {"input_tokens": 14668, "output_tokens": 1320,
+                                                     "cache_write_tokens": 0, "cache_read_tokens": 135486,
+                                                     "cost_usd": None})
+        for said in ("", "{}", json.dumps({"modelMetrics": {}}), json.dumps({"modelMetrics": {"a": {"usage": {}}}})):
+            usage.write_text(said)
+            self.assertIsNone(loop.copilot_usage(usage), said)
+        self.assertIsNone(loop.copilot_usage(folder / "missing.json"))
 
     def test_an_older_status_row_with_no_model_still_loads_and_takes_updates(self):
         folder = self.work / ".loop"
@@ -20893,9 +21091,9 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or opencode'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro or opencode'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
@@ -21420,9 +21618,9 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro or opencode'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ({"review_agent": 5},
-         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro or opencode'),
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -21433,7 +21631,7 @@ class TestOnFail(unittest.TestCase):
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
         ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro or opencode"),
+        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro, opencode or copilot"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
@@ -23251,6 +23449,13 @@ class TestConfidentialData(unittest.TestCase):
                  (["opencode", "run", "--standalone", "-m", "zen/free", "--format", "json"], {},
                   "opencode's provider's login can't be told"),
                  (["opencode", "run"], {}, "only opencode:ollama/<model> runs with confidential_data"),
+                 # copilot (#985): its ollama alone, offline on this machine; a GitHub login's plan can't be read.
+                 (["copilot", "--model", "ollama/qwen3:8b", "--output-format", "json"], {}, None),
+                 (["copilot", "--model", "ollama/gpt-oss:120b-cloud", "--output-format", "json"], {},
+                  "only copilot:ollama/<model> runs with confidential_data"),
+                 (["copilot", "--model", "gpt-5.3-codex", "--output-format", "json"], {},
+                  "copilot's GitHub login and its Copilot plan can't be told from here"),
+                 (["copilot"], {}, "only copilot:ollama/<model> runs with confidential_data"),
                  (["/usr/local/bin/my-agent"], {}, "my-agent is a command whose account can't be told"))
         for argv, answers, said in cases:
             with self.subTest(argv=argv, answers=answers):

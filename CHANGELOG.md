@@ -52,6 +52,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing.
 
+## 2026-12-12: Copilot builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `copilot:<model>`, a model GitHub Copilot offers, or `copilot:ollama/<model>`, which runs Copilot CLI offline against Ollama on this machine. The loop runs `copilot -p` with six tools (view, create, edit, grep, glob and bash), no MCP servers and no web fetch, and gives each session a Copilot home folder of its own whose one hook is [`copilot_guard.py`](.claude/hooks/copilot_guard.py). Copilot runs a write or a shell call only when that hook allows it, and the guard allows a call only when [`guard.py`](.claude/hooks/guard.py)'s rules pass it, held to the issue's worktree and the clone's `.git` as a Kiro build is. The shell runs `mkdir -p` and, for a build, `git rm` and the test command, matched whole. The checkout's own Copilot and Claude Code hooks never load, because the loop never trusts the folder, and the guard refuses writes to them too. Copilot lets a call through when a hook times out or prints something it can't read (measured), so the guard always answers within 20 seconds with one line of JSON. `copilot` can't plan, review or step back, can't build where `network_allow` is set, and runs with `confidential_data` only as `copilot:ollama/<model>`. Its tokens are recorded from the usage file Copilot writes when a run ends, so `max_issue_tokens` counts them once each run is over. `run` won't start where `loop.json` names `copilot` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_copilot_guard.py`](tests/test_copilot_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Copilot builds. Then install GitHub Copilot CLI (1.0.125 was measured), run `copilot login` for Copilot's own models or run a local Ollama model, set `"agent": "copilot:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-11: A dollar budget per issue with max_issue_cost_usd
 
 `max_issue_cost_usd` in the factory's `loop.json`, or in a project's `projects` entry, caps the dollars one run of an issue may spend, from the cost its agents report. Before each agent starts, a run over it is blocked with `spent $X.XX this run, over max_issue_cost_usd $Y.YY`, and `run-one` exits 3 for it as it does for `max_issue_tokens`. It's checked only between agents, so a run can go over by up to one agent's spend. An agent that reports no cost counts as $0, and the first one in each run now gets a `BUDGET` line in `loop.log` saying so, whether or not a cost budget is set. Each history line gains `over_cap_cost_usd`. `0` or leaving it out means no budget, and any value that isn't a number above 0 stops `run` before it takes an issue. `max_issue_tokens` is unchanged; its docs now say it counts cache reads.
