@@ -16511,8 +16511,66 @@ class TestHeldCommands(unittest.TestCase):
                 mock.patch.object(loop.os, "killpg", lambda pgid, sig: groups.append(pgid)):
             self.assertIs(loop.end_session(leader, sweeps=3), False)
         self.assertEqual(run.call_count, 3)
-        self.assertEqual(groups, [leader, group, group, group])
+        # The leader's group first, then the member's, killed again between sweeps (#914), and no other.
+        self.assertEqual(groups[:2], [leader, group])
+        self.assertEqual(set(groups), {leader, group})
+        self.assertGreater(groups.count(group), 3, "the member's group wasn't killed again between sweeps")
         self.assertEqual(killed, [member] * 3)
+
+    def test_a_group_found_counts_while_it_lives_though_no_listing_shows_it(self):
+        # #914: the member the snapshot listed has gone by the next sweep, but its group lives on, so that sweep
+        # doesn't confirm the session empty; the one after, with the group gone, does.
+        leader, member, group = 424242, 424243, 424250
+        probes, sids = [], iter([leader])
+
+        def killpg(pgid, sig):
+            if pgid == group and sig == 0:
+                probes.append(pgid)
+                if len(probes) > 1:
+                    raise ProcessLookupError
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="1\n", stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing) as run, \
+                mock.patch.object(loop, "kernel_groups", return_value={member: group}), \
+                mock.patch.object(loop.os, "getsid", lambda pid: next(sids, 1) if pid == member else 1), \
+                mock.patch.object(loop.os, "getpgid", return_value=group), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "killpg", killpg):
+            self.assertIs(loop.end_session(leader, sweeps=5), True)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(probes, [group, group])
+
+    def test_kill_groups_drops_a_gone_group_and_stops_once_none_is_left(self):
+        groups = {424250}
+        with mock.patch.object(loop.os, "killpg", side_effect=ProcessLookupError):
+            started = time.monotonic()
+            loop.kill_groups(groups, 5)
+        self.assertEqual(groups, set())
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_group_that_never_goes_is_given_up_on_in_bounded_time(self):
+        listing = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="5\n", stderr="")
+        with mock.patch.object(loop.subprocess, "run", return_value=listing), \
+                mock.patch.object(loop, "kernel_groups", return_value={}), \
+                mock.patch.object(loop.os, "getsid", return_value=424242), \
+                mock.patch.object(loop.os, "getpgid", return_value=7), \
+                mock.patch.object(loop.os, "getpgrp", return_value=1), \
+                mock.patch.object(loop.os, "kill"), mock.patch.object(loop.os, "killpg"):
+            started = time.monotonic()
+            self.assertIs(loop.end_session(424242, sweeps=10_000, limit=0.5), False)
+            self.assertLess(time.monotonic() - started, 2)
+
+    def test_on_a_mac_the_kernel_lists_this_process_in_its_group(self):
+        groups = loop.kernel_groups()
+        if sys.platform != "darwin":
+            self.assertIsNone(groups)
+            return
+        self.assertIsNotNone(groups)
+        self.assertEqual(groups.get(os.getpid()), os.getpgrp())
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        # A child in a session of its own leads its group.
+        self.assertEqual(loop.kernel_groups().get(child.pid), child.pid)
 
     def test_the_leader_is_left_unreaped_while_its_session_is_swept(self):
         seen = []
