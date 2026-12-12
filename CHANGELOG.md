@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: A model rule can pick the step-back's model
+
+A rule in `model_rules`, and a rule's or the machine's `on_fail`, can now set `step_back_agent`, so an issue's step-back runs on the model the rule names, as its planner and reviewer already do. A rule that doesn't set it leaves the step-back as it was: the project's `step_back_agent`, else the rule's `reader_agent`, else the project's. The same checks hold as for the other roles: never `kiro`, `opencode` or a command line, and in a caller project only `claude` or `ollama:<model>`. The `MODELS` line and the history line's `models` now name `step_back_agent` too.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+
+**Do:** nothing. To use it, add `step_back_agent` to a rule in the factory's `loop.json`.
+
 ## 2026-12-12: The loop ends a forking process group under load
 
 When a command the loop runs leaves a process behind that keeps forking, the loop now ends it even on a Mac under heavy load. Before, `ps` could be slow enough that every pid it listed had exited before the loop asked its session, so the sweep found nothing and the forker ran on. Each sweep now also reads one kernel snapshot of every process and its group (`sysctl`, a few milliseconds, on a Mac). Each group found in the command's session is killed again and again between sweeps until it's gone, and while one is still alive the session isn't confirmed empty, so the folder stays unconfirmed as before. The sweep gives up after 5 seconds whatever happens. Linux is unchanged apart from the repeated kills.
