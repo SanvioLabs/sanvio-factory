@@ -2946,6 +2946,22 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(entries[0], old)
         self.assertEqual(len(entries), 4)
 
+    def test_another_issues_spend_is_not_counted(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        self.report_usage()
+        # The cost is checked before each agent starts, at $0.25 an agent. One issue has spent $0.50 before its
+        # last agent (the review), which isn't over $0.60, so neither issue blocks on its own spend. If the first
+        # issue's $0.75 counted toward the second, the second's plan would start at $0.75, over $0.60, and block.
+        # Any cap from $0.50 up to, but not including, $0.75 tells the two apart.
+        self.cfg["max_issue_cost_usd"] = 0.6
+        self.go_workers(workers=1)  # one worker, so the second issue starts after the first has spent all of its
+        self.assertEqual({r["number"]: r["state"] for r in self.status()["issues"]}, {12: "pr", 13: "pr"})
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"] * 2)
+        self.assertFalse([c for c in self.comments() if "max_issue_cost_usd" in c])
+        for n in (12, 13):
+            entries = json.loads((self.work / ".loop" / "issue-{}".format(n) / "usage.json").read_text())
+            self.assertEqual([e["step"] for e in entries], ["plan", "build", "review"], n)
+
     def test_a_run_that_reports_no_cost_counts_as_nothing_and_says_so_once(self):
         for value in (0.01, None):
             with self.subTest(value=value):
