@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: Two managed settings hold, one process at a time
+
+[`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) adds a run of #632's three settings at the managed tier, through Claude Code's `--managed-settings` flag, which applies managed settings to one process without touching the Mac's own file. The sandbox with `failIfUnavailable` and `allowUnsandboxedCommands: false` refused a command it couldn't sandbox, ignoring the retry's request to turn the sandbox off. A managed `allowedMcpServers` list matched on `serverCommand` kept an unlisted server from connecting, though the project had approved it. A managed `env` can't be tried this way, since that route never reaches a hook, but a settings `env` beats a person's `export` for the factory's own usage hook. The run on the administrator's file is still to do, and the doc's steps for it now match on `serverCommand`, since a `serverName` entry isn't a security control.
+
+Files: [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. Before telling a customer the usage log can't be switched off, read the doc's behaviour 3: it is still untested as a managed setting.
+
 ## 2026-12-12: A model rule can pick the step-back's model
 
 A rule in `model_rules`, and a rule's or the machine's `on_fail`, can now set `step_back_agent`, so an issue's step-back runs on the model the rule names, as its planner and reviewer already do. A rule that doesn't set it leaves the step-back as it was: the project's `step_back_agent`, else the rule's `reader_agent`, else the project's. The same checks hold as for the other roles: never `kiro`, `opencode` or a command line, and in a caller project only `claude` or `ollama:<model>`. The `MODELS` line and the history line's `models` now name `step_back_agent` too.
