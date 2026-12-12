@@ -210,10 +210,14 @@ Repos*) has what it does and what it refuses.
    Windows. Sign it in as the same identity.
 4. **Clone the repository into `projects/<name>`,** with a `loop.json` that
    sets `test_command`, as for any project.
-5. **Run `python3 scripts/check_setup.py`.** Its `azure-devops loop` line
-   says what the loop would refuse and whether `az` and git can reach the
-   repository. It also warns when the sign-in sees more projects than
-   `company/DATA.md` clears, giving how many.
+5. **Run the setup check with the loop's profile:**
+
+       AZURE_CONFIG_DIR="$HOME/.azure-loop" python3 scripts/check_setup.py
+
+   Its `azure-devops loop` line names the `az` profile it read, says what the
+   loop would refuse, and whether `az` and git can reach the repository. It
+   also warns when the sign-in sees more projects than `company/DATA.md`
+   clears, giving how many.
 6. **Tag a work item `loop-ready`** in Azure Boards, then run
    `python3 scripts/loop.py run --once --project projects/<name>`.
 
@@ -232,7 +236,10 @@ It never needs the repository's *Bypass policies*, *Force push*, *Manage
 permissions*, *Edit policies* or *Delete repository*, anything at the
 organisation level, or any project `company/DATA.md` doesn't clear. Before
 each run it reads the three repository permissions through Azure DevOps'
-permission evaluation and stops, with one line, on any it lacks.
+permission evaluation and stops, with one line, on any it lacks. Before it
+takes a work item, it asks Azure DevOps whether it could change that work
+item's tags, without saving the change, and passes over one it can't, with
+one line.
 
 ## Raising the version
 

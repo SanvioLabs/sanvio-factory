@@ -504,11 +504,26 @@ def projects_seen(repo, az):
     return [p.get("name") for p in found.get("value") or [] if isinstance(p, dict) and p.get("name")]
 
 
-def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_seen):
+def az_profile(environ=None):
+    """Which az sign-in a command started here reads: the folder AZURE_CONFIG_DIR names, home shown as ~, or the
+    default. The loop reads the one its own environment names, so the check is run with the same."""
+    environ = os.environ if environ is None else environ
+    folder = (environ.get("AZURE_CONFIG_DIR") or "").strip()
+    if not folder:
+        return "the default az profile"
+    home = str(Path.home())
+    shown = "~" + folder[len(home):] if folder == home or folder.startswith(home + os.sep) else folder
+    return "the az profile in " + shown
+
+
+def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_seen, environ=None):
     """For each project under projects/ whose origin is on Azure Repos (SPEC-011 T021): what the loop would refuse
     at start, from loop.py's own azure_problems(), az signed in, and git reaching origin, each by its exit code
     alone. Then the projects the sign-in sees that company/DATA.md doesn't clear, as a count and never by name,
-    since the identity should see the cleared ones alone (SEC-004)."""
+    since the identity should see the cleared ones alone (SEC-004). az reads the profile AZURE_CONFIG_DIR names
+    in this environment, as the loop's does, and the line says which. A project whose loop.json can't be read is
+    a line of its own, not a crash."""
+    profile = az_profile(environ)
     folders = sorted(f for f in (Path(root) / "projects").glob("*") if (f / ".git").exists())
     import loop  # noqa: E402 (beside this file: one copy of which origin is Azure Repos and what's refused)
     found = [(f, repo) for f, repo in ((f, loop.azure_origin(f)) for f in folders) if repo is not None]
@@ -521,8 +536,16 @@ def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_see
         if fix not in fixes:
             fixes.append(fix)
 
+    unreadable = set()
     for folder, repo in found:
-        for why in loop.azure_problems(root, folder, repo):
+        try:
+            problems = loop.azure_problems(root, folder, repo)
+        except (OSError, ValueError, AttributeError) as err:  # a file that isn't JSON, or JSON that isn't an object
+            unreadable.add(folder)
+            problem("projects/{}: its loop.json or the factory's can't be read ({})".format(
+                folder.name, type(err).__name__), "Make each loop.json a JSON object, then run this check again.")
+            continue
+        for why in problems:
             problem("projects/{}: {}".format(folder.name, why),
                     "Clear it in company/DATA.md once the customer approves in writing, and take out what "
                     "Goal 1 doesn't do, as docs/specs/011-azure-devops-connector/ says.")
@@ -538,10 +561,11 @@ def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_see
         except (OSError, subprocess.TimeoutExpired):
             pass
         if not signed:
-            problem("az isn't signed in, so the loop can't sign in",
-                    "Run az login as an identity that sees only the cleared projects.")
+            problem("az isn't signed in in {}, so the loop can't sign in".format(profile),
+                    "Run az login, with the AZURE_CONFIG_DIR the loop starts with, as an identity that sees only "
+                    "the cleared projects.")
     for folder, repo in found:
-        if loop.load_project_config(root, folder).get("caller") is True:
+        if folder in unreadable or loop.load_project_config(root, folder).get("caller") is True:
             continue  # a caller's repo is refused above, and its git runs nothing here
         if not reaches(folder):
             problem("projects/{}: git can't reach origin".format(folder.name),
@@ -558,13 +582,13 @@ def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_see
             cleared = guard.ado_cleared(organisation, str(root))
             beyond = sum(1 for name in seen if name.casefold() not in cleared)
             if beyond:
-                problem("the sign-in sees {} project{} company/DATA.md doesn't clear in {}".format(
-                    beyond, "" if beyond == 1 else "s", organisation),
+                problem("the sign-in in {} sees {} project{} company/DATA.md doesn't clear in {}".format(
+                    profile, beyond, "" if beyond == 1 else "s", organisation),
                     "Have the customer's admin give the identity az signs in as the cleared projects alone.")
     if said:
         return ("WARN", "azure-devops loop: " + "; ".join(said), " ".join(fixes))
-    return ("PASS", "azure-devops loop: {} project{} on Azure Repos, each cleared, signed in and reachable".format(
-        len(found), "" if len(found) == 1 else "s"), None)
+    return ("PASS", "azure-devops loop: {} project{} on Azure Repos, each cleared, signed in through {} and "
+            "reachable".format(len(found), "" if len(found) == 1 else "s", profile), None)
 
 
 def check_old_names(root, environ=None):

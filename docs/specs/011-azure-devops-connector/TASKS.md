@@ -199,6 +199,29 @@ loop's existing suites, which must pass with no test edited.
   - Evidence: `python3 -m unittest discover -s tests`: 4461 tests in 2129 s, OK (skipped=35). The bandit command as given exits 0; its only output is `nosec` notes on lines that already carry one. Run on the T022 branch, which holds T011 to T022 on main as of #972.
   - No GitHub test changed: since T011's parent commit, no SPEC-011 commit touches [`tests/test_loop.py`](../../../tests/test_loop.py) or [`tests/test_loop_windows.py`](../../../tests/test_loop_windows.py). The only test lines SPEC-011 removed are in [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) and [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py), which this spec created, where fixtures moved into shared mixins. Its other test changes add classes and leave the existing ones as they were (2026-12-11)
 
+
+### Phase 2b: what the Goal 1 review found
+
+- [x] T024 A Markdown description stays Markdown (Review Findings, HIGH, REQ-002). A tag name inside a code span or a fenced block, a `<!--`, or an inline tag in running text doesn't make the text HTML: only a block element Azure Boards' editor writes (`div`, `p`, `br`, a list or a heading) outside code does. Whichever reading is taken, every `Depends on #N` line the raw text holds is still a dependency, so a misread waits rather than builds early
+  - Requirements: REQ-002, SEC-003
+  - Depends on: T023
+  - Verification: `python3 -m unittest tests.test_loop_azure -k WorkItemText -k AzureIssues`
+  - Evidence: the verification command with `-k MarkdownStaysMarkdown` added: 31 tests, OK. `MarkdownStaysMarkdown` failed 6 subtests before the change. [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s `is_html()` takes the HTML path for a block element or a `script`, `style`, `template` or `noscript` tag outside code, and for an inline tag outside code that hides its text (`display:none` and the like, or `hidden`), so hidden markup is still found and held back; a `<!--` alone stays Markdown, as the task says. `AzureHost.blocked_by` adds the raw description's `Depends on` numbers to the Predecessor links: `test_a_depends_on_line_the_html_reading_runs_together_still_waits` shows the HTML reading losing the line and the loop waiting anyway. 5 of 5 mutations caught in a scratch copy (the raw-text union, `is_html` always true, no code stripping, no hidden attribute, no hiding tag). FULLSUITE (2026-12-11)
+- [x] T025 No agent starts on a work item the identity can't edit (Review Findings, HIGH, REQ-010, AC-008). Before a work item is taken, Azure DevOps is asked to validate, without saving, its tag change, and a refusal passes that item over with one `ERROR` line naming *Edit work items in this node*. Revised 2026-12-11 from "`run` stops before taking anything", asked of the first ready work item at start, which let one item stop every other. On Azure DevOps, a ready tag `publish` couldn't take off is an `ERROR` line naming the work item, not silence; GitHub's path is unchanged
+  - Requirements: REQ-010, AC-008
+  - Depends on: T024
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureSignIn -k AzureRun`
+  - Evidence: the command with `-k AzureTake` added: OK. Revised 2026-12-11 after a second read found that asking about the first ready work item at start let one item, in an area the identity can't edit, stop every other, and called a 503 a missing permission. Now `AzureHost.can_take()` asks about each work item in `held()`, before any agent starts: the item's tag change goes as `validate_work_item`, a fixed call with `validateOnly=true` that can't save, which the fake routes apart from `update_work_item`. A 401 or 403 passes that one item over with one `ERROR` line naming *Edit work items in this node*, any other failure with a line that says it couldn't ask, and discover takes the next. A yes is kept for the run. `ready_to_run()` checks the repository alone again. Tests (`AzureTake`): a refused item starts no agent and writes nothing, in `run` and `run-one`; a refused item doesn't stop an editable one; a 503 isn't called a permission; the check saves nothing; the start doesn't ask. `Loop.take_ready_off()` replaces publish's two bare `remove_label()` calls and, on Azure DevOps only, logs an `ERROR` naming the work item when the tag stays on. Mutations: see T026's evidence, which ran them together. **Assumption:** that `validateOnly` checks the area's edit permission as a save would. Microsoft's reference says it validates without saving and doesn't say what it checks; if it doesn't, the item is built and the publish `ERROR` line is what's left (2026-12-11)
+- [x] T026 Hidden text in a work item is held back on the run path (Review Findings, MEDIUM, SEC-003). `read_issue()` no longer answers as a member in a way that skips `unread()`, so a `display:none` or `<!--` passage never reaches an agent, as the docs say
+  - Requirements: SEC-003
+  - Depends on: T025
+  - Verification: `python3 -m unittest tests.test_loop_azure -k AzureHidden`
+  - Evidence: the command with `-k HidesText` added: 6 tests, OK. In `fresh()`, after `vouch()`, a work item on Azure DevOps whose raw Description hides text is blocked before any agent starts. Revised 2026-12-11 after a second read: deciding it from the body the loop reads missed hidden markup that `is_html()` doesn't recognise (an entity-encoded style, a `hidden` attribute after `/`, a backtick or a `>` inside an attribute), since that text stayed as it was and held no `<!--`. Now `azure_devops.hides_text()` runs the reader on the raw Description, whatever `is_html()` says, and `read_issue()` carries the answer as `hidesText`; `unread()` still counts too. Like GitHub's rule, it doesn't look inside code, so a `<!--` shown in a code span blocks, which costs a person a retag. A GitHub member's issue with a comment is still taken, pinned by a test. [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) and [`steering/tickets.md`](../../../steering/tickets.md) say blocked, not held back. Mutations of T025 and T026 together, in a full scratch copy after a passing baseline: 10 of 10 caught. The first run had two survivors, both fixed: the run's cache of a yes got a test, and a raw `<!--` check that the reader already covers was removed. Not covered: a hiding style outside `HIDDEN_STYLE` (white text, a 1px font), which neither reading catches; recorded below (2026-12-11)
+- [x] T027 The rest of the review: `check_setup.py` checks the `az` sign-in the loop will use (the README runs it with the loop's `AZURE_CONFIG_DIR`, and the check says which profile it read), an Azure project's broken `loop.json` is a WARN rather than a crash, AC-007's test pins the keys of the pull request body, `fork` and `auto_merge` are refused as out of scope rather than as Goal 2, and the traceability rows and Final Verification boxes are brought up to date. NFR-001's count (16 requests for one work item) is recorded against its limit
+  - Requirements: SEC-004, NFR-001, AC-007, REQ-011
+  - Depends on: T026
+  - Verification: `python3 -m unittest tests.test_check_setup -k AzureDevOpsLoop && python3 -m unittest tests.test_loop_azure`
+  - Evidence: both commands: 13 and 114 tests, OK. `check_setup.az_profile()` names the profile `AZURE_CONFIG_DIR` points at, home as `~`, in the PASS line and the signed-out and too-many-projects lines; the README's step 5 runs the check with the loop's `AZURE_CONFIG_DIR`. A `loop.json` that isn't JSON, or a factory one that isn't an object, is one WARN for that project, and its git isn't asked. `AzureRun` pins `create_pull_request`'s body to its five keys. `fork` and `auto_merge` now say SPEC-011 leaves them out of scope; `review_label`, `label_own_prs` and `caller` still say Goal 2. 6 of 6 mutations caught. NFR-001: one `run --once` with one ready work item now makes 18 requests on the fake (the review's 16, plus T025's `work_item` read and `validate_work_item` for the item taken), one burst, against a limit of 200 TSTUs per identity in five minutes. Microsoft publishes no TSTU cost per request, so the count is recorded rather than converted; the client still honours `Retry-After` and a 429. Traceability, Final Verification and the Review Findings statuses updated below (2026-12-11)
 ## Final Verification
 
 Run each applicable check fresh, read the exit code and the full output, and
@@ -286,47 +309,47 @@ plan-spec (Goals 2 and 3), not dropped.
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| REQ-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
-| REQ-002 | T015, T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureIssues`, `-k AzureRun` | PLANNED |
-| REQ-003 | T017, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzurePulls`, `-k AzureRun` | PLANNED |
-| REQ-004 | T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| REQ-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PASS |
+| REQ-002 | T015, T016, T019, T024 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureIssues`, `-k AzureRun` | PASS |
+| REQ-003 | T017, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzurePulls`, `-k AzureRun` | PASS |
+| REQ-004 | T016, T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PASS |
 | REQ-005 | third pass | [`scripts/loop.py`](../../../scripts/loop.py) review | AC-004 | DEFERRED |
 | REQ-006 | third pass | [`skills/standup`](../../../skills/standup) | AC-005 | DEFERRED |
 | REQ-007 | third pass | [`scripts/work_report.py`](../../../scripts/work_report.py) | AC-005 | DEFERRED |
 | REQ-008 | T001, T006, T007 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| REQ-009 | T014, T017, T020 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| REQ-009 | T014, T017, T020 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PASS |
 | REQ-010 | T005; `run`'s half T020, T021; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | REQ-011 | T008; Phase 2 T011, T012, T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
-| AC-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PLANNED |
-| AC-002 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
-| AC-003 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| AC-001 | T013, T018 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureOrigin`, `-k AzureProject` | PASS |
+| AC-002 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PASS |
+| AC-003 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PASS |
 | AC-004 | third pass | | | DEFERRED |
 | AC-005 | third pass | | | DEFERRED |
 | AC-006 | T001 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsTools` | PASS |
-| AC-007 | T014, T017, T020 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PLANNED |
+| AC-007 | T014, T017, T020, T027 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py)'s call list | `-k AzureClient`, `-k NeverCompletes` | PASS |
 | AC-008 | T005; `run`'s half T020; review, standup and work-report's in the third pass | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsSignIn`; `-k AzureSignIn`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | AC-009 | T008; Phase 2 T023 | the whole suite | `python3 -m unittest discover -s tests` | IN PROGRESS |
-| FS-001 | T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
-| FS-002 | T014 | [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py) | `-k AzureClient` | PLANNED |
-| FS-003 | T011, T012 | [`scripts/loop.py`](../../../scripts/loop.py) `GitHubHost` | `tests.test_loop_host` | PLANNED |
-| FS-004 | T016 | [`scripts/loop.py`](../../../scripts/loop.py) `AzureHost` | `-k AzureIssues` | PLANNED |
+| FS-001 | T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PASS |
+| FS-002 | T014 | [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py) | `-k AzureClient` | PASS |
+| FS-003 | T011, T012 | [`scripts/loop.py`](../../../scripts/loop.py) `GitHubHost` | `tests.test_loop_host` | PASS |
+| FS-004 | T016 | [`scripts/loop.py`](../../../scripts/loop.py) `AzureHost` | `-k AzureIssues` | PASS |
 | SEC-001 | T003, T004, T009, T010; the loop's token T014, T020 | `guard.py`, `check_setup.py`, [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureToken`, `-k AzureDevOpsConfig`, `-k AzureCredentials`; `-k AzureSecrets` | IN PROGRESS |
-| SEC-002 | T020 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureSecrets` | PLANNED |
-| SEC-003 | T015 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k WorkItemText` | PLANNED |
+| SEC-002 | T020 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureSecrets` | PASS |
+| SEC-003 | T015, T024, T026 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py), [`scripts/loop.py`](../../../scripts/loop.py) | `-k WorkItemText`, `-k MarkdownStaysMarkdown`, `-k AzureHidden` | PASS |
 | SEC-004 | T004; the sign-in's half T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | `-k AzureDevOpsConfig`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | SEC-005 | T002, T010 | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | `-k AzureDevOpsScope` | PASS |
 | PRIV-001 | T006 | [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
 | PRIV-002 | T002, T005, T007; the loop's refusal T018, T021 | `guard.py`, `check_setup.py`, [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `-k AzureDevOpsScope`, `-k AzureDevOpsSignIn`, `-k AzureProject`, `-k AzureDevOpsLoop` | IN PROGRESS |
 | PRIV-003 | T007 | [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) | `tests.test_steering -k azure_devops` | PASS |
-| OBS-001 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
-| OBS-002 | T014 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient` | PLANNED |
-| NFR-001 | T014 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient` | PLANNED |
+| OBS-001 | T019 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PASS |
+| OBS-002 | T014 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient` | PASS |
+| NFR-001 | T014, T027 | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureClient`; 18 requests a run, recorded in T027 | MEASURED, no TSTU cost published |
 | NFR-002 | T004, T005; Phase 2 T014, T021 | [`scripts/check_setup.py`](../../../scripts/check_setup.py), [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | `-k AzureDevOps`, `-k AzureClient` | IN PROGRESS |
-| US-001 | T016, T019, T022 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PLANNED |
+| US-001 | T016, T019, T022 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureRun` | PASS |
 | US-002 | third pass | | | DEFERRED |
 | US-003 | third pass | | | DEFERRED |
 | US-004 | T001, T006 | `guard.py`, [`examples/azure-devops/`](../../../examples/azure-devops/) | `tests.test_azure_devops_example` | PASS |
-| US-005 | T011, T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PLANNED |
+| US-005 | T011, T018 | [`scripts/loop.py`](../../../scripts/loop.py) | `-k AzureProject` | PASS |
 
 ## Review Findings
 
@@ -348,3 +371,61 @@ Recommendation: **Not Complete**, blocked by the three HIGH rows. All three, and
 | INFO | Traceability: SEC-005 was IN PROGRESS with nothing named as left, while Final Verification ticked it | `docs/specs/011-azure-devops-connector/TASKS.md` | Requirement walk | FIXED in T010: SEC-005 is PASS, with the wiki url gap closed |
 
 Lenses. Correctness and security: a line-by-line read of the diff and adversarial probes of `decide()`, not `/code-review` or `/security-review`, which take pending changes and `main` is clean. Secret scan: a pattern scan of the diff's added lines, clean; Stelliad's `secret-scan` not run. Test coverage: five mutations to `ado_refusal()` and `decide()` in a scratch copy each failed `tests.test_agent_hooks` and `tests.test_azure_devops_example`; `coverage-gaps` not run. Structure (`review-principles`) skipped: 13 files, mostly docs and tests, and the plan's architecture impact is one server. Dead code skipped: the diff removes nothing. UI surface skipped: no screen. Fresh verification: `python3 -m unittest tests.test_agent_hooks tests.test_check_setup tests.test_steering tests.test_azure_devops_example` ran 305 tests, OK. The full suite wasn't re-run, since the HIGH rows already decide the recommendation.
+
+Independent review, 2026-12-11, Goal 1 only (T011 to T023), from a fresh session given the spec ID and the
+diff from 3642069~1 to 09bfea3 over the files SPEC-011's commits touched (other teams' commits in that range
+not reviewed). Goals 2 and 3's DEFERRED rows weren't reviewed as missing, and Goal 4's rows above stand as
+they were. Every task is checked; Phase 2's Final Verification boxes are not.
+Recommendation: **Not Complete**, blocked by the two HIGH rows.
+
+| Severity | Finding | File | Source | Status |
+|---|---|---|---|---|
+| HIGH | REQ-002: a Markdown description is read as HTML whenever it holds one of the tag names the reader sniffs for, even inside backticks (a `<div>`, a `<br>` in a table) or a `<!--`. Its line breaks collapse, so `Depends on #N` lines and the Scope section vanish and the dependency check is skipped without a word. Probe: a Markdown ticket mentioning `` `<div>` `` gave `depends_on` [12] before and [] after, `scope_paths` the same. T015 chose to sniff the text rather than read `multilineFieldsFormat` (7.2-preview), and where that guess is wrong the result isn't safe: a work item can be built before the one it depends on. Predecessor links still count | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) l. 76 (`HTML_TAG`), l. 255 (`markdown_of()`) | Correctness: probe of `markdown_of()` with `loop.depends_on()` and `loop.scope_paths()` | FIXED in T024 |
+| HIGH | REQ-010, AC-008's `run` half: `ready_to_run()` checks the three repository permissions in the plan's permissions table and not *Edit work items in this node*, though T020's task stops `run` for "an identity lacking a permission in the plan's table". Probe, with every tag change and comment refused 403: `run --once` exits 0 after the plan, build and review agents ran, opens the pull request, leaves `loop-ready` on and the comment unposted, because `publish` ignores `remove_label()`'s exit code. That contradicts T020's evidence that "a refused tag change blocks that one item" | [`scripts/loop.py`](../../../scripts/loop.py) l. 5683 (`ready_to_run()`), l. 10002 | Requirement walk; probe on the fake with `update_work_item` and `add_comment` failing | FIXED in T025 |
+| MEDIUM | Hidden text in a work item is never held back on the run path, while [`steering/tickets.md`](../../../steering/tickets.md) l. 119 and [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) l. 1121 say it is, as do T015's evidence and `WorkItemText`'s docstring. `AzureHost.read_issue()` gives every work item `authorAssociation` MEMBER, so `vouch()` returns before `unread()`, and the `<!--` T015 writes reaches the agents. Probe: a `display:none` instruction came back from `fresh()` in the body, the work item unblocked. Quoting the text as data (SEC-003) is met, as for a GitHub member's issue; the defect is the documented hold that doesn't exist. SEC-003's "whoever can edit the work item" is the premise the hard-coded MEMBER erases, and with no tag events read, the changed-after-tagging check is gone too. [Unverified] whether anyone outside the project's members (a Stakeholder, an integration that files work items from outside text) can write a Description | [`scripts/loop.py`](../../../scripts/loop.py) l. 5590 (`read_issue()`), l. 2047 (`vouch()`) | Security at the seams: code read and a probe of `fresh()` on the fake | FIXED in T026 |
+| MEDIUM | SEC-004's sign-in half checks whichever `az` profile the shell running `check_setup.py` has. The README's step 2 gives the loop its own profile through `AZURE_CONFIG_DIR` and says to start the loop with it, but step 5 runs the check without it, so the check signs in as the session connector's Reader and counts what that identity sees, never the loop's Contributor identity. Whether one identity serves both is the owner's open call, raised in T022 | [`scripts/check_setup.py`](../../../scripts/check_setup.py) l. 535, l. 500 (`projects_seen()`); [`examples/azure-devops/README.md`](../../../examples/azure-devops/README.md) l. 203, l. 213 | Requirement walk; docs against code | FIXED in T027 |
+| LOW | An Azure Repos project whose `loop.json` isn't JSON makes `check_azure_devops_loop()` raise `JSONDecodeError` through `azure_problems()` and `load_project_config()`, so the whole setup check ends in a traceback and prints none of its other lines. `loop.py run` refuses the same file with one line | [`scripts/check_setup.py`](../../../scripts/check_setup.py) l. 525 | Probe of `check_azure_devops_loop()` on a scratch harness | FIXED in T027 |
+| LOW | NFR-001 has no measurement against its threshold (200 TSTUs in five minutes per identity). The evidence is the client's reaction to `Retry-After` and a 429, not a count. Measured here: one `run --once` with one ready work item made 16 requests. Microsoft publishes no TSTU cost per request, so the requirement can't be measured as written; addressed to the spec's owner | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) l. 474 (`_note_limits()`) | Requirement walk; probe counting the fake's recorded calls | FIXED in T027, recorded: 18 requests a run |
+| LOW | AC-007's test bars paths and methods only. Nothing pins the keys of `create_pull_request`'s body, so a field such as auto-complete added there later would complete pull requests with every test green. Safe as the code stands | [`scripts/loop.py`](../../../scripts/loop.py) l. 5775; [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) `NeverCompletes` | Test coverage: code read | FIXED in T027 |
+| INFO | [Unverified] `tags` and `type_states` are pinned at api-version 7.1, not a preview. If either is preview-only, every call gets HTTP 400. For `tags` that's one WARN and the run goes on; for `type_states` every ready list fails and nothing is taken, with an ERROR line each poll. Both fail safe. A person checks the REST reference | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) l. 300, l. 301 | Code read; no network to check | OPEN |
+| INFO | [Unverified] `closing_commits()` reads a linked pull request by id in this repository and doesn't compare the link's repository id, so its docstring's "a linked pull request in another repo doesn't count" rests on Azure Repos answering 404 for another repository's id. The fake has one repository, so no test covers it | [`scripts/loop.py`](../../../scripts/loop.py) l. 5614 | Code read | OPEN |
+| INFO | The other assumptions the evidence names as unconfirmed, by what happens if each is wrong. The `"; "` tag separator, and the enum names in a thread's body: a refused write, logged, and the item blocked or retried. The `upn` claim: a service principal reads as `''`, so only unassigned work items are taken. The 4000-character cut: some text lost. A closed thread under a comment-resolution policy: a person resolves it. `!N` dropped for urls: nothing. All safe. The security namespace id and permission bits: the fake answers whatever bits are asked, so no test would catch a wrong one, and a wrong bit could pass the check and fail later at the push or the pull request | [`scripts/loop.py`](../../../scripts/loop.py) l. 5499 (`GIT_NEEDED`); [`tests/fake_azure_devops.py`](../../../tests/fake_azure_devops.py) l. 257 | Code read | OPEN |
+| INFO | [Unverified] The README makes Git Credential Manager the push credential. Outside the sandbox (no `sandbox-exec`, or `sandbox_commands` off), nothing stops an agent's shell running `git credential fill` for dev.azure.com, and guard.py has no rule for it. The same holds for GitHub's credential helper today, so it's the pre-existing class, widened by the README's advice. Inside the sandbox, `~/.gitconfig` and `Library/Keychains` are denied | [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py); [`scripts/loop.py`](../../../scripts/loop.py) `SANDBOX_HOME_DENIED` | Security: code read | OPEN |
+| INFO | `azure_problems()` says "SPEC-011 Goal 2" for every refused setting, though `fork` and `auto_merge` are out of scope for this spec, not Goal 2's | [`scripts/loop.py`](../../../scripts/loop.py) l. 1457 | Code read | FIXED in T027 |
+| INFO | Traceability: every Goal 1 row in the table above still reads PLANNED or IN PROGRESS with all thirteen tasks checked, Phase 2's Final Verification boxes are unchecked, and Verification Evidence has no Phase 2 entry | `docs/specs/011-azure-devops-connector/TASKS.md` | Requirement walk | FIXED in T027 |
+
+Requirements walked to code and a test: REQ-001, AC-001 (`AzureOrigin`, `AzureProject`); REQ-003, REQ-004,
+AC-002, AC-003, OBS-001 (`AzurePulls`, `AzureRun`); REQ-009, AC-007 (`AzureClient`, `NeverCompletes`, with the
+LOW row above); FS-001 to FS-004 (no mirror; the fake refuses anything off `CALLS`; `NoGhOutsideTheHost` and the
+operation-parity test; WIQL then a whole-tag match); SEC-001, SEC-002 (`AzureSecrets`); PRIV-002
+(`AzureProject`, `AzureDevOpsLoop`); OBS-002, NFR-002 (`AzureClient`; standard library only); US-001, US-005.
+Met with a finding: REQ-002 (HIGH), REQ-010 and AC-008 (HIGH), SEC-003 (MEDIUM, its docs), SEC-004 (MEDIUM),
+NFR-001 (LOW). REQ-011 and AC-009: no SPEC-011 commit in the range removes a line from any test file but
+`test_loop_azure.py` and `fake_azure_devops.py`, which it created; the full suite's fresh run is below.
+
+Second read, 2026-12-11, of T024 to T027 as first built (6e20e10..5c82a99), by a fresh agent of the session
+that built them, so not independent in `review-spec`'s sense. It ran the Azure suites (110 and 13 tests, OK)
+and probes on a copy, and found T026's fix incomplete.
+
+| Severity | Finding | File | Source | Status |
+|---|---|---|---|---|
+| HIGH | SEC-003: hidden markup `is_html()` doesn't recognise stayed as written, held no `<!--`, and reached the agents; T026 judged the body the loop reads, not the raw Description | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) `is_html()`; [`scripts/loop.py`](../../../scripts/loop.py) `fresh()` | Probe of six markup classes, three end to end on the fake | FIXED in T026, revised: `hides_text()` |
+| MEDIUM | REQ-010: asking about the lowest-id ready work item at start let one item the identity can't edit stop every other, and any failure read as a missing permission | [`scripts/loop.py`](../../../scripts/loop.py) `can_edit()` | Probe on the fake: #2 refused, #3 editable, no pull request; a 503 worded as a permission | FIXED in T025, revised: `can_take()` in `held()` |
+| LOW | With the ready tag left on, `run` still exits 0 and the agents' cost is spent; a refused `add_comment` is silent | [`scripts/loop.py`](../../../scripts/loop.py) `take_ready_off()` | Code read | OPEN: the per-item check now runs before any agent, so this is reached only if `validateOnly` answers yes and the save says no |
+| LOW | The traceability finding was marked fixed with Final Verification unticked and no Phase 2 evidence entry | this file | Requirement walk | FIXED: both filled in from the run below |
+| INFO | `check_azure_devops_loop()`'s `environ` only labels the profile; `az account show` inherits the process's environment. Consistent from `main()` | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | Code read | OPEN |
+| INFO | Catching `TypeError` around `azure_problems()` would report a code bug as an unreadable `loop.json` | [`scripts/check_setup.py`](../../../scripts/check_setup.py) | Code read | FIXED: `TypeError` dropped |
+| INFO | A hiding style outside `HIDDEN_STYLE` (white text, a 1px font) and `<?...?>` forms pass both readings. Unchanged by these tasks | [`scripts/azure_devops.py`](../../../scripts/azure_devops.py) | Code read | OPEN |
+
+Lenses. Correctness and security: a line-by-line read of the Goal 1 diff and three probes against the fake and
+the reader (in a scratch folder, nothing in the worktree changed), not `/code-review` or `/security-review`,
+which take pending changes, and `main` is clean. Secret scan: a pattern scan of the diff's added lines, clean;
+Stelliad's `secret-scan` not run. Structure: `review-principles` not run, though its trigger applies (a new
+module, about 600 lines in `loop.py`, and the host seam), so it isn't clean, it's unrun; the code read found the
+GraphQL-shaped answer `read_issue()` fabricates to be where the MEDIUM hidden-text row comes from. Dead code:
+not run as a skill; the AST test and a grep showing only `Loop.gh()` (l. 7532) runs `gh` cover the move. Test
+coverage: the probes above and the existing tests, not `coverage-gaps`. UI surface skipped: no screen. Fresh
+verification: `python3 -m unittest tests.test_loop_azure tests.test_loop_host` ran 101 tests, OK;
+`tests.test_check_setup -k AzureDevOpsLoop` 11, OK; `tests.test_azure_devops_example -k loop` 5, OK; bandit
+1.9.4 from uv's cache (`uvx --offline`, the task's command otherwise) exit 0; `python3 -m unittest discover -s tests`
+ran 4461 tests in 1882 s, OK (skipped=35), on Python 3.9.6.
