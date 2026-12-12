@@ -4,8 +4,8 @@ Every review the factory posts ends with a grade out of 10, such as
 `Grade 8/10: ready with nits, checks passing.` The reviewer doesn't pick the
 number. It comes from the review's verdict and the reviewed commit's check
 runs, scored by [`review-rubric.json`](../review-rubric.json) at the factory's root. This page says
-what the grade is for, the two shapes the rubric can take, and how to try one
-before anything acts on it.
+what the grade is for, the two shapes the rubric can take, how to try one
+before anything acts on it, and how to record a finding the team won't fix.
 
 ## What the grade is for
 
@@ -200,3 +200,36 @@ Run it on a few open pull requests with each verdict before you turn on
 `auto_merge`, or before you change a rubric it already uses. It exits 0 for
 any grade, and 1, saying why, when it can't read the pull request's head.
 [`skills/review-pr/`](../skills/review-pr/) runs the same command for a review a person runs by hand.
+
+## Filing an exception instead of a fix
+
+Sometimes a review finding is real, and the team still won't fix it in this
+pull request. Fixing it isn't this change's job, or the team has looked at the
+risk and accepts it. Record that as an exception, with a reason, a date and an
+issue that tracks it. If the fix is in scope, make it now instead: an
+exception isn't a way to get a pull request through.
+
+```text
+python3 scripts/review_rules.py except --finding "A check runs only in the browser" --reason "The server check lands with the API rewrite"
+```
+
+The command opens an issue for the finding with `gh`, in the repo you run it
+from, then adds an `ignore` rule to [`review-rules.json`](../review-rules.json) carrying the
+finding, the reason, today's date, a `review_by` date 90 days on, and the
+issue's number. The issue is opened first, so no rule exists without one. If
+`gh` fails, nothing is written. `--dry-run` prints the rule and the `gh` call
+and changes nothing. `--path <glob>` narrows where the accepted finding
+applies. It never means "skip this path": every other finding there is still
+reported. Change `review_by` by hand in the same pull request if 90 days is
+wrong. A rule with no work to track has `"issue": "none"` and an
+`issue_reason` saying why, set by hand.
+
+The rule goes in by its own pull request, reviewed and merged like any other
+change. Never add it to the pull request whose finding it accepts: a change
+shouldn't carry the rule that lets it pass.
+
+`python3 scripts/review_rules.py due` lists each exception whose `review_by`
+date has passed, as its id, its date and its issue, and exits 1 when it lists
+any. It never changes the file. A rule past its date stays in effect until a
+pull request changes it or removes it, so run `due` now and then and give each
+one it lists another look.
