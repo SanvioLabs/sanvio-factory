@@ -987,6 +987,11 @@ class AzureProject(unittest.TestCase):
                     self.assertEqual(len(err.splitlines()), 1, err)
                     self.assertTrue(err.startswith("ERROR --project "), err)
                     self.assertIn(said, err)
+                    if said in ("fork", "auto_merge"):
+                        self.assertIn("out of scope", err)
+                        self.assertNotIn("Goal 2", err)
+                    elif said in ("review_label", "label_own_prs", "caller"):
+                        self.assertIn("Goal 2", err)
                     built.assert_not_called()
 
     def test_each_problem_gets_its_own_line(self):
@@ -1113,6 +1118,9 @@ class AzureRun(ARun, unittest.TestCase):
     def test_a_ready_work_item_ends_with_one_pull_request_into_base_linked_to_it(self):
         self.go()
         (made,) = self.fake.named("create_pull_request")
+        # These and nothing else: a completionOptions, autoCompleteSetBy or reviewers key would complete or vote.
+        self.assertEqual(set(made["body"]), {"sourceRefName", "targetRefName", "title", "description",
+                                             "workItemRefs"})
         self.assertEqual(made["body"]["targetRefName"], "refs/heads/main")
         self.assertEqual(made["body"]["sourceRefName"], "refs/heads/loop/issue-3")
         self.assertEqual(made["body"]["workItemRefs"], [{"id": "3"}])

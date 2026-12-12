@@ -1448,14 +1448,17 @@ def azure_problems(root, project, repo):
                         "approves, in writing, sending its work items to a model first".format(*repo[:2]))
     cfg = load_project_config(root, project)
     merge = cfg.get("auto_merge")
-    for key, on in (("fork", cfg.get("fork") is not None),
-                    ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True),
-                    ("review_label", cfg.get("review_label") not in ("", None)),
-                    ("label_own_prs", cfg.get("label_own_prs") is True),
-                    ("caller", cfg.get("caller") is True)):
-        if on:
-            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 Goal "
-                            "2)".format(key))
+    for key, on, when in (("fork", cfg.get("fork") is not None, None),
+                          ("auto_merge", not isinstance(merge, dict) or merge.get("enabled") is True, None),
+                          ("review_label", cfg.get("review_label") not in ("", None), "Goal 2"),
+                          ("label_own_prs", cfg.get("label_own_prs") is True, "Goal 2"),
+                          ("caller", cfg.get("caller") is True, "Goal 2")):
+        if on and when:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps yet (SPEC-011 {})".format(
+                key, when))
+        elif on:
+            problems.append("{} is set for it, and the loop doesn't do that on Azure DevOps: SPEC-011 leaves it out "
+                            "of scope".format(key))
     return problems
 
 
