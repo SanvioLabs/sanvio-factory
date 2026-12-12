@@ -667,6 +667,61 @@ def libproc_pids():
     return None
 
 
+# macOS's struct kinfo_proc, as sysctl's KERN_PROC_ALL returns one a process: its size, and where p_pid and
+# e_pgid sit in it. Measured on macOS 26 (#914); kernel_groups() checks the size against what sysctl returns.
+KINFO_PROC_SIZE, KINFO_PID_AT, KINFO_PGID_AT = 648, 40, 564
+
+
+def kernel_groups():
+    """{pid: process group} for every process macOS has now, read in one sysctl call with no program started, or
+    None off a Mac or where it can't be read (#914). Where /bin/ps under load takes long enough that a process it
+    listed has exited before end_session() asks its session, this is a few milliseconds old when asked."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        mib = (ctypes.c_int * 3)(1, 14, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
+        for _ in range(3):
+            size = ctypes.c_size_t(0)
+            if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+                return None
+            size = ctypes.c_size_t(size.value + KINFO_PROC_SIZE * 64)  # room for processes started meanwhile
+            buffer = ctypes.create_string_buffer(size.value)
+            if lib.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) == 0:
+                break
+            if ctypes.get_errno() != errno.ENOMEM:
+                return None
+        else:
+            return None
+    except (OSError, AttributeError):
+        return None  # no libSystem, or no sysctl in it
+    raw = buffer.raw[:size.value]
+    if not raw or len(raw) % KINFO_PROC_SIZE:
+        return None  # not the layout measured: say nothing rather than misread it
+    found = {}
+    for at in range(0, len(raw), KINFO_PROC_SIZE):
+        pid = int.from_bytes(raw[at + KINFO_PID_AT:at + KINFO_PID_AT + 4], sys.byteorder, signed=True)
+        if pid > 0:
+            found[pid] = int.from_bytes(raw[at + KINFO_PGID_AT:at + KINFO_PGID_AT + 4], sys.byteorder, signed=True)
+    return found
+
+
+def kill_groups(groups, seconds):
+    """SIGKILL each process group in groups, over and over for up to seconds, dropping each once the kernel says it
+    has no process left (#914). A group whose member forks as the kill is delivered can keep a child the kill
+    missed; the next kill, a few milliseconds later, takes it. A group's id isn't reused while it has a process, so
+    a kill that lands is on the group that was found."""
+    end = time.monotonic() + seconds
+    while groups and time.monotonic() < end:
+        for group in list(groups):
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                groups.discard(group)  # no process left in it, or not one of ours
+        time.sleep(0.005)
+
+
 def listed_pids():
     """Every pid running now, as /bin/ps lists them, by its full path so PATH can't stand in for it, or, where it
     can't start or exits other than 0, as under sandbox-exec, as libproc_pids() lists them; None where neither can
@@ -687,7 +742,7 @@ def listed_pids():
     return pids
 
 
-def end_session(leader, sweeps=5):
+def end_session(leader, sweeps=5, limit=5.0):
     """SIGKILL every process left in the session leader started (#639), and say whether none is left (#765): True
     only once a sweep lists no process in it but leader, False when listed_pids() can't list them, neither /bin/ps
     nor, on a Mac, libproc, or when the last of sweeps still found one. First leader's process group, then, for each
@@ -699,20 +754,30 @@ def end_session(leader, sweeps=5):
     reaped before the next look. The loop's own group is never killed. A process that started a session of its own,
     with setsid, is in none of these and isn't found here: end_sandbox() finds a caller's command's (#805). leader is a child that has exited but
     isn't reaped yet (wait_unreaped()), so its pid, and so its session's and its group's id, can't be taken by a new
-    process while this sweeps, and leader itself is never killed by the sweep."""
+    process while this sweeps, and leader itself is never killed by the sweep.
+
+    Under load (#914), each sweep also reads kernel_groups(), whose processes are still running when their session
+    is asked, where ps's may not be. Each group found in the session is remembered and killed again and again
+    between sweeps, rather than waiting, and while one is still alive the session isn't confirmed empty. It gives
+    up after limit seconds, whatever sweeps says, so a session that can't be emptied doesn't hold the loop."""
     try:
         os.killpg(leader, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # the group has no process left: what the kill was for
     own = os.getpgrp()
+    groups = set()  # every group found in the session, other than the loop's own, until it has no process left
+    deadline = time.monotonic() + limit
     for sweep in range(sweeps):
         if sweep:
-            time.sleep(0.1)  # the last sweep found one: give its kill time to land
+            if time.monotonic() >= deadline:
+                break
+            kill_groups(groups, 0.1)  # the last sweep found one: keep killing what it found while its kill lands
         listed = listed_pids()
         if listed is None:
             return False  # no listing: the group's kill above is all there is, and nothing says the session is empty
+        snapshot = kernel_groups() or {}
         found = 0
-        for pid in listed:
+        for pid in dict.fromkeys(list(listed) + list(snapshot)):
             try:
                 if pid == leader or os.getsid(pid) != leader:
                     continue
@@ -722,6 +787,7 @@ def end_session(leader, sweeps=5):
             try:
                 group = os.getpgid(pid)
                 if group != own:
+                    groups.add(group)
                     os.killpg(group, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass  # its group has gone already
@@ -729,6 +795,13 @@ def end_session(leader, sweeps=5):
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass  # gone already: still counted, so the next sweep looks again
+        if not found:
+            for group in list(groups):
+                try:
+                    os.killpg(group, 0)
+                    found += 1  # still has a process, which no listing put in the session in time
+                except (ProcessLookupError, PermissionError):
+                    groups.discard(group)
         if not found:
             return True
     return False

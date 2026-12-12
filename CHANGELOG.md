@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: The loop ends a forking process group under load
+
+When a command the loop runs leaves a process behind that keeps forking, the loop now ends it even on a Mac under heavy load. Before, `ps` could be slow enough that every pid it listed had exited before the loop asked its session, so the sweep found nothing and the forker ran on. Each sweep now also reads one kernel snapshot of every process and its group (`sysctl`, a few milliseconds, on a Mac). Each group found in the command's session is killed again and again between sweeps until it's gone, and while one is still alive the session isn't confirmed empty, so the folder stays unconfirmed as before. The sweep gives up after 5 seconds whatever happens. Linux is unchanged apart from the repeated kills.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
 
 For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.
