@@ -8893,7 +8893,7 @@ class TestSandbox(unittest.TestCase):
         if not loop.sandbox_available():
             self.skipTest("needs macOS's sandbox-exec")
         if loop.sandbox_probe() is not None:
-            self.skipTest("sandbox-exec can't start a sandbox here, as inside another sandbox")
+            self.skipTest("sandbox-exec can't start a sandbox here, as inside a nested sandbox")
 
     def real_home(self):
         """(home, tree, a Loop) for a real-Mac test, home holding a key, gh's folder, and git's global config,
@@ -22796,6 +22796,8 @@ class TestContextConnector(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(loop.SANDBOX_EXEC), "sandbox-exec is macOS's")
     def test_the_server_s_sandbox_holds_when_run(self):
+        # A profile can't be applied inside another sandbox, as the loop's own test run is: every read would fail.
+        TestSandbox.real_sandbox(self)
         # Run, not read: the N1 check found an allow placed before the denials voided them, which no test of the
         # profile's text caught. The factory sits under a stand-in home, beside another factory's worktree.
         home = Path(self.tmp.name).resolve() / "home"
