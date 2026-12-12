@@ -88,6 +88,7 @@ CREDENTIAL = re.compile(
     r"|\.aws/credentials|\.azure/[^\s'\";|&>)]*|msal_token_cache[\w.-]*|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
     r"|[\w.-]*\.(p12|pfx|jks|keystore)|\.kube/config|service-account[\w.-]*\.json"
     r"|\.htpasswd|\.docker/config\.json|\.gnupg/[\w.-]+"
+    r"|\.config/gh/[^\s'\";|&>)]*"  # gh's own login, and the loop's token folder (#872)
     r")(?=$|[\s'\";|&>)])"
 )
 # The usage log and the loop's logs. An agent reads them, never writes, moves or deletes them (AU-9).

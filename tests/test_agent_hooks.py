@@ -985,7 +985,9 @@ class MoreCredentials(unittest.TestCase):
 
     NAMES = ("certs/store.p12", "certs/STORE.P12", "client.pfx", "app.jks", "release.keystore",
              "/home/me/.kube/config", "keys/service-account-prod.json", "/srv/site/.htpasswd",
-             "/home/me/.docker/config.json", "/home/me/.gnupg/secring.gpg")
+             "/home/me/.docker/config.json", "/home/me/.gnupg/secring.gpg",
+             # gh's login, and the loop's token folder for github_token_command (#872)
+             "/home/me/.config/gh/hosts.yml", "~/.config/gh/sanvio-loop/run-1-x/hosts.yml")
 
     def test_each_is_refused_to_every_tool_that_names_it(self):
         for name in self.NAMES:

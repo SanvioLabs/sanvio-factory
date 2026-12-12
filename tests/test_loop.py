@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -1560,6 +1561,15 @@ with open(os.path.join(state, "gh-calls"), "a") as f:
     f.write(" ".join(args) + "\\n")
 with open(os.path.join(state, "gh-cwds"), "a") as f:  # where each call ran, which says whose repo it reached
     f.write(os.getcwd() + "\\n")
+# The token each call ran with, "" for none (#872): GH_TOKEN's, else its GH_CONFIG_DIR's hosts.yml's; and GH_TOKEN's.
+hosts = os.path.join(os.environ.get("GH_CONFIG_DIR", "/nonexistent"), "hosts.yml")
+token = os.environ.get("GH_TOKEN") or "".join(
+    l.split(":", 1)[1].strip() for l in (open(hosts).read().splitlines() if os.path.exists(hosts) else [])
+    if l.strip().startswith("oauth_token:"))
+with open(os.path.join(state, "gh-tokens"), "a") as f:
+    f.write(token + "\\n")
+with open(os.path.join(state, "gh-env-tokens"), "a") as f:
+    f.write(os.environ.get("GH_TOKEN", "") + "\\n")
 if args[:2] == ["repo", "view"]:
     # Whether the repo is private, for the context connector's check (SPEC-008): repo-private holds the answer, true
     # when a test doesn't set it, and repo-view-fails fails the call.
@@ -23825,3 +23835,603 @@ class TestConfidentialData(unittest.TestCase):
         code, lines, private = self.started(dict(loop.DEFAULTS))
         private.assert_not_called()
         self.assertFalse([l for l in lines if "confidential_data" in l], lines)
+
+
+# -- github_token_command (#872) --
+
+# What the stand-in token command prints, built here rather than written as one literal, so a secret scan reading
+# this file finds nothing shaped like a token.
+MINTED = "-".join(("minted", "by", "the", "stand", "in"))
+
+# A stand-in github_token_command: it counts its calls in token-calls, prints MINTED, and exits with the number in
+# token-fails when that's there, after printing a line that must never reach the log. token-prints, when there,
+# holds what it prints instead. token-fails-when names a file in the state folder, and once that's there it fails.
+TOKEN_COMMAND = """#!/usr/bin/env python3
+import os, sys
+state = os.environ["LOOP_TEST_STATE"]
+calls = os.path.join(state, "token-calls")
+with open(calls, "a") as f:
+    f.write("call\\n")
+fails = os.path.join(state, "token-fails")
+when = os.path.join(state, "token-fails-when")
+if os.path.exists(fails) or (os.path.exists(when) and os.path.exists(os.path.join(state, open(when).read()))):
+    print("a line from a failing mint")
+    sys.exit(int(open(fails).read()) if os.path.exists(fails) else 3)
+prints = os.path.join(state, "token-prints")
+sys.stdout.write(open(prints).read() if os.path.exists(prints) else sys.argv[1] + "\\n")
+"""
+
+# A git in front of the real one: for each push, fetch and ls-remote it notes the GIT_CONFIG_KEY_n and
+# GIT_CONFIG_VALUE_n pairs it was given, as a JSON line in git-network, then runs the real git.
+GIT_SPY = """#!/usr/bin/env python3
+import json, os, sys
+state = os.environ["LOOP_TEST_STATE"]
+args = sys.argv[1:]
+words = [a for a in args if not a.startswith("-")]
+i, sub = 0, None
+while i < len(args):
+    if args[i] in ("-c", "-C"):
+        i += 2
+    elif args[i].startswith("-"):
+        i += 1
+    else:
+        sub = args[i]
+        break
+if sub in ("push", "fetch", "ls-remote", "pull", "clone"):
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pairs = [[os.environ.get("GIT_CONFIG_KEY_%d" % n), os.environ.get("GIT_CONFIG_VALUE_%d" % n)]
+             for n in range(count)]
+    # What the pipe the loop's helper names holds: the spy reads it, as the helper would.
+    piped = None
+    helpers = [v for k, v in pairs if k == "credential.helper" and v]
+    if helpers:
+        try:
+            piped = os.read(int(helpers[-1].split()[-1]), 4096).decode()
+        except (OSError, ValueError):
+            piped = "unreadable"
+    seen = {k: os.environ.get(k) for k in ("GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "GIT_CONFIG_GLOBAL",
+                                            "GIT_CONFIG_NOSYSTEM", "GH_TOKEN", "GIT_LFS_SKIP_SMUDGE",
+                                            "GIT_NO_LAZY_FETCH")}
+    with open(os.path.join(state, "git-network"), "a") as f:
+        f.write(json.dumps({"sub": sub, "pairs": pairs, "env": seen, "piped": piped,
+                            "values": [v for k, v in os.environ.items()]}) + "\\n")
+os.execv(REAL, [REAL] + args)
+"""
+
+
+class TestGitHubTokenCommand(unittest.TestCase):
+    """github_token_command (#872): every gh call and every push and fetch of the loop's run on the token it prints,
+    fetched again once it's 50 minutes old; a failure pauses the loop, never blocks, and never falls back to the
+    person's own login. TestAPass's fixture, without its tests."""
+
+    tearDown, lines, raw_lines, status, calls, comments, go = (
+        TestAPass.tearDown, TestAPass.lines, TestAPass.raw_lines, TestAPass.status, TestAPass.calls,
+        TestAPass.comments, TestAPass.go)
+
+    def setUp(self):
+        TestAPass.setUp(self)
+        tmp = Path(self.tmp.name)
+        command = tmp / "bin" / "token-command"
+        command.write_text(TOKEN_COMMAND)
+        self.cfg["github_token_command"] = "{} {} {}".format(
+            shlex.quote(sys.executable), shlex.quote(str(command)), MINTED)
+        spy = tmp / "bin" / "git"
+        spy.write_text(GIT_SPY.replace("REAL", repr(shutil.which("git"))))
+        spy.chmod(spy.stat().st_mode | stat.S_IEXEC)
+        # origin here is a bare folder, not https://github.com: the config check has its own tests below.
+        remote = mock.patch.object(loop.Loop, "token_config_problem", return_value=None)
+        remote.start()
+        self.addCleanup(remote.stop)
+        # The stand-in agents aren't claude: the check that every role is held has its own tests below.
+        held = mock.patch.object(loop.Loop, "token_hold_problem", return_value=None)
+        held.start()
+        self.addCleanup(held.stop)
+        # gh's private folder goes here, never in the real ~/.config/gh.
+        self.gh_home = tmp / "gh-home"
+        home = mock.patch.object(loop, "gh_token_home", return_value=self.gh_home)
+        home.start()
+        self.addCleanup(home.stop)
+
+    def tokens(self):
+        path = self.state / "gh-tokens"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def network(self):
+        path = self.state / "git-network"
+        return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+
+    def token_calls(self):
+        path = self.state / "token-calls"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def test_it_is_empty_by_default_and_only_the_machine_sets_it(self):
+        self.assertEqual(loop.DEFAULTS["github_token_command"], "")
+        self.assertIn("github_token_command", loop.MACHINE_KEYS)
+        self.assertNotIn("github_token_command", loop.PROJECT_KEYS)
+
+    def test_unset_the_loop_gives_gh_no_token_of_its_own_and_git_no_header(self):
+        self.cfg["github_token_command"] = ""
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GH_TOKEN", None)
+            self.assertEqual(self.go(), 0)
+        self.assertTrue(self.tokens())
+        self.assertEqual(set(self.tokens()), {""})
+        self.assertTrue(self.network())
+        for call in self.network():
+            self.assertFalse([v for k, v in call["pairs"] if k == "credential.helper" and "git_token_helper" in v],
+                             call)
+            self.assertIsNone(call["piped"])
+        self.assertEqual(self.token_calls(), 0)
+
+    def test_every_gh_call_gets_the_token_the_command_prints(self):
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any(c.startswith("pr create") for c in self.calls()), self.calls())
+        # gh-cwds has a line a call, where a call's body can run over several lines of gh-calls.
+        self.assertEqual(len(self.tokens()), len((self.state / "gh-cwds").read_text().splitlines()))
+        self.assertEqual(set(self.tokens()), {MINTED})
+        # From the private folder, never gh's environment, where another process of yours could read it.
+        self.assertEqual(set((self.state / "gh-env-tokens").read_text().splitlines()), {""})
+
+    def test_gh_never_takes_a_token_from_the_loops_own_environment(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "the-persons-own", "GITHUB_TOKEN": "the-persons-own"}):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(set(self.tokens()), {MINTED})
+
+    def test_ghs_folder_is_private_and_gone_after_the_run(self):
+        seen = []
+        real = loop.Loop.gh
+
+        def gh(this, *args, **kwargs):
+            if this.gh_dir is not None:
+                seen.append((stat.S_IMODE(os.stat(this.gh_dir).st_mode),
+                             stat.S_IMODE(os.stat(this.gh_dir / "hosts.yml").st_mode)))
+            return real(this, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "gh", gh):
+            self.assertEqual(self.go(), 0)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(0o700, 0o600)})
+        self.assertEqual(stat.S_IMODE(os.stat(self.gh_home).st_mode), 0o700)
+        self.assertEqual(list(self.gh_home.iterdir()), [])
+
+    def test_after_the_folder_is_dropped_gh_refuses_rather_than_run_on_another_login(self):
+        run = loop.Loop(self.work, self.cfg)
+        self.assertEqual(run.gh("api", "user")[0], 0)
+        run.drop_gh_config()
+        self.assertIsNone(run.token)
+        before = len(self.tokens())
+        with mock.patch.object(loop.Loop, "github_token", return_value=(MINTED, None)):
+            code, out = run.gh("api", "user")
+        self.assertEqual(code, 1)
+        self.assertIn("gh's private folder for the token is gone", out)
+        self.assertEqual(len(self.tokens()), before)
+
+    def test_a_home_folder_open_to_others_or_a_link_is_refused(self):
+        self.gh_home.mkdir(mode=0o755)
+        os.chmod(self.gh_home, 0o755)
+        token, why = loop.Loop(self.work, self.cfg).github_token()
+        self.assertIsNone(token)
+        self.assertIn("only you can open", why)
+        os.rmdir(self.gh_home)
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        os.symlink(elsewhere, self.gh_home)
+        token, why = loop.Loop(self.work, self.cfg).github_token()
+        self.assertIsNone(token)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_a_folder_a_dead_run_left_is_swept_and_a_live_ones_kept(self):
+        self.gh_home.mkdir(mode=0o700)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        left = self.gh_home / "run-{}-abc".format(dead.pid)
+        left.mkdir()
+        (left / "hosts.yml").write_text("x")
+        live = self.gh_home / "run-{}-def".format(os.getppid())
+        live.mkdir()
+        run = loop.Loop(self.work, self.cfg)
+        self.assertEqual(run.github_token(), (MINTED, None))
+        self.assertFalse(left.exists())
+        self.assertTrue(live.exists())
+        run.drop_gh_config()
+
+    def test_every_claude_session_is_denied_the_token_folder_and_without_the_key_none_is(self):
+        self.cfg.update(agent="claude", reader_agent="claude", network_allow=["github.com"])
+        for which, kwargs in (("agent", {}), ("reader_agent", {}), ("reader_agent", {"confine": True})):
+            with self.subTest(which=which, **kwargs):
+                cmd, why = loop.Loop(self.work, self.cfg).argv(which, **kwargs)
+                self.assertIsNone(why)
+                settings = json.loads(cmd[cmd.index("--settings") + 1])
+                rules = settings["permissions"]["deny"]
+                self.assertIn("Read(/{})".format(self.gh_home), rules)
+                self.assertIn("Read(/{}/**)".format(self.gh_home), rules)
+        self.cfg["github_token_command"] = ""
+        cmd, _ = loop.Loop(self.work, self.cfg).argv("agent")
+        text = " ".join(cmd)
+        self.assertNotIn(str(self.gh_home), text)
+
+    def test_a_repo_config_changed_after_the_start_stops_the_push_itself(self):
+        # Clean at run's start, where it's asked with no folder; then each push or fetch asks again, in its folder.
+        def problem(this, cwd=None):
+            return None if cwd is None else "its git config sets url.x.insteadof"
+
+        with mock.patch.object(loop.Loop, "token_config_problem", problem):
+            self.go()
+        self.assertFalse([c for c in self.network() if c["sub"] in ("push", "fetch")], self.network())
+        self.assertFalse([c for c in self.calls() if c.startswith("pr create")])
+
+    def test_every_push_and_fetch_gets_the_token_through_a_pipe_with_no_other_helper_or_hook(self):
+        self.assertEqual(self.go(), 0)
+        subs = {call["sub"] for call in self.network()}
+        self.assertIn("push", subs)
+        self.assertIn("fetch", subs)
+        for call in self.network():
+            pairs = call["pairs"]
+            # Every helper named before it cleared, so none is asked for the token or stores it; then the loop's own.
+            helpers = [v for k, v in pairs if k == "credential.helper"]
+            self.assertEqual(helpers[-2], "", call)
+            self.assertIn(str(loop.TOKEN_HELPER), helpers[-1])
+            self.assertEqual(call["piped"], MINTED)
+            self.assertIn(["credential.interactive", "false"], pairs)
+            self.assertIn(["core.askPass", loop.ASKPASS_FAILS], pairs)
+            self.assertIn(["core.hooksPath", "/dev/null"], pairs)
+            self.assertEqual(call["env"], {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": loop.ASKPASS_FAILS,
+                                           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                                           "GH_TOKEN": None, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_NO_LAZY_FETCH": "1"})
+            # The helper's python runs isolated: no site folder or .pth file runs where the token is read.
+            self.assertIn(" -I -S ", helpers[-1])
+            # In no environment variable and no config value: only the pipe has it.
+            self.assertFalse([v for v in call["values"] if MINTED in v])
+            self.assertFalse([v for _, v in pairs if MINTED in v])
+
+    def test_a_pre_push_hook_runs_without_it_and_not_with_it(self):
+        hook = self.work / ".git" / "hooks" / "pre-push"
+        hook.write_text("#!/bin/sh\necho ran >> {}\n".format(shlex.quote(str(self.state / "hook-ran"))))
+        hook.chmod(0o755)
+        self.assertEqual(self.go(), 0)
+        self.assertFalse((self.state / "hook-ran").exists())
+        self.cfg["github_token_command"] = ""
+        (self.state / "issues.json").write_text(json.dumps([issue(13)]))
+        self.assertEqual(self.go(), 0)
+        self.assertTrue((self.state / "hook-ran").exists())
+
+    def test_the_token_is_kept_50_minutes_then_fetched_again(self):
+        run = loop.Loop(self.work, self.cfg)
+        for at, calls in ((0, 1), (49 * 60, 1), (50 * 60 + 1, 2), (51 * 60, 2)):
+            with mock.patch.object(loop, "token_clock", return_value=1000 + at):
+                self.assertEqual(run.github_token(), (MINTED, None))
+            self.assertEqual(self.token_calls(), calls, at)
+
+    def test_a_failing_command_pauses_the_loop_without_gh_labels_or_its_output(self):
+        (self.state / "token-fails").write_text("7")
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.tokens(), [])  # gh never ran, so nothing ran on the person's own login
+        self.assertFalse([c for c in self.network() if c["sub"] == "push"])
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("github_token_command failed: exit 7", errors[0])
+        self.assertIn("no issue is taken", errors[0])
+        self.assertNotIn("failing mint", (self.work / ".loop" / "loop.log").read_text())
+
+    def test_a_command_that_prints_nothing_or_not_a_token_pauses_without_showing_it(self):
+        for printed, said in (("\n", "printed no token"), ("two words\n", "what it printed isn't a token"),
+                              ("one\nline-two\n", "what it printed isn't a token")):
+            with self.subTest(printed=printed):
+                (self.state / "token-prints").write_text(printed)
+                (self.work / ".loop" / "loop.log").unlink(missing_ok=True)
+                self.assertEqual(self.go(), 0)
+                text = (self.work / ".loop" / "loop.log").read_text()
+                self.assertIn(said, text)
+                for word in printed.split():
+                    self.assertNotIn(word, text)
+        self.assertEqual(self.tokens(), [])
+
+    def test_with_the_token_back_the_paused_issue_is_taken(self):
+        (self.state / "token-fails").write_text("7")
+        self.assertEqual(self.go(), 0)
+        (self.state / "token-fails").unlink()
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any(c.startswith("pr create") for c in self.calls()), self.calls())
+
+    def test_a_block_with_no_token_pauses_the_issue_and_touches_no_label(self):
+        (self.state / "token-fails").write_text("7")
+        run = loop.Loop(self.work, self.cfg)
+        with self.assertRaises(loop.TokenDown) as raised:
+            run.block(12, "the tests failed")
+        self.assertIn("github_token_command failed: exit 7", raised.exception.why)
+        self.assertEqual(self.tokens(), [])
+
+    def test_a_worker_whose_token_goes_leaves_its_issue_stopped_not_blocked(self):
+        run = loop.Loop(self.work, self.cfg)
+
+        def process(this, issue):
+            raise loop.TokenDown("github_token_command failed: exit 7")
+
+        with mock.patch.object(loop.Loop, "process", process), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run.worker(issue(12), None)
+        row = next(r for r in self.status()["issues"] if r["number"] == 12)
+        self.assertEqual(row["state"], "stopped")
+        self.assertIn("exit 7", row["note"])
+        self.assertEqual(self.tokens(), [])
+        self.assertFalse([c for c in self.calls() if "--add-label" in c] if (self.state / "gh-calls").exists() else [])
+        self.assertTrue(any("ERROR" in l and "exit 7" in l and "left as it was" in l for l in self.lines()))
+
+    def test_a_refresh_that_fails_mid_run_stops_the_issue_and_labels_nothing(self):
+        # Fetches work until the build has run; every fetch is past the 50 minutes, so each call asks again.
+        (self.state / "token-fails-when").write_text("build-env")
+        clock = itertools.count(0, 3600)
+        with mock.patch.object(loop, "token_clock", side_effect=lambda: next(clock)):
+            self.assertEqual(self.go(), 0)
+        self.assertTrue((self.state / "build-env").exists())
+        calls = self.calls()
+        self.assertFalse([c for c in calls if self.cfg["blocked_label"] in c or c.startswith("issue comment")], calls)
+        self.assertFalse([c for c in calls if c.startswith("pr create")], calls)
+        row = next(r for r in self.status()["issues"] if r["number"] == 12)
+        self.assertEqual(row["state"], "stopped", row)
+        self.assertIn("github_token_command failed: exit 3", row["note"])
+        # With the command working again, the issue is taken again and finished.
+        (self.state / "token-fails-when").unlink()
+        self.assertEqual(self.go(), 0)
+        self.assertTrue([c for c in self.calls() if c.startswith("pr create")], self.calls())
+
+    def test_the_token_reaches_no_file_comment_or_agent(self):
+        built = []
+        real = loop.env_for_agents
+
+        def env_for_agents(*args, **kwargs):
+            env = real(*args, **kwargs)
+            built.append(dict(env))
+            return env
+
+        with mock.patch.object(loop, "env_for_agents", env_for_agents):
+            self.assertEqual(self.go(), 0)
+        self.assertTrue(built)
+        for env in built:  # every agent's environment, and agents_env() builds on these
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertFalse([k for k, v in env.items() if MINTED in v])
+        for needle in (MINTED,):
+            for path in (self.work / ".loop").rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(needle, path.read_text(errors="replace"), path)
+            for body in self.comments():
+                self.assertNotIn(needle, body)
+            for call in self.calls():
+                self.assertNotIn(needle, call)
+        for step in ("plan", "build", "review"):
+            self.assertNotIn("GH_TOKEN", json.loads((self.state / (step + "-env")).read_text()), step)
+
+    def test_a_block_with_the_token_keeps_its_own_reason(self):
+        self.cfg["max_rounds"] = 1
+        (self.state / "verdict").write_text("FIX: still failing")
+        self.assertEqual(self.go(), 0)
+        row = next(r for r in self.status()["issues"] if r["number"] == 12)
+        self.assertEqual(row["state"], "blocked")
+        self.assertTrue(row["note"], row)
+        self.assertIn("still failing", self.comments()[0])
+
+    def test_a_remote_the_token_cant_reach_stops_the_run_before_any_gh(self):
+        with mock.patch.object(loop.Loop, "token_config_problem", return_value="the origin remote is elsewhere"):
+            self.assertEqual(self.go(), 1)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("github_token_command in loop.json: the origin remote is elsewhere, so no issue is taken",
+                      errors[0])
+        self.assertEqual(self.tokens(), [])
+
+    def test_a_command_that_isnt_a_string_stops_the_run(self):
+        self.cfg["github_token_command"] = ["mint"]
+        self.assertEqual(self.go(), 1)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("github_token_command in loop.json", errors[0])
+        self.assertIn("isn't a string", errors[0])
+        self.assertEqual(self.token_calls(), 0)
+
+
+class TestGitHubTokenHold(unittest.TestCase):
+    """github_token_command only where every place model-written code runs is held (#872, Pat 2026-12-12): each role
+    claude or ollama, network_allow set, and sandbox_commands on and working."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+        self.cfg = dict(loop.DEFAULTS, github_token_command="mint", agent="claude", reader_agent="claude",
+                        network_allow=["github.com"], sandbox_commands=True)
+        sandboxed = mock.patch.object(loop.Loop, "sandboxed", return_value=True)
+        self.sandboxed = sandboxed.start()
+        self.addCleanup(sandboxed.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def problem(self, **changes):
+        return loop.Loop(self.work, dict(self.cfg, **changes)).token_hold_problem()
+
+    def test_claude_everywhere_with_both_sandboxes_is_held(self):
+        self.assertIsNone(self.problem())
+        self.assertIsNone(self.problem(agent="claude -p --permission-mode acceptEdits", review_agent="ollama:qwen3"))
+
+    def test_without_network_allow_a_builds_shell_isnt_held(self):
+        self.assertIn("network_allow isn't set", self.problem(network_allow=None))
+
+    def test_a_role_no_sandbox_holds_is_refused_naming_it(self):
+        for role, value in (("agent", "codex"), ("reader_agent", "codex"), ("agent", "kiro"),
+                            ("agent", "copilot:gpt-5"), ("agent", "/usr/local/bin/my-agent -p"),
+                            ("step_back_agent", "codex")):
+            with self.subTest(role=role, value=value):
+                why = self.problem(**{role: value})
+                self.assertIn(role, why)
+                self.assertIn("no sandbox holds", why)
+
+    def test_a_rules_or_an_on_fails_role_counts_too(self):
+        rule = {"name": "docs", "labels": ["documentation"], "agent": "codex"}
+        self.assertIn('rule "docs"', self.problem(model_rules=[rule]))
+        rule = {"name": "docs", "labels": ["documentation"], "on_fail": {"reader_agent": "codex"}}
+        self.assertIn("on_fail", self.problem(model_rules=[rule]))
+        self.assertIn("on_fail", self.problem(on_fail={"agent": "codex"}))
+
+    def test_a_claude_with_its_own_settings_is_refused(self):
+        self.assertIn("--settings of its own", self.problem(agent="claude -p --settings {}"))
+
+    def test_commands_outside_sandbox_exec_are_refused(self):
+        self.sandboxed.return_value = False
+        self.assertIn("sandbox_commands", self.problem())
+
+
+class TestGitHubTokenConfig(unittest.TestCase):
+    """With github_token_command set, each remote the loop uses has to be https://github.com/ in every URL and push
+    URL, and the repo's own config may hold nothing that could send a request elsewhere, or a push would go on
+    another login or take the token with it (#872)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name) / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        self.cfg = dict(loop.DEFAULTS, github_token_command="mint", sandbox_commands=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def problem(self, url="https://github.com/o/r.git", *config):
+        if url:
+            git(self.work, "remote", "add", "origin", url)
+        for key, value in config:
+            git(self.work, "config", "--add", key, value)
+        return loop.Loop(self.work, self.cfg).token_config_problem()
+
+    def test_an_https_github_origin_is_fine(self):
+        self.assertIsNone(self.problem())
+
+    def test_a_setting_of_the_persons_own_elsewhere_doesnt_count(self):
+        # Global and system config don't apply to the token's git, so they don't count here either.
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.proxy",
+                                          "GIT_CONFIG_VALUE_0": "http://elsewhere.test"}):
+            self.assertIsNone(self.problem())
+
+    def test_ssh_or_another_host_is_refused_naming_the_remote(self):
+        for url in ("git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "https://gitlab.com/o/r.git",
+                    "https://github.com.example.test/o/r.git", "http://github.com/o/r.git"):
+            with self.subTest(url=url):
+                shutil.rmtree(self.work / ".git")
+                subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+                why = self.problem(url)
+                self.assertIn("remote.origin.url", why)
+                self.assertIn("https://github.com/", why)
+
+    def test_a_push_url_elsewhere_is_refused(self):
+        why = self.problem("https://github.com/o/r.git", ("remote.origin.pushurl", "git@github.com:o/r.git"))
+        self.assertIn("remote.origin.pushurl", why)
+
+    def test_a_second_url_elsewhere_is_refused(self):
+        why = self.problem("https://github.com/o/r.git", ("remote.origin.url", "https://gitlab.com/o/r.git"))
+        self.assertIn("remote.origin.url", why)
+
+    def test_a_rewrite_an_http_setting_or_a_proxy_in_the_repo_is_refused_naming_its_key_not_its_value(self):
+        for key, value in (("url.git@github.com:.insteadOf", "https://github.com/"),
+                           ("url.https://elsewhere.test/.pushInsteadOf", "https://github.com/"),
+                           ("http.proxy", "http://elsewhere.test"), ("http.https://github.com/.sslVerify", "false"),
+                           ("core.sshCommand", "ssh -i key"), ("core.askPass", "/bin/echo"),
+                           ("remote.origin.proxy", "http://elsewhere.test"), ("remote.origin.vcs", "elsewhere"),
+                           ("protocol.ext.allow", "always")):
+            with self.subTest(key=key):
+                shutil.rmtree(self.work / ".git")
+                subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+                why = self.problem("https://github.com/o/r.git", (key, value))
+                self.assertIsNotNone(why)
+                self.assertNotIn(value, why)
+
+    def test_a_fork_remote_is_held_to_it_too(self):
+        self.cfg["fork"] = "pat/r"
+        git(self.work, "remote", "add", "fork", "git@github.com:pat/r.git")
+        why = self.problem()
+        self.assertIn("remote.fork.url", why)
+
+    def test_a_missing_origin_is_refused(self):
+        self.assertIn("origin", self.problem(None))
+
+    def test_a_url_with_credentials_in_it_is_never_shown(self):
+        hidden = ":".join(("user", "pass" + "word"))
+        why = self.problem("https://{}@gitlab.com/o/r.git".format(hidden))
+        self.assertNotIn(hidden, why)
+
+
+class TestGitHubTokenGitConfig(unittest.TestCase):
+    """The environment the loop gives a git that reaches GitHub (#872), run through the real git and the real helper:
+    the token comes from the pipe for github.com alone, and no helper the machine or the clone names is asked for it,
+    handed it to store, or asked in its place."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self.tmp.name)
+        self.work = tmp / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        self.asked = tmp / "asked"
+        helper = "!f() {{ echo \"$1\" >> {}; }}; f".format(shlex.quote(str(self.asked)))
+        git(self.work, "config", "credential.helper", helper)
+        git(self.work, "config", "credential.https://github.com.helper", helper)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def quiet(self):
+        """No prompt, and none of the machine's own git config, whose helper (a keychain, say) would answer first
+        and leave the clone's unasked."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")}
+        return dict(env, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/usr/bin/false", SSH_ASKPASS="/usr/bin/false",
+                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def credential(self, action, env, host="github.com", fds=()):
+        lines = "protocol=https\nhost={}\n".format(host)
+        if action == "approve":
+            lines += "username=x-access-token\npassword=" + MINTED + "\n"
+        return subprocess.run(["git", "credential", action], cwd=self.work, env=env, capture_output=True, text=True,
+                              input=lines + "\n", timeout=30, pass_fds=fds)
+
+    def piped(self):
+        read, write = os.pipe()
+        os.write(write, MINTED.encode())
+        os.close(write)
+        self.addCleanup(os.close, read)
+        return read
+
+    def test_without_it_the_clones_helpers_are_asked(self):
+        self.credential("fill", self.quiet())
+        self.assertTrue(self.asked.exists())
+
+    def test_with_it_github_gets_the_token_from_the_pipe_and_no_other_helper_is_asked(self):
+        read = self.piped()
+        # The loop's own environment, not quiet()'s: no askpass of the test's, and the machine's config as it is.
+        done = self.credential("fill", loop.token_git_env(dict(os.environ), read), fds=(read,))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("username=x-access-token\n", done.stdout)
+        self.assertIn("password={}\n".format(MINTED), done.stdout)
+        self.assertFalse(self.asked.exists())
+
+    def test_with_it_another_host_gets_nothing_and_nobody_is_asked(self):
+        read = self.piped()
+        done = self.credential("fill", loop.token_git_env(dict(os.environ), read), host="gitlab.com", fds=(read,))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn(MINTED, done.stdout + done.stderr)
+        self.assertFalse(self.asked.exists())
+
+    def test_with_it_no_helper_is_handed_the_token_to_store(self):
+        read = self.piped()
+        self.credential("approve", loop.token_git_env(dict(os.environ), read), fds=(read,))
+        self.assertFalse(self.asked.exists())
+
+    def test_the_helper_answers_once_and_only_get(self):
+        helper = loop.TOKEN_HELPER
+        for action in ("store", "erase"):
+            read = self.piped()
+            done = subprocess.run([sys.executable, str(helper), str(read), action], pass_fds=(read,), text=True,
+                                  input="protocol=https\nhost=github.com\n", capture_output=True, timeout=30)
+            self.assertEqual(done.stdout, "", action)
+        read = self.piped()
+        args = [sys.executable, str(helper), str(read), "get"]
+        first = subprocess.run(args, pass_fds=(read,), text=True, input="protocol=https\nhost=github.com\n",
+                               capture_output=True, timeout=30)
+        second = subprocess.run(args, pass_fds=(read,), text=True, input="protocol=https\nhost=github.com\n",
+                                capture_output=True, timeout=30)
+        self.assertIn(MINTED, first.stdout)
+        self.assertEqual(second.stdout, "")
