@@ -5687,13 +5687,12 @@ class AzureHost:
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
 
-    def ready_to_run(self):
+    def ready_to_run(self, ready_label=None):
         """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
-        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
-        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
-        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
-        line. The work item permissions show in the reads the run makes, and a refused tag change blocks that one
-        item with its HTTP status."""
+        project and the repository readable, the identity holding each repository permission GIT_NEEDED names, and,
+        given the ready tag, able to change the tags of the first work item carrying it. An answer that leaves a
+        permission out counts as lacking it. Administrators are evaluated as anyone else is, so an admin's sign-in
+        passes only on what it was granted. The client's own line is held back, so a stop is one line."""
         held, self.client.log = self.client.log, lambda line: None
         try:
             project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
@@ -5701,15 +5700,37 @@ class AzureHost:
             found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
                 {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
                     project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
+            evaluated = {e.get("permissions") for e in found.get("evaluations") or []
+                         if isinstance(e, dict) and e.get("value") is True}
+            lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
+            if lacking:
+                return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+            return self.can_edit(ready_label) if ready_label else None
         except self.ado.AzureDevOpsError as err:
             return str(err)
         finally:
             self.client.log = held
-        held = {e.get("permissions") for e in found.get("evaluations") or []
-                if isinstance(e, dict) and e.get("value") is True}
-        lacking = [name for name, bit in self.GIT_NEEDED if bit not in held]
-        if lacking:
-            return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+
+    def can_edit(self, label):
+        """None, or why Azure DevOps would refuse taking label off the first open work item carrying it: the change
+        the loop makes when it opens a pull request, sent with validateOnly, so nothing is saved. The work items'
+        permissions live on their area, which the permission evaluation above doesn't read, so the change itself is
+        asked. With no work item ready there's nothing to ask about yet, and a tag change refused later is an ERROR
+        line then."""
+        code, out = self.list_ready(label)
+        if code != 0:
+            return out.strip()[:200]
+        ready = json.loads(out)
+        if not ready:
+            return None
+        number = ready[0]["number"]
+        tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
+        try:
+            self.client.call("validate_work_item", id=number, body=[
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+        except self.ado.AzureDevOpsError as err:
+            return ("the identity az signs in as can't change the tags of work item #{} ({}), which takes Edit work "
+                    "items in this node on its area").format(number, err)
         return None
 
     # -- pull requests --------------------------------------------------
@@ -9970,7 +9991,7 @@ class Loop:
         reopened = self.reopened.pop(number, None)
         if reopened:
             # The push updated the pull request that's open: no second one.
-            self.host.remove_label(number, self.cfg["ready_label"])
+            self.take_ready_off(number)
             self.log("SCALE", "PR updated " + reopened["url"], number)
             looked = self.rounds.get(number, {}).get("context")
             if looked:
@@ -10006,7 +10027,7 @@ class Loop:
                                         "{} (#{})".format(issue["title"], number), body, issue=number)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
-        self.host.remove_label(number, self.cfg["ready_label"])
+        self.take_ready_off(number)
         url = out.strip().splitlines()[-1]
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
@@ -10014,6 +10035,15 @@ class Loop:
         self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
+
+    def take_ready_off(self, number):
+        """Take the ready label off once the pull request is open. On Azure DevOps a refusal is an ERROR line naming
+        the work item, since the item would otherwise stay ready with nothing said (REQ-010); GitHub's is as it
+        was."""
+        code, out = self.host.remove_label(number, self.cfg["ready_label"])
+        if code != 0 and isinstance(self.host, AzureHost):
+            self.log("ERROR", "couldn't take {} off work item #{}, so it still reads as ready: {}".format(
+                self.cfg["ready_label"], number, out.strip())[:300], number)
 
     def label_pr(self, url, number):
         """With label_own_prs true and review_label set, put review_label on the pull request at url, so
@@ -10891,11 +10921,12 @@ class Loop:
                 self.log("ERROR", "fork in loop.json: {}, so no issue is taken".format(why)[:200])
                 return 1
         if isinstance(self.host, AzureHost):
-            why = self.host.ready_to_run()
+            why = self.host.ready_to_run(self.cfg["ready_label"])
             if why:
                 self.log("ERROR", "Azure DevOps: {}, so no work item is taken. The loop needs az installed and "
-                                  "signed in as an identity with the repository's {}".format(
-                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:300])
+                                  "signed in as an identity with the repository's {}, and Edit work items in this "
+                                  "node on the work items' area".format(
+                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:400])
                 return 1
         # After the fork's pin, which settles whose labels gh lists. Without the ready label nothing is ever
         # listed, and without the blocked one every block fails, so neither waits for an issue to show it (#717).

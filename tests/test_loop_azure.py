@@ -1137,6 +1137,21 @@ class AzureRun(ARun, unittest.TestCase):
                             for line in self.log()), self.log())
         self.assertEqual(len(self.fake.named("create_pull_request")), 1)
 
+    def test_a_ready_tag_the_loop_cant_take_off_is_an_error_naming_the_work_item(self):
+        real = self.boards.update
+
+        def refuse(call):
+            return 403, {"message": "refused"}, {}
+        self.fake.handle("update_work_item", refuse)
+        self.go()
+        self.assertEqual(len(self.fake.named("create_pull_request")), 1)
+        self.assertEqual(self.boards.item_tags(3), ["loop-ready"])
+        named = [line for line in self.log() if " #3 ERROR " in line]
+        self.assertEqual(len(named), 1, self.log())
+        self.assertIn("couldn't take loop-ready off work item #3", named[0])
+        self.assertIn("HTTP 403", named[0])
+        self.fake.handle("update_work_item", real)
+
     def test_a_work_item_whose_rounds_run_out_is_tagged_blocked_with_one_comment_and_no_pull_request(self):
         (self.agent_state / "verdict").write_text("FIX")
         self.go()
@@ -1205,6 +1220,45 @@ class AzureSignIn(ARun, unittest.TestCase):
     def test_an_answer_missing_an_evaluation_counts_as_lacking_it(self):
         self.boards.drop_evaluation = 16384
         self.assertIn("Contribute to pull requests", self.stopped("lacks"))
+
+    def test_an_identity_that_cant_edit_work_items_stops_before_taking_one(self):
+        self.boards.add(2, "Two", tags=["loop-ready-later"])
+        self.boards.edit_denied = True
+        for command in ("run", "run-one"):
+            with self.subTest(command):
+                if command == "run-one":
+                    self.setUp()
+                    self.boards.add(2, "Two", tags=["loop-ready-later"])
+                    self.boards.edit_denied = True
+                line = self.stopped("can't change the tags of work item #3", command)
+                self.assertIn("HTTP 403", line)
+                self.assertIn("Edit work items in this node", line)
+                (asked,) = self.fake.named("validate_work_item")
+                self.assertEqual(asked["query"]["validateOnly"], "true")
+                self.assertEqual(asked["params"]["id"], "3")
+                self.assertEqual(asked["body"], [{"op": "add", "path": "/fields/System.Tags", "value": ""}])
+
+    def test_the_check_saves_nothing(self):
+        self.boards.add(4, "Four", tags=["bug", "LOOP-READY"])
+        self.boards.items[3]["fields"]["System.Tags"] = "later"
+        self.assertIsNone(self.host.ready_to_run("loop-ready"))
+        (asked,) = self.fake.named("validate_work_item")
+        self.assertEqual(asked["params"]["id"], "4")
+        self.assertEqual(asked["body"][0]["value"], "bug")
+        self.assertEqual(self.boards.item_tags(4), ["bug", "LOOP-READY"])
+        self.assertEqual(self.boards.items[4]["rev"], 1)
+        self.assertEqual(self.fake.named("update_work_item"), [])
+
+    def test_a_ready_list_that_cant_be_read_stops_the_run(self):
+        self.boards.fail["wiql"] = (403, {})
+        self.assertIn("HTTP 403", self.stopped("azure-devops wiql"))
+        self.assertEqual(self.fake.named("validate_work_item"), [])
+
+    def test_with_nothing_ready_there_is_nothing_to_ask(self):
+        self.boards.items.pop(3)
+        self.boards.edit_denied = True
+        self.assertIsNone(self.host.ready_to_run("loop-ready"))
+        self.assertEqual(self.fake.named("validate_work_item"), [])
 
     def test_a_missing_tag_warns_rather_than_stops(self):
         self.boards.tags.remove("loop:blocked")

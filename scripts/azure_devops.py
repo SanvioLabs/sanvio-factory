@@ -312,6 +312,9 @@ CALLS = {
     "work_items": _call("GET", "{project}/_apis/wit/workitems", "7.1"),
     "work_item": _call("GET", "{project}/_apis/wit/workitems/{id}", "7.1"),
     "update_work_item": _call("PATCH", "{project}/_apis/wit/workitems/{id}", "7.1", JSON_PATCH),
+    # The same change, checked and not saved: the start-up check that the identity can edit work items.
+    "validate_work_item": _call("PATCH", "{project}/_apis/wit/workitems/{id}", "7.1", JSON_PATCH,
+                                query={"validateOnly": "true"}),
     "add_comment": _call("POST", "{project}/_apis/wit/workItems/{id}/comments", "7.1-preview.4",
                          query={"format": "markdown"}),
     "type_states": _call("GET", "{project}/_apis/wit/workitemtypes/{type}/states", "7.1"),
