@@ -72,6 +72,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/copilot_guard.py`](
 
 **Do:** nothing unless you want Copilot builds. Then install GitHub Copilot CLI (1.0.125 was measured), run `copilot login` for Copilot's own models or run a local Ollama model, set `"agent": "copilot:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
 
+## 2026-12-11: A dollar budget per issue with max_issue_cost_usd
+
+`max_issue_cost_usd` in the factory's `loop.json`, or in a project's `projects` entry, caps the dollars one run of an issue may spend, from the cost its agents report. Before each agent starts, a run over it is blocked with `spent $X.XX this run, over max_issue_cost_usd $Y.YY`, and `run-one` exits 3 for it as it does for `max_issue_tokens`. It's checked only between agents, so a run can go over by up to one agent's spend. An agent that reports no cost counts as $0, and the first one in each run now gets a `BUDGET` line in `loop.log` saying so, whether or not a cost budget is set. Each history line gains `over_cap_cost_usd`. `0` or leaving it out means no budget, and any value that isn't a number above 0 stops `run` before it takes an issue. `max_issue_tokens` is unchanged; its docs now say it counts cache reads.
+
+**Needs:** 2026-12-05: Every streaming Claude agent stops at the issue's token cap; 2026-12-03: Run one named issue with run-one
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`README.md`](README.md), `CHANGELOG.md`.
+
+**Do:** nothing. To cap an issue's spend, set `max_issue_cost_usd` to a number of dollars above 0 in the factory's `loop.json`.
+
 ## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
 
 For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.

@@ -307,7 +307,9 @@ or one that didn't count, and `[]` with `step_back` off), `reason` (`plan-confli
 `cost_usd` (`null` when not reported), `over_cap_tokens` (how many of those
 tokens went past `max_issue_tokens`, and `0` with no cap, under it, or tokens
 not reported; a retro that runs after a pull request opens comes after the line
-is written, so its tokens aren't in either), and the `agent` and
+is written, so its tokens aren't in either), `over_cap_cost_usd` (the dollars
+past `max_issue_cost_usd`, to the cent, and `0` with no cap, under it, or cost
+not reported), and the `agent` and
 `reviewer` command names, never a path. A round's `fix_reasons` is what the
 review's `REASONS:` line gave for a FIX, from `tests-failed`,
 `untested-requirement`, `worked-around-tests` and `real-cost` in that order,
@@ -372,7 +374,32 @@ fresh budget, though `usage.json` keeps the earlier runs.
 Only a run that reports its tokens counts, so `codex`, `ollama` and a timed-out
 run add nothing, and the loop logs a `WARN` at start-up naming each such
 agent. `0` or empty means no budget; anything else that isn't a whole number
-above 0 stops the run before it takes an issue.
+above 0 stops the run before it takes an issue. The count is every token the
+agents report, cache reads included, so it follows how much context each turn
+reread more than what the run spent: a long session that rereads a large
+cached context passes the number at a fraction of the cost a fresh one would.
+
+**A dollar budget.** Set `max_issue_cost_usd` in `loop.json` to a number of
+dollars, such as `5` or `2.50`, and the loop adds up the cost each agent
+reports for one run of an issue (`cost_usd` in `usage.json`). Before each
+agent starts, at the same checks as `max_issue_tokens`, it compares: over the
+number, it starts no more agents and blocks the issue, and the block comment
+says `spent $X.XX this run, over max_issue_cost_usd $Y.YY`. What a build had
+committed before the check stays on its branch. Cost is checked only between
+agents, never while one works, so a run can go over by up to one agent's
+spend. An agent that reports no cost, such as `codex`, `ollama` or a run that
+timed out, counts as $0. The first one in a run gets one `BUDGET` line in
+`loop.log`, `<step> round <n> reported no cost, so max_issue_cost_usd can't
+see its spend`, whether or not a cost budget is set. An agent stopped over
+`max_issue_tokens` has no cost either, but its stop has a `BUDGET` line of its
+own instead. With both budgets set, whichever is passed first blocks the
+issue, and when both are passed at the same check the comment names the token
+budget. Like `max_issue_tokens`, it's a machine key: set it at the top level
+of the factory's `loop.json` or in a project's `projects` entry, never in a
+project's own `loop.json`. Relabelling the issue starts a fresh budget. `0`,
+`0.0` or leaving it out means no budget; anything else that isn't a number
+above 0, text, `true`, `false` or an empty string included, stops the run
+before it takes an issue with an `ERROR` line naming the key.
 
 A running loop keeps the code it started with: when [`scripts/loop.py`](scripts/loop.py) changes
 on disk under it, it logs one `STALE` line on an idle poll and carries on, and
@@ -432,6 +459,7 @@ keeps its default:
 | `builder_runs_tests` | `false` | Only `true` turns it on, and only for a `claude` build agent. The build agent may then run `test_command`, and nothing else new, inside its round, and is asked to fix what fails before it finishes. The loop still runs the tests after it and the reviewer still reads them. Measured on a local model, it took fewer rounds and about a quarter less time for the same scores |
 | `max_workers` | `1` | How many issues it works at once. Each runs its own agent sessions, so usage grows with it |
 | `max_issue_tokens` | `0` | Tokens one run of an issue may use before it's blocked. `0` means no budget. *A token budget* above has the detail |
+| `max_issue_cost_usd` | `0` | Dollars one run of an issue may spend, from the cost its agents report, before it's blocked. `0` means no budget. *A dollar budget* above has the detail |
 | `retro` | `false` | Only `true` turns it on. Each entry in `.loop/lessons.md` then gets findings on why the lesson reached the agent late, from one more `reader_agent` run over the run's session logs in `~/.claude/projects`, with the digest in `.loop/issue-N/evidence.md`. A finding that cites a record not in the logs is dropped, and one the logs don't bear out says `(unverified)`. A file [`CLAUDE.md`](CLAUDE.md) loaded may not appear in the logs, so a finding about one can say that wrongly. A session with no log, such as a Codex run, says `no session log`. It runs after the pull request opens or before the block, and if it fails, times out or is over budget, the entry says unclassified and the run ends the same. On a pass its tokens are in `usage.json` but not in that run's `history.jsonl` line |
 | `hours` | empty | When `run` and `review` may start something, in local time, such as `Mon-Fri 09:00-17:00`. Empty means any time; `--hours` replaces it for one run. *In working hours* below has the format |
 | `worktree_dir` | `~/.sanvio-loop/<repo>` | Where the build checkouts go. Keep it outside the clone: an agent started inside it loads this repo's [`CLAUDE.md`](CLAUDE.md) twice and stops to ask you to restart from the root |
@@ -1731,7 +1759,7 @@ needs `gh api user`.
 |---|---|
 | 0 | The issue ended with a pull request |
 | 2 | The issue was blocked |
-| 3 | The issue was blocked because this run went over `max_issue_tokens` |
+| 3 | The issue was blocked because this run went over `max_issue_tokens` or `max_issue_cost_usd` |
 | 1 | Anything else: a refusal, a failed read or check, an issue waiting on another, a stop |
 
 The code comes from the issue's row in `.loop/status.json`, and only when this
