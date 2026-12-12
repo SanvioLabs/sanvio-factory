@@ -20874,7 +20874,8 @@ class TestModelRules(unittest.TestCase):
         builds = [words for step, words in self.started() if step == "build"]
         self.assertEqual(builds, ["exec --sandbox workspace-write -m first-model -"])
         self.assertEqual(self.models_lines(), [
-            "#12 MODELS rule first: agent=first-model tester_agent=default reader_agent=default review_agent=default"])
+            "#12 MODELS rule first: agent=first-model tester_agent=default reader_agent=default review_agent=default "
+            "step_back_agent=default"])
 
     def test_labels_match_exactly(self):
         self.label(12, "Documentation")
@@ -20941,7 +20942,8 @@ class TestModelRules(unittest.TestCase):
         ([{"name": "small", "agent": "codex"}], 'rule "small" carries none of labels, paths, max_files or max_criteria'),
         ([{"name": "a\nb", "labels": [""]}], 'rule "a?b" has no labels'),
         ([{"name": "security", "labels": ["security"], "planner": "codex"}],
-         'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
+         'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent, review_agent or '
+         'step_back_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
          'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
@@ -20980,7 +20982,7 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(kinds[kinds.index("DISCOVER") + 1], "MODELS")
         self.assertEqual(self.models_lines(), [
             "#12 MODELS rule docs: agent=build-model tester_agent=default reader_agent=default "
-            "review_agent=review-model"])
+            "review_agent=review-model step_back_agent=default"])
 
     def test_rules_that_dont_match_log_no_rule_and_run_on_the_projects_models(self):
         self.cfg["model_rules"] = [DOCS]
@@ -20988,7 +20990,7 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.models_lines(), [
             "#12 MODELS no rule: agent=default tester_agent=default reader_agent=default "
-            "review_agent=project-model"])
+            "review_agent=project-model step_back_agent=default"])
         self.assertEqual(self.models(), [("plan", None), ("build", None), ("review", "project-model")])
 
     def test_without_rules_no_models_line_is_logged(self):
@@ -21006,7 +21008,7 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(line["v"], 2)
         self.assertEqual(line["model_rule"], "docs")
         self.assertEqual(line["models"], {"agent": "build-model", "tester_agent": None, "reader_agent": None,
-                                          "review_agent": "review-model"})
+                                          "review_agent": "review-model", "step_back_agent": None})
         self.assertEqual((line["agent"], line["reviewer"]), ("codex", "codex"))
         read = dashboard_data.history_line(raw[0])
         self.assertIsNotNone(read)
@@ -21018,7 +21020,7 @@ class TestModelRules(unittest.TestCase):
         line = self.history()[0]
         self.assertIsNone(line["model_rule"])
         self.assertEqual(line["models"], {"agent": None, "tester_agent": None, "reader_agent": None,
-                                          "review_agent": "project-model"})
+                                          "review_agent": "project-model", "step_back_agent": None})
 
     def test_two_issues_at_once_keep_their_own_models(self):
         (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation")),
@@ -21030,8 +21032,9 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual({line["issue"]: line["model_rule"] for line in self.history()}, {12: "docs", 13: None})
         self.assertEqual(sorted(self.models_lines()), [
             "#12 MODELS rule docs: agent=build-model tester_agent=default reader_agent=default "
-            "review_agent=review-model",
-            "#13 MODELS no rule: agent=default tester_agent=default reader_agent=default review_agent=default"])
+            "review_agent=review-model step_back_agent=default",
+            "#13 MODELS no rule: agent=default tester_agent=default reader_agent=default review_agent=default "
+            "step_back_agent=default"])
 
     def test_a_thread_that_picked_nothing_reads_the_projects_settings(self):
         runner = loop.Loop(self.work, dict(self.cfg, model_rules=[DOCS]))
@@ -21461,14 +21464,15 @@ class TestOnFail(unittest.TestCase):
         self.assertEqual(line["stepped_up_at"], 2)
         self.assertEqual(line["model_rule"], "docs")
         self.assertEqual(line["models"], {"agent": "strong-model", "tester_agent": None, "reader_agent": None,
-                                          "review_agent": "review-model"})
+                                          "review_agent": "review-model", "step_back_agent": None})
 
     RULE_REFUSED = (
         ("codex", 'rule "docs" has on_fail \'codex\', which isn\'t an object of roles'),
-        ({}, 'rule "docs" has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent and '
-             'review_agent'),
+        ({}, 'rule "docs" has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent, '
+             'review_agent and step_back_agent'),
         ({"planner": "codex"},
-         'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent or review_agent'),
+         'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent, review_agent or '
+         'step_back_agent'),
         ({"agent": "claude -p --model x"},
          'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
         ({"review_agent": 5},
@@ -21482,8 +21486,10 @@ class TestOnFail(unittest.TestCase):
     MACHINE_REFUSED = (
         ("codex", "'codex' isn't an object of roles"),
         (["agent"], "['agent'] isn't an object of roles"),
-        ({"planner": "codex"}, "it sets planner, which isn't agent, tester_agent, reader_agent or review_agent"),
-        ({"agent": "claude -p"}, "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro, opencode or copilot"),
+        ({"planner": "codex"},
+         "it sets planner, which isn't agent, tester_agent, reader_agent, review_agent or step_back_agent"),
+        ({"agent": "claude -p"},
+         "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro, opencode or copilot"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
@@ -22122,6 +22128,95 @@ class TestPlanCheck(unittest.TestCase):
 
 
 ROUND_REPLAN_ANSWER ="The approach is the problem: ping @someone. ROUND-REPLAN-MARKER\nVERDICT: REPLAN: wrong approach"
+
+
+class TestStepBackRule(unittest.TestCase):
+    """#910: a model rule, and a rule's on_fail, can set step_back_agent, so the step-back runs on the rule's model.
+    A rule that doesn't set it leaves the step-back where it was: the project's step_back_agent, else the matched
+    reader_agent, else the project's reader_agent."""
+
+    setUp, tearDown, go, lines, raw_lines, history = (TestAPass.setUp, TestAPass.tearDown, TestAPass.go,
+                                                      TestAPass.lines, TestAPass.raw_lines, TestAPass.history)
+    on = TestStepBack.on
+
+    def fixes(self, times, rounds=4):
+        """The first `times` reviews say FIX, with max_rounds rounds, and step_back on, as TestStepBackRounds has it."""
+        self.on()
+        self.cfg["max_rounds"] = rounds
+        (self.state / "fix-times").write_text(str(times))
+
+    def documentation(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation"))]))
+
+    def step_backs(self):
+        """The words after the command of each step-back the run started, in order."""
+        rows = (self.state / "agents-started").read_text().splitlines()
+        return [" ".join(row.split()[:-1]) for row in rows if row.split()[-1] == "step-back"]
+
+    def test_a_rules_step_back_agent_runs_the_step_back_on_its_model(self):
+        self.on()
+        self.documentation()
+        self.cfg["model_rules"] = [{"name": "docs", "labels": ["documentation"], "step_back_agent": "codex:sb-model"}]
+        self.assertEqual(self.go(), 0)
+        (words,) = self.step_backs()
+        self.assertIn("--sandbox read-only", words)
+        self.assertTrue(words.endswith("-m sb-model -"), words)
+        models = [l for l in self.lines() if l.split()[2] == "MODELS"]
+        self.assertTrue(models[0].endswith("step_back_agent=sb-model"), models)
+        self.assertEqual(self.history()[0]["models"]["step_back_agent"], "sb-model")
+
+    def test_a_rule_without_it_leaves_the_step_back_where_it_was(self):
+        rule = {"name": "docs", "labels": ["documentation"], "reader_agent": "codex:rule-reader"}
+        for name, project, labelled, expected in (
+                ("the project's step_back_agent first", "codex:project-sb", True, "-m project-sb -"),
+                ("then the matched rule's reader_agent", "", True, "-m rule-reader -"),
+                ("then the project's reader_agent", "", False, "")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.on()
+                if labelled:
+                    self.documentation()
+                self.cfg.update(model_rules=[rule], step_back_agent=project)
+                self.assertEqual(self.go(), 0)
+                (words,) = self.step_backs()
+                if expected:
+                    self.assertTrue(words.endswith(expected), words)
+                else:
+                    self.assertEqual(words, "")  # reader_agent's stand-in, with no words after the script
+
+    def test_a_rules_on_fail_moves_the_step_back_up_after_a_failed_round(self):
+        self.fixes(2)
+        self.documentation()
+        self.cfg["model_rules"] = [{"name": "docs", "labels": ["documentation"],
+                                    "on_fail": {"step_back_agent": "codex:up-model"}}]
+        self.assertEqual(self.go(), 0)
+        plan, later = self.step_backs()
+        self.assertEqual(plan, "")  # before any round failed: the project's reader_agent
+        self.assertTrue(later.endswith("-m up-model -"), later)
+
+    def test_a_rule_that_gives_the_step_back_a_build_only_agent_or_a_command_stops_the_run(self):
+        for value, said in (("kiro", "kiro runs only as a build or tester agent"),
+                            ("copilot:gpt-5", "copilot runs only as a build or tester agent"),
+                            ("claude -p --model x", "which isn't claude, codex, ollama, kiro, opencode or copilot")):
+            with self.subTest(value=value):
+                self.tearDown()
+                self.setUp()
+                self.documentation()
+                self.cfg["model_rules"] = [{"name": "docs", "labels": ["documentation"], "step_back_agent": value}]
+                self.assertEqual(self.go(), 1)
+                errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn('rule "docs" gives step_back_agent', errors[0])
+                self.assertIn(said, errors[0])
+                self.assertFalse((self.state / "agents-started").exists())
+
+    def test_a_callers_rule_cant_make_codex_its_step_back(self):
+        rules = {"model_rules": [{"name": "r", "labels": ["x"], "step_back_agent": "codex"}], "caller": True}
+        why = loop.model_rules_problem(rules)
+        self.assertIn('rule "r" gives step_back_agent codex', why)
+        self.assertIn("must be claude or ollama", why)
+        self.assertIsNone(loop.model_rules_problem(dict(rules, caller=False)))
 
 
 class TestStepBackRounds(unittest.TestCase):

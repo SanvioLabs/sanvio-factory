@@ -1814,8 +1814,9 @@ def configured_model(cfg, which):
     return named(cfg.get(which))[1] or None
 
 
-# The roles a model rule may set (#825), in the order the MODELS line and the history line give them.
-MODEL_ROLES = ("agent", "tester_agent", "reader_agent", "review_agent")
+# The roles a model rule may set (#825), in the order the MODELS line and the history line give them. The step-back
+# reader's is one since #910: unset, the step-back is the project's step_back_agent, else reader_agent.
+MODEL_ROLES = ("agent", "tester_agent", "reader_agent", "review_agent", "step_back_agent")
 # What a model rule may match on (#826): a rule matches when every one it carries holds.
 RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 
@@ -1857,7 +1858,7 @@ def model_rules_problem(cfg):
                     which, key, marked(repr(rule[key]), cap=100))
         other = sorted(set(rule) - {"name", "on_fail"} - set(RULE_CONDITIONS) - set(MODEL_ROLES), key=str)
         if other:
-            return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
+            return "{} sets {}, which isn't agent, tester_agent, reader_agent, review_agent or step_back_agent".format(
                 which, marked(other[0], cap=60))
         why = roles_problem(cfg, rule, which)
         if why:
@@ -1869,8 +1870,8 @@ def model_rules_problem(cfg):
                 return "{} has on_fail {}, which isn't an object of roles".format(
                     which, marked(repr(on_fail), cap=100))
             if not on_fail:
-                return ("{} has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent and "
-                        "review_agent").format(which)
+                return ("{} has an empty on_fail: it needs one or more of agent, tester_agent, reader_agent, "
+                        "review_agent and step_back_agent").format(which)
             why = on_fail_roles_problem(cfg, on_fail, "{}'s on_fail".format(which))
             if why:
                 return why
@@ -1894,7 +1895,7 @@ def roles_problem(cfg, roles, which):
             return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
         # A caller's planner and reviewer must be readers Loop.argv() can hold to its checkout, whoever names
         # them: a rule mustn't hand one to codex where caller_config_problem() refused it.
-        if cfg.get("caller") is True and role in ("reader_agent", "review_agent"):
+        if cfg.get("caller") is True and role in ("reader_agent", "review_agent", "step_back_agent"):
             why = reader_unheld({role: value}, role)
             if why:
                 return "{} gives {} {}: {}".format(which, role, marked(value, cap=100), why)
@@ -1980,7 +1981,7 @@ def on_fail_roles_problem(cfg, on_fail, which):
     """roles_problem() for an on_fail object (#827), which sets nothing but roles."""
     other = sorted(set(on_fail) - set(MODEL_ROLES), key=str)
     if other:
-        return "{} sets {}, which isn't agent, tester_agent, reader_agent or review_agent".format(
+        return "{} sets {}, which isn't agent, tester_agent, reader_agent, review_agent or step_back_agent".format(
             which, marked(other[0], cap=60))
     return roles_problem(cfg, on_fail, which)
 
@@ -3421,14 +3422,14 @@ ACCOUNT_WORD = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 def agent_commands(cfg):
-    """[(role, argv)] for every agent cfg can start: each of MODEL_ROLES and step_back_agent at the top level, in
+    """[(role, argv)] for every agent cfg can start: each of MODEL_ROLES at the top level, in
     each model rule and in each on_fail, where set. An argv command() can't make is left out: start_checks() refuses
     that one by itself."""
     sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
     sets += [found.get("on_fail") for found in list(sets) if isinstance(found.get("on_fail"), dict)]
     found = []
     for roles in sets:
-        for which in MODEL_ROLES + ("step_back_agent",):
+        for which in MODEL_ROLES:
             if isinstance(roles.get(which), str) and roles[which].strip():
                 try:
                     argv, why = command(roles, which)

@@ -43,7 +43,9 @@ security change on the strongest. `review_agent` included: a reviewer is the
 last reader before a person merges, so a rule never moves the review of work a
 miss would let through to a customer below the strongest model. A review steps
 up to a higher rule's `review_agent` when the branch changes a file that rule's
-`paths` name.
+`paths` name. A rule can set `step_back_agent` too: the step-back decides
+whether a plan was wrong, so a risky issue's should run on the model its review
+does.
 
 ## Don't switch the main session's model to save money
 
