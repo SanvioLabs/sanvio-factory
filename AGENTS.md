@@ -131,8 +131,9 @@ In Claude Code, [`.claude/hooks/guard.py`](.claude/hooks/guard.py) also runs bef
 refuses credential files and asks the human before any connector changes
 something. A Kiro build the loop starts gets the same rules through
 [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), an OpenCode build through
-[`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), and a Copilot build through
-[`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py). If it refuses, don't look for another way to do the same thing. Say
+[`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), a Copilot build through
+[`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), and a Goose build through
+[`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py). If it refuses, don't look for another way to do the same thing. Say
 what you needed and ask.
 
 ## Changing the factory

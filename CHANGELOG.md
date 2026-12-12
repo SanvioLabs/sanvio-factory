@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: Goose builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `goose:ollama/<model>`, which runs Goose against Ollama on this machine. The loop runs `goose run` with only Goose's developer tools, and gives each session a Goose home folder of its own holding one plugin, whose `PreToolUse` hook is [`goose_guard.py`](.claude/hooks/goose_guard.py) with `on_failure: block`. The guard allows a call only when [`guard.py`](.claude/hooks/guard.py)'s rules pass it, held to the issue's worktree and the clone's `.git` as a Kiro build is. Goose has no file-read tool, so the shell runs read-only commands on plain arguments and, for a build, `git rm` and the test command, matched whole. Goose loads plugins and their settings from the checkout with no trust step (measured), so the loop refuses a Goose build in a worktree holding `.agents` or `.config/goose`, and the guard refuses writes there. `goose` can't plan, review or step back, can't build where `network_allow` is set, and runs only on local models, so `confidential_data` allows it. `run` won't start where `loop.json` names `goose` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_goose_guard.py`](tests/test_goose_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Goose builds. Then install Goose (1.63.0 was measured) and Ollama with a local model, set `"agent": "goose:ollama/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-12: Two managed settings hold, one process at a time
 
 [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) adds a run of #632's three settings at the managed tier, through Claude Code's `--managed-settings` flag, which applies managed settings to one process without touching the Mac's own file. The sandbox with `failIfUnavailable` and `allowUnsandboxedCommands: false` refused a command it couldn't sandbox, ignoring the retry's request to turn the sandbox off. A managed `allowedMcpServers` list matched on `serverCommand` kept an unlisted server from connecting, though the project had approved it. A managed `env` can't be tried this way, since that route never reaches a hook, but a settings `env` beats a person's `export` for the factory's own usage hook. The run on the administrator's file is still to do, and the doc's steps for it now match on `serverCommand`, since a `serverName` entry isn't a security control.

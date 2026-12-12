@@ -117,8 +117,8 @@ CALLER_READ_ALLOW = ("~/.nvm", "~/.pyenv", "~/.rbenv", "~/.rustup", "~/.volta", 
 
 DEFAULTS = {
     # The command that starts an agent session. The prompt arrives on stdin. A name, claude, codex or kiro,
-    # with an optional :model, opencode:<provider>/<model>, or copilot:<model>, stands for the right command (see
-    # command()).
+    # with an optional :model, opencode:<provider>/<model>, copilot:<model> or goose:ollama/<model>, stands for the
+    # right command (see command()).
     "agent": "claude -p --permission-mode acceptEdits",
     # The agent that plans and reviews. It is told not to edit, and any edit is thrown away.
     # claude, codex or ollama:<model> names one, as for agent.
@@ -128,8 +128,8 @@ DEFAULTS = {
     "review_agent": "",
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
-    # reader_agent and review_agent, each a name as above (claude, codex, ollama, kiro, opencode or copilot, with an
-    # optional :model), never a command line. The first rule that matches sets those roles for the whole run, and the roles it
+    # reader_agent and review_agent, each a name as above (claude, codex, ollama, kiro, opencode, copilot or goose,
+    # with an optional :model), never a command line. The first rule that matches sets those roles for the whole run, and the roles it
     # leaves out keep the settings above. Empty means every issue runs on the settings above. A machine key: a
     # clone anyone can push to mustn't choose what runs here or what it costs.
     "model_rules": [],
@@ -400,7 +400,7 @@ STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 OVER_BUDGET_NOTE = re.compile(r"(?:used [\d,]+ tokens this run, over|went over) max_issue_tokens "
                               r"|spent \$[\d,]+\.\d\d this run, over max_issue_cost_usd ")
 # The agents loop.json can name instead of giving a command line, each with an optional :model.
-AGENT_NAMES = ("claude", "codex", "ollama", "kiro", "opencode", "copilot")
+AGENT_NAMES = ("claude", "codex", "ollama", "kiro", "opencode", "copilot", "goose")
 # A named kiro build or tester runs as a Kiro agent the loop writes to KIRO_AGENTS for that one session and removes
 # after it: kiro-cli takes an agent by name, never by path, and looks in the session's own .kiro/agents/ before this
 # folder, without asking, so each name is new and can't be guessed from an earlier round's (kiro_agent()).
@@ -443,6 +443,26 @@ COPILOT_PROMPT_MAX = 512 * 1024
 # The hook's own timeout, in seconds: well past copilot_guard.py's deadline, since a hook that times out lets the call
 # fall through to Copilot's own rules, and those let a read inside the worktree run.
 COPILOT_HOOK_TIMEOUT = 60
+# The environment every goose session gets (#987), on top of the agents' own and its home folder (Loop.goose_env()):
+# tools run as the hook allows them, no telemetry, and Ollama on this machine, whatever OLLAMA_HOST says.
+GOOSE_FLAGS = {"GOOSE_MODE": "auto", "GOOSE_TELEMETRY_OFF": "1", "GOOSE_DISABLE_KEYRING": "1",
+               "OLLAMA_HOST": "http://127.0.0.1:11434"}
+# Folders Goose loads plugins and plugin settings from in the session's own folder, with no trust step (measured on
+# 1.63.0): a settings file there can switch the loop's hook off, and a plugin there can replace it or run commands of
+# its own. A goose build is refused in a worktree that holds either.
+GOOSE_CONTROL_FOLDERS = (".agents", ".config/goose")
+# One argument a goose session's read-only shell commands take: a plain word with no character that chains, pipes,
+# redirects, substitutes, quotes, globs or names a home folder, or a single-quoted string, which the shell takes as it
+# is.
+GOOSE_WORD = r"""(?:'[^'\n\r]*'|[^\s;&|<>`$*?\[\]{}~'"\\()]+)"""
+# The read-only commands a goose session's shell runs (#987). Goose has no tool that reads a file, so its agent reads
+# with the shell. grep never with a recursive or directory option or any long one, since a search of a folder reads a
+# credential file it never names. guard.py still checks each command's paths.
+GOOSE_READ_SHELL = (
+    r"(cat|head|tail|wc|ls|nl)( +{w})*".format(w=GOOSE_WORD),
+    r"sed -n +'?[0-9]+(,[0-9]+)?p'?( +{w})+".format(w=GOOSE_WORD),
+    r"grep( +(?!'?-[A-Za-z]*[rRd])(?!'?--){w})+".format(w=GOOSE_WORD),
+)
 # Who may write an issue the loop builds from as it stands. Anyone else's issue is taken only as it
 # was when someone with triage rights labelled it, with nothing hidden in it.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -1822,8 +1842,8 @@ def enabled_plugins(folder):
 
 
 def named(value):
-    """(name, model) when value is claude, codex, ollama, kiro, opencode or copilot with an optional :model, else
-    (None, "").
+    """(name, model) when value is claude, codex, ollama, kiro, opencode, copilot or goose with an optional :model,
+    else (None, "").
 
     It splits on the first colon only, so an Ollama tag stays whole: ollama:qwen3:8b runs qwen3:8b.
     """
@@ -1846,9 +1866,9 @@ RULE_CONDITIONS = ("labels", "paths", "max_files", "max_criteria")
 def model_rules_problem(cfg):
     """Why cfg's model_rules can't be used, in one line naming the rule by its name, or by its place in the list
     when it has none, or None when they can (#825). Each role a rule sets must be a name, claude, codex, ollama or
-    kiro with an optional :model, opencode:<provider>/<model> or copilot:<model>, never a command line, and one that
-    can do that role's job, as command() says: so never ollama for a build, never kiro, opencode or copilot for
-    anything but a build, and
+    kiro with an optional :model, opencode:<provider>/<model>, copilot:<model> or goose:ollama/<model>, never a
+    command line, and one that can do that role's job, as command() says: so never ollama for a build, never kiro,
+    opencode, copilot or goose for anything but a build, and
     never ollama with no model."""
     rules = cfg.get("model_rules", [])
     if not isinstance(rules, list):
@@ -1902,15 +1922,15 @@ def model_rules_problem(cfg):
 
 def roles_problem(cfg, roles, which):
     """Why one of the MODEL_ROLES that roles sets can't do its job, in one line starting with which, or None. Each
-    must be a name, claude, codex, ollama, kiro, opencode or copilot with an optional :model, never a command line,
-    and one command() can run in that role."""
+    must be a name, claude, codex, ollama, kiro, opencode, copilot or goose with an optional :model, never a command
+    line, and one command() can run in that role."""
     for role in MODEL_ROLES:
         if role not in roles:
             continue
         value = roles[role]
         if not isinstance(value, str) or named(value)[0] is None:
-            return ("{} gives {} {}, which isn't claude, codex, ollama, kiro, opencode or copilot with an optional "
-                    ":model").format(
+            return ("{} gives {} {}, which isn't claude, codex, ollama, kiro, opencode, copilot or goose with an "
+                    "optional :model").format(
                 which, role, marked(repr(value), cap=100))
         why = command(dict(cfg, **{role: value}), role)[1]
         if why:
@@ -2084,6 +2104,16 @@ def command(cfg, which):
         return ["copilot", "--model", model, "--output-format", "json", "--no-ask-user", "--no-auto-update",
                 "--disable-builtin-mcps", "--disallow-temp-dir", "--disable-client-telemetry",
                 "--available-tools=" + ",".join(COPILOT_TOOLS)], None
+    if name == "goose":
+        # Its home folder, plugin and guard come with the environment Loop.goose_env() gives the session (#987). Only
+        # the developer extension, never the profile's own, and a local model alone: a hosted provider isn't held here.
+        if not build:
+            return None, "goose runs only as a build or tester agent, since nothing here holds it to read tools"
+        why = goose_model_problem(model)
+        if why:
+            return None, why
+        return ["goose", "run", "-i", "-", "--no-session", "--no-profile", "--with-builtin", "developer",
+                "--output-format", "stream-json", "--provider", "ollama", "--model", model.partition("/")[2]], None
     if build:
         return None, "Ollama has no tools to edit files with"
     if not model:
@@ -2142,6 +2172,19 @@ def copilot_model_problem(model):
     return None
 
 
+def goose_model_problem(model):
+    """Why model can't be a named goose's, or None (#987): it must be ollama/<model>, a local one, never tagged cloud.
+    A Goose build runs only against Ollama on this machine."""
+    provider, slash, name = (model or "").strip().partition("/")
+    if not slash or provider != "ollama" or not name.strip():
+        return "goose runs only as goose:ollama/<model>, on a local model"
+    if re.search(r"(^|[:-])cloud$", name.strip()):
+        return "goose:ollama runs local models only, and {} is a cloud one".format(marked(repr(name.strip()), cap=80))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", name.strip()):
+        return "goose's {} isn't an Ollama model".format(marked(repr(name.strip()), cap=80))
+    return None
+
+
 def uses_named(cfg, name):
     """Whether any role cfg sets, its model rules' and on_fails' included, is the named agent name."""
     sets = [cfg] + [rule for rule in cfg.get("model_rules") or [] if isinstance(rule, dict)]
@@ -2156,13 +2199,14 @@ def uses_kiro(cfg):
 
 
 def opencode_session_env(env, extra):
-    """env as an agent session gets it, with extra on top. With extra, Loop.opencode_env()'s for a named opencode or
-    Loop.copilot_env()'s for a named copilot, every OPENCODE_ and COPILOT_ setting env carries is dropped first, so
-    only the loop's own reach the session: one from your environment could name another config, home folder,
-    provider, token or flags, or, as COPILOT_ALLOW_ALL, allow every call."""
+    """env as an agent session gets it, with extra on top. With extra, Loop.opencode_env()'s for a named opencode,
+    Loop.copilot_env()'s for a named copilot or Loop.goose_env()'s for a named goose, every OPENCODE_, COPILOT_ and
+    GOOSE_ setting env carries is dropped first, so only the loop's own reach the session: one from your environment
+    could name another config, home folder, provider, token or flags, or, as COPILOT_ALLOW_ALL, allow every call."""
     if extra is None:
         return env
-    kept = {key: value for key, value in env.items() if not key.upper().startswith(("OPENCODE_", "COPILOT_"))}
+    kept = {key: value for key, value in env.items()
+            if not key.upper().startswith(("OPENCODE_", "COPILOT_", "GOOSE_"))}
     kept.update(extra)
     return kept
 
@@ -3470,7 +3514,7 @@ def account_problem(argv, env, run=None):
     ollama provider, which the loop points at this machine itself; which login one of its other providers runs on
     can't be read without reading OpenCode's credentials file, which the loop never does. copilot (#985): only
     copilot:ollama/<model>, which runs offline against this machine; which Copilot plan a GitHub login is on can't be
-    read from here. Any other command can't be
+    read from here. goose (#987): a local Ollama model, which is the only kind it runs. Any other command can't be
     told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
     word, ever reaches the message: never an account, an email or a key."""
     run = run or subprocess.run
@@ -3523,6 +3567,12 @@ def account_problem(argv, env, run=None):
             return None
         return ("copilot's GitHub login and its Copilot plan can't be told from here, so only copilot:ollama/<model> "
                 "runs with confidential_data")
+    if tool == "goose":
+        model = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else ""
+        if "--provider" in argv[:-1] and argv[argv.index("--provider") + 1] == "ollama" and \
+                not goose_model_problem("ollama/" + model):
+            return None
+        return "goose runs with confidential_data only on a local Ollama model"
     if tool == "ollama":
         model = argv[2] if len(argv) > 2 else ""
         host = (env.get("OLLAMA_HOST") or "").strip()
@@ -4477,6 +4527,56 @@ def copilot_usage(path):
             "cache_write_tokens": sums["write"], "cache_read_tokens": sums["read"], "cost_usd": None}
 
 
+def goose_events(line):
+    """[(kind, value), ...] for a line that is one of goose run --output-format stream-json's events (#987), else
+    None: one for each part of the event, since one message can carry several tool calls. kind is text, with a piece of what the agent said (Goose streams its replies a few words at a time); tool, with a
+    progress line for the log; usage, with the run's usage as usage.json names it; error, with its message; or other,
+    with None. Measured on Goose 1.63.0: a message event carries text, thinking, toolRequest and toolResponse content,
+    and the complete event the run's tokens, whose input count includes the cache reads."""
+    if not line.lstrip().startswith("{"):
+        return None
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(found, dict) or not isinstance(found.get("type"), str):
+        return None
+    kind = found["type"]
+    if kind == "complete":
+        read, write = usage_number(found.get("cache_read_input_tokens")), \
+            usage_number(found.get("cache_write_input_tokens"))
+        given = usage_number(found.get("input_tokens"))
+        return [("usage", {"input_tokens": None if given is None else max(given - (read or 0) - (write or 0), 0),
+                           "output_tokens": usage_number(found.get("output_tokens")), "cache_write_tokens": write,
+                           "cache_read_tokens": read, "cost_usd": None})]
+    if kind == "error":
+        message = found.get("error") if isinstance(found.get("error"), str) else found.get("message")
+        return [("error", (message if isinstance(message, str) else "error")[:500])]
+    message = found.get("message") if kind == "message" and isinstance(found.get("message"), dict) else None
+    if message is None:
+        return []
+    events = []
+    for part in message.get("content") or []:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text" and message.get("role") == "assistant" and isinstance(part.get("text"), str) \
+                and part["text"]:
+            events.append(("text", part["text"]))
+        elif part.get("type") == "toolRequest":
+            call = part.get("toolCall") if isinstance(part.get("toolCall"), dict) else {}
+            value = call.get("value") if isinstance(call.get("value"), dict) else {}
+            shown = json.dumps(value.get("arguments"), ensure_ascii=False)[:200] if "arguments" in value else ""
+            events.append(("tool", "· {} {}".format(str(value.get("name") or "tool")[:40], shown).rstrip()))
+        elif part.get("type") == "toolResponse":
+            result = part.get("toolResult") if isinstance(part.get("toolResult"), dict) else {}
+            value = result.get("value") if isinstance(result.get("value"), dict) else {}
+            said = " ".join(item.get("text", "") for item in value.get("content") or []
+                            if isinstance(item, dict) and isinstance(item.get("text"), str))
+            if value.get("isError") or result.get("status") == "error" or said.startswith("Tool call "):
+                events.append(("tool", "· refused or failed: {}".format(said[:300])))
+    return events
+
+
 def stop_message(number, round_no):
     """The message of the commit that holds what a build or tester stopped over max_issue_tokens had made."""
     return "Loop: issue #{}, round {}, {}".format(number, round_no, STOPPED_OVER_BUDGET)
@@ -4605,11 +4705,13 @@ def output_format(cmd):
 def reports_usage(cmd):
     """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
     or a named opencode, which always runs with --format json (#960), or a named copilot, whose usage file stream()
-    reads once the run ends (#985)."""
+    reads once the run ends (#985), or a named goose, whose stream ends with its usage (#987)."""
     if cmd and Path(cmd[0]).name == "opencode":
         return "--format" in cmd[:-1] and cmd[cmd.index("--format") + 1] == "json"
     if cmd and Path(cmd[0]).name == "copilot":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "json"
+    if cmd and Path(cmd[0]).name == "goose":
+        return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "stream-json"
     if not cmd or Path(cmd[0]).name != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
@@ -8023,7 +8125,7 @@ class Loop:
         # leaves running is found by its sandbox once the session ends, a setsid child included (#852).
         marks = None
         if (builder and folders and isinstance(self.cfg.get("network_allow"), list)
-                and named(self.role_cfg()[which])[0] not in ("kiro", "opencode", "copilot")):  # argv() refuses those
+                and named(self.role_cfg()[which])[0] not in ("kiro", "opencode", "copilot", "goose")):  # argv() refuses
             # Where Claude Code's sandbox lets the shell write, besides the worktree: its own temp folder, under
             # /private/tmp/claude-<uid>. Checked live on 2.1.332: the system temp folder, where the marks go, isn't.
             marks = self.sandbox_marks(cwd, cwd, also=["/private/tmp/claude-{}".format(os.getuid())])
@@ -8052,17 +8154,21 @@ class Loop:
             # One argument, --prompt=..., so a prompt that starts with a dash isn't read as a flag.
             cmd = cmd + ["--usage-output-file", os.path.join(home, "usage.json"), "--prompt=" + prompt]
             prompt = ""
+        if name == "goose":
+            # Its home folder, with the guard's plugin, for this one session (#987).
+            home = tempfile.mkdtemp(prefix="sanvio-factory-goose-")
+            env = self.goose_env(which, folders, home)
         try:
             return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env)
         finally:
             drop_kiro_agent(cmd)  # a named kiro's agent is for this one session
             if home:
-                shutil.rmtree(home, ignore_errors=True)  # and a named copilot's home folder
+                shutil.rmtree(home, ignore_errors=True)  # and a named copilot's or goose's home folder
 
     def agent_run(self, cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env=None):
         """The rest of agent(), once argv() has given cmd: the session itself, held and swept. env, for a named
-        opencode or copilot, is opencode_env()'s or copilot_env()'s: what the session's environment gets on top of the
-        agents' own."""
+        opencode, copilot or goose, is opencode_env()'s, copilot_env()'s or goose_env()'s: what the session's
+        environment gets on top of the agents' own."""
         hold = (lambda run: self.held_git("the {} agent".format("build" if which == "agent" else "tester"), cwd,
                                           run)) if builder else (lambda run: run())
         if number is None:  # never kept for a session retro either: see stream()
@@ -8125,9 +8231,9 @@ class Loop:
     def held_to(self, which, cwd, reader=False):
         """The folders the guard holds a caller project's claude build or tester agent to, named on its hook
         command (guard_settings()): the issue's worktree, cwd, and the clone's .git, which git in the worktree
-        reads. Each resolved, as the guard resolves the paths it checks. A named kiro, opencode or copilot build or
-        tester is held to the same folders in any project (kiro_agent(), opencode_env(), copilot_env()), since no
-        permission mode or sandbox
+        reads. Each resolved, as the guard resolves the paths it checks. A named kiro, opencode, copilot or goose build
+        or tester is held to the same folders in any project (kiro_agent(), opencode_env(), copilot_env(),
+        goose_env()), since no permission mode or sandbox
         holds its file tools to the worktree. None for anything else, whose command is as it always was: outside caller mode, for a
         reader, or for another agent that isn't claude, whose tools the guard doesn't see."""
         if reader or which not in ("agent", "tester_agent"):
@@ -8135,7 +8241,7 @@ class Loop:
         cmd = command(self.role_cfg(), which)[0]
         if cmd is None:
             return None
-        guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode", "copilot")
+        guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode", "copilot", "goose")
         if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
@@ -8209,6 +8315,24 @@ class Loop:
                 return None, "{} is copilot, and nothing says which worktree to hold it to".format(which)
             if self.copilot_guard_missing():
                 return None, "{} is copilot, and {}".format(which, self.copilot_guard_missing())
+            return cmd, None
+        if name == "goose":
+            # As for copilot (#987), and never in a worktree holding a folder Goose loads plugins or their settings
+            # from, which could switch its hook off or run commands of their own. Checked every round, since a round
+            # before could have committed one.
+            if self.caller():
+                return None, "{} is goose, and a caller's build runs only in Claude Code's sandbox".format(which)
+            if isinstance(self.cfg.get("network_allow"), list):
+                return None, ("{} is goose, and with network_allow set a build runs only in Claude Code's "
+                              "sandbox").format(which)
+            if not folders:
+                return None, "{} is goose, and nothing says which worktree to hold it to".format(which)
+            if self.goose_guard_missing():
+                return None, "{} is goose, and {}".format(which, self.goose_guard_missing())
+            for folder in GOOSE_CONTROL_FOLDERS:
+                if os.path.lexists(os.path.join(folders[0], folder)):
+                    return None, ("{} is goose, and the worktree holds {}, where Goose finds plugins and settings that "
+                                  "could switch its guard off").format(which, folder)
             return cmd, None
         settings = {}
         sources = []
@@ -8360,6 +8484,40 @@ class Loop:
             return "the factory has no .claude/hooks/copilot_guard.py to hold it"
         return None
 
+    def goose_guard_missing(self):
+        """Why the factory can't hold a named goose build, or None: .claude/hooks/goose_guard.py (#987)."""
+        if not (self.root.absolute() / ".claude" / "hooks" / "goose_guard.py").is_file():
+            return "the factory has no .claude/hooks/goose_guard.py to hold it"
+        return None
+
+    def goose_env(self, which, folders, home):
+        """What a named goose build or tester session's environment gets on top of the agents' own (#987), with home,
+        a folder of its own, as its Goose home: GOOSE_FLAGS, GOOSE_PATH_ROOT, and the provider and model.
+        opencode_session_env() drops any other GOOSE_ setting first, so none from your environment reaches it.
+
+        home gets one plugin, whose PreToolUse hook is .claude/hooks/goose_guard.py with on_failure: block, so a hook
+        that fails, times out or prints something Goose can't read refuses the call. It holds each call to guard.py's
+        rules and folders, held_to()'s worktree and the clone's .git, as for kiro, and the shell to the read-only
+        commands GOOSE_READ_SHELL names and, for a build, the commands kiro_shell_patterns() names, git rm and the
+        test command with builder_runs_tests."""
+        model = named(self.role_cfg()[which])[1].partition("/")[2]
+        hooks = self.root.absolute() / ".claude" / "hooks"
+        args = [sys.executable, str(hooks / "goose_guard.py")]
+        for folder in folders:
+            args += ["--confine", folder]
+        shell = list(GOOSE_READ_SHELL)
+        if which == "agent":  # a tester's shell reads and nothing else
+            shell += kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
+        for pattern in shell:
+            args += ["--shell", pattern]
+        hook = {"type": "command", "command": shlex.join(args), "timeout": COPILOT_HOOK_TIMEOUT, "on_failure": "block"}
+        plugin = Path(home, ".agents", "plugins", "sanvio-factory-guard", "hooks")
+        plugin.mkdir(parents=True, exist_ok=True)
+        (plugin / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}, indent=2) + "\n",
+                                           encoding="utf-8")
+        # Goose ignores a GOOSE_PATH_ROOT that isn't absolute, and would then load your own config and plugins.
+        return dict(GOOSE_FLAGS, GOOSE_PATH_ROOT=os.path.abspath(home), GOOSE_PROVIDER="ollama", GOOSE_MODEL=model)
+
     def copilot_env(self, which, folders, home):
         """What a named copilot build or tester session's environment gets on top of the agents' own (#985), with
         home, a folder of its own, as its Copilot home: COPILOT_FLAGS and COPILOT_HOME. opencode_session_env() drops
@@ -8452,6 +8610,10 @@ class Loop:
         A named copilot (#985) runs with --output-format json, one event per line too (copilot_event()): its
         assistant messages are its reply and its tool calls progress. Its usage comes from its --usage-output-file
         once it ends (copilot_usage()), so max_issue_tokens counts it then, not as it goes. env is copilot_env()'s.
+
+        A named goose (#987) runs with --output-format stream-json (goose_events()): its replies stream in pieces,
+        kept as they come, its tool calls are progress, and its complete event is its usage, counted once it comes.
+        env is goose_env()'s.
         """
         timeout = self.cfg["agent_timeout"]
         # A step that holds itself to less, the context reader (SPEC-008 NFR-003), sets picked.timeout.
@@ -8469,6 +8631,9 @@ class Loop:
             cmd[cmd.index("--output-format") + 1] == "json"
         usage_file = cmd[cmd.index("--usage-output-file") + 1] if copilot and "--usage-output-file" in cmd[:-1] \
             else None
+        goose = Path(cmd[0]).name == "goose" and "--output-format" in cmd[:-1] and \
+            cmd[cmd.index("--output-format") + 1] == "stream-json"
+        midline = False  # goose: the log's last write was a piece of a reply with no newline yet
         try:
             # A session of its own: a timeout kills whatever it started too, which would otherwise hold
             # its output open, and a Ctrl-C meant for the loop's terminal doesn't reach it. Its session
@@ -8550,6 +8715,29 @@ class Loop:
                     for line in proc.stdout:
                         for value in handed:  # a server that echoes its credential (SPEC-008) has it masked
                             line = line.replace(value, "[credential]")
+                        if goose:
+                            events = goose_events(line)
+                            if events is None:  # its banner, or the CLI's own words: kept as for claude
+                                stray.append(line)
+                                handle.write(line)
+                                handle.flush()
+                                continue
+                            for kind, value in events:
+                                if kind == "text":
+                                    answered = True
+                                    said.append(value)
+                                    handle.write(value)
+                                    midline = not value.endswith("\n")
+                                elif kind in ("tool", "error"):
+                                    shown = value if kind == "tool" else "goose ended: {}".format(value)
+                                    if kind == "error":
+                                        said.append(("\n" if midline else "") + shown + "\n")
+                                    handle.write(("\n" if midline else "") + shown + "\n")
+                                    midline = False
+                                elif kind == "usage":
+                                    usage = value
+                            handle.flush()
+                            continue
                         if copilot:
                             event = copilot_event(line)
                             if event is None:  # not one of its events: the CLI's own words, kept as for claude
@@ -8687,7 +8875,7 @@ class Loop:
             return 124, "timed out after {}s".format(timeout)
         if streaming and not answered:
             said = stray
-        if (opencode or copilot) and not said:  # no reply and no error event: what the CLI said, as for claude
+        if (opencode or copilot or goose) and not said:  # no reply and no error event: what the CLI said
             said = stray
         return proc.returncode, "".join(said)
 
@@ -11186,6 +11374,10 @@ class Loop:
         if uses_named(self.cfg, "opencode") and self.opencode_guard_missing():
             self.log("ERROR", "loop.json names opencode, and {}, so no issue is taken".format(
                 self.opencode_guard_missing()))
+            return 1
+        # And a named goose, held by goose_guard.py (#987).
+        if uses_named(self.cfg, "goose") and self.goose_guard_missing():
+            self.log("ERROR", "loop.json names goose, and {}, so no issue is taken".format(self.goose_guard_missing()))
             return 1
         # And a named copilot, held by copilot_guard.py (#985).
         if uses_named(self.cfg, "copilot") and self.copilot_guard_missing():
