@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: Two managed settings hold, one process at a time
+
+[`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) adds a run of #632's three settings at the managed tier, through Claude Code's `--managed-settings` flag, which applies managed settings to one process without touching the Mac's own file. The sandbox with `failIfUnavailable` and `allowUnsandboxedCommands: false` refused a command it couldn't sandbox, ignoring the retry's request to turn the sandbox off. A managed `allowedMcpServers` list matched on `serverCommand` kept an unlisted server from connecting, though the project had approved it. A managed `env` can't be tried this way, since that route never reaches a hook, but a settings `env` beats a person's `export` for the factory's own usage hook. The run on the administrator's file is still to do, and the doc's steps for it now match on `serverCommand`, since a `serverName` entry isn't a security control.
+
+Files: [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. Before telling a customer the usage log can't be switched off, read the doc's behaviour 3: it is still untested as a managed setting.
+
 ## 2026-12-12: The loop ends a forking process group under load
 
 When a command the loop runs leaves a process behind that keeps forking, the loop now ends it even on a Mac under heavy load. Before, `ps` could be slow enough that every pid it listed had exited before the loop asked its session, so the sweep found nothing and the forker ran on. Each sweep now also reads one kernel snapshot of every process and its group (`sysctl`, a few milliseconds, on a Mac). Each group found in the command's session is killed again and again between sweeps until it's gone, and while one is still alive the session isn't confirmed empty, so the folder stays unconfirmed as before. The sweep gives up after 5 seconds whatever happens. Linux is unchanged apart from the repeated kills.
