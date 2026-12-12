@@ -52,6 +52,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing.
 
+## 2026-12-12: Copilot builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `copilot:<model>`, a model GitHub Copilot offers, or `copilot:ollama/<model>`, which runs Copilot CLI offline against Ollama on this machine. The loop runs `copilot -p` with six tools (view, create, edit, grep, glob and bash), no MCP servers and no web fetch, and gives each session a Copilot home folder of its own whose one hook is [`copilot_guard.py`](.claude/hooks/copilot_guard.py). Copilot runs a write or a shell call only when that hook allows it, and the guard allows a call only when [`guard.py`](.claude/hooks/guard.py)'s rules pass it, held to the issue's worktree and the clone's `.git` as a Kiro build is. The shell runs `mkdir -p` and, for a build, `git rm` and the test command, matched whole. The checkout's own Copilot and Claude Code hooks never load, because the loop never trusts the folder, and the guard refuses writes to them too. Copilot lets a call through when a hook times out or prints something it can't read (measured), so the guard always answers within 20 seconds with one line of JSON. `copilot` can't plan, review or step back, can't build where `network_allow` is set, and runs with `confidential_data` only as `copilot:ollama/<model>`. Its tokens are recorded from the usage file Copilot writes when a run ends, so `max_issue_tokens` counts them once each run is over. `run` won't start where `loop.json` names `copilot` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_copilot_guard.py`](tests/test_copilot_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Copilot builds. Then install GitHub Copilot CLI (1.0.125 was measured), run `copilot login` for Copilot's own models or run a local Ollama model, set `"agent": "copilot:<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
 
 For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.

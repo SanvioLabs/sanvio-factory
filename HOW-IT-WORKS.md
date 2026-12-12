@@ -282,7 +282,8 @@ that's `json`.
 **Which model ran.** Each run also records its model: the one `claude`'s
 `init` event names, or, without one, the model the setting names, so
 `ollama:qwen3:8b` records `qwen3:8b`, `kiro:amazon-ergo` records
-`amazon-ergo` and `opencode:ollama/qwen3:8b` records `ollama/qwen3:8b`. A bare
+`amazon-ergo`, `opencode:ollama/qwen3:8b` records `ollama/qwen3:8b` and
+`copilot:gpt-5.3-codex` records `gpt-5.3-codex`. A bare
 `codex` or `kiro`, or a command line, records `null`.
 Kiro bills in credits and prints no usage when nobody's watching, so a `kiro`
 run's tokens and cost are always `not reported`. For a `claude` run, the issue's window shows `· model <id>` ahead of
@@ -405,11 +406,11 @@ keeps its default:
 
 | Key | Default | Is |
 |---|---|---|
-| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build* and *An OpenCode build* below have what each gets |
-| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
-| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`, or `copilot:<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build*, *An OpenCode build* and *A Copilot build* below have what each gets |
+| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro` or `opencode`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`. Empty means `reader_agent` does. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `state_sink_command` | empty | A command the script runs each time an issue run's state changes, so the state can be copied off a machine that's thrown away. It runs through the shell with two more arguments: `status N` after each write of `status.json` from issue N's run, `history N` after its `.loop/history.jsonl` line is written, and `done N` once, after the run's last write to `.loop/issue-N/`, whether the run opened a pull request, was blocked or failed. An issue that never got past the pick gets no `done`, and a run stopped with Ctrl-C may not get one, since the loop doesn't wait for its worker. It runs in the state folder, `.loop/` or a project's folder under it, with nothing on stdin, and its output is never logged. It gets the agents' environment: nothing named like a secret, but the model's own sign-in variables, such as `ANTHROPIC_API_KEY`, and the `agent_env` names do reach it. Where and how it sends the state is up to the command. Each call has 30 seconds, and one that runs longer is stopped. A call that exits non-zero, can't start or is stopped logs one `WARN` line, `state sink failed: exit N`, once per run for each different code: `127` for a command that isn't there, `126` for one that can't start, and `124` for one stopped at the limit. The run carries on. The script waits for each call, so a slow command slows the loop. Empty runs nothing. It doesn't run for `review`. Only the factory's `loop.json` or its `projects` entry sets it, and a project's own that sets it is refused, since it chooses what runs on this machine and where the state goes |
@@ -602,6 +603,55 @@ history in its own database under `~/.local/share/opencode/`. Run
 [`scripts/eval_factory.py`](scripts/eval_factory.py) on an OpenCode model
 against your usual one before a rule sends real work to it. Measured on
 OpenCode 2.5.1 with a local Ollama model.
+
+**A Copilot build.** `"agent": "copilot:<model>"`, or `tester_agent`, or a
+rule's or an `on_fail`'s build, runs GitHub Copilot CLI as `copilot -p`, with
+`--output-format json`, `--no-ask-user`, `--no-auto-update`,
+`--disable-builtin-mcps`, `--disallow-temp-dir` and
+`--disable-client-telemetry`. The model is always named. `copilot:<model>`
+is one Copilot offers, such as `copilot:gpt-5.3-codex`, on whatever GitHub
+account `copilot login` signed in. `copilot:ollama/<model>` runs offline
+against Ollama on this machine (`http://127.0.0.1:11434/v1`), which the loop
+names itself, with no GitHub login, web tools or GitHub MCP server. Copilot
+reads no prompt on stdin, so the prompt goes in as `--prompt=...`, and one over
+512 KB is refused, since the system caps a command line at about 1 MB.
+
+The session sees six tools (`--available-tools`): `view`, `create`, `edit`,
+`grep`, `glob` and `bash`. Copilot's web fetch, its subagents, its other shell
+tools and every MCP server stay out. Each session gets a Copilot home folder of
+its own (`COPILOT_HOME`) holding one hook file, which makes
+[`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py) the
+session's `PreToolUse` hook. Copilot runs a write or a shell call only on the
+hook's *allow*. The guard puts each call to `guard.py`'s rules, held to the
+issue's worktree and the clone's `.git` as a Kiro build is, and holds the
+shell to `mkdir -p` and, for a build, `git rm` with plain arguments and, with
+`builder_runs_tests`, the test command, matched whole. `mkdir -p` is there
+because Copilot's `create` can't make a missing folder. The guard also refuses
+a write to `.github/hooks`, `.github/copilot`, `.claude/settings*.json` or a
+Copilot home folder. It always answers with one line of JSON within 20
+seconds, and the hook's timeout is 60, because Copilot lets a call through to
+its own permission rules when a hook times out or prints something that isn't
+JSON, and those let a read inside the worktree run (measured). A guard that
+crashes refuses the call. The loop never passes `--trust-folder`, so the
+checkout's own `.github/hooks`, `.github/copilot/settings.json` and
+[`.claude/settings.json`](.claude/settings.json) hooks don't load, and none of `--allow-all`,
+`--yolo`, `--allow-all-tools`, `--allow-all-paths` or `--add-dir`. No
+`COPILOT_` setting from your environment reaches the session, so
+`COPILOT_ALLOW_ALL` can't either. It also doesn't re-read your login shell's
+profile, which Copilot does by default and which would put back what the
+agents' environment leaves out. The checkout's [`AGENTS.md`](AGENTS.md) still reaches the
+build, as it does for every engine.
+
+`copilot` builds only, and like `kiro` it runs only where `network_allow` is
+unset, and never in a caller project. `run` refuses to start, with one `ERROR`
+line, where `loop.json` names `copilot` and `copilot_guard.py` is missing.
+Its tokens come from the usage file Copilot writes when the run ends
+(`--usage-output-file`), so `usage.json` records them and `max_issue_tokens`
+counts them, but only once each run is over: a Copilot run isn't stopped
+partway. Copilot prices in AI credits, not dollars, so its cost is `not
+reported`. With `confidential_data: true`, only `copilot:ollama/<model>` runs:
+which Copilot plan a GitHub login is on can't be read from here. Measured on
+Copilot CLI 1.0.125 with a local Ollama model.
 
 **Moving up after a failed round.** To build small changes on a mid-tier
 model and move one up to the strongest when its tests fail or its review says
@@ -1443,7 +1493,7 @@ here knows how to confine another tool, so with any other command it reviews
 nothing and logs why. That includes `codex`: its read-only sandbox can still
 read files outside the checkout, and what it read could end up in the posted
 comment. When `review_agent` is set, it's the one that reviews, so the same
-holds for it. The issue loop still takes Codex, Kiro or OpenCode, because the issues it
+holds for it. The issue loop still takes Codex, Kiro, OpenCode or Copilot, because the issues it
 builds from are checked first.
 
 The comment opens with a line saying an agent wrote it from the pull request's
