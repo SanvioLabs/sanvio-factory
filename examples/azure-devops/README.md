@@ -236,9 +236,10 @@ It never needs the repository's *Bypass policies*, *Force push*, *Manage
 permissions*, *Edit policies* or *Delete repository*, anything at the
 organisation level, or any project `company/DATA.md` doesn't clear. Before
 each run it reads the three repository permissions through Azure DevOps'
-permission evaluation, and asks Azure DevOps whether it could change the
-first ready work item's tags without saving the change. It stops, with one
-line, on anything it lacks.
+permission evaluation and stops, with one line, on any it lacks. Before it
+takes a work item, it asks Azure DevOps whether it could change that work
+item's tags, without saving the change, and passes over one it can't, with
+one line.
 
 ## Raising the version
 

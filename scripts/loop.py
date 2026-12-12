@@ -5508,6 +5508,7 @@ class AzureHost:
         self.ado = azure_devops
         self.loop, self.repo, self.client = loop, repo, client
         self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.editable = set()  # work items can_take() was told yes for, this run
         self.lock = threading.Lock()
 
     def answer(self, fn):
@@ -5591,7 +5592,8 @@ class AzureHost:
             issue = self.as_issue(item)
             return json.dumps({"data": {"repository": {"issue": {
                 "title": issue["title"], "body": issue["body"], "authorAssociation": "MEMBER", "lastEditedAt": None,
-                "timelineItems": {"nodes": []}}}}})
+                "timelineItems": {"nodes": []},
+                "hidesText": self.ado.hides_text((item.get("fields") or {}).get("System.Description"))}}}})
         return self.answer(read)
 
     def issue(self, number):
@@ -5690,12 +5692,13 @@ class AzureHost:
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
 
-    def ready_to_run(self, ready_label=None):
+    def ready_to_run(self):
         """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
-        project and the repository readable, the identity holding each repository permission GIT_NEEDED names, and,
-        given the ready tag, able to change the tags of the first work item carrying it. An answer that leaves a
-        permission out counts as lacking it. Administrators are evaluated as anyone else is, so an admin's sign-in
-        passes only on what it was granted. The client's own line is held back, so a stop is one line."""
+        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
+        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
+        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
+        line. Editing work items is asked of each one before it's taken, by can_take(), since the permission
+        lives on its area."""
         held, self.client.log = self.client.log, lambda line: None
         try:
             project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
@@ -5708,32 +5711,33 @@ class AzureHost:
             lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
             if lacking:
                 return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
-            return self.can_edit(ready_label) if ready_label else None
+            return None
         except self.ado.AzureDevOpsError as err:
             return str(err)
         finally:
             self.client.log = held
 
-    def can_edit(self, label):
-        """None, or why Azure DevOps would refuse taking label off the first open work item carrying it: the change
-        the loop makes when it opens a pull request, sent with validateOnly, so nothing is saved. The work items'
-        permissions live on their area, which the permission evaluation above doesn't read, so the change itself is
-        asked. With no work item ready there's nothing to ask about yet, and a tag change refused later is an ERROR
-        line then."""
-        code, out = self.list_ready(label)
-        if code != 0:
-            return out.strip()[:200]
-        ready = json.loads(out)
-        if not ready:
+    def can_take(self, number, label):
+        """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
+        off it, the change the loop makes when it opens the pull request. Sent with validateOnly, so nothing is
+        saved. Asked of each work item before any agent starts, since Edit work items is granted on an area and one
+        item's answer says nothing about another's. The client's own line is held back, so the caller's is the
+        one line. A yes is kept for the run, so each work item is asked once; a no is asked again at the next poll."""
+        if number in self.editable:
             return None
-        number = ready[0]["number"]
-        tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
+        held, self.client.log = self.client.log, lambda line: None
         try:
+            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
             self.client.call("validate_work_item", id=number, body=[
                 {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
         except self.ado.AzureDevOpsError as err:
-            return ("the identity az signs in as can't change the tags of work item #{} ({}), which takes Edit work "
-                    "items in this node on its area").format(number, err)
+            if err.status in (401, 403):
+                return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
+                        "node on its area").format(err)
+            return "couldn't ask Azure DevOps whether its tags can be changed ({})".format(err)
+        finally:
+            self.client.log = held
+        self.editable.add(number)
         return None
 
     # -- pull requests --------------------------------------------------
@@ -8610,9 +8614,9 @@ class Loop:
                     self.log("ORDER", "complete", number)
         else:
             why = vouch(data, self.cfg["ready_label"])
-            if not why and isinstance(self.host, AzureHost) and unread(data, "") == "hidden":
+            if not why and isinstance(self.host, AzureHost) and (data.get("hidesText") or unread(data, "") == "hidden"):
                 # Everyone who can edit a work item reads as a member, so vouch() trusts them all. What its page
-                # doesn't show (an HTML comment, or markup the reading kept as one) never reaches an agent (SEC-003).
+                # doesn't show, judged by the reader on the raw Description, never reaches an agent (SEC-003).
                 why = ("it holds text the work item's page doesn't show: an HTML comment, or markup Azure Boards "
                        "hides. Take it out, or put what it asks where it shows, then tag it {} again").format(
                            self.cfg["ready_label"])
@@ -8736,6 +8740,12 @@ class Loop:
                 self.save_status()
         elif verdict == "error":
             self.log_once("ERROR", "could not read its dependencies: " + detail.strip()[:200], number)
+        elif isinstance(self.host, AzureHost):
+            # Here rather than in fresh(), so a work item it can't edit is passed over and the next one is taken.
+            refused = self.host.can_take(number, self.cfg["ready_label"])
+            if refused:
+                self.log_once("ERROR", "work item #{} isn't taken: {}".format(number, refused)[:300], number)
+                return "error"
         return verdict
 
     def checkout_folders(self):
@@ -10930,12 +10940,11 @@ class Loop:
                 self.log("ERROR", "fork in loop.json: {}, so no issue is taken".format(why)[:200])
                 return 1
         if isinstance(self.host, AzureHost):
-            why = self.host.ready_to_run(self.cfg["ready_label"])
+            why = self.host.ready_to_run()
             if why:
                 self.log("ERROR", "Azure DevOps: {}, so no work item is taken. The loop needs az installed and "
-                                  "signed in as an identity with the repository's {}, and Edit work items in this "
-                                  "node on the work items' area".format(
-                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:400])
+                                  "signed in as an identity with the repository's {}".format(
+                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:300])
                 return 1
         # After the fork's pin, which settles whose labels gh lists. Without the ready label nothing is ever
         # listed, and without the blocked one every block fails, so neither waits for an issue to show it (#717).

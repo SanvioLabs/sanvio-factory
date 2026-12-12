@@ -263,6 +263,18 @@ class _Reader(HTMLParser):
         self.flush()
 
 
+def hides_text(text):
+    """Whether text holds anything its page wouldn't show, by the reader's own rule and whatever is_html() says:
+    an HTML comment, or markup the reader keeps as one. is_html() only chooses how the text is formatted; this
+    decides whether the loop takes the work item at all (SEC-003)."""
+    if not isinstance(text, str):
+        return False
+    reader = _Reader()  # it keeps an HTML comment as one, and writes hidden markup as one
+    reader.feed(text)
+    reader.close()
+    return "<!--" in reader.text()
+
+
 def markdown_of(text):
     """A work item's description or comment as the Markdown the loop reads (SEC-003). Markdown comes through as it
     is. HTML, as Azure Boards' editor writes it, is turned into Markdown, with any text the page wouldn't show

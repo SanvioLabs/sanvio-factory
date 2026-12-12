@@ -540,7 +540,7 @@ def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_see
     for folder, repo in found:
         try:
             problems = loop.azure_problems(root, folder, repo)
-        except (OSError, ValueError, AttributeError, TypeError) as err:
+        except (OSError, ValueError, AttributeError) as err:  # a file that isn't JSON, or JSON that isn't an object
             unreadable.add(folder)
             problem("projects/{}: its loop.json or the factory's can't be read ({})".format(
                 folder.name, type(err).__name__), "Make each loop.json a JSON object, then run this check again.")

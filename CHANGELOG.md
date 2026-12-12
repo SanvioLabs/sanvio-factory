@@ -42,9 +42,9 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-11: The loop on Azure Repos checks it can edit work items, and blocks hidden text
+## 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
 
-For a project on Azure Repos, `run` and `run-one` now also ask Azure DevOps, before taking anything, whether the identity could take the ready tag off the first ready work item. The change is sent with `validateOnly`, so nothing is saved, and a refusal stops the run with one `ERROR` line naming *Edit work items in this node*. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.
+For a project on Azure Repos, before any agent starts on a work item, the loop asks Azure DevOps whether the identity could take the ready tag off it. The change is sent with `validateOnly`, so nothing is saved. A refusal passes that work item over with one `ERROR` line naming *Edit work items in this node*, and the loop takes the next. A ready tag the loop can't take off once the pull request is open is now an `ERROR` line naming the work item, not silence. A work item whose Description holds text its page doesn't show, an HTML comment or hidden markup, is blocked before any agent starts, whoever wrote it. A project on GitHub is unchanged.
 
 **Needs:** 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything; 2026-12-11: A work item's Markdown description stays Markdown
 

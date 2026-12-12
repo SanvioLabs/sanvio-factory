@@ -132,8 +132,9 @@ class Boards:
     add(id, title, ...) puts a work item in. Its tags are a list; its state a name the type's states map to a
     category, as Azure Boards' Basic process does unless states says otherwise. depends_on lists its
     predecessors, prs the pull request ids it links to. A tag change carrying a stale /rev test gets the 412 a
-    failed JSON Patch test gets. With edit_denied, a change to a work item, validated or saved, gets the 403 an
-    identity without Edit work items in this node gets; a validated one is never saved.
+    failed JSON Patch test gets. With edit_denied True, or a set holding its id, a change to a work item,
+    validated or saved, gets the 403 an identity without Edit work items in this node gets; a validated one is
+    never saved.
 
     pull(id, ...) puts a pull request in, in the shape Azure Repos returns, and evaluation(id, ...) a policy
     evaluation on one. Opening a pull request with no workItemRefs, or a description over DESCRIPTION_MOST, is
@@ -231,7 +232,7 @@ class Boards:
         item = self.items.get(int(call["params"]["id"]))
         if item is None:
             return 404, {}, {}
-        if self.edit_denied:
+        if self.edit_denied is True or item["id"] in (self.edit_denied or ()):
             return 403, {"message": "no permission to edit work items in this area"}, {}
         return 200, json.loads(json.dumps(item)), {}
 
@@ -240,7 +241,7 @@ class Boards:
         item = self.items.get(id)
         if item is None:
             return 404, {}, {}
-        if self.edit_denied:
+        if self.edit_denied is True or item["id"] in (self.edit_denied or ()):
             return 403, {"message": "no permission to edit work items in this area"}, {}
         for op in call["body"]:
             if op["op"] == "test" and op["path"] == "/rev" and op["value"] != item["rev"]:
