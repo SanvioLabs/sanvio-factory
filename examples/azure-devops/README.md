@@ -14,9 +14,9 @@ call reaches some other way, such as a work item fetched by its ID alone.
 The connector is Microsoft's own MCP server, `@azure-devops/mcp`, run on your
 machine through `npx` at a pinned version and signed in through the Azure CLI.
 This folder holds its config for an invented organisation,
-`fabrikam-example`. It works in a Claude Code session. The loop doesn't work
-Azure DevOps work items or open pull requests there yet: that comes in a later
-part of [SPEC-011](../../docs/specs/011-azure-devops-connector/SPEC.md).
+`fabrikam-example`. It works in a Claude Code session. The loop works Azure
+DevOps too, through its own client rather than this server: *The loop on
+Azure Repos* below.
 
 ![How the Azure DevOps connector fits. On the left, a Claude Code session started at the factory's root. Each call it makes to the azure-devops MCP server passes the factory's guard first, which allows only the 13 lookup tools and only for a project a company/DATA.md row clears with yes. Anything else is refused, never asked. In the middle, Microsoft's @azure-devops/mcp server, run through npx at a pinned version, loading only the core, work-items, repositories, wiki and search domains. It signs in with your az login. On the right, your Azure DevOps organisation. The identity you sign in as sees only the cleared projects, which is the hard boundary; the guard's check of each call's project is a second layer. Underneath: it reads only work items, queries, repositories, branches, files, commits, pull requests and their threads, wiki pages and search, and nothing that creates, changes or deletes runs.](how-it-fits.svg)
 
@@ -182,6 +182,57 @@ whatever the session's permissions say. Among them:
 A lookup naming no project, or a project no row clears, is refused too. The
 pipelines, test plans, advanced security and `work` domains aren't loaded at
 all.
+
+## The loop on Azure Repos
+
+The loop builds work items from a project cloned into [`projects/`](../../projects/) whose
+origin is on Azure Repos, and opens a pull request for each, linked to the
+work item. It doesn't use this server: it calls Azure DevOps' REST API
+itself, from a fixed list of calls, signed in through `az`. A person
+completes every pull request. [`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md) (*On a project on Azure
+Repos*) has what it does and what it refuses.
+
+1. **Clear the project.** The same `company/DATA.md` row as for this server:
+   Source `Azure DevOps: <organisation>/<project>`, Cleared `yes`, once the
+   customer has approved in writing that its work items go to a model. The
+   loop refuses the project without it.
+2. **Get the loop an identity of its own.** The loop changes things, so it
+   needs the permissions in the table below, where this server's account is a
+   Reader. Give it its own `az` sign-in, so the session's stays read-only:
+
+       AZURE_CONFIG_DIR="$HOME/.azure-loop" az login
+
+   Start the loop with the same `AZURE_CONFIG_DIR`. The loop's sandbox denies
+   that folder to the commands it runs, as it does `~/.azure`.
+3. **Let git reach the repository.** The loop pushes with `git push`, using
+   your own Git credential, and never puts a token on git's command line.
+   [Git Credential Manager](https://github.com/git-ecosystem/git-credential-manager) is the usual one. It comes with Git for
+   Windows. Sign it in as the same identity.
+4. **Clone the repository into `projects/<name>`,** with a `loop.json` that
+   sets `test_command`, as for any project.
+5. **Run `python3 scripts/check_setup.py`.** Its `azure-devops loop` line
+   says what the loop would refuse and whether `az` and git can reach the
+   repository. It also warns when the sign-in sees more projects than
+   `company/DATA.md` clears, giving how many.
+6. **Tag a work item `loop-ready`** in Azure Boards, then run
+   `python3 scripts/loop.py run --once --project projects/<name>`.
+
+What the loop's identity needs, which the customer's admin grants:
+
+| What the loop does | Permission |
+|---|---|
+| Find and read work items | Work items: *View work items in this node*, on the project's area path |
+| Tag and comment on a work item, link it to a pull request | Work items: *Edit work items in this node* |
+| Make the two tags, if the project doesn't have them yet | Project: *Create tag definition*, which Contributors have by default. Or a person makes the tags first |
+| Push a branch | Repository: *Contribute* and *Create branch* |
+| Open a pull request and comment on it | Repository: *Contribute to pull requests* |
+| Read the project and its policy evaluations | Project: *View project-level information* |
+
+It never needs the repository's *Bypass policies*, *Force push*, *Manage
+permissions*, *Edit policies* or *Delete repository*, anything at the
+organisation level, or any project `company/DATA.md` doesn't clear. Before
+each run it reads the three repository permissions through Azure DevOps'
+permission evaluation and stops, with one line, on any it lacks.
 
 ## Raising the version
 

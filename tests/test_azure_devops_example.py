@@ -136,3 +136,48 @@ class Example(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoopDocs(unittest.TestCase):
+    """SPEC-011 T022: the docs for the loop on Azure Repos say what the code does: the permissions it reads
+    before a run, the sign-in it should have, what it refuses, and the setup check's line."""
+
+    def setUp(self):
+        import loop
+        self.loop = loop
+        self.text = section("The loop on Azure Repos")
+
+    def test_the_loop_section_names_each_permission_the_loop_checks_before_a_run(self):
+        for name, _ in self.loop.AzureHost.GIT_NEEDED:
+            self.assertIn("*{}*".format(name), self.text)
+        for never in ("Bypass policies", "Force push", "Manage\npermissions", "Edit policies", "Delete repository"):
+            self.assertIn(never, self.text)
+
+    def test_the_loop_gets_an_az_sign_in_of_its_own_that_the_sandbox_denies(self):
+        self.assertIn('AZURE_CONFIG_DIR="$HOME/.azure-loop" az login', self.text)
+        moved = Path(tempfile.mkdtemp()) / ".azure-loop"
+        denied, _ = self.loop.sandbox_denials(Path.home(), ROOT, {"AZURE_CONFIG_DIR": str(moved)})
+        self.assertIn(moved.resolve(), denied)
+
+    def test_the_loop_section_names_git_credential_manager_and_the_setup_checks_line(self):
+        self.assertIn("Git Credential Manager", self.text)
+        status, line, _ = check_setup.check_azure_devops_loop(Path(tempfile.mkdtemp()))
+        self.assertTrue(line.startswith("azure-devops loop: "))
+        self.assertIn("`azure-devops loop` line", self.text)
+
+    def test_how_it_works_names_everything_the_loop_refuses_at_start(self):
+        text = (ROOT / "HOW-IT-WORKS.md").read_text()
+        start = text.index("**On a project on Azure Repos.**")
+        part = text[start:text.index("\n**From a conversation,**", start)]
+        for key in ("fork", "auto_merge", "review_label", "label_own_prs", "caller mode", "company/DATA.md",
+                    "`review` and `grade`", "Retry-After", "POLICY"):
+            self.assertIn(key, part)
+
+    def test_the_ticket_steering_and_the_loop_skill_cover_a_work_item(self):
+        tickets = (ROOT / "steering" / "tickets.md").read_text()
+        self.assertIn("**On Azure Boards,**", tickets)
+        self.assertIn("Description", tickets)
+        skill = (ROOT / "skills" / "loop-control" / "SKILL.md").read_text()
+        self.assertIn("A project whose `origin` is on Azure Repos", skill)
+        self.assertIn("ready tag", skill)
+

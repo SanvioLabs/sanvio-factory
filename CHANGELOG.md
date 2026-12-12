@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-11: The docs cover the loop on Azure Repos
+
+[`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*On a project on Azure Repos*) says how the loop works a project whose origin is on Azure Repos: work items and tags in place of issues and labels, the pull request a person completes, what it refuses at start, how it signs in and the request rate it keeps to. [`examples/azure-devops/README.md`](examples/azure-devops/README.md) (*The loop on Azure Repos*) has its setup: the `company/DATA.md` row, an `az` sign-in of the loop's own through `AZURE_CONFIG_DIR` so the session's stays read-only, Git Credential Manager, and the permissions table. [`steering/tickets.md`](steering/tickets.md) says what a work item needs, the criteria in its Description above all, and [`skills/loop-control/`](skills/loop-control/SKILL.md) how to put one on the loop and stop it.
+
+**Needs:** 2026-12-11: The loop works a project on Azure Repos; 2026-12-11: The loop checks its Azure DevOps sign-in before it takes anything; 2026-12-11: The setup check covers a loop on Azure Repos
+
+Files: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`examples/azure-devops/README.md`](examples/azure-devops/README.md), [`steering/tickets.md`](steering/tickets.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), `CHANGELOG.md`.
+
+**Do:** nothing. Before a loop on Azure Repos, read the README's section and give the loop its own `az` sign-in.
+
 ## 2026-12-11: The setup check covers a loop on Azure Repos
 
 `python3 scripts/check_setup.py` now checks each project under [`projects/`](projects/) whose origin is on Azure Repos. It reports what `run` would refuse at start (a project `company/DATA.md` doesn't clear, or a setting the loop doesn't do there yet). It checks that `az` is installed and signed in, and that git reaches origin without a prompt. It also warns when the sign-in sees projects no row clears, giving the count and never the names. Exit codes are all it keeps from `az` and git.

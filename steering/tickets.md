@@ -109,6 +109,18 @@ skill checks them and asks before it labels.
 - It carries exactly one type label: `bug`, `enhancement`, `documentation` or
   `chore`.
 
+**On Azure Boards,** for a project on Azure Repos, a work item is the
+ticket. Everything above holds, with these differences:
+
+- The loop reads the **Description** field alone. A process whose work items
+  have a separate *Acceptance Criteria* field, such as Agile's, needs the
+  criteria in the Description too, or the loop never sees them.
+- Text from Azure Boards' editor is read as Markdown, so headings, lists and
+  code come through. Text hidden by its formatting is held back as hidden.
+- Labels are tags. `loop-ready` and the type go in the Tags field.
+- Dependencies are `Depends on #N` lines and the work item's Predecessor
+  links, where `#N` is a work item's id.
+
 ## While it's worked
 
 The loop comments on the issue twice at most, so the issue tells the story
@@ -131,6 +143,8 @@ description, not the comments.
   opens writes it too. GitHub only acts on it when the pull request merges
   into the repo's default branch; one that lands somewhere else first leaves
   the issue for a person to close.
+  On Azure Repos the pull request is linked to the work item instead, and
+  whoever completes it chooses whether that completes the work item too.
 - **Blocked:** stays open with `loop:blocked`. Fix the ticket (usually the
   acceptance criteria), take `loop:blocked` off, put `loop-ready` back. The loop picks
   up where it left off, on its old `loop/issue-N` branch. For a clean start,
