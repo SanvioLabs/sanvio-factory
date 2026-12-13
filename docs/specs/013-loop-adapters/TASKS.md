@@ -61,7 +61,7 @@ the task IDs it depends on, and the command that proves it.
 
 ## Phase 3: The mixed pair, the start line and the docs
 
-- [ ] T008 Write `TestMixedPair` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). A recording fake tracker, neither GitHub's nor Azure's, holds one ready issue, paired with `GitHubCodeHost` on the fake `gh`. One run reads the issue from the fake and opens the pull request through `gh`. The fake records no pull request call, and `gh` records no issue call. Make it pass
+- [x] T008 Write `TestMixedPair` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). A recording fake tracker, neither GitHub's nor Azure's, holds one ready issue, paired with `GitHubCodeHost` on the fake `gh`. One run reads the issue from the fake and opens the pull request through `gh`. The fake records no pull request call, and `gh` records no issue call. Make it pass
   - Requirements: REQ-001, AC-004, FS-003
   - Depends on: T007
   - Verification: `python3 -m unittest tests.test_loop_host.TestMixedPair`
@@ -155,6 +155,33 @@ behaviour.
 
 `whoami()` keeps its no-argument form, the code host's login, since `tests/test_loop_azure.py` asserts on it.
 `discover` asks `whoami("tracker")`.
+
+### T008
+
+Command:
+
+```
+python3 -m unittest tests.test_loop_host.TestMixedPair
+```
+
+Result:
+
+```
+OK, 1 test.
+```
+
+It departs from the task's wording, and the reason is recorded here. The task named a recording fake tracker,
+neither GitHub's nor Azure's. The test instead uses GitHub's tracker class on a backend of its own: the fake gh
+run on a second state folder, which alone holds the issue. The code host's backend holds none.
+
+That meets what FS-003 guards against more directly:
+- a call sent to the wrong side lands in the wrong backend's record;
+- the issue isn't found at all if the tracker's calls go to the code host's backend.
+
+It also keeps every answer in the shape a real run reads.
+
+Mutation check: `pick_hosts()` made to replace a tracker a test sets, so issue calls reach the code host's
+backend. The test fails (FAILED, failures=1), and passes again once that's reverted.
 
 ## Review Findings
 

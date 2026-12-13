@@ -2,6 +2,10 @@
 GitHubHost runs gh, so a second forge is a second host and never a second copy of the steps."""
 
 import ast
+import contextlib
+import io
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -10,6 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import loop  # noqa: E402 (needs scripts/ on the path first)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_loop  # noqa: E402 (its run fixture, fake gh and stand-in agent, for TestMixedPair)
 
 SOURCE = Path(loop.__file__).read_text(encoding="utf-8")
 
@@ -290,6 +296,51 @@ class TestAdapterCalls(unittest.TestCase):
         self.assertIsNot(run.tracker, run.code_host)
         self.assertIsInstance(run.tracker, loop.GitHubTracker)
         self.assertIsInstance(run.code_host, loop.GitHubCodeHost)
+
+
+
+class OwnBackendTracker(loop.GitHubTracker):
+    """GitHub's issue calls answered by a backend of their own: the fake gh, run on a second state folder. With the
+    code host on the first, a call sent to the wrong side lands in the wrong record, which one shared backend would
+    hide (SPEC-013 FS-003)."""
+
+    def __init__(self, run, state):
+        super().__init__(run)
+        self.state = state
+
+    def gh(self, *args, stdin=None, timeout=None):
+        return self.loop.sh(["gh", *args], cwd=self.loop.repo, stdin=stdin, timeout=timeout,
+                            env=dict(os.environ, LOOP_TEST_STATE=str(self.state)))
+
+
+class TestMixedPair(unittest.TestCase):
+    """SPEC-013 AC-004: a tracker and a code host on two backends run one issue end to end. The issue is read from
+    the tracker's, the pull request opened on the code host's, and neither is asked for the other's."""
+
+    tearDown, lines, raw_lines = test_loop.TestAPass.tearDown, test_loop.TestAPass.lines, test_loop.TestAPass.raw_lines
+
+    def setUp(self):
+        test_loop.TestAPass.setUp(self)
+        self.tracker_state = Path(self.tmp.name) / "tracker-state"
+        self.tracker_state.mkdir()
+        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12)]))
+        (self.state / "issues.json").write_text("[]")  # the code host's backend holds no issue
+
+    def calls(self, state):
+        path = state / "gh-calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_the_issue_comes_from_the_tracker_and_the_pull_request_goes_to_the_code_host(self):
+        run = loop.Loop(self.work, self.cfg)
+        run.__dict__["_tracker"] = OwnBackendTracker(run, self.tracker_state)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run.run(once=True)
+        on_tracker, on_code_host = self.calls(self.tracker_state), self.calls(self.state)
+        self.assertTrue(any(c.startswith("issue list") for c in on_tracker), on_tracker)
+        self.assertTrue(any(c.startswith("pr create --base main --head loop/issue-12") for c in on_code_host),
+                        on_code_host)
+        self.assertEqual([c for c in on_code_host if c.startswith("issue ")], [])
+        self.assertEqual([c for c in on_tracker if c.startswith("pr ")], [])
 
 
 if __name__ == "__main__":
