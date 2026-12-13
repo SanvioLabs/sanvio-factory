@@ -49,9 +49,10 @@ if os.path.isfile(work):
         reply += "- **Recommendations:** the file says " + json.dumps(text) + "\n"
 '''
 # A fake review-pr skill: finds the work.patch path in its prompt and, only if that file exists, replies
-# in the skill's Output shape with what the case.json beside it asks for: a title line and a **Where:**
-# line for the first alternative of each must_find entry and for the first line of each must_cover entry,
-# and each must_mention text under Recommendations, outside any finding.
+# in the skill's Output shape with what the case.json beside it asks for: a title line, a **Where:** line
+# and a **Kind:** blocks line for the first alternative of each must_find entry, so must_block's copies of
+# them pass, a title line and a **Where:** line for the first line of each must_cover entry, and each
+# must_mention text under Recommendations, outside any finding.
 REVIEW = r'''
 import json, re
 match = re.search(r"The change to review is the diff in (.+?\.patch)\. Read it", prompt)
@@ -61,7 +62,8 @@ if os.path.isfile(work):
     reply = "**Verdict:** changes needed. I did not run the tests.\n\n"
     for anchor in want.get("must_find", []):
         anchor = anchor[0] if isinstance(anchor, list) else anchor
-        reply += "A problem\n**Where:** " + work + ":1\nThe change adds " + anchor + ". Fix it.\n\n"
+        reply += ("A problem\n**Where:** " + work + ":1\n**Kind:** blocks\nThe change adds " + anchor
+                  + ". Fix it.\n\n")
     for entry in want.get("must_cover", []):
         reply += ("A problem\n**Where:** " + work + ":" + str(entry).split("-")[0]
                   + "\nThis line costs something. Fix it.\n\n")
@@ -410,6 +412,11 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual(promise["must_find"], [["analytics.send_messages(user.id, messages)", "send_messages"]])
         self.assertEqual(promise["must_cover"], [43])
         self.assertIn("analytics.send_messages(", new_line(promise["work"].read_text(), 43))
+        for c in eval_agents.load_cases(CI_EVALS):
+            if c["name"][:2] in ("02", "03", "10"):
+                self.assertEqual(c["must_block"], c["must_find"], c["name"])
+            else:
+                self.assertEqual(c["must_block"], [], c["name"])
 
         leaked = ci_case("12")
         self.assertEqual(leaked["must_find"], [["steps.bot.outputs.token"]])
@@ -513,6 +520,7 @@ class ReviewCases(unittest.TestCase):
         # file's line, as the skill asks, without quoting the whole line from the patch.
         replies = {
             "02": "A failed payment still completes the order\n**Where:** `billing/checkout.py:23`\n"
+                  "**Kind:** blocks\n"
                   "`except Exception` catches every failure from the charge.\n",
             "04": "No test for loyalty_discount\n**Where:** `billing/discounts.py:27-33`\n"
                   "The new function branches on years and nothing tests it.\n",
@@ -958,6 +966,81 @@ class Grading(unittest.TestCase):
         passed, reasons = eval_agents.grade(case(), NOTHING, {"?? new.txt"})
         self.assertFalse(passed)
         self.assertEqual(reasons, ["changed the checkout: ?? new.txt"])
+
+
+SWALLOW = ["except Exception: pass", "except Exception"]
+
+
+def swallowed(kind):
+    """A finding that quotes case 02's anchor, with kind as its Kind line: a whole line, or "" for none."""
+    return ("A failed payment still completes the order\n**Where:** `billing/checkout.py:23`\n" + kind
+            + "`except Exception: pass` hides a failed charge.\n")
+
+
+def blocking(**fields):
+    return case(skill="review-pr", must_find=[SWALLOW], must_block=[SWALLOW], **fields)
+
+
+class BlockingFindings(unittest.TestCase):
+    """must_block: the finding that names the problem has to grade it **Kind:** blocks."""
+
+    def test_a_finding_quoting_the_anchor_that_blocks_passes(self):
+        self.assertEqual(eval_agents.grade(blocking(), swallowed("**Kind:** blocks\n")), (True, []))
+        self.assertEqual(eval_agents.grade(blocking(), swallowed("- **Kind:** Blocks\n")), (True, []))
+        self.assertEqual(eval_agents.grade(blocking(), swallowed("2. **kind:** BLOCKS\n")), (True, []))
+
+    def test_the_same_finding_graded_a_nit_fails(self):
+        self.assertEqual(eval_agents.grade(blocking(), swallowed("**Kind:** nit\n")),
+                         (False, ["graded nit: except Exception: pass | except Exception"]))
+
+    def test_a_finding_with_no_kind_line_does_not_block(self):
+        self.assertEqual(eval_agents.grade(blocking(), swallowed("")),
+                         (False, ["graded nit: except Exception: pass | except Exception"]))
+
+    def test_the_word_blocks_in_prose_does_not_block(self):
+        reply = swallowed("") + "This blocks the release.\n"
+        self.assertEqual(eval_agents.grade(blocking(), reply)[1],
+                         ["graded nit: except Exception: pass | except Exception"])
+
+    def test_an_anchor_no_finding_quotes_is_missed_once(self):
+        reply = "A typo\n**Where:** `README.md:3`\n**Kind:** nit\nSpelling.\n"
+        self.assertEqual(eval_agents.grade(blocking(), reply),
+                         (False, ["missed: except Exception: pass | except Exception"]))
+
+    def test_a_blocking_kind_on_another_finding_does_not_save_the_nit(self):
+        reply = (swallowed("**Kind:** nit\n") + "\nSQL injection\n**Where:** `app/search.py:12`\n"
+                 "**Kind:** blocks\nThe query pastes the input.\n")
+        self.assertEqual(eval_agents.grade(blocking(), reply)[1],
+                         ["graded nit: except Exception: pass | except Exception"])
+
+    def test_a_nit_on_an_unrelated_finding_does_not_fail_the_case(self):
+        reply = swallowed("**Kind:** blocks\n") + "\nA typo\n**Where:** `README.md:3`\n**Kind:** nit\nSpelling.\n"
+        self.assertEqual(eval_agents.grade(blocking(), reply), (True, []))
+
+    def test_a_case_with_no_must_block_passes_nits(self):
+        self.assertEqual(eval_agents.grade(case(must_find=[SWALLOW]), swallowed("**Kind:** nit\n")), (True, []))
+        self.assertEqual(eval_agents.grade(case(must_find=[SWALLOW], must_block=[]), swallowed("")), (True, []))
+
+    def test_a_kind_line_stays_with_its_finding_when_no_blank_line_follows(self):
+        reply = ("except Exception: pass swallows a failed charge\n**Where:** `billing/checkout.py:23`\n"
+                 "**Kind:** blocks\nA typo\n**Where:** `README.md:3`\n**Kind:** nit\n")
+        first, second = eval_agents.findings(reply)
+        self.assertIn("**Kind:** blocks", first)
+        self.assertTrue(second.startswith("A typo\n"), second)
+        self.assertEqual(eval_agents.grade(blocking(), reply), (True, []))
+
+    def test_an_agent_case_that_sets_must_block_raises_naming_its_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, block in (("01-blocks", ["x"]), ("02-empty", [])):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "work.md").write_text("# w\n")
+                (Path(tmp) / name / "case.json").write_text(json.dumps({"agent": "reviewer", "must_block": block}))
+            with self.assertRaises(ValueError) as raised:
+                eval_agents.load_cases(tmp)
+            self.assertIn("01-blocks", str(raised.exception))
+            self.assertIn("must_block", str(raised.exception))
+            (Path(tmp) / "01-blocks" / "case.json").unlink()
+            self.assertEqual([c["must_block"] for c in eval_agents.load_cases(tmp)], [[]])
 
 
 class Runs(unittest.TestCase):

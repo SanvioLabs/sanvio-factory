@@ -438,6 +438,14 @@ with a `case.json` that says what a good review of it finds:
   each note's owner, so user `123` gets user `1234`'s notes. A finding has to
   name the prefix query and point at its line.
 
+Naming a problem isn't enough when the problem should stop the merge. A
+case's `must_block` lists texts in the same form as what it must find, and the
+finding that quotes each one has to carry `**Kind:** blocks`. A finding that
+names the problem but grades it a nit, or has no `**Kind:**` line, fails the
+case as `graded nit:`. `02-empty-except`, `03-hardcoded-password` and
+`10-skipped-payment-record` use it, since a swallowed payment failure, a
+password in the code and a payment that goes missing each block a merge.
+
 Run them from the harness root after changing the skill, or the model it runs
 on:
 
