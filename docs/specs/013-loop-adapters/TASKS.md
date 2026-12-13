@@ -17,7 +17,7 @@ the task IDs it depends on, and the command that proves it.
 
 ## Phase 1: The interface, tested first
 
-- [ ] T001 Write `TestAdapterOperations` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). It holds today's 38 host operations as a fixed list, and fails unless `GitHubTracker`'s and `GitHubCodeHost`'s operations together, and `AzureTracker`'s and `AzureCodeHost`'s, are exactly that list (plus Azure's `can_take` and `ready_to_run`). It also fails if any name is on both sides other than `login`. It fails today: the classes don't exist
+- [x] T001 Write `TestAdapterOperations` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). It holds today's 38 host operations as a fixed list, and fails unless `GitHubTracker`'s and `GitHubCodeHost`'s operations together, and `AzureTracker`'s and `AzureCodeHost`'s, are exactly that list (plus Azure's `can_take` and `ready_to_run`). It also fails if any name is on both sides other than `login`. It fails today: the classes don't exist
   - Requirements: REQ-002, AC-002
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
@@ -91,6 +91,22 @@ Evidence, never "probably passes". The `verify-done` skill does exactly this.
 
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
+
+### T001
+
+Command:
+
+```
+python3 -m unittest tests.test_loop_host.TestAdapterOperations
+```
+
+Result:
+
+```
+FAILED (failures=1, errors=4), as it should before T002 and T003: no GitHubTracker, GitHubCodeHost,
+AzureTracker or AzureCodeHost yet, and GitHubHost and AzureHost still there. Checked against stand-ins:
+the old single host on both sides fails; a correct split passes. The 38-operation list passes.
+```
 
 ## Review Findings
 

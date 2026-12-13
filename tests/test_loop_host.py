@@ -188,5 +188,49 @@ class NoGhOutsideTheHost(unittest.TestCase):
                 self.assertEqual(self.calls, [(argv, kwargs)])
 
 
+# SPEC-013: the operations GitHubHost and AzureHost had before the split, each now on exactly one side.
+TRACKER_OPS = {"labels", "login", "list_ready", "read_issue", "issue", "blocked_by", "closing_commits",
+               "closed_by", "comment", "add_label", "remove_label", "issue_state", "issue_labels"}
+CODE_HOST_OPS = {"login", "repo_privacy", "fork_repo", "merged_prs", "open_prs", "create_pr", "pr_comment",
+                 "pr_state", "pr_closed", "pr_tidy", "pr_update", "add_pr_label", "remove_pr_label",
+                 "review_comments", "comment_kinds", "edit_comment", "post_comment", "open_pulls", "pull", "pr_head",
+                 "pr_merge_state", "merge", "named_runs", "check_runs", "statuses", "changed_files"}
+# Azure DevOps' own, checked before a work item is taken and before a run starts.
+AZURE_TRACKER_ONLY, AZURE_CODE_HOST_ONLY = {"can_take"}, {"ready_to_run"}
+
+
+def public_ops(cls):
+    """cls's public methods, its own and inherited: its operations and any helpers it names without a _."""
+    return {name for base in cls.__mro__ if base is not object for name, value in vars(base).items()
+            if not name.startswith("_") and callable(value)}
+
+
+class TestAdapterOperations(unittest.TestCase):
+    """SPEC-013 REQ-002, AC-002: each host operation belongs to one adapter, a tracker or a code host. Each side has
+    every operation of its own and none of the other side's, so the two together are exactly the operations the
+    loop had before the split. Helpers aren't counted: a class may keep any it needs."""
+
+    PAIRS = (("GitHubTracker", "GitHubCodeHost", set(), set()),
+             ("AzureTracker", "AzureCodeHost", AZURE_TRACKER_ONLY, AZURE_CODE_HOST_ONLY))
+
+    def test_the_two_lists_hold_38_operations_and_share_only_login(self):
+        self.assertEqual(TRACKER_OPS & CODE_HOST_OPS, {"login"})
+        self.assertEqual(len(TRACKER_OPS | CODE_HOST_OPS), 38)
+
+    def test_each_side_has_its_operations_and_none_of_the_others(self):
+        for tracker, code_host, tracker_only, code_host_only in self.PAIRS:
+            with self.subTest(tracker=tracker):
+                found = public_ops(getattr(loop, tracker))
+                self.assertEqual((TRACKER_OPS | tracker_only) - found, set())
+                self.assertEqual(found & ((CODE_HOST_OPS - {"login"}) | code_host_only), set())
+            with self.subTest(code_host=code_host):
+                found = public_ops(getattr(loop, code_host))
+                self.assertEqual((CODE_HOST_OPS | code_host_only) - found, set())
+                self.assertEqual(found & ((TRACKER_OPS - {"login"}) | tracker_only), set())
+
+    def test_the_one_host_classes_are_gone(self):
+        self.assertFalse(hasattr(loop, "GitHubHost"))
+        self.assertFalse(hasattr(loop, "AzureHost"))
+
 if __name__ == "__main__":
     unittest.main()
