@@ -97,6 +97,27 @@ class Generator(unittest.TestCase):
         versions = {obj["factory"]["changelog"] for obj in self.bundles()}
         self.assertLessEqual(len(versions), len(demo_store.VERSIONS))
 
+    def test_a_heartbeat_has_a_working_loop_even_when_every_draw_says_idle(self):
+        # alert-budget.sql reads a running issue; with none, the panel was empty on about one date in twenty.
+        class Idle:
+            def random(self):
+                return 0.99
+
+            def randint(self, low, high):
+                return low
+
+            def choice(self, items):
+                return items[0]
+
+            def uniform(self, low, high):
+                return low
+
+        spec = {"loops": {"one": "sonnet", "two": "opus"}, "plan": ("max", "5x")}
+        loops = demo_store.heartbeat("node-a", spec, {}, Idle(), NOW)["loops"]
+        self.assertEqual([one["issue"] for one in loops], [None, 1])
+        self.assertEqual(loops[1]["budget"], 8_000_000)
+        self.assertIsNotNone(loops[1]["tokens"])
+
     def test_it_names_no_real_repository(self):
         demo_store.build(self.out, days=3, now=NOW)
         for path in self.out.rglob("*.json"):
