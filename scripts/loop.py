@@ -5721,14 +5721,16 @@ class FileLock:
         self.release()
 
 
-class GitHubHost:
-    """The loop's GitHub, the one host that runs gh (SPEC-011 FS-003). The loop's steps call these operations
-    and never gh themselves, so a second forge is a second host with the same operations, never a second copy
-    of the steps.
+class GitHubSide:
+    """What GitHub's tracker and code host share (SPEC-013): the loop's gh(), the one place gh runs
+    (SPEC-011 FS-003), and the login both sides run as.
 
-    Each operation returns what gh returned for it, (exit code, output), with the output in the shape its
-    docstring names: the steps read that shape, so another host answers in it too. Every call goes through
-    the loop's gh(), which runs it in the loop's repo and names the pinned repo once a review has pinned one."""
+    Each operation on either side returns what gh returned for it, (exit code, output), with the output in the shape
+    its docstring names: the steps read that shape, so another tracker or code host answers in it too. Every call
+    goes through the loop's gh(), which runs it in the loop's repo and names the pinned repo once a review has
+    pinned one."""
+
+    NAME = "github"  # as the HOSTS line names it (SPEC-013 OBS-001)
 
     def __init__(self, loop):
         self.loop = loop
@@ -5736,19 +5738,18 @@ class GitHubHost:
     def gh(self, *args, **kwargs):
         return self.loop.gh(*args, **kwargs)
 
-    def repo_privacy(self):
-        """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
-        return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
-                       '.nameWithOwner + " " + (.isPrivate | tostring)')
+    def login(self):
+        """The login the loop runs as."""
+        return self.gh("api", "user", "-q", ".login")
+
+
+class GitHubTracker(GitHubSide):
+    """GitHub Issues as the loop's tracker (SPEC-013): issues, their labels, comments and dependencies."""
 
     def labels(self, timeout=None):
         """Every label's name, one JSON string a line."""
         return self.gh("api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq",
                        ".[].name | @json", timeout=timeout)
-
-    def login(self):
-        """The login the loop runs as."""
-        return self.gh("api", "user", "-q", ".login")
 
     def list_ready(self, label):
         """A JSON list of the open issues carrying label: number, title, body, labels and assignees."""
@@ -5779,11 +5780,6 @@ class GitHubHost:
         return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
                        "-F", "n={}".format(number), "-f", "query=" + CLOSED_BY_QUERY)
 
-    def merged_prs(self, base):
-        """A JSON list of the 200 pull requests most recently opened and since merged into base: number, body."""
-        return self.gh("pr", "list", "--state", "merged", "--base", base,
-                       "--limit", "200", "--json", "number,body")
-
     def comment(self, number, text):
         """One comment on the issue."""
         return self.gh("issue", "comment", str(number), "--body", text)
@@ -5801,6 +5797,21 @@ class GitHubHost:
     def issue_labels(self, number):
         """A JSON object whose labels is a list of objects, each with a name."""
         return self.gh("issue", "view", str(number), "--json", "labels")
+
+
+class GitHubCodeHost(GitHubSide):
+    """GitHub as the loop's code host (SPEC-013): pull requests, their comments and labels, check runs,
+    statuses and merges."""
+
+    def repo_privacy(self):
+        """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
+        return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
+                       '.nameWithOwner + " " + (.isPrivate | tostring)')
+
+    def merged_prs(self, base):
+        """A JSON list of the 200 pull requests most recently opened and since merged into base: number, body."""
+        return self.gh("pr", "list", "--state", "merged", "--base", base,
+                       "--limit", "200", "--json", "number,body")
 
     def fork_repo(self, fork):
         """The fork, OWNER/NAME, as GitHub's REST API has it, as JSON."""
@@ -5839,7 +5850,7 @@ class GitHubHost:
 
     def create_pr(self, base, head, title, body, issue=None):
         """A new pull request from head into base; its url is the output's last line. GitHub links the issue
-        from the title, so issue, which AzureHost needs, isn't sent."""
+        from the title, so issue, which AzureCodeHost needs, isn't sent."""
         return self.gh("pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
 
     def add_pr_label(self, pr, label):
@@ -5904,10 +5915,11 @@ class GitHubHost:
                        "--jq", CHANGED_FILES_JQ)
 
 
-class AzureHost:
-    """The loop's Azure DevOps (SPEC-011 Goal 1): GitHubHost's operations over Azure Boards and Azure Repos, each
-    answering in the shape GitHubHost's docstring names, so the loop's steps run unchanged (FS-003). Every call
-    goes through azure_devops.Client, which makes only the calls on its list (REQ-009).
+class AzureSide:
+    """What Azure DevOps' tracker and code host share (SPEC-011 Goal 1, SPEC-013): GitHub's operations over Azure
+    Boards and Azure Repos, each answering in the shape the GitHub classes' docstrings name, so the loop's steps
+    run unchanged (FS-003). Every call goes through azure_devops.Client, which makes only the calls on its list
+    (REQ-009).
 
     A work item is an issue: its id the number, its tags the labels (Q1), its description the body, read as
     Markdown (azure_devops.markdown_of). Open and closed come from the state's category, since every process
@@ -5921,19 +5933,7 @@ class AzureHost:
     request labels, the reviewer and grading, merging) answers 1 without a call, and T018 refuses the settings
     that would reach it before a run starts."""
 
-    CLOSED = {"Completed": "completed", "Removed": "not_planned"}
-    PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
-    BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
-    MOST_READY = 1000  # as many as GitHubHost.list_ready asks gh for
-    STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
-    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
-    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
-    DESCRIPTION_MOST = 4000
-    PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
-    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
-    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
-    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
-    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
+    NAME = "azure-devops"  # as the HOSTS line names it (SPEC-013 OBS-001)
 
     def __init__(self, loop, repo, client):
         # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
@@ -5941,15 +5941,30 @@ class AzureHost:
         import azure_devops
         self.ado = azure_devops
         self.loop, self.repo, self.client = loop, repo, client
-        self.categories = {}  # work item type -> {state name -> category}, read once per type
-        self.editable = set()  # work items can_take() was told yes for, this run
-        self.lock = threading.Lock()
 
     def answer(self, fn):
         try:
             return 0, fn()
         except self.ado.AzureDevOpsError as err:
             return 1, str(err)
+
+    def login(self):
+        return self.answer(lambda: self.client.identity().casefold())
+
+
+class AzureTracker(AzureSide):
+    """Azure Boards as the loop's tracker (SPEC-013): work items, their tags, comments and Predecessor links."""
+
+    CLOSED = {"Completed": "completed", "Removed": "not_planned"}
+    PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
+    BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
+    MOST_READY = 1000  # as many as GitHubTracker.list_ready asks gh for
+
+    def __init__(self, loop, repo, client):
+        super().__init__(loop, repo, client)
+        self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.editable = set()  # work items can_take() was told yes for, this run
+        self.lock = threading.Lock()
 
     def category(self, item):
         """The category of the work item's state: Proposed, InProgress, Resolved, Completed or Removed."""
@@ -5984,21 +5999,28 @@ class AzureHost:
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
-    def repo_privacy(self):
-        def read():
-            project = self.client.call("project") or {}
-            name = "/".join(urllib.parse.quote(part, safe="") for part in self.repo)
-            return "{} {}".format(name, "true" if project.get("visibility") == "private" else "false")
-        return self.answer(read)
+    def set_tag(self, number, label, on):
+        """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
+        operation tests the revision read, so an edit a person made in between fails the change rather than
+        being overwritten. Nothing is sent when the tag is already as asked."""
+        def change():
+            item = self.item(number)
+            tags = self.tags(item)
+            has = label.casefold() in (t.casefold() for t in tags)
+            if has == on:
+                return ""
+            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
+            self.client.call("update_work_item", id=number, body=[
+                {"op": "test", "path": "/rev", "value": item.get("rev")},
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            return ""
+        return self.answer(change)
 
     def labels(self, timeout=None):
         def read():
             found = self.client.call("tags") or {}
             return "\n".join(json.dumps(t.get("name")) for t in found.get("value") or [] if isinstance(t, dict))
         return self.answer(read)
-
-    def login(self):
-        return self.answer(lambda: self.client.identity().casefold())
 
     def list_ready(self, label):
         def read():
@@ -6086,32 +6108,11 @@ class AzureHost:
         """None: closing_commits() already read the linked pull requests."""
         return 0, json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}})
 
-    def merged_prs(self, base):
-        """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
-        return 0, "[]"
-
     def comment(self, number, text):
         def post():
             self.client.call("add_comment", id=number, body={"text": text})
             return ""
         return self.answer(post)
-
-    def set_tag(self, number, label, on):
-        """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
-        operation tests the revision read, so an edit a person made in between fails the change rather than
-        being overwritten. Nothing is sent when the tag is already as asked."""
-        def change():
-            item = self.item(number)
-            tags = self.tags(item)
-            has = label.casefold() in (t.casefold() for t in tags)
-            if has == on:
-                return ""
-            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
-            self.client.call("update_work_item", id=number, body=[
-                {"op": "test", "path": "/rev", "value": item.get("rev")},
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
-            return ""
-        return self.answer(change)
 
     def remove_label(self, number, label):
         return self.set_tag(number, label, False)
@@ -6125,31 +6126,6 @@ class AzureHost:
 
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
-
-    def ready_to_run(self):
-        """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
-        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
-        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
-        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
-        line. Editing work items is asked of each one before it's taken, by can_take(), since the permission
-        lives on its area."""
-        held, self.client.log = self.client.log, lambda line: None
-        try:
-            project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
-            repo = self.client.call("repository") or {}
-            found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
-                {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
-                    project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
-            evaluated = {e.get("permissions") for e in found.get("evaluations") or []
-                         if isinstance(e, dict) and e.get("value") is True}
-            lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
-            if lacking:
-                return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
-            return None
-        except self.ado.AzureDevOpsError as err:
-            return str(err)
-        finally:
-            self.client.log = held
 
     def can_take(self, number, label):
         """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
@@ -6173,6 +6149,21 @@ class AzureHost:
             self.client.log = held
         self.editable.add(number)
         return None
+
+
+class AzureCodeHost(AzureSide):
+    """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
+    repository permissions a run needs."""
+
+    STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
+    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
+    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
+    DESCRIPTION_MOST = 4000
+    PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
+    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
+    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
+    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
+    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
 
     # -- pull requests --------------------------------------------------
 
@@ -6218,6 +6209,59 @@ class AzureHost:
     def state(self, pr):
         return self.STATUS.get(pr.get("status"), "")
 
+    def policies(self, pr, url, issue):
+        """Log each required policy on the pull request that holds its completion back. Nothing is done about
+        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
+        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
+        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
+        try:
+            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
+        except self.ado.AzureDevOpsError as err:
+            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
+        for record in found.get("value") or []:
+            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
+            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
+                # The name is the organisation's own text, so it's kept to one line.
+                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
+                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
+                    name, record["status"], url), issue)
+
+    def repo_privacy(self):
+        def read():
+            project = self.client.call("project") or {}
+            name = "/".join(urllib.parse.quote(part, safe="") for part in self.repo)
+            return "{} {}".format(name, "true" if project.get("visibility") == "private" else "false")
+        return self.answer(read)
+
+    def merged_prs(self, base):
+        """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
+        return 0, "[]"
+
+    def ready_to_run(self):
+        """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
+        project and the repository readable, and the identity holding each repository permission GIT_NEEDED names.
+        An answer that leaves one out counts as lacking it. Administrators are evaluated as anyone else is, so an
+        admin's sign-in passes only on what it was granted. The client's own line is held back, so a stop is one
+        line. Editing work items is asked of each one before it's taken, by can_take(), since the permission
+        lives on its area."""
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            project = self.client.call("project") or {}  # its token's the first, so a sign-in failure stops here
+            repo = self.client.call("repository") or {}
+            found = self.client.call("permissions", body={"alwaysAllowAdministrators": False, "evaluations": [
+                {"securityNamespaceId": self.GIT_NAMESPACE, "token": "repoV2/{}/{}".format(
+                    project.get("id"), repo.get("id")), "permissions": bit} for _, bit in self.GIT_NEEDED]}) or {}
+            evaluated = {e.get("permissions") for e in found.get("evaluations") or []
+                         if isinstance(e, dict) and e.get("value") is True}
+            lacking = [name for name, bit in self.GIT_NEEDED if bit not in evaluated]
+            if lacking:
+                return "the identity az signs in as lacks the repository's {} permission".format(" and ".join(lacking))
+            return None
+        except self.ado.AzureDevOpsError as err:
+            return str(err)
+        finally:
+            self.client.log = held
+
     def open_prs(self, branch, fields):
         """The open pull requests from branch, in gh's fields: number, url, headRefOid, isCrossRepository and
         baseRefName. One from a fork has forkSource."""
@@ -6248,23 +6292,6 @@ class AzureHost:
             self.policies(made, url, issue)
             return url
         return self.answer(open_one)
-
-    def policies(self, pr, url, issue):
-        """Log each required policy on the pull request that holds its completion back. Nothing is done about
-        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
-        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
-        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
-        try:
-            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
-        except self.ado.AzureDevOpsError as err:
-            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
-        for record in found.get("value") or []:
-            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
-            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
-                # The name is the organisation's own text, so it's kept to one line.
-                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
-                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
-                    name, record["status"], url), issue)
 
     def pr_comment(self, pr, text):
         """A new thread on the pull request, closed, since the loop's comments are a record and nothing for a
@@ -6358,6 +6385,8 @@ class Loop:
         # The checkout a project's agents work in holds none of the harness's rules, so the prompts carry them.
         self.rules = rules_preamble(self.root) if self.project else ""
         self.me = None
+        self.tracker_me = None  # whoami("tracker")'s answer, read once (SPEC-013)
+        self.hosts_lock = threading.Lock()  # pick_hosts() makes the pair once, whichever thread asks first
         self.said = set()  # skips and tidy lines already logged by this process, so a poll doesn't repeat them
         self.open_checked = {}  # blocked issue number -> time.monotonic() of the last lookup that found it open
         self.reopened = {}  # issue number: its open pull request, for an issue put back while that's open
@@ -6933,7 +6962,7 @@ class Loop:
         origin's (where origin is on GitHub), completing "<key> ...", or None. what is what a public one would
         publish. A gh that fails is no answer, so it fails too."""
         name = origin(self.repo)[0]
-        code, out = self.host.repo_privacy()
+        code, out = self.code_host.repo_privacy()
         words = out.split() if code == 0 else []
         if len(words) != 2:
             return "set, and gh couldn't say whether this repo is private"
@@ -8006,21 +8035,37 @@ class Loop:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None
 
-    @property
-    def host(self):
-        """The forge this loop's issues and pull requests are on, made on first use (SPEC-011 FS-003)."""
-        host = self.__dict__.get("_host")
-        if host is None:
+    def pick_hosts(self):
+        """Make this loop's tracker and code host on first use (SPEC-011 FS-003, SPEC-013): Azure DevOps' two where a
+        project's origin is in Azure Repos, over one client, else GitHub's two. Two objects, never one, so a step
+        reaches each side only through its own. One already set, as a test sets one, is kept. Under a lock, so two
+        threads asking first can't make an Azure DevOps pair on two clients."""
+        with self.hosts_lock:
+            if "_tracker" in self.__dict__ and "_code_host" in self.__dict__:
+                return
             # The factory's own loop stays on GitHub.
             repo = azure_origin(self.project, git=lambda *a: self.sh(["git", *a], cwd=self.project)) \
                 if self.project else None
             if repo is None:
-                host = GitHubHost(self)
+                tracker, code_host = GitHubTracker(self), GitHubCodeHost(self)
             else:
                 import azure_devops
-                host = AzureHost(self, repo, azure_devops.Client(repo, lambda line: self.log("ERROR", line)))
-            self.__dict__["_host"] = host
-        return host
+                client = azure_devops.Client(repo, lambda line: self.log("ERROR", line))
+                tracker, code_host = AzureTracker(self, repo, client), AzureCodeHost(self, repo, client)
+            self.__dict__.setdefault("_tracker", tracker)
+            self.__dict__.setdefault("_code_host", code_host)
+
+    @property
+    def tracker(self):
+        """Where this loop's issues are: their labels, comments and dependencies (SPEC-013)."""
+        self.pick_hosts()
+        return self.__dict__["_tracker"]
+
+    @property
+    def code_host(self):
+        """Where this loop's pull requests are: their comments, check runs and merges (SPEC-013)."""
+        self.pick_hosts()
+        return self.__dict__["_code_host"]
 
     def gh(self, *args, stdin=None, timeout=None):
         """In self.repo, so {owner}/{repo} and every list, edit and pull request are its GitHub repo's. Once a
@@ -8241,7 +8286,7 @@ class Loop:
         labels couldn't be read. Every page of them, each line one JSON string, so a stray line is never
         taken for a label: a timeout, a failure or any other line is (None, why). GitHub's label names match
         whatever their case, so they're compared casefolded (#717)."""
-        code, out = self.host.labels(timeout=LABEL_CHECK_TIMEOUT)
+        code, out = self.tracker.labels(timeout=LABEL_CHECK_TIMEOUT)
         if code == 124:
             return None, "timed out after {}s".format(LABEL_CHECK_TIMEOUT)
         shown = " ".join(out.split())[:100] or "gh exited {}".format(code)
@@ -8271,7 +8316,7 @@ class Loop:
         if missing is None:
             self.log("WARN", "couldn't check {}'s labels ({}), so run goes on without the check".format(where, why))
             return None
-        if isinstance(self.host, AzureHost):
+        if isinstance(self.tracker, AzureTracker):
             # A tag exists in Azure Boards once a work item carries it, so a missing one isn't fatal: tagging makes
             # it, given the project's Create tag definition, which Contributors have by default.
             self.log("WARN", "the Azure DevOps project has no {} tag yet; the loop's first tag change makes it, "
@@ -8309,9 +8354,17 @@ class Loop:
         if self.interrupted.is_set():
             raise Interrupted()
 
-    def whoami(self):
+    def whoami(self, side="code_host"):
+        """The login the loop runs as on the code host, where it finds its own comments and reviews, or with
+        side="tracker", on the tracker, where it finds the issues assigned to it (SPEC-013). Where both sides are one
+        vendor's, GitHub's or Azure DevOps', one sign-in answers both, so it's asked once."""
+        if side == "tracker" and self.tracker.NAME != self.code_host.NAME:
+            if self.tracker_me is None:
+                code, out = self.tracker.login()
+                self.tracker_me = out.strip() if code == 0 else ""
+            return self.tracker_me
         if self.me is None:
-            code, out = self.host.login()
+            code, out = self.code_host.login()
             self.me = out.strip() if code == 0 else ""
         return self.me
 
@@ -9322,13 +9375,14 @@ class Loop:
     def discover(self, only=None, dry_run=False, busy=()):
         """The next issue to start, or None. busy is the issues a worker is already on: never picked again,
         and an issue that depends on one, or names a path one's Scope names, waits for it."""
-        code, out = self.host.list_ready(self.cfg["ready_label"])
+        code, out = self.tracker.list_ready(self.cfg["ready_label"])
         if code != 0:
             self.log("ERROR", "could not list issues: " + out.strip()[:200])
             return None
         # An issue whose block GitHub didn't get still looks ready there: it's neither queued nor picked (#739).
         unsent = self.unsent_blocks()
-        waiting = ready([i for i in json.loads(out or "[]") if i.get("number") not in unsent], self.whoami(), self.cfg)
+        waiting = ready([i for i in json.loads(out or "[]") if i.get("number") not in unsent],
+                        self.whoami("tracker"), self.cfg)
         now = now_stamp()
         self.save_status(queue=[{"number": i["number"], "title": i["title"]} for i in waiting])
         # Only an issue with nothing left to wait for may be picked; the queue still shows the rest.
@@ -9355,7 +9409,7 @@ class Loop:
             if self.hold(i, self.claims):
                 reasons[i["number"]] = "scope_overlap"
                 free.remove(i)
-        issue = pick(free, self.whoami(), self.cfg, only)
+        issue = pick(free, self.whoami("tracker"), self.cfg, only)
         for i in free:
             if issue is None or i["number"] != issue["number"]:
                 reasons[i["number"]] = "workers_busy"
@@ -9444,7 +9498,7 @@ class Loop:
     def read_issue(self, number):
         """(the issue from ISSUE_QUERY as GitHub has it now, gh's output), or (None, gh's output) when it
         couldn't be read."""
-        code, out = self.host.read_issue(number)
+        code, out = self.tracker.read_issue(number)
         try:
             data = json.loads(out)["data"]["repository"]["issue"]
         except (ValueError, KeyError, TypeError):
@@ -9506,7 +9560,8 @@ class Loop:
                     self.log("ORDER", "complete", number)
         else:
             why = vouch(data, self.cfg["ready_label"])
-            if not why and isinstance(self.host, AzureHost) and (data.get("hidesText") or unread(data, "") == "hidden"):
+            if not why and isinstance(self.tracker, AzureTracker) and (
+                    data.get("hidesText") or unread(data, "") == "hidden"):
                 # Everyone who can edit a work item reads as a member, so vouch() trusts them all. What its page
                 # doesn't show, judged by the reader on the raw Description, never reaches an agent (SEC-003).
                 why = ("it holds text the work item's page doesn't show: an HTML comment, or markup Azure Boards "
@@ -9529,7 +9584,7 @@ class Loop:
 
         def read(n):
             if n not in found:
-                code, out = self.host.issue(n)
+                code, out = self.tracker.issue(n)
                 if code != 0 and "HTTP 404" in out:
                     found[n] = None
                 elif code != 0:
@@ -9539,7 +9594,7 @@ class Loop:
             return found[n]
 
         def needs(n, text):
-            code, out = self.host.blocked_by(n)
+            code, out = self.tracker.blocked_by(n)
             if code != 0:
                 raise LookupError(out)
             return sorted(set(depends_on(text)) | {int(w) for w in out.split() if w.isdigit()})
@@ -9553,13 +9608,13 @@ class Loop:
             request into base whose body closes n says so. That list is the 200 most recently opened.
             The jq runs once per page with --paginate, so the last closed event is the last line out.
             """
-            code, out = self.host.closing_commits(n)
+            code, out = self.tracker.closing_commits(n)
             if code != 0:
                 raise LookupError(out)
             lines = out.splitlines()
             if lines and lines[-1].strip():
                 return True
-            code, out = self.host.closed_by(n)
+            code, out = self.tracker.closed_by(n)
             if code != 0:
                 raise LookupError(out)
             try:
@@ -9568,7 +9623,7 @@ class Loop:
                 raise LookupError(out)
             if any(pr.get("merged") for pr in prs):
                 return True
-            code, out = self.host.merged_prs(self.cfg["base"])
+            code, out = self.code_host.merged_prs(self.cfg["base"])
             if code != 0:
                 raise LookupError(out)
             closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{}\b".format(n), re.IGNORECASE)
@@ -9632,9 +9687,9 @@ class Loop:
                 self.save_status()
         elif verdict == "error":
             self.log_once("ERROR", "could not read its dependencies: " + detail.strip()[:200], number)
-        elif isinstance(self.host, AzureHost):
+        elif isinstance(self.tracker, AzureTracker):
             # Here rather than in fresh(), so a work item it can't edit is passed over and the next one is taken.
-            refused = self.host.can_take(number, self.cfg["ready_label"])
+            refused = self.tracker.can_take(number, self.cfg["ready_label"])
             if refused:
                 self.log_once("ERROR", "work item #{} isn't taken: {}".format(number, refused)[:300], number)
                 return "error"
@@ -9715,7 +9770,7 @@ class Loop:
         if not me:
             return "couldn't read the login the loop runs as, so fork {} wasn't checked and nothing was " \
                    "pushed".format(fork), False
-        code, out = self.host.fork_repo(fork)
+        code, out = self.code_host.fork_repo(fork)
         if code != 0:
             return "fork {} can't be reached, so nothing was pushed: {}".format(fork, out.strip()[:200]), \
                 "HTTP 404" in out
@@ -9785,7 +9840,7 @@ class Loop:
         fields = "number,url,headRefOid,isCrossRepository,baseRefName"
         if self.cfg.get("fork") is not None:
             fields += ",headRepository,headRepositoryOwner"
-        code, out = self.host.open_prs(branch, fields)
+        code, out = self.code_host.open_prs(branch, fields)
         try:
             listed = json.loads(out) if code == 0 else []
         except ValueError:
@@ -9856,14 +9911,14 @@ class Loop:
                 self.said.add("review_logins")
                 self.log("ERROR", "review_logins in loop.json isn't a list of logins, so a round reads no review")
             return ""
-        code, out = self.host.review_comments(pr["number"])
+        code, out = self.code_host.review_comments(pr["number"])
         found = newest_review(out, logins, head) if code == 0 else None
         return found[0][len(REVIEW_MARKER):].strip()[:REVIEW_CAP] if found else ""
 
     def comment(self, number, text, quiet=False):
         """One comment on the issue, so it tells its story without this machine. Whether it was posted: a failure
         is logged, unless quiet, and not fatal."""
-        code, out = self.host.comment(number, text)
+        code, out = self.tracker.comment(number, text)
         if code != 0 and not quiet:
             self.log("ERROR", "could not comment on the issue: " + out.strip()[:200], number)
         return code == 0
@@ -9983,8 +10038,8 @@ class Loop:
                 why = ("the loop runs no git in this project while its git-tampered mark is there: it found a "
                        "worktree's git files tampered with. A person looks at the clone and its worktrees, puts them "
                        "back and deletes the mark")
-        removed, _ = self.host.remove_label(number, self.cfg["ready_label"])
-        added, _ = self.host.add_label(number, self.cfg["blocked_label"])
+        removed, _ = self.tracker.remove_label(number, self.cfg["ready_label"])
+        added, _ = self.tracker.add_label(number, self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
                              conflict=conflict, heading=heading)
@@ -10865,7 +10920,7 @@ class Loop:
         number = issue["number"]
         self.halt_if_interrupted()
         self.mark(number, step="SCALE")
-        code, state = self.host.issue_state(number)
+        code, state = self.tracker.issue_state(number)
         if code == 0 and state.strip() != "OPEN":
             self.mark(number, state="skipped", note="issue is {}".format(state.strip().lower()))
             return self.log("SCALE", "skipped: issue is {}, no pull request opened".format(state.strip().lower()), number)
@@ -10873,7 +10928,7 @@ class Loop:
         reopened = self.reopened.get(number)
         if reopened:
             # A round pushes only to a pull request still open: one a person closed stays closed.
-            code, state = self.host.pr_state(reopened["number"])
+            code, state = self.code_host.pr_state(reopened["number"])
             if code != 0:
                 self.reopened.pop(number, None)
                 return self.block(number, "couldn't read whether pull request #{} is still open, so the round "
@@ -10914,7 +10969,7 @@ class Loop:
             looked = self.rounds.get(number, {}).get("context")
             if looked:
                 # The description is the first round's; this round's lookup goes on the pull request (REQ-010).
-                code, _ = self.host.pr_comment(reopened["url"], "## Context looked up for this round\n\n{}".format(
+                code, _ = self.code_host.pr_comment(reopened["url"], "## Context looked up for this round\n\n{}".format(
                                       safe_to_post(context_section(number, looked))))
                 if code != 0:
                     self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
@@ -10941,7 +10996,7 @@ class Loop:
                        merges=self.merge_grade(), evaluation=evaluation, step_back=step_backs,
                        reversed=self.rounds.get(number, {}).get("reversals", []),
                        context=self.rounds.get(number, {}).get("context"))
-        code, out = self.host.create_pr(self.cfg["base"], self.head_ref(branch),
+        code, out = self.code_host.create_pr(self.cfg["base"], self.head_ref(branch),
                                         "{} (#{})".format(issue["title"], number), body, issue=number)
         if code != 0:
             return self.block(number, "could not open the pull request: " + out.strip()[:200])
@@ -10958,8 +11013,8 @@ class Loop:
         """Take the ready label off once the pull request is open. On Azure DevOps a refusal is an ERROR line naming
         the work item, since the item would otherwise stay ready with nothing said (REQ-010); GitHub's is as it
         was."""
-        code, out = self.host.remove_label(number, self.cfg["ready_label"])
-        if code != 0 and isinstance(self.host, AzureHost):
+        code, out = self.tracker.remove_label(number, self.cfg["ready_label"])
+        if code != 0 and isinstance(self.tracker, AzureTracker):
             self.log("ERROR", "couldn't take {} off work item #{}, so it still reads as ready: {}".format(
                 self.cfg["ready_label"], number, out.strip())[:300], number)
 
@@ -10970,7 +11025,7 @@ class Loop:
         label = self.cfg.get("review_label")
         if self.cfg.get("label_own_prs") is not True or not label:
             return
-        code, out = self.host.add_pr_label(url, label)
+        code, out = self.code_host.add_pr_label(url, label)
         if code != 0:
             self.log("ERROR", "label {} was not added to {}: {}".format(label, url, out.strip()[:200]), number)
 
@@ -10980,9 +11035,9 @@ class Loop:
         labels no pull request, so it would only ever warn. A label that can't be added or removed is one WARN line
         per run and nothing else: the round goes on, and only the agents' wait is lost."""
         label = self.cfg.get("review_hold_label")
-        if not label or isinstance(self.host, AzureHost):
+        if not label or isinstance(self.code_host, AzureCodeHost):
             return
-        code, out = (self.host.add_pr_label if on else self.host.remove_pr_label)(url, label)
+        code, out = (self.code_host.add_pr_label if on else self.code_host.remove_pr_label)(url, label)
         if code == 0:
             return
         with self.write_lock:
@@ -11010,7 +11065,7 @@ class Loop:
         if row.get("pr_state") or row["number"] in seen:
             return
         seen.add(row["number"])
-        code, out = self.host.pr_closed(row["pr"])
+        code, out = self.code_host.pr_closed(row["pr"])
         state, _, closed = out.strip().partition(" ")
         if code == 0 and state in ("MERGED", "CLOSED"):
             self.record_closed(row, state, closed)
@@ -11035,7 +11090,7 @@ class Loop:
                 self.close_tidied(row)
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.host.pr_tidy(row["pr"])
+            code, out = self.code_host.pr_tidy(row["pr"])
             if code != 0:
                 self.log_once("ERROR", "could not read the pull request's state: " + out.strip()[:200], number)
                 continue
@@ -11118,7 +11173,7 @@ class Loop:
             if checked is not None and time.monotonic() - checked < BLOCKED_RECHECK_SECONDS:
                 continue
             # The exit code decides, not the output: gh prints its errors to stdout.
-            code, out = self.host.issue_state(number)
+            code, out = self.tracker.issue_state(number)
             if code != 0:
                 self.log_once("ERROR", "could not read whether the blocked issue is closed: " + out.strip()[:200],
                               number)
@@ -11151,7 +11206,7 @@ class Loop:
             if not (isinstance(row, dict) and row.get("block_todo")) or row.get("number") in busy:
                 continue
             number = row["number"]
-            code, out = self.host.issue_labels(number)
+            code, out = self.tracker.issue_labels(number)
             try:
                 # GitHub's label names match whatever their case, as missing_labels() compares them.
                 labels = {str(l["name"]).casefold() for l in json.loads(out)["labels"]} if code == 0 else None
@@ -11169,9 +11224,9 @@ class Loop:
                 continue
             for step in list(row["block_todo"]):
                 if step == "remove_label":
-                    ok = not ready_on or self.host.remove_label(number, ready_label)[0] == 0
+                    ok = not ready_on or self.tracker.remove_label(number, ready_label)[0] == 0
                 elif step == "add_label":
-                    ok = blocked_on or self.host.add_label(number, blocked_label)[0] == 0
+                    ok = blocked_on or self.tracker.add_label(number, blocked_label)[0] == 0
                 elif step == "comment":
                     try:
                         text = kept.read_text(encoding="utf-8", errors="replace")
@@ -11230,7 +11285,7 @@ class Loop:
             # Opened before fork was set, its branch is on origin: a merge pushed to the fork would miss it.
             return kept("its pull request is from origin, from before fork was set")
 
-        code, out = self.host.pr_update(row["pr"])
+        code, out = self.code_host.pr_update(row["pr"])
         if code != 0:
             return self.update_error(number, out)
         fields = out.strip().split(" ")  # not split(): an empty head leaves an empty middle field
@@ -11360,7 +11415,7 @@ class Loop:
 
     def comment_on_pr(self, row, text):
         """One comment on the pull request. A failure is logged and not retried."""
-        code, out = self.host.pr_comment(row["pr"], text)
+        code, out = self.code_host.pr_comment(row["pr"], text)
         if code != 0:
             self.log("ERROR", UPDATE_FAILED + out.strip()[:200], row["number"])
 
@@ -11458,7 +11513,7 @@ class Loop:
                 self.deadline = time.time() + seconds
                 self.log("UNTIL", "{} (--for {})".format(
                     datetime.fromtimestamp(self.deadline).strftime("%Y-%m-%d %H:%M"), self.for_text))
-            code = self.start_checks() or work()
+            code = self.checked() or work()
             ended = "error" if code else "done"
             if self.stopped():
                 self.log("STOPPED", "stop file found")
@@ -11475,6 +11530,18 @@ class Loop:
             (self.dir / "watch.command").unlink(missing_ok=True)
             (self.dir / "lock").unlink(missing_ok=True)
         return code or 0
+
+    def checked(self):
+        """start_checks(), then, where they pass, the HOSTS line: after them, so a check that refuses does so before
+        anything reads origin."""
+        return self.start_checks() or self.log_hosts()
+
+    def log_hosts(self):
+        """One HOSTS line naming the tracker and the code host, by kind alone: never an address or a credential
+        (SPEC-013 OBS-001). None where both are GitHub's, so a GitHub factory's log reads as it did (Goal 2)."""
+        if self.tracker.NAME == self.code_host.NAME == "github":
+            return
+        self.log("HOSTS", "tracker {}, code host {}".format(self.tracker.NAME, self.code_host.NAME))
 
     def start_checks(self):
         """Before run, the review watcher or review --pr takes anything: 1 with one ERROR line when
@@ -11598,8 +11665,9 @@ class Loop:
     def log_host(self):
         """A START line naming the Azure DevOps repository a run is on: work items and pull requests are numbered
         apart there, so the log says which host its #N and pull request urls are on (OBS-001). Nothing on GitHub."""
-        if isinstance(self.host, AzureHost):
-            self.log("START", "on Azure DevOps: " + "/".join(urllib.parse.quote(n, safe="") for n in self.host.repo))
+        if isinstance(self.code_host, AzureCodeHost):
+            self.log("START", "on Azure DevOps: " + "/".join(urllib.parse.quote(n, safe="")
+                                                              for n in self.code_host.repo))
 
     def run_one(self, number):
         """run-one --issue N: that one issue, from pickup to a pull request or a block, on this thread, then exit.
@@ -11630,17 +11698,17 @@ class Loop:
             self.log("ERROR", why, number)
             return 1
 
-        if self.start_checks() or self.preflight(forget=False):
+        if self.checked() or self.preflight(forget=False):
             return 1
 
         # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
         # The exit code decides, not the output: gh prints its errors to stdout.
-        code, out = self.host.issue_state(number)
+        code, out = self.tracker.issue_state(number)
         if code != 0:
             return refuse("could not read whether issue #{} is open: {}".format(number, out.strip()[:200]))
         if out.strip() != "OPEN":
             return refuse("issue #{} is closed, so run-one took nothing".format(number))
-        code, out = self.host.issue_labels(number)
+        code, out = self.tracker.issue_labels(number)
         try:
             labels = [l for l in json.loads(out)["labels"] if isinstance(l, dict)] if code == 0 else None
             names = {str(l.get("name")).casefold() for l in labels or ()}
@@ -11857,12 +11925,12 @@ class Loop:
             if not self.pinned:
                 self.log("ERROR", "fork in loop.json: {}, so no issue is taken".format(why)[:200])
                 return 1
-        if isinstance(self.host, AzureHost):
-            why = self.host.ready_to_run()
+        if isinstance(self.code_host, AzureCodeHost):
+            why = self.code_host.ready_to_run()
             if why:
                 self.log("ERROR", "Azure DevOps: {}, so no work item is taken. The loop needs az installed and "
                                   "signed in as an identity with the repository's {}".format(
-                                      why, ", ".join(n for n, _ in AzureHost.GIT_NEEDED))[:300])
+                                      why, ", ".join(n for n, _ in AzureCodeHost.GIT_NEEDED))[:300])
                 return 1
         # After the fork's pin, which settles whose labels gh lists. Without the ready label nothing is ever
         # listed, and without the blocked one every block fails, so neither waits for an issue to show it (#717).
@@ -12112,7 +12180,7 @@ class Loop:
         the loop's files but its log."""
         self.only_pr, self.busy = int(pr), False
         self.started_with = fingerprint()
-        if self.start_checks():
+        if self.checked():
             return 1
         if not self.auto_merge_ok():
             return 1
@@ -12174,7 +12242,7 @@ class Loop:
         found = {}
         try:
             for ask in asks:
-                code, out = self.host.open_pulls(ask, fields)
+                code, out = self.code_host.open_pulls(ask, fields)
                 if code != 0:
                     raise ValueError(out.strip()[:200])
                 for pr in json.loads(out or "[]"):
@@ -12186,7 +12254,7 @@ class Loop:
 
     def one_pull(self, number):
         """review --pr: that pull request alone if it's open, [] if it isn't, None if GitHub couldn't be asked."""
-        code, out = self.host.pull(number)
+        code, out = self.code_host.pull(number)
         try:
             if code != 0:
                 raise ValueError(out.strip()[:200])
@@ -12360,16 +12428,16 @@ class Loop:
         """Edit this person's marked comment from the loop's own review on the pull request, or add it: one
         carrying the agent's header, or written before comments carried one. A marked comment with another
         header, such as a person's send-back, is left as it is. None on success, else why not."""
-        code, out = self.host.comment_kinds(number)
+        code, out = self.code_host.comment_kinds(number)
         if code != 0:
             return "could not list the comments: " + out.strip()[:200]
         rows = [line.split("\t") for line in out.strip().split("\n") if line]
         ids = [r[0] for r in rows if len(r) == 3 and r[1] == self.whoami() and r[2] == "agent"]
         if ids:
             # The body goes on stdin: as an argument, a long report can pass the OS's size limit.
-            code, out = self.host.edit_comment(ids[-1], body)
+            code, out = self.code_host.edit_comment(ids[-1], body)
         else:
-            code, out = self.host.post_comment(number, body)
+            code, out = self.code_host.post_comment(number, body)
         return None if code == 0 else "could not post the comment: " + out.strip()[:200]
 
     def rubric(self):
@@ -12383,7 +12451,7 @@ class Loop:
     def pr_runs(self, sha):
         """The check runs on commit sha, each (status, conclusion or '', name), or None when GitHub can't be
         asked or gives a line that isn't a run. A line with no name gets the name ''."""
-        code, out = self.host.named_runs(sha)
+        code, out = self.code_host.named_runs(sha)
         if code != 0:
             return None
         runs = [line.split("\t") for line in out.split("\n") if line.strip()]
@@ -12415,7 +12483,7 @@ class Loop:
         if checks == "pending" and not ladder:
             self.skip(number, sha, PENDING)
             return
-        code, out = self.host.review_comments(number)
+        code, out = self.code_host.review_comments(number)
         if code != 0:
             self.skip(number, sha, "could not read its comment to grade it (will retry)")
             return
@@ -12459,7 +12527,7 @@ class Loop:
             print("{}, so grade can't name its repo to gh, and gh could pick another: nothing was read.".format(why),
                   file=sys.stderr)
             return 1
-        code, out = self.host.pr_head(number)
+        code, out = self.code_host.pr_head(number)
         try:
             if code != 0:
                 raise ValueError(" ".join(out.split())[:200] or "gh exited {}".format(code))
@@ -12568,7 +12636,7 @@ class Loop:
         if checks != "passing":
             return hold({"none": "no checks ran", "failing": "a check failed", "pending": "checks still running"}.get(
                 checks, "its checks couldn't be read (will retry)"))
-        code, out = self.host.pr_merge_state(number)
+        code, out = self.code_host.pr_merge_state(number)
         try:
             if code != 0:  # gh api and gh pr view can print an error as JSON: the exit status says which it is
                 raise ValueError
@@ -12607,7 +12675,7 @@ class Loop:
                 return hold("it changes held paths: {}{}{}".format(named, more, why))
         if again:
             self.log("MERGE", "#{} {} tried again: {}".format(number, sha[:7], again))
-        code, out = self.host.merge(number, settings["method"], sha)
+        code, out = self.code_host.merge(number, settings["method"], sha)
         if code != 0:
             why = marked(" ".join(out.split()), cap=300) or "gh exited {}".format(code)
             self.record_merge(number, row, sha, base, "refused", why, decision)
@@ -12668,7 +12736,7 @@ class Loop:
     def changed_paths(self, number):
         """Every path pull request number changes, both names of a rename, or None when GitHub's list couldn't be
         read whole: gh failed, a row isn't [name, previous name], or the list reached CHANGED_FILES_CAP rows."""
-        code, out = self.host.changed_files(number)
+        code, out = self.code_host.changed_files(number)
         if code != 0:
             return None
         paths, rows = [], 0
@@ -12687,13 +12755,13 @@ class Loop:
 
     def commit_checks(self, sha):
         """merge_checks() over commit sha's check runs and commit statuses, or None when GitHub couldn't say."""
-        code, out = self.host.check_runs(sha)
+        code, out = self.code_host.check_runs(sha)
         if code != 0:
             return None
         runs = [line.split("\t") for line in out.split("\n") if line.strip()]
         if any(len(run) != 2 for run in runs):
             return None
-        code, out = self.host.statuses(sha)
+        code, out = self.code_host.statuses(sha)
         if code != 0:
             return None
         return merge_checks(runs, [line.strip() for line in out.split("\n") if line.strip()])

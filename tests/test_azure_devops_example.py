@@ -148,7 +148,7 @@ class LoopDocs(unittest.TestCase):
         self.text = section("The loop on Azure Repos")
 
     def test_the_loop_section_names_each_permission_the_loop_checks_before_a_run(self):
-        for name, _ in self.loop.AzureHost.GIT_NEEDED:
+        for name, _ in self.loop.AzureCodeHost.GIT_NEEDED:
             self.assertIn("*{}*".format(name), self.text)
         for never in ("Bypass policies", "Force push", "Manage\npermissions", "Edit policies", "Delete repository"):
             self.assertIn(never, self.text)

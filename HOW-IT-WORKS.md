@@ -1230,6 +1230,16 @@ for all their sessions stays out of them. If the list can't be had, a `plugins:`
 agents load every plugin the machine enables that run, and an agent whose `loop.json`
 command gives its own `--settings` is left as it was, with a WARN naming it. The loop pane shows the factory's own loop only.
 
+**A tracker and a code host.** The loop reaches a project's issues through a
+tracker and its pull requests through a code host, two separate parts
+([SPEC-013](docs/specs/013-loop-adapters/SPEC.md)). Both still come from `origin`: GitHub's for a project on
+github.com, Azure Boards and Azure Repos, over one sign-in, for one on Azure
+Repos. When `run`, `run-one`, `review` or `review --pr` starts on a project that
+isn't GitHub's on both sides, one `HOSTS` line names them, as
+`tracker azure-devops, code host azure-devops`. There's nothing to set. The split
+is what lets a tracker with no code host of its own, such as Jira, be added
+later ([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)).
+
 **On a project on Azure Repos.** A project whose `origin` is on Azure Repos
 (`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
 `--project`. Its work items are its issues:

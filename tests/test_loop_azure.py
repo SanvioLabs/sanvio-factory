@@ -488,7 +488,7 @@ class HidesText(unittest.TestCase):
 
 
 class OnTheFake:
-    """An AzureHost on the loop, against the fake backend, with a fake az that prints a token."""
+    """Azure DevOps' tracker and code host on the loop, against the fake backend, with a fake az that prints a token."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -515,16 +515,25 @@ class OnTheFake:
         self.loop = loop.Loop(root, dict(loop.DEFAULTS, base="main"))
         self.logged = []
         client = azure_devops.Client(self.repo, self.logged.append, az=str(az), sleep=lambda s: None)
-        self.host = loop.AzureHost(self.loop, self.repo, client)
-        self.loop.__dict__["_host"] = self.host
+        # SPEC-013: Azure DevOps' tracker and code host over the one client, as Loop.pick_hosts() makes them.
+        tracker, code_host = loop.AzureTracker(self.loop, self.repo, client), loop.AzureCodeHost(self.loop, self.repo,
+                                                                                                    client)
+        self.loop.__dict__.update(_tracker=tracker, _code_host=code_host)
+
+        class Either:
+            """Both sides as one name, for the tests that call an operation directly: each is asked of the side
+            whose own class defines it."""
+            def __getattr__(self, name):
+                return getattr(tracker if name in vars(loop.AzureTracker) else code_host, name)
+        self.host = Either()
 
     def tearDown(self):
         self.assertEqual(self.fake.refused, [], "the host made a call the fake doesn't serve")
 
 
 class AzureIssues(OnTheFake, unittest.TestCase):
-    """T016: AzureHost's issue side, against the fake. The loop's own steps (discover, dependencies, block) run
-    unchanged and read the answers in the shapes GitHubHost gives them."""
+    """T016: AzureTracker, against the fake. The loop's own steps (discover, dependencies, block) run
+    unchanged and read the answers in the shapes GitHub's tracker gives them."""
 
     def test_the_ready_list_is_open_work_items_carrying_the_tag_exactly(self):
         self.boards.add(3, "Three", "<div>Add <b>retry</b></div>", tags=["loop-ready", "bug"],
@@ -699,7 +708,7 @@ if __name__ == "__main__":
 
 
 class AzurePulls(OnTheFake, unittest.TestCase):
-    """T017: AzureHost's pull request side, against the fake. A pull request is found by its source branch,
+    """T017: AzureCodeHost, against the fake. A pull request is found by its source branch,
     opened into base linked to the work item, commented on as a thread and read for tidy and update_prs. Its
     required policies are reported, never acted on, and nothing it calls completes, approves or votes."""
 
@@ -708,7 +717,9 @@ class AzurePulls(OnTheFake, unittest.TestCase):
     def test_azure_host_answers_every_operation_github_host_has(self):
         def operations(cls):
             return {n for n, v in vars(cls).items() if callable(v) and not n.startswith("_")}
-        self.assertEqual(operations(loop.GitHubHost) - {"gh"} - operations(loop.AzureHost), set())
+        github = operations(loop.GitHubSide) | operations(loop.GitHubTracker) | operations(loop.GitHubCodeHost)
+        azure = operations(loop.AzureSide) | operations(loop.AzureTracker) | operations(loop.AzureCodeHost)
+        self.assertEqual(github - {"gh"} - azure, set())
 
     def test_the_open_pull_request_from_a_branch_comes_back_as_gh_lists_it(self):
         self.boards.pull(11, "loop/issue-3", head="b" * 40)
@@ -744,12 +755,12 @@ class AzurePulls(OnTheFake, unittest.TestCase):
         code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
         self.assertEqual(code, 0, out)
         sent = self.fake.named("create_pull_request")[0]["body"]["description"]
-        self.assertEqual(len(sent), loop.AzureHost.DESCRIPTION_MOST)
+        self.assertEqual(len(sent), loop.AzureCodeHost.DESCRIPTION_MOST)
         self.assertTrue(sent.startswith("x" * 3000))
         self.assertIn(".loop/issue-3/", sent[-300:])
 
     def test_a_description_that_fits_is_sent_whole(self):
-        body = "y" * loop.AzureHost.DESCRIPTION_MOST
+        body = "y" * loop.AzureCodeHost.DESCRIPTION_MOST
         code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
         self.assertEqual(code, 0, out)
         self.assertEqual(self.fake.named("create_pull_request")[0]["body"]["description"], body)
@@ -881,7 +892,7 @@ class AzurePulls(OnTheFake, unittest.TestCase):
     def test_github_host_takes_the_work_item_and_asks_gh_the_same(self):
         calls = []
         with mock.patch.object(self.loop, "gh", side_effect=lambda *a, **k: calls.append(a) or (0, "")):
-            loop.GitHubHost(self.loop).create_pr("main", "loop/issue-3", "T (#3)", "B", issue=3)
+            loop.GitHubCodeHost(self.loop).create_pr("main", "loop/issue-3", "T (#3)", "B", issue=3)
         self.assertEqual(calls, [("pr", "create", "--base", "main", "--head", "loop/issue-3", "--title", "T (#3)",
                                   "--body", "B")])
 
@@ -969,12 +980,16 @@ class AzureProject(unittest.TestCase):
         hub = self.clone("hub", "https://github.com/acme/hub.git")
         subprocess.run(["git", "init", "-q", str(self.harness)], check=True)
         subprocess.run(["git", "-C", str(self.harness), "remote", "add", "origin", self.AZURE], check=True)
-        on_azure = loop.Loop(self.harness, project=self.app).host
-        self.assertIsInstance(on_azure, loop.AzureHost)
+        azure_loop = loop.Loop(self.harness, project=self.app)
+        on_azure = azure_loop.code_host
+        self.assertIsInstance(on_azure, loop.AzureCodeHost)
+        self.assertIsInstance(azure_loop.tracker, loop.AzureTracker)
+        self.assertIs(azure_loop.tracker.client, on_azure.client)  # SPEC-013: one client for both sides
         self.assertEqual(on_azure.repo, azure_devops.AzureRepo("fabrikam-example", "Fabrikam Fiber", "web"))
         self.assertEqual(on_azure.client.repo, on_azure.repo)
-        self.assertIsInstance(loop.Loop(self.harness, project=hub).host, loop.GitHubHost)
-        self.assertIsInstance(loop.Loop(self.harness).host, loop.GitHubHost)
+        for github in (loop.Loop(self.harness, project=hub), loop.Loop(self.harness)):
+            self.assertIsInstance(github.tracker, loop.GitHubTracker)
+            self.assertIsInstance(github.code_host, loop.GitHubCodeHost)
 
     def test_a_cleared_project_runs(self):
         for command in (["run", "--once"], ["run-one", "--issue", "3"]):
@@ -1293,7 +1308,8 @@ class AzureHidden(ARun, unittest.TestCase):
 
     def test_a_github_members_issue_is_as_it_was(self):
         github = loop.Loop(self.harness)
-        self.assertIsInstance(github.host, loop.GitHubHost)
+        self.assertIsInstance(github.tracker, loop.GitHubTracker)
+        self.assertIsInstance(github.code_host, loop.GitHubCodeHost)
         data = {"title": "Three", "body": "Add it.<!-- a note -->", "authorAssociation": "MEMBER",
                 "lastEditedAt": None, "timelineItems": {"nodes": []}}
         with mock.patch.object(github, "read_issue", return_value=(data, "")), \

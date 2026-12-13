@@ -14779,13 +14779,13 @@ class TestReviewHold(unittest.TestCase):
         self.assertIn("couldn't add label skip-review to " + self.URL, warns[0])
 
     def test_a_host_that_labels_no_pull_request_gets_no_call_and_no_warn(self):
-        # The Azure DevOps host against its fake is test_loop_azure's. Here, an AzureHost stand-in that records its
-        # label calls, so what's shown is that the loop never asks, not that the host refuses.
+        # The Azure DevOps code host against its fake is test_loop_azure's. Here, an AzureCodeHost stand-in that
+        # records its label calls, so what's shown is that the loop never asks, not that the host refuses.
         run = loop.Loop(self.work, self.cfg)
         asked = []
-        host = mock.create_autospec(loop.AzureHost, instance=True)
+        host = mock.create_autospec(loop.AzureCodeHost, instance=True)
         host.add_pr_label.side_effect = host.remove_pr_label.side_effect = lambda *a: asked.append(a) or (1, "no")
-        run.__dict__["_host"] = host
+        run.__dict__["_code_host"] = host
         for on in (True, False):
             run.hold_pr(self.URL, 12, on)
         self.assertEqual(asked, [])
