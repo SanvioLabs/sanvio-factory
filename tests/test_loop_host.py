@@ -232,5 +232,51 @@ class TestAdapterOperations(unittest.TestCase):
         self.assertFalse(hasattr(loop, "GitHubHost"))
         self.assertFalse(hasattr(loop, "AzureHost"))
 
+
+class TestAdapterCalls(unittest.TestCase):
+    """SPEC-013 REQ-001, AC-001, FS-001: the loop reaches issues through self.tracker and pull requests through
+    self.code_host, never one through the other, and nothing names the one host the split replaced."""
+
+    def attribute_calls(self, owner):
+        """(line, operation) for each self.<owner>.<operation> in loop.py."""
+        found = []
+        for node in ast.walk(ast.parse(SOURCE)):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute) \
+                    and node.value.attr == owner and isinstance(node.value.value, ast.Name) \
+                    and node.value.value.id == "self":
+                found.append((node.lineno, node.attr))
+        return found
+
+    def test_nothing_reaches_the_one_host(self):
+        self.assertEqual(self.attribute_calls("host"), [])
+        self.assertNotIn('__dict__.get("_host")', SOURCE)
+
+    def test_the_tracker_is_asked_only_for_issues_and_the_code_host_only_for_pull_requests(self):
+        wrong = [(line, "code_host", op) for line, op in self.attribute_calls("code_host")
+                 if op in (TRACKER_OPS - {"login"}) | AZURE_TRACKER_ONLY]
+        wrong += [(line, "tracker", op) for line, op in self.attribute_calls("tracker")
+                  if op in (CODE_HOST_OPS - {"login"}) | AZURE_CODE_HOST_ONLY]
+        self.assertEqual(wrong, [])
+        self.assertTrue(self.attribute_calls("tracker"))
+        self.assertTrue(self.attribute_calls("code_host"))
+
+    def test_every_class_a_check_names_still_exists(self):
+        missing = []
+        for node in ast.walk(ast.parse(SOURCE)):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isinstance" \
+                    and len(node.args) == 2 and isinstance(node.args[1], ast.Name) \
+                    and node.args[1].id.endswith(("Host", "Tracker", "Side")) and not hasattr(loop, node.args[1].id):
+                missing.append((node.lineno, node.args[1].id))
+        self.assertEqual(missing, [])
+
+    def test_the_tracker_and_the_code_host_are_never_one_object(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = loop.Loop(Path(tmp.name), {"ready_label": "loop-ready", "blocked_label": "loop:blocked"})
+        self.assertIsNot(run.tracker, run.code_host)
+        self.assertIsInstance(run.tracker, loop.GitHubTracker)
+        self.assertIsInstance(run.code_host, loop.GitHubCodeHost)
+
+
 if __name__ == "__main__":
     unittest.main()
