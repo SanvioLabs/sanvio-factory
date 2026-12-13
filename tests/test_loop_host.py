@@ -411,28 +411,36 @@ class TestMixedPair(unittest.TestCase):
 
 
 class TestStartLine(unittest.TestCase):
-    """SPEC-013 OBS-001: run, review and review --pr each log one line naming the tracker and the code host, never an
-    address or a credential."""
+    """SPEC-013 OBS-001: run, run-one, review and review --pr each log one line naming the tracker and the code host,
+    never an address or a credential, wherever either isn't GitHub's. A GitHub factory's log gains no line (Goal 2)."""
 
     setUp, tearDown = test_loop.TestAPass.setUp, test_loop.TestAPass.tearDown
     lines, raw_lines = test_loop.TestAPass.lines, test_loop.TestAPass.raw_lines
+    starts = (("run", lambda run: run.run(once=True)), ("run-one", lambda run: run.run_one(12)),
+              ("review", lambda run: run.review(once=True)), ("review --pr", lambda run: run.review_alone(7)))
 
     def hosts_lines(self):
         if not (self.work / ".loop" / "loop.log").exists():
             return []
-        return [l for l in self.lines() if l.split()[2] == "HOSTS"]
+        return [l for l in self.raw_lines() if l.split()[2] == "HOSTS"]
 
-    def test_each_command_names_its_tracker_and_code_host_once(self):
-        starts = (("run", lambda run: run.run(once=True)), ("run-one", lambda run: run.run_one(12)),
-                  ("review", lambda run: run.review(once=True)), ("review --pr", lambda run: run.review_alone(7)))
-        for name, start in starts:
+    def start_each(self):
+        for name, start in self.starts:
             with self.subTest(command=name):
                 before = len(self.hosts_lines())
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     start(loop.Loop(self.work, self.cfg))
-                found = self.hosts_lines()[before:]
+                yield self.hosts_lines()[before:]
+
+    def test_each_command_names_a_tracker_that_isnt_githubs_once(self):
+        with mock.patch.object(loop.GitHubTracker, "NAME", "elsewhere", create=True):
+            for found in self.start_each():
                 self.assertEqual(len(found), 1, found)
-                self.assertTrue(found[0].endswith(" HOSTS tracker github, code host github"), found[0])
+                self.assertTrue(found[0].endswith(" HOSTS tracker elsewhere, code host github"), found[0])
+
+    def test_github_on_both_sides_logs_no_line(self):
+        for found in self.start_each():
+            self.assertEqual(found, [])
 
     def test_azure_devops_names_its_own(self):
         run = loop.Loop(self.work, self.cfg)

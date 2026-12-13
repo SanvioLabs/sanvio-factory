@@ -110,7 +110,7 @@ None identified for this spec.
 
 | ID | Requirement |
 |---|---|
-| OBS-001 | When `run`, `review` or `review --pr` starts, the loop logs one line naming the project's tracker and code host, never a credential or an address. |
+| OBS-001 | When `run`, `run-one`, `review` or `review --pr` starts on a project whose tracker or code host isn't GitHub's, the loop logs one line naming the two, never a credential or an address. Amended 2026-12-12 (Pat): a GitHub factory logs no such line, so its log reads as it did (Goal 2, FS-002). |
 
 ## Database Requirements
 

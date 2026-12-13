@@ -11513,7 +11513,7 @@ class Loop:
                 self.deadline = time.time() + seconds
                 self.log("UNTIL", "{} (--for {})".format(
                     datetime.fromtimestamp(self.deadline).strftime("%Y-%m-%d %H:%M"), self.for_text))
-            code = self.start_checks() or work()
+            code = self.checked() or work()
             ended = "error" if code else "done"
             if self.stopped():
                 self.log("STOPPED", "stop file found")
@@ -11531,9 +11531,16 @@ class Loop:
             (self.dir / "lock").unlink(missing_ok=True)
         return code or 0
 
+    def checked(self):
+        """start_checks(), then, where they pass, the HOSTS line: after them, so a check that refuses does so before
+        anything reads origin."""
+        return self.start_checks() or self.log_hosts()
+
     def log_hosts(self):
         """One HOSTS line naming the tracker and the code host, by kind alone: never an address or a credential
-        (SPEC-013 OBS-001)."""
+        (SPEC-013 OBS-001). None where both are GitHub's, so a GitHub factory's log reads as it did (Goal 2)."""
+        if self.tracker.NAME == self.code_host.NAME == "github":
+            return
         self.log("HOSTS", "tracker {}, code host {}".format(self.tracker.NAME, self.code_host.NAME))
 
     def start_checks(self):
@@ -11542,8 +11549,7 @@ class Loop:
         setting set here that no agent would get. Names only, never a value. Under sandbox_strict, where the
         sandbox can't start, it's 1 with one ERROR line too (#703): a caller's profile is its own, and work()
         refuses a caller whose commands wouldn't run in the sandbox. Last, check_plugins() lists this machine's
-        plugins for the agents' settings (#743). First, the HOSTS line (SPEC-013 OBS-001)."""
-        self.log_hosts()
+        plugins for the agents' settings (#743)."""
         found = start_problem(self.cfg) or confidential_problem(self.cfg, os.environ)
         if not found and self.cfg.get("confidential_data") is True:
             why = self.private_repo_problem("the customer's code")
@@ -11692,7 +11698,7 @@ class Loop:
             self.log("ERROR", why, number)
             return 1
 
-        if self.start_checks() or self.preflight(forget=False):
+        if self.checked() or self.preflight(forget=False):
             return 1
 
         # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
@@ -12174,7 +12180,7 @@ class Loop:
         the loop's files but its log."""
         self.only_pr, self.busy = int(pr), False
         self.started_with = fingerprint()
-        if self.start_checks():
+        if self.checked():
             return 1
         if not self.auto_merge_ok():
             return 1

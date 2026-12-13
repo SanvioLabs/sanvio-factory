@@ -80,17 +80,38 @@ Run each applicable check fresh, read the exit code and the full output, and
 record passing-with-evidence or failing-with-evidence under Verification
 Evidence, never "probably passes". The `verify-done` skill does exactly this.
 
-- [ ] Acceptance criteria pass
-- [ ] Unit tests pass: `python3 -m unittest tests.test_loop tests.test_loop_windows tests.test_loop_host tests.test_loop_azure tests.test_azure_devops_example tests.test_agent_hooks`
-- [ ] Security requirements verified (SEC-001, by reading the diff)
-- [ ] Linting passes: `uvx pyflakes scripts/loop.py tests/test_loop_host.py`, and `uvx bandit==1.9.4 scripts/loop.py --severity-level medium --confidence-level medium`
-- [ ] Documentation updated
-- [ ] Independent review completed (`review-spec`)
+- [x] Acceptance criteria pass
+- [x] Unit tests pass: `python3 -m unittest tests.test_loop tests.test_loop_windows tests.test_loop_host tests.test_loop_azure tests.test_azure_devops_example tests.test_agent_hooks`
+- [x] Security requirements verified (SEC-001, by reading the diff)
+- [x] Linting passes: `uvx pyflakes scripts/loop.py tests/test_loop_host.py`, and `uvx bandit==1.9.4 scripts/loop.py --severity-level medium --confidence-level medium`
+- [x] Documentation updated
+- [x] Independent review completed (`review-spec`)
 
 ## Verification Evidence
 
 Never fabricate a result. A check with no fresh output behind it is not
 checked.
+
+### Final Verification
+
+Command:
+
+```
+python3 -m unittest discover -s tests
+```
+
+Result:
+
+```
+Ran 4641 tests in 1824.115s
+OK (skipped=35)
+```
+
+The run before it failed 2 tests in `TestPluginSettings`, which assert that `start_checks()` runs nothing
+else: the HOSTS line read `origin` inside it. The line moved to `checked()`, after the start checks pass, at
+the three places they run. No assertion changed. pyflakes reports only the warnings already on main
+(`context_connector`, `fcntl`, `msvcrt`); bandit at medium reports nothing new; no added line passes 120
+characters; the doc tests (`test_changelog`, `test_steering`, `test_link_files`, `test_controls`) pass, 150 tests.
 
 ### T001
 
@@ -194,9 +215,15 @@ python3 -m unittest tests.test_loop_host.TestStartLine
 Result:
 
 ```
-OK, 2 tests: one HOSTS line each for run, review and review --pr, naming github for both sides, and
-azure-devops for both on Azure DevOps. Mutation check: log_hosts() not called, FAILED (failures=3).
+OK, 3 tests: one HOSTS line each for run, run-one, review and review --pr where the tracker isn't GitHub's,
+none where both sides are GitHub's, and azure-devops for both on Azure DevOps. Mutation check: log_hosts() not
+called, FAILED.
 ```
+
+Departure, ruled by Pat 2026-12-12: the first full run failed 52 tests that assert a GitHub run's whole log,
+each now opening with HOSTS. OBS-001 (log at every start) and Goal 2 with FS-002 (a GitHub factory unchanged,
+no assertion changed) could not both hold. OBS-001 is amended in SPEC.md, dated: the line is logged only where
+the tracker or the code host isn't GitHub's, as SPEC-011's Azure START line already is. No assertion changed.
 
 ### T010
 
@@ -216,7 +243,7 @@ OK. controls.py touched origin/main names AC-5, and the entry's Controls line ca
 
 | Severity | Finding | Task | Status |
 |---|---|---|---|
-| HIGH | H1. AC-003 and US-001 had no evidence: `tests.test_loop` and `tests.test_loop_windows` never ran on the branch | Final Verification | Open until the full suite runs on the final commit |
+| HIGH | H1. AC-003 and US-001 had no evidence: `tests.test_loop` and `tests.test_loop_windows` never ran on the branch | Final Verification | Fixed: the full suite, 4641 tests, OK on the final code |
 | HIGH | H2. AC-001's Azure DevOps half had no test: nothing failed on a client call outside the Azure classes | T004 | Fixed: `TestAdapterCalls.test_no_azure_devops_client_call_outside_its_classes` |
 | HIGH | H3. FS-003: `TestMixedPair`'s tracker was a `GitHubTracker` subclass, the pairing FS-003 names | T008 | Fixed: `ForeignTracker`, no vendor's class, with only the tracker's operations and a NAME, over a backend of its own |
 | MEDIUM | M1. `AzureSide` held each side's helpers, so either side could reach the other's work through one | T003 | Fixed: each helper and constant moved to its one user (AST: no body changed); `test_the_two_sides_share_only_their_base`; mutation caught |
@@ -233,18 +260,18 @@ OK. controls.py touched origin/main names AC-5, and the entry's Controls line ca
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| REQ-001 | T004, T005, T006, T008 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls`, `TestMixedPair` | NOT STARTED |
-| REQ-002 | T001, T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterOperations` | NOT STARTED |
-| REQ-003 | T002, T003, T005, T007 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_azure`, `tests.test_loop` | NOT STARTED |
-| REQ-004 | T005, T006 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
-| AC-001 | T004 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
-| AC-002 | T001 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterOperations` | NOT STARTED |
-| AC-003 | T007 | the GitHub and Azure DevOps suites | `python3 -m unittest tests.test_loop tests.test_loop_azure tests.test_loop_host tests.test_loop_windows` | NOT STARTED |
-| AC-004 | T008 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
-| FS-001 | T004, T005 | `Loop.tracker`, `Loop.code_host` | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
-| FS-002 | T007 | test fixtures only | review of the test diff | NOT STARTED |
-| FS-003 | T008 | the fake tracker | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
-| SEC-001 | T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | review of the diff | NOT STARTED |
-| OBS-001 | T009 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestStartLine` | NOT STARTED |
-| US-001 | T007 | | AC-003's command | NOT STARTED |
-| US-002 | T008 | | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
+| REQ-001 | T004, T005, T006, T008 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls`, `TestMixedPair` | VERIFIED |
+| REQ-002 | T001, T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterOperations` | VERIFIED |
+| REQ-003 | T002, T003, T005, T007 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_azure`, `tests.test_loop` | VERIFIED |
+| REQ-004 | T005, T006 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls` | VERIFIED |
+| AC-001 | T004 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterCalls` | VERIFIED |
+| AC-002 | T001 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterOperations` | VERIFIED |
+| AC-003 | T007 | the GitHub and Azure DevOps suites | `python3 -m unittest tests.test_loop tests.test_loop_azure tests.test_loop_host tests.test_loop_windows` | VERIFIED |
+| AC-004 | T008 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestMixedPair` | VERIFIED |
+| FS-001 | T004, T005 | `Loop.tracker`, `Loop.code_host` | `tests.test_loop_host.TestAdapterCalls` | VERIFIED |
+| FS-002 | T007 | test fixtures only | review of the test diff | VERIFIED |
+| FS-003 | T008 | the fake tracker | `tests.test_loop_host.TestMixedPair` | VERIFIED |
+| SEC-001 | T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | review of the diff | VERIFIED |
+| OBS-001 | T009 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestStartLine` | VERIFIED |
+| US-001 | T007 | | AC-003's command | VERIFIED |
+| US-002 | T008 | | `tests.test_loop_host.TestMixedPair` | VERIFIED |
