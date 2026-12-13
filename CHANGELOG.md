@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: The review rules write a project's AWS Security Agent filter
+
+`python3 scripts/review_rules.py aws-security --project projects/<name>` writes that clone's `.awssecurityagent/filtering.md`, the one file the AWS Security Agent's pull request review reads, from the `ignore` rules in [`review-rules.json`](review-rules.json). Each rule becomes one ContextHint ending with its reason and date, and a rule's new optional `skip` list of globs becomes IgnorePatterns, the paths the agent doesn't review at all. A rule past its `review_by` date is still written. Any rule can carry a `projects` list of project folder names, and then goes only to those. Over AWS's limits (20 hints, 500 characters a hint, 1,000 patterns) it writes nothing and names the rule. `--check` changes nothing and exits 1 with the difference where the clone's copy isn't what it would write. It calls no AWS service. This is [SPEC-012](docs/specs/012-aws-review-agents/SPEC.md)'s REQ-006, and part of REQ-008.
+
+Files: [`scripts/review_rules.py`](scripts/review_rules.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** for a project the AWS Security Agent reviews, run it, and commit the file through a reviewed pull request to the project's main branch, the only branch the agent reads it from.
+
 ## 2026-12-13: A reviewer's plan conflict is checked before it blocks
 
 A review's `CONFLICT:` line no longer blocks the issue on its own. The plan check reads the plan with the two quoted statements as a claim to test, in `plan-check-r<round>.md`. Consistent, the round goes on as its verdict says and the pull request quotes the claim under *Plan conflict checked*. Confirmed, the issue plans once more and the next round builds the new plan on the branch as it stands. A second confirmed conflict, here or after the plan check's own replan, or one in the last round, blocks with `reason` `plan-conflict`, and a check that doesn't answer blocks as before.
