@@ -206,12 +206,27 @@ class CheckWorkflow(unittest.TestCase):
         (self.folder / case / "notes.md").write_text("Notes on the case.\n")
         code, lines = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("evals/gate/02-source-not-found: 2 .md files and no output.md, so it can't tell which one "
+        self.assertIn("evals/gate/02-source-not-found: 2 .md files and none is output.md, memo.md or named like a template, so it can't tell which one "
                       "the gate runs on", lines)
         self.assertNotIn("missing: evals/gate/02-source-not-found/output.md", lines)
 
     def test_output_md_wins_over_another_md_file(self):
         (self.folder / "evals/gate/02-source-not-found/notes.md").write_text("Notes on the case.\n")
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_a_file_named_like_the_template_wins_over_another_md_file(self):
+        # nda-triage names its eval outputs triage.md, as its template is named, beside a converted source.
+        case = "evals/gate/02-source-not-found/"
+        template = next(p.name for p in (self.folder / "templates").glob("*.md"))
+        self.rename(case + "output.md", template)
+        (self.folder / case / "converted-source.md").write_text("A source document.\n")
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_memo_md_wins_over_another_md_file(self):
+        # The contract's default eval output name, beside a source document the case converts.
+        case = "evals/gate/02-source-not-found/"
+        self.rename(case + "output.md", "memo.md")
+        (self.folder / case / "converted-source.md").write_text("A source document.\n")
         self.assertEqual(self.check(), (0, ["PASS"]))
 
     # The manifest

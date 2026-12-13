@@ -124,10 +124,11 @@ workflows/<name>/
   inbox/.gitkeep  out/.gitkeep
 ```
 
-An eval case's output is `output.md`, or the one other `.md` file at the top
-of its folder when there's no `output.md`. A case with two or more and no
-`output.md` can't say which one the gate runs on, and `check-workflow` names
-it.
+An eval case's output is `output.md`, then `memo.md`, then a file named like
+one of the workflow's templates (`triage.md` beside `templates/triage.md`), or
+the one other `.md` file at the top of its folder. A case with two or more and
+none of those names can't say which one the gate runs on, and `check-workflow`
+names it.
 
 Three things in a workflow are yours to write: **the standard**, **where the
 inputs live**, and **who approves**. Everything else arrives with it.

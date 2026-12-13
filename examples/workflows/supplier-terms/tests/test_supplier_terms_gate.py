@@ -54,10 +54,17 @@ def sample(key, default):
 
 
 def case_output(case):
-    """The file the gate runs on for a case: output.md, or else the case's only other .md file. None when
-    there's no such file, or more than one and no output.md."""
-    if (case / "output.md").is_file():
-        return case / "output.md"
+    """The file the gate runs on for a case: output.md, then memo.md, then a file named like one of the
+    workflow's templates, or else the case's only other .md file. None when there's no such file, or more than
+    one and none of those names."""
+    for name in ("output.md", "memo.md"):
+        if (case / name).is_file():
+            return case / name
+    # A case may name its output for the workflow's output, as its template is named (the contract).
+    templates = case.parent.parent.parent / "templates"
+    named = sorted(p for p in case.glob("*.md") if (templates / p.name).is_file())
+    if len(named) == 1:
+        return named[0]
     found = [p for p in case.glob("*.md") if p.is_file() and not p.name.startswith(".")]
     return found[0] if len(found) == 1 else None
 
