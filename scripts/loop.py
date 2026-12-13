@@ -3838,6 +3838,27 @@ def caller_deny_rules(paths):
     return rules
 
 
+# Domains anyone can register a host under: a network_allow entry naming one lets the loop's agents and a caller's
+# setup_command reach whatever host someone puts there, so run warns about it (#1007). A short list of the common
+# ones, not the Public Suffix List.
+SHARED_SUFFIXES = ("github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+                   "herokuapp.com", "azurewebsites.net", "cloudfront.net", "ngrok.io", "ngrok-free.app", "co.uk",
+                   "com.au", "co.jp")
+
+
+def shared_suffixes(domains):
+    """The entries of domains, as written, that are a SHARED_SUFFIXES domain, compared without case, a leading *.
+    or a trailing dot. A name under one, such as myorg.github.io, isn't one."""
+    found = []
+    for entry in domains:
+        name = entry.strip().lower().rstrip(".")
+        if name.startswith("*."):
+            name = name[2:]
+        if name in SHARED_SUFFIXES:
+            found.append(entry)
+    return found
+
+
 def sandbox_problem(cfg, platform=None, which=None):
     """Why network_allow can't be honoured here, or None. Checked before any issue is taken, so a sandbox that
     can't start stops the run once instead of failing every agent."""
@@ -12351,6 +12372,10 @@ class Loop:
         if why:
             self.log("ERROR", "network_allow in loop.json: {}, so no issue is taken".format(why)[:200])
             return 1
+        for entry in shared_suffixes(self.cfg.get("network_allow") or []):
+            self.log("WARN", "network_allow in loop.json lists {}, which anyone can register a host under, so an "
+                     "agent or a caller's setup_command can reach a host someone else runs there".format(
+                         repr(entry[:100])))
         # Neither line is cut to 200 as a whole, so the cause and the advice survive; why is already at most 200
         # (#718). A caller can't set network_allow to null, so its line says it can't run here instead (#740).
         why = self.sandbox_start_error()
