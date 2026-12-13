@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: An exception isn't filed as a public issue unless you say so
+
+`python3 scripts/review_rules.py except` now asks `gh` whether the repo is public before it opens the exception's issue. On a public repo it opens nothing, writes nothing and exits 1, since the issue would publish a weakness the team chose not to fix, unless you rerun it with `--public-ok`. A private or internal repo works as before, and a visibility `gh` can't read stops it the same way a failed `gh issue create` does. `--dry-run` shows the check too. [`docs/review-rubric.md`](docs/review-rubric.md) (*Filing an exception instead of a fix*) has it.
+
+Files: [`scripts/review_rules.py`](scripts/review_rules.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** in a public repo, such as the public Sanvio Factory, file an exception's issue in a private repo, or add `--public-ok` when publishing it is meant.
+
 ## 2026-12-12: The loop's forge is a tracker and a code host
 
 The loop now reaches a project's issues through a tracker and its pull requests through a code host, two separate parts, where before one host held both. GitHub and Azure DevOps each provide both, chosen from `origin` as before, so nothing changes for a factory on either. When `run`, `run-one`, `review` or `review --pr` starts on a project that isn't GitHub's on both sides, one new `HOSTS` line in the log names the two, such as `tracker azure-devops, code host azure-devops`; a GitHub factory's log is unchanged. This is the first phase of [SPEC-013](docs/specs/013-loop-adapters/SPEC.md): the split is what lets a tracker with no code host of its own, such as Jira, be added later, which [SPEC-014](docs/specs/014-jira-tracker/SPEC.md) drafts.
