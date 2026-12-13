@@ -5723,7 +5723,12 @@ class FileLock:
 
 class GitHubSide:
     """What GitHub's tracker and code host share (SPEC-013): the loop's gh(), the one place gh runs
-    (SPEC-011 FS-003), and the login both sides run as."""
+    (SPEC-011 FS-003), and the login both sides run as.
+
+    Each operation on either side returns what gh returned for it, (exit code, output), with the output in the shape
+    its docstring names: the steps read that shape, so another tracker or code host answers in it too. Every call
+    goes through the loop's gh(), which runs it in the loop's repo and names the pinned repo once a review has
+    pinned one."""
 
     NAME = "github"  # as the HOSTS line names it (SPEC-013 OBS-001)
 
@@ -5929,19 +5934,6 @@ class AzureSide:
     that would reach it before a run starts."""
 
     NAME = "azure-devops"  # as the HOSTS line names it (SPEC-013 OBS-001)
-    CLOSED = {"Completed": "completed", "Removed": "not_planned"}
-    PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
-    BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
-    MOST_READY = 1000  # as many as GitHubTracker.list_ready asks gh for
-    STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
-    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
-    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
-    DESCRIPTION_MOST = 4000
-    PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
-    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
-    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
-    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
-    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
 
     def __init__(self, loop, repo, client):
         # Imported here, not with the loop: only an Azure DevOps project needs it, and the review workflows copy
@@ -5949,15 +5941,30 @@ class AzureSide:
         import azure_devops
         self.ado = azure_devops
         self.loop, self.repo, self.client = loop, repo, client
-        self.categories = {}  # work item type -> {state name -> category}, read once per type
-        self.editable = set()  # work items can_take() was told yes for, this run
-        self.lock = threading.Lock()
 
     def answer(self, fn):
         try:
             return 0, fn()
         except self.ado.AzureDevOpsError as err:
             return 1, str(err)
+
+    def login(self):
+        return self.answer(lambda: self.client.identity().casefold())
+
+
+class AzureTracker(AzureSide):
+    """Azure Boards as the loop's tracker (SPEC-013): work items, their tags, comments and Predecessor links."""
+
+    CLOSED = {"Completed": "completed", "Removed": "not_planned"}
+    PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
+    BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
+    MOST_READY = 1000  # as many as GitHubTracker.list_ready asks gh for
+
+    def __init__(self, loop, repo, client):
+        super().__init__(loop, repo, client)
+        self.categories = {}  # work item type -> {state name -> category}, read once per type
+        self.editable = set()  # work items can_take() was told yes for, this run
+        self.lock = threading.Lock()
 
     def category(self, item):
         """The category of the work item's state: Proposed, InProgress, Resolved, Completed or Removed."""
@@ -5992,9 +5999,6 @@ class AzureSide:
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
-    def login(self):
-        return self.answer(lambda: self.client.identity().casefold())
-
     def set_tag(self, number, label, on):
         """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
         operation tests the revision read, so an edit a person made in between fails the change rather than
@@ -6011,71 +6015,6 @@ class AzureSide:
                 {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
             return ""
         return self.answer(change)
-
-    # -- pull requests --------------------------------------------------
-
-    @staticmethod
-    def pr_id(pr):
-        """The id in a pull request's web url, or a bare id, or None."""
-        text = str(pr).strip()
-        found = re.fullmatch(r"https://[^\s]+/pullrequest/(\d+)", text) or re.fullmatch(r"(\d+)", text)
-        return found.group(1) if found else None
-
-    def named(self, pr, fn):
-        id = self.pr_id(pr)
-        if id is None:
-            return 1, "azure-devops: {!r} isn't an Azure Repos pull request".format(str(pr)[:200])
-        return self.answer(lambda: fn(id))
-
-    def not_here(self, what):
-        return 1, "azure-devops: {} isn't done on Azure DevOps (SPEC-011 Goal 2)".format(what)
-
-    @staticmethod
-    def branch(ref):
-        ref = ref or ""
-        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-
-    @staticmethod
-    def web_url(pr):
-        return "{}/pullrequest/{}".format((pr.get("repository") or {}).get("webUrl", "").rstrip("/"),
-                                          pr.get("pullRequestId"))
-
-    @staticmethod
-    def head(pr):
-        return (pr.get("lastMergeSourceCommit") or {}).get("commitId") or ""
-
-    @staticmethod
-    def closed_at(pr):
-        """closedDate as GitHub gives closedAt, to the second, or ''."""
-        found = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", str(pr.get("closedDate") or ""))
-        return found.group(1) + "Z" if found else ""
-
-    def pull_request(self, id):
-        return self.client.call("pull_request", id=id) or {}
-
-    def state(self, pr):
-        return self.STATUS.get(pr.get("status"), "")
-
-    def policies(self, pr, url, issue):
-        """Log each required policy on the pull request that holds its completion back. Nothing is done about
-        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
-        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
-        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
-        try:
-            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
-        except self.ado.AzureDevOpsError as err:
-            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
-        for record in found.get("value") or []:
-            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
-            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
-                # The name is the organisation's own text, so it's kept to one line.
-                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
-                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
-                    name, record["status"], url), issue)
-
-
-class AzureTracker(AzureSide):
-    """Azure Boards as the loop's tracker (SPEC-013): work items, their tags, comments and Predecessor links."""
 
     def labels(self, timeout=None):
         def read():
@@ -6215,6 +6154,77 @@ class AzureTracker(AzureSide):
 class AzureCodeHost(AzureSide):
     """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
     repository permissions a run needs."""
+
+    STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
+    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
+    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
+    DESCRIPTION_MOST = 4000
+    PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
+    # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
+    # (Microsoft Learn, "Security namespace and permission reference"), read before a run takes anything.
+    GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
+    GIT_NEEDED = (("Contribute", 4), ("Create branch", 16), ("Contribute to pull requests", 16384))
+
+    # -- pull requests --------------------------------------------------
+
+    @staticmethod
+    def pr_id(pr):
+        """The id in a pull request's web url, or a bare id, or None."""
+        text = str(pr).strip()
+        found = re.fullmatch(r"https://[^\s]+/pullrequest/(\d+)", text) or re.fullmatch(r"(\d+)", text)
+        return found.group(1) if found else None
+
+    def named(self, pr, fn):
+        id = self.pr_id(pr)
+        if id is None:
+            return 1, "azure-devops: {!r} isn't an Azure Repos pull request".format(str(pr)[:200])
+        return self.answer(lambda: fn(id))
+
+    def not_here(self, what):
+        return 1, "azure-devops: {} isn't done on Azure DevOps (SPEC-011 Goal 2)".format(what)
+
+    @staticmethod
+    def branch(ref):
+        ref = ref or ""
+        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+    @staticmethod
+    def web_url(pr):
+        return "{}/pullrequest/{}".format((pr.get("repository") or {}).get("webUrl", "").rstrip("/"),
+                                          pr.get("pullRequestId"))
+
+    @staticmethod
+    def head(pr):
+        return (pr.get("lastMergeSourceCommit") or {}).get("commitId") or ""
+
+    @staticmethod
+    def closed_at(pr):
+        """closedDate as GitHub gives closedAt, to the second, or ''."""
+        found = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", str(pr.get("closedDate") or ""))
+        return found.group(1) + "Z" if found else ""
+
+    def pull_request(self, id):
+        return self.client.call("pull_request", id=id) or {}
+
+    def state(self, pr):
+        return self.STATUS.get(pr.get("status"), "")
+
+    def policies(self, pr, url, issue):
+        """Log each required policy on the pull request that holds its completion back. Nothing is done about
+        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
+        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
+        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
+        try:
+            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
+        except self.ado.AzureDevOpsError as err:
+            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
+        for record in found.get("value") or []:
+            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
+            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
+                # The name is the organisation's own text, so it's kept to one line.
+                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
+                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
+                    name, record["status"], url), issue)
 
     def repo_privacy(self):
         def read():
@@ -6376,6 +6386,7 @@ class Loop:
         self.rules = rules_preamble(self.root) if self.project else ""
         self.me = None
         self.tracker_me = None  # whoami("tracker")'s answer, read once (SPEC-013)
+        self.hosts_lock = threading.Lock()  # pick_hosts() makes the pair once, whichever thread asks first
         self.said = set()  # skips and tidy lines already logged by this process, so a poll doesn't repeat them
         self.open_checked = {}  # blocked issue number -> time.monotonic() of the last lookup that found it open
         self.reopened = {}  # issue number: its open pull request, for an issue put back while that's open
@@ -8027,20 +8038,22 @@ class Loop:
     def pick_hosts(self):
         """Make this loop's tracker and code host on first use (SPEC-011 FS-003, SPEC-013): Azure DevOps' two where a
         project's origin is in Azure Repos, over one client, else GitHub's two. Two objects, never one, so a step
-        reaches each side only through its own. One already set, as a test sets one, is kept."""
-        if "_tracker" in self.__dict__ and "_code_host" in self.__dict__:
-            return
-        # The factory's own loop stays on GitHub.
-        repo = azure_origin(self.project, git=lambda *a: self.sh(["git", *a], cwd=self.project)) \
-            if self.project else None
-        if repo is None:
-            tracker, code_host = GitHubTracker(self), GitHubCodeHost(self)
-        else:
-            import azure_devops
-            client = azure_devops.Client(repo, lambda line: self.log("ERROR", line))
-            tracker, code_host = AzureTracker(self, repo, client), AzureCodeHost(self, repo, client)
-        self.__dict__.setdefault("_tracker", tracker)
-        self.__dict__.setdefault("_code_host", code_host)
+        reaches each side only through its own. One already set, as a test sets one, is kept. Under a lock, so two
+        threads asking first can't make an Azure DevOps pair on two clients."""
+        with self.hosts_lock:
+            if "_tracker" in self.__dict__ and "_code_host" in self.__dict__:
+                return
+            # The factory's own loop stays on GitHub.
+            repo = azure_origin(self.project, git=lambda *a: self.sh(["git", *a], cwd=self.project)) \
+                if self.project else None
+            if repo is None:
+                tracker, code_host = GitHubTracker(self), GitHubCodeHost(self)
+            else:
+                import azure_devops
+                client = azure_devops.Client(repo, lambda line: self.log("ERROR", line))
+                tracker, code_host = AzureTracker(self, repo, client), AzureCodeHost(self, repo, client)
+            self.__dict__.setdefault("_tracker", tracker)
+            self.__dict__.setdefault("_code_host", code_host)
 
     @property
     def tracker(self):
@@ -8343,9 +8356,9 @@ class Loop:
 
     def whoami(self, side="code_host"):
         """The login the loop runs as on the code host, where it finds its own comments and reviews, or with
-        side="tracker", on the tracker, where it finds the issues assigned to it (SPEC-013). One sign-in gives both on
-        GitHub and Azure DevOps."""
-        if side == "tracker":
+        side="tracker", on the tracker, where it finds the issues assigned to it (SPEC-013). Where both sides are one
+        vendor's, GitHub's or Azure DevOps', one sign-in answers both, so it's asked once."""
+        if side == "tracker" and self.tracker.NAME != self.code_host.NAME:
             if self.tracker_me is None:
                 code, out = self.tracker.login()
                 self.tracker_me = out.strip() if code == 0 else ""

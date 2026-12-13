@@ -1,5 +1,6 @@
-"""The loop's host seam (SPEC-011 FS-003): the loop's steps call named operations on a host, and only
-GitHubHost runs gh, so a second forge is a second host and never a second copy of the steps."""
+"""The loop's host seam (SPEC-011 FS-003, SPEC-013): the loop's steps call named operations on a tracker and a
+code host, and only the GitHub classes run gh, so a second forge is new classes and never a second copy of the
+steps."""
 
 import ast
 import contextlib
@@ -129,7 +130,7 @@ class IssueSide(unittest.TestCase):
 
 
 class NoGhOutsideTheHost(unittest.TestCase):
-    """T012: every gh call the loop makes is GitHubHost's, so the loop's steps can't fork per forge (FS-003)."""
+    """T012: every gh call the loop makes is the GitHub classes', so the loop's steps can't fork per forge (FS-003)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -153,7 +154,7 @@ class NoGhOutsideTheHost(unittest.TestCase):
         inside = {id(n) for host in hosts for n in ast.walk(host)}
         outside = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                    and n.func.attr == "gh" and id(n) not in inside]
-        self.assertEqual(outside, [], "gh called outside GitHubHost at these lines of loop.py")
+        self.assertEqual(outside, [], "gh called outside the GitHub classes at these lines of loop.py")
 
     def test_each_operation_makes_the_call_the_loop_made(self):
         host = either(self.loop)
@@ -289,6 +290,37 @@ class TestAdapterCalls(unittest.TestCase):
                 missing.append((node.lineno, node.args[1].id))
         self.assertEqual(missing, [])
 
+    def test_no_azure_devops_client_call_outside_its_classes(self):
+        # AC-001's other half: the Azure DevOps client is reached only from AzureSide and its two sides.
+        tree = ast.parse(SOURCE)
+        azure = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                 and n.name in ("AzureSide", "AzureTracker", "AzureCodeHost")]
+        self.assertEqual(len(azure), 3)
+        inside = {id(n) for cls in azure for n in ast.walk(cls)}
+        outside = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr in ("call", "identity") and isinstance(n.func.value, ast.Attribute)
+                   and n.func.value.attr == "client" and id(n) not in inside]
+        self.assertEqual(outside, [], "the Azure DevOps client called outside its classes at these lines of loop.py")
+
+    def test_the_two_sides_share_only_their_base(self):
+        # FS-001's intent: neither side can reach the other's work through a helper the two share.
+        def names(cls):
+            return {name for base in cls.__mro__ if base is not object for name in vars(base)
+                    if not name.startswith("_")}
+        for tracker, code_host, base in ((loop.GitHubTracker, loop.GitHubCodeHost, loop.GitHubSide),
+                                         (loop.AzureTracker, loop.AzureCodeHost, loop.AzureSide)):
+            with self.subTest(base=base.__name__):
+                self.assertEqual(names(tracker) & names(code_host), names(base))
+                self.assertLessEqual(names(base), {"NAME", "gh", "answer", "login"})
+
+    def test_one_vendors_two_sides_ask_who_you_are_once(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = loop.Loop(Path(tmp.name), {"ready_label": "loop-ready", "blocked_label": "loop:blocked"})
+        with mock.patch.object(run, "gh", return_value=(0, "pat\n")) as gh:
+            self.assertEqual((run.whoami("tracker"), run.whoami(), run.whoami("tracker")), ("pat", "pat", "pat"))
+        self.assertEqual(gh.call_count, 1)
+
     def test_the_tracker_and_the_code_host_are_never_one_object(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -313,9 +345,31 @@ class OwnBackendTracker(loop.GitHubTracker):
                             env=dict(os.environ, LOOP_TEST_STATE=str(self.state)))
 
 
+class ForeignTracker:
+    """A tracker that is no GitHub or Azure DevOps class (SPEC-013 AC-004, FS-003): it has the tracker's operations
+    and a NAME, nothing else, and signs in as a login of its own. Each other operation is answered by backend, so
+    the answers are in the shapes a run reads; asked records each operation the loop asked of it."""
+
+    NAME = "foreign"
+
+    def __init__(self, backend, login):
+        self.backend, self.me, self.asked = backend, login, []
+
+    def __getattr__(self, name):
+        if name not in TRACKER_OPS:
+            raise AttributeError("a tracker has no " + name)
+
+        def op(*args, **kwargs):
+            self.asked.append(name)
+            return (0, self.me + "\n") if name == "login" else getattr(self.backend, name)(*args, **kwargs)
+        return op
+
+
 class TestMixedPair(unittest.TestCase):
     """SPEC-013 AC-004: a tracker and a code host on two backends run one issue end to end. The issue is read from
-    the tracker's, the pull request opened on the code host's, and neither is asked for the other's."""
+    the tracker's, the pull request opened on the code host's, and neither is asked for the other's. The tracker is
+    no vendor's class and signs in as someone other than the code host's login, so "assigned to me" is the
+    tracker's login."""
 
     tearDown, lines, raw_lines = test_loop.TestAPass.tearDown, test_loop.TestAPass.lines, test_loop.TestAPass.raw_lines
 
@@ -323,24 +377,36 @@ class TestMixedPair(unittest.TestCase):
         test_loop.TestAPass.setUp(self)
         self.tracker_state = Path(self.tmp.name) / "tracker-state"
         self.tracker_state.mkdir()
-        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12)]))
+        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["boards-me"])]))
         (self.state / "issues.json").write_text("[]")  # the code host's backend holds no issue
 
     def calls(self, state):
         path = state / "gh-calls"
         return path.read_text().splitlines() if path.exists() else []
 
-    def test_the_issue_comes_from_the_tracker_and_the_pull_request_goes_to_the_code_host(self):
+    def go(self):
         run = loop.Loop(self.work, self.cfg)
-        run.__dict__["_tracker"] = OwnBackendTracker(run, self.tracker_state)
+        self.tracker = ForeignTracker(OwnBackendTracker(run, self.tracker_state), "boards-me")
+        run.__dict__["_tracker"] = self.tracker
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run.run(once=True)
+
+    def test_the_issue_comes_from_the_tracker_and_the_pull_request_goes_to_the_code_host(self):
+        self.go()
         on_tracker, on_code_host = self.calls(self.tracker_state), self.calls(self.state)
+        self.assertLessEqual(set(self.tracker.asked), TRACKER_OPS)
+        self.assertIn("list_ready", self.tracker.asked)
         self.assertTrue(any(c.startswith("issue list") for c in on_tracker), on_tracker)
         self.assertTrue(any(c.startswith("pr create --base main --head loop/issue-12") for c in on_code_host),
                         on_code_host)
         self.assertEqual([c for c in on_code_host if c.startswith("issue ")], [])
         self.assertEqual([c for c in on_tracker if c.startswith("pr ")], [])
+
+    def test_an_issue_assigned_to_the_code_hosts_login_is_someone_elses(self):
+        # The code host signs in as pat; on the tracker that's another person, so the loop leaves the issue.
+        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["pat"])]))
+        self.go()
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls(self.state)))
 
 
 
@@ -357,8 +423,8 @@ class TestStartLine(unittest.TestCase):
         return [l for l in self.lines() if l.split()[2] == "HOSTS"]
 
     def test_each_command_names_its_tracker_and_code_host_once(self):
-        starts = (("run", lambda run: run.run(once=True)), ("review", lambda run: run.review(once=True)),
-                  ("review --pr", lambda run: run.review_alone(7)))
+        starts = (("run", lambda run: run.run(once=True)), ("run-one", lambda run: run.run_one(12)),
+                  ("review", lambda run: run.review(once=True)), ("review --pr", lambda run: run.review_alone(7)))
         for name, start in starts:
             with self.subTest(command=name):
                 before = len(self.hosts_lines())

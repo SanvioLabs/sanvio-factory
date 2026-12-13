@@ -44,7 +44,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-12-12: The loop's forge is a tracker and a code host
 
-The loop now reaches a project's issues through a tracker and its pull requests through a code host, two separate parts, where before one host held both. GitHub and Azure DevOps each provide both, chosen from `origin` as before, so nothing changes for a factory on either. When `run`, `review` or `review --pr` starts, one new `HOSTS` line in the log names the two, such as `tracker github, code host github`. This is the first phase of [SPEC-013](docs/specs/013-loop-adapters/SPEC.md): the split is what lets a tracker with no code host of its own, such as Jira, be added later, which [SPEC-014](docs/specs/014-jira-tracker/SPEC.md) drafts.
+The loop now reaches a project's issues through a tracker and its pull requests through a code host, two separate parts, where before one host held both. GitHub and Azure DevOps each provide both, chosen from `origin` as before, so nothing changes for a factory on either. When `run`, `run-one`, `review` or `review --pr` starts, one new `HOSTS` line in the log names the two, such as `tracker github, code host github`. This is the first phase of [SPEC-013](docs/specs/013-loop-adapters/SPEC.md): the split is what lets a tracker with no code host of its own, such as Jira, be added later, which [SPEC-014](docs/specs/014-jira-tracker/SPEC.md) drafts.
 
 **Controls:** AC-5
 

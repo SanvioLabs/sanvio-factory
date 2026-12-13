@@ -488,7 +488,7 @@ class HidesText(unittest.TestCase):
 
 
 class OnTheFake:
-    """An AzureHost on the loop, against the fake backend, with a fake az that prints a token."""
+    """Azure DevOps' tracker and code host on the loop, against the fake backend, with a fake az that prints a token."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -532,8 +532,8 @@ class OnTheFake:
 
 
 class AzureIssues(OnTheFake, unittest.TestCase):
-    """T016: AzureHost's issue side, against the fake. The loop's own steps (discover, dependencies, block) run
-    unchanged and read the answers in the shapes GitHubHost gives them."""
+    """T016: AzureTracker, against the fake. The loop's own steps (discover, dependencies, block) run
+    unchanged and read the answers in the shapes GitHub's tracker gives them."""
 
     def test_the_ready_list_is_open_work_items_carrying_the_tag_exactly(self):
         self.boards.add(3, "Three", "<div>Add <b>retry</b></div>", tags=["loop-ready", "bug"],
@@ -708,7 +708,7 @@ if __name__ == "__main__":
 
 
 class AzurePulls(OnTheFake, unittest.TestCase):
-    """T017: AzureHost's pull request side, against the fake. A pull request is found by its source branch,
+    """T017: AzureCodeHost, against the fake. A pull request is found by its source branch,
     opened into base linked to the work item, commented on as a thread and read for tidy and update_prs. Its
     required policies are reported, never acted on, and nothing it calls completes, approves or votes."""
 

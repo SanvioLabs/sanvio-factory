@@ -1234,7 +1234,7 @@ command gives its own `--settings` is left as it was, with a WARN naming it. The
 tracker and its pull requests through a code host, two separate parts
 ([SPEC-013](docs/specs/013-loop-adapters/SPEC.md)). Both still come from `origin`: GitHub's for a project on
 github.com, Azure Boards and Azure Repos, over one sign-in, for one on Azure
-Repos. When `run`, `review` or `review --pr` starts, one `HOSTS` line names
+Repos. When `run`, `run-one`, `review` or `review --pr` starts, one `HOSTS` line names
 them, as `tracker github, code host github`. There's nothing to set. The split
 is what lets a tracker with no code host of its own, such as Jira, be added
 later ([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)).

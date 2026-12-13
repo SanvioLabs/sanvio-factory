@@ -170,7 +170,7 @@ Result:
 OK, 1 test.
 ```
 
-It departs from the task's wording, and the reason is recorded here. The task named a recording fake tracker,
+Superseded after review (H3): the test now uses `ForeignTracker`, as the task worded it. The original departure: The task named a recording fake tracker,
 neither GitHub's nor Azure's. The test instead uses GitHub's tracker class on a backend of its own: the fake gh
 run on a second state folder, which alone holds the issue. The code host's backend holds none.
 
@@ -216,6 +216,18 @@ OK. controls.py touched origin/main names AC-5, and the entry's Controls line ca
 
 | Severity | Finding | Task | Status |
 |---|---|---|---|
+| HIGH | H1. AC-003 and US-001 had no evidence: `tests.test_loop` and `tests.test_loop_windows` never ran on the branch | Final Verification | Open until the full suite runs on the final commit |
+| HIGH | H2. AC-001's Azure DevOps half had no test: nothing failed on a client call outside the Azure classes | T004 | Fixed: `TestAdapterCalls.test_no_azure_devops_client_call_outside_its_classes` |
+| HIGH | H3. FS-003: `TestMixedPair`'s tracker was a `GitHubTracker` subclass, the pairing FS-003 names | T008 | Fixed: `ForeignTracker`, no vendor's class, with only the tracker's operations and a NAME, over a backend of its own |
+| MEDIUM | M1. `AzureSide` held each side's helpers, so either side could reach the other's work through one | T003 | Fixed: each helper and constant moved to its one user (AST: no body changed); `test_the_two_sides_share_only_their_base`; mutation caught |
+| MEDIUM | M2. Nothing tested which login means "assigned to me" | T005 | Fixed: the foreign tracker signs in as its own login; an issue assigned to the code host's login is left; mutation caught |
+| LOW | L1. GitHub asked "who am I" twice where one answer serves both sides | T005 | Fixed: one vendor's two sides share one answer; `test_one_vendors_two_sides_ask_who_you_are_once`; mutation caught |
+| LOW | L2. `run-one` logs `HOSTS` too, and the docs and test named only three commands | T009, T010 | Fixed: docs and `TestStartLine` name `run-one` |
+| LOW | L3. `pick_hosts` had no lock | T005 | Fixed: `hosts_lock` |
+| INFO | I1. The three restated assertions still check the same thing (FS-002) | T007 | Confirmed by the review |
+| INFO | I2. Azure DevOps' state split changes no behaviour; every `isinstance` and `whoami()` names the right side | T005, T006 | Confirmed by the review |
+| INFO | I3. SEC-001 holds: no credential added or moved | T002, T003 | Confirmed by the review |
+| INFO | I4. Stale names in test docstrings and an assertion message; the shape note dropped from `GitHubHost`'s docstring | T007 | Fixed |
 
 ## Requirement Traceability
 
