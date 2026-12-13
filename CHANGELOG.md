@@ -42,6 +42,17 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: A reviewer's plan conflict is checked before it blocks
+
+A review's `CONFLICT:` line no longer blocks the issue on its own. The plan check reads the plan with the two quoted statements as a claim to test, in `plan-check-r<round>.md`. Consistent, the round goes on as its verdict says and the pull request quotes the claim under *Plan conflict checked*. Confirmed, the issue plans once more and the next round builds the new plan on the branch as it stands. A second confirmed conflict, here or after the plan check's own replan, or one in the last round, blocks with `reason` `plan-conflict`, and a check that doesn't answer blocks as before.
+
+**Needs:** 2026-12-04: Reviewer flags a self-contradicting plan; 2026-12-04: A plan that contradicts itself stops before the build
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. Restart a running loop to use it.
+
 ## 2026-12-12: An exception isn't filed as a public issue unless you say so
 
 `python3 scripts/review_rules.py except` now asks `gh` whether the repo is public before it opens the exception's issue. On a public repo it opens nothing, writes nothing and exits 1, since the issue would publish a weakness the team chose not to fix, unless you rerun it with `--public-ok`. A private or internal repo works as before, and a visibility `gh` can't read stops it the same way a failed `gh issue create` does. `--dry-run` shows the check too. [`docs/review-rubric.md`](docs/review-rubric.md) (*Filing an exception instead of a fix*) has it.
