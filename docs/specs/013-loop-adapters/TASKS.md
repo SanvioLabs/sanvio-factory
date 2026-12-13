@@ -32,7 +32,7 @@ the task IDs it depends on, and the command that proves it.
   - Requirements: REQ-002, REQ-003, SEC-001
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
-- [ ] T004 Write `TestAdapterCalls` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). Reading [`scripts/loop.py`](../../../scripts/loop.py)'s AST, it fails on:
+- [x] T004 Write `TestAdapterCalls` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). Reading [`scripts/loop.py`](../../../scripts/loop.py)'s AST, it fails on:
   - any `self.host.` left;
   - an issue operation called on `self.code_host`, or a pull request operation on `self.tracker`;
   - an `isinstance` check against a class that no longer exists.
@@ -41,15 +41,15 @@ the task IDs it depends on, and the command that proves it.
   - Requirements: REQ-001, AC-001, FS-001
   - Depends on: T002, T003
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls`
-- [ ] T005 Replace `Loop.host` with `Loop.tracker` and `Loop.code_host`. Each is made on first use and chosen as `Loop.host` chose, never the same object. Route every call site to its half, `dependencies()`'s `merged()` included, and give `whoami()` a side
+- [x] T005 Replace `Loop.host` with `Loop.tracker` and `Loop.code_host`. Each is made on first use and chosen as `Loop.host` chose, never the same object. Route every call site to its half, `dependencies()`'s `merged()` included, and give `whoami()` a side
   - Requirements: REQ-001, REQ-003, REQ-004, FS-001
   - Depends on: T004
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls`
-- [ ] T006 Point each of the seven `isinstance(self.host, AzureHost)` checks at the half it means: tracker for `labels_problem`, the hidden-text check, `can_take`, `take_ready_off`; code host for `hold_pr`, `ready_to_run`; `log_host` on the code host's repo
+- [x] T006 Point each of the seven `isinstance(self.host, AzureHost)` checks at the half it means: tracker for `labels_problem`, the hidden-text check, `can_take`, `take_ready_off`; code host for `hold_pr`, `ready_to_run`; `log_host` on the code host's repo
   - Requirements: REQ-001, REQ-004
   - Depends on: T005
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls tests.test_loop_azure`
-- [ ] T007 Move the fixtures that set `_host` or name `AzureHost`:
+- [x] T007 Move the fixtures that set `_host` or name `AzureHost`:
   - [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py);
   - [`tests/test_loop.py`](../../../tests/test_loop.py)'s stand-in;
   - [`tests/test_azure_devops_example.py`](../../../tests/test_azure_devops_example.py)'s `GIT_NEEDED` read.
@@ -123,6 +123,38 @@ OK, 3 tests. Every method and constant of GitHubHost and AzureHost compared by A
 missing, none changed; only the class docstrings differ. The rest of loop.py still names the old classes
 until T005 and T006, so the broad suites aren't run yet.
 ```
+
+### T004 to T007
+
+Command:
+
+```
+python3 -m unittest tests.test_loop_azure tests.test_azure_devops_example tests.test_loop_host
+```
+
+Result:
+
+```
+OK, 141 tests. TestAdapterCalls failed before T005 (3 failures, 1 error) and passes after.
+```
+
+Fixtures moved, as T007 allows:
+- tests that set `_host` now set `_tracker` and `_code_host`;
+- tests that call operations directly reach both sides through a small dispatcher, so every case line and
+  every expected call is as it was.
+
+Three assertions named a class the spec removes: `GitHubHost`, `AzureHost`, and `Loop.host` with an operation
+list. Each is restated on the new classes and checks the same thing:
+- the loop's GitHub pair and Azure DevOps pair;
+- Azure answering every operation GitHub has;
+- origin choosing Azure DevOps or GitHub.
+
+The origin test also gains a check that both Azure DevOps sides share one client. This is the one departure from
+FS-002, and it's recorded here: the assertions were about the old structure, not about GitHub's or Azure DevOps'
+behaviour.
+
+`whoami()` keeps its no-argument form, the code host's login, since `tests/test_loop_azure.py` asserts on it.
+`discover` asks `whoami("tracker")`.
 
 ## Review Findings
 

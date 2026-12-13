@@ -33,6 +33,15 @@ def gh_calls(node, first=None):
     return found
 
 
+def either(run):
+    """The loop's tracker and code host as one name, for the tests that list every operation's call: each
+    operation is looked up on the side SPEC-013 puts it on."""
+    class Either:
+        def __getattr__(self, name):
+            return getattr(run.tracker if name in TRACKER_OPS else run.code_host, name)
+    return Either()
+
+
 def loop_methods():
     """name -> the FunctionDef of each method of class Loop."""
     tree = ast.parse(SOURCE)
@@ -66,11 +75,14 @@ class IssueSide(unittest.TestCase):
                 self.assertEqual(gh_calls(methods[name], "issue"), [], "Loop.{} still calls gh issue".format(name))
 
     def test_the_loop_has_a_github_host(self):
-        self.assertIsInstance(self.loop.host, loop.GitHubHost)
-        self.assertIs(self.loop.host, self.loop.host)
+        # SPEC-013: the one host is a tracker and a code host, each made once.
+        self.assertIsInstance(self.loop.tracker, loop.GitHubTracker)
+        self.assertIsInstance(self.loop.code_host, loop.GitHubCodeHost)
+        self.assertIs(self.loop.tracker, self.loop.tracker)
+        self.assertIs(self.loop.code_host, self.loop.code_host)
 
     def test_each_operation_makes_the_call_the_loop_made(self):
-        host = self.loop.host
+        host = either(self.loop)
         cases = [
             (lambda: host.repo_privacy(),
              ["repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
@@ -129,14 +141,16 @@ class NoGhOutsideTheHost(unittest.TestCase):
 
     def test_no_gh_call_outside_the_host(self):
         tree = ast.parse(SOURCE)
-        host = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GitHubHost")
-        inside = {id(n) for n in ast.walk(host)}
+        hosts = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                 and n.name in ("GitHubSide", "GitHubTracker", "GitHubCodeHost")]
+        self.assertEqual(len(hosts), 3)
+        inside = {id(n) for host in hosts for n in ast.walk(host)}
         outside = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                    and n.func.attr == "gh" and id(n) not in inside]
         self.assertEqual(outside, [], "gh called outside GitHubHost at these lines of loop.py")
 
     def test_each_operation_makes_the_call_the_loop_made(self):
-        host = self.loop.host
+        host = either(self.loop)
         o = "repos/{owner}/{repo}"
         cases = [
             (lambda: host.fork_repo("me/r"), ["api", "repos/me/r"], {}),
