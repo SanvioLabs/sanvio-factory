@@ -1,0 +1,118 @@
+---
+spec: SPEC-013
+status: draft
+created: 2026-12-12
+updated: 2026-12-12
+---
+
+# Tasks: SPEC-013
+
+Execution state for this spec. A fresh session resumes work by reading this
+file's checkbox state and the Requirement Traceability table below, nothing
+else. Task IDs (`T001`, `T002`, ...) are sequential across the whole spec, not
+reset per phase, so a task is never ambiguous when cited elsewhere.
+
+Every task carries the same three lines: the spec IDs it serves (any prefix),
+the task IDs it depends on, and the command that proves it.
+
+## Phase 1: The interface, tested first
+
+- [ ] T001 Write `TestAdapterOperations` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). It holds today's 38 host operations as a fixed list, and fails unless `GitHubTracker`'s and `GitHubCodeHost`'s operations together, and `AzureTracker`'s and `AzureCodeHost`'s, are exactly that list (plus Azure's `can_take` and `ready_to_run`). It also fails if any name is on both sides other than `login`. It fails today: the classes don't exist
+  - Requirements: REQ-002, AC-002
+  - Depends on: None
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
+
+## Phase 2: The split and the routing
+
+- [ ] T002 Split `GitHubHost` into `GitHubTracker` and `GitHubCodeHost`, each running `gh` through `Loop.gh()`, operations as PLAN.md's table, shapes unchanged
+  - Requirements: REQ-002, REQ-003, SEC-001
+  - Depends on: T001
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
+- [ ] T003 Split `AzureHost` into `AzureTracker` and `AzureCodeHost` over one shared client and the shared helpers (a base class), with `can_take` on the tracker and `ready_to_run` and `GIT_NEEDED` on the code host
+  - Requirements: REQ-002, REQ-003, SEC-001
+  - Depends on: T001
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
+- [ ] T004 Write `TestAdapterCalls` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). Reading [`scripts/loop.py`](../../../scripts/loop.py)'s AST, it fails on:
+  - any `self.host.` left;
+  - an issue operation called on `self.code_host`, or a pull request operation on `self.tracker`;
+  - an `isinstance` check against a class that no longer exists.
+
+  It fails today
+  - Requirements: REQ-001, AC-001, FS-001
+  - Depends on: T002, T003
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls`
+- [ ] T005 Replace `Loop.host` with `Loop.tracker` and `Loop.code_host`. Each is made on first use and chosen as `Loop.host` chose, never the same object. Route every call site to its half, `dependencies()`'s `merged()` included, and give `whoami()` a side
+  - Requirements: REQ-001, REQ-003, REQ-004, FS-001
+  - Depends on: T004
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls`
+- [ ] T006 Point each of the seven `isinstance(self.host, AzureHost)` checks at the half it means: tracker for `labels_problem`, the hidden-text check, `can_take`, `take_ready_off`; code host for `hold_pr`, `ready_to_run`; `log_host` on the code host's repo
+  - Requirements: REQ-001, REQ-004
+  - Depends on: T005
+  - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterCalls tests.test_loop_azure`
+- [ ] T007 Move the fixtures that set `_host` or name `AzureHost`:
+  - [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py);
+  - [`tests/test_loop.py`](../../../tests/test_loop.py)'s stand-in;
+  - [`tests/test_azure_devops_example.py`](../../../tests/test_azure_devops_example.py)'s `GIT_NEEDED` read.
+
+  No assertion changes
+  - Requirements: REQ-003, AC-003, FS-002
+  - Depends on: T005, T006
+  - Verification: `python3 -m unittest tests.test_loop_azure tests.test_azure_devops_example tests.test_loop_host`
+
+## Phase 3: The mixed pair, the start line and the docs
+
+- [ ] T008 Write `TestMixedPair` in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py). A recording fake tracker, neither GitHub's nor Azure's, holds one ready issue, paired with `GitHubCodeHost` on the fake `gh`. One run reads the issue from the fake and opens the pull request through `gh`. The fake records no pull request call, and `gh` records no issue call. Make it pass
+  - Requirements: REQ-001, AC-004, FS-003
+  - Depends on: T007
+  - Verification: `python3 -m unittest tests.test_loop_host.TestMixedPair`
+- [ ] T009 Log one line when `run`, `review` or `review --pr` starts, naming the tracker and the code host (`github`, `azure-devops`), never an address or a credential, with a test for each of the three commands
+  - Requirements: OBS-001
+  - Depends on: T005
+  - Verification: `python3 -m unittest tests.test_loop_host.TestStartLine`
+- [ ] T010 Describe the tracker and code host in [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) where it describes the host, and add a [`CHANGELOG.md`](../../../CHANGELOG.md) entry with the `**Controls:**` line `python3 scripts/controls.py touched origin/main` names
+  - Requirements: REQ-003
+  - Depends on: T009
+  - Verification: `python3 -m unittest tests.test_changelog tests.test_steering tests.test_link_files tests.test_controls`
+
+## Final Verification
+
+Run each applicable check fresh, read the exit code and the full output, and
+record passing-with-evidence or failing-with-evidence under Verification
+Evidence, never "probably passes". The `verify-done` skill does exactly this.
+
+- [ ] Acceptance criteria pass
+- [ ] Unit tests pass: `python3 -m unittest tests.test_loop tests.test_loop_windows tests.test_loop_host tests.test_loop_azure tests.test_azure_devops_example tests.test_agent_hooks`
+- [ ] Security requirements verified (SEC-001, by reading the diff)
+- [ ] Linting passes: `uvx pyflakes scripts/loop.py tests/test_loop_host.py`, and `uvx bandit==1.9.4 scripts/loop.py --severity-level medium --confidence-level medium`
+- [ ] Documentation updated
+- [ ] Independent review completed (`review-spec`)
+
+## Verification Evidence
+
+Never fabricate a result. A check with no fresh output behind it is not
+checked.
+
+## Review Findings
+
+| Severity | Finding | Task | Status |
+|---|---|---|---|
+
+## Requirement Traceability
+
+| Requirement | Task | Implementation | Verification | Status |
+|---|---|---|---|---|
+| REQ-001 | T004, T005, T006, T008 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls`, `TestMixedPair` | NOT STARTED |
+| REQ-002 | T001, T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterOperations` | NOT STARTED |
+| REQ-003 | T002, T003, T005, T007 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_azure`, `tests.test_loop` | NOT STARTED |
+| REQ-004 | T005, T006 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
+| AC-001 | T004 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
+| AC-002 | T001 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestAdapterOperations` | NOT STARTED |
+| AC-003 | T007 | the GitHub and Azure DevOps suites | `python3 -m unittest tests.test_loop tests.test_loop_azure tests.test_loop_host tests.test_loop_windows` | NOT STARTED |
+| AC-004 | T008 | [`tests/test_loop_host.py`](../../../tests/test_loop_host.py) | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
+| FS-001 | T004, T005 | `Loop.tracker`, `Loop.code_host` | `tests.test_loop_host.TestAdapterCalls` | NOT STARTED |
+| FS-002 | T007 | test fixtures only | review of the test diff | NOT STARTED |
+| FS-003 | T008 | the fake tracker | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
+| SEC-001 | T002, T003 | [`scripts/loop.py`](../../../scripts/loop.py) | review of the diff | NOT STARTED |
+| OBS-001 | T009 | [`scripts/loop.py`](../../../scripts/loop.py) | `tests.test_loop_host.TestStartLine` | NOT STARTED |
+| US-001 | T007 | | AC-003's command | NOT STARTED |
+| US-002 | T008 | | `tests.test_loop_host.TestMixedPair` | NOT STARTED |
