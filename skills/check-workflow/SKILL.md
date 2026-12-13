@@ -46,12 +46,15 @@ Each line starts with the part of the folder it's about.
 |---|---|---|
 | `missing: <path>` | A file or folder the contract requires isn't there | Add it. `build-workflow` writes every one |
 | `workflow.json: <problem>` | The manifest can't be read, lacks a key, has a value outside the listed ones, or names a path that doesn't exist | Correct the manifest. `name` matches the folder, and a workflow touching restricted data never lists `schedule` in `runs` |
-| `evals/gate/<case>: <problem>` | The gate didn't refuse that case, didn't print its `says` text, or the case doesn't expect `fail` | Fix the gate so it catches the case, or the case's `says` to what the gate prints for it. Never weaken a case to pass |
+| `workflow.json: sample_inputs "<v>" does not exist` (or `sample_outputs`) | The manifest names a sample folder that isn't a folder inside the workflow, so nothing in it was checked | Point it at a folder inside the workflow, or drop the key to use `sample/inputs/` or `sample/outputs/` |
+| `evals/gate/<case>: <problem>` | The gate didn't refuse a `fail` case or didn't print its `says` text, or refused a clean `pass` case | Fix the gate so it catches the case, or the case's `says` to what the gate prints for it. Never weaken a case to pass |
+| `evals/gate/<case>: expect is "<x>", and a gate case expects "fail" or "pass"` | The case's `case.json` expects something else | Set `expect` to `fail` (with a `says`) or `pass` |
+| `evals/<kind>/<case>: <n> .md files and none is output.md, memo.md or named like a template` | The case holds more than one Markdown file and none of them is `output.md`, `memo.md` or named like a file in `templates/`, so it can't tell which one the gate runs on | Name the output `output.md`, `memo.md` or like its template, or keep one `.md` file in the case |
 | `evals/review/<case>: the gate fails it, so it sits in the wrong folder` | The gate refuses a case meant to pass it | Move it to `evals/gate/` with a `says`, or fix its output so only judgement catches it |
-| `evals/gate: <n> cases` or `evals/review: <n> case` | Too few cases: six and two at least | Write more, starting from the blueprint's `went_wrong` and `never` |
-| `sample/outputs/<file>: fails the gate` | A sample output fails the gate | Fix the output, or the gate if the output is right |
+| `evals/gate: <n> fail cases` or `evals/review: <n> case` | Too few cases: six gate cases that expect `fail`, and two review cases, at least. A `pass` case doesn't count | Write more, starting from the blueprint's `went_wrong` and `never` |
+| `sample/outputs/<file>: fails the gate` | A sample output fails the gate. With `sample_outputs` set, the line names that folder | Fix the output, or the gate if the output is right |
 | `<template>: passes the gate unfilled` | The template passes the gate as it stands | The gate has to refuse template text left in |
-| `sample/inputs/<file>: no invented: true` | An input doesn't say it's invented | Add it to the frontmatter, or at the top level of a JSON input |
+| `sample/inputs/<file>: no invented: true` | An input doesn't say it's invented. With `sample_inputs` set, the line names that folder | Add it to the frontmatter, or at the top level of a JSON input |
 | `<file>: line <n> names standard/` | A sample output or eval points at your standard, not at `sample/standard/` | Point it at `sample/standard/`, so rewriting `standard/` never breaks the tests |
 | `tests: <problem>` | The workflow's own tests failed, or ran none | Fix what the named test says. A test file that runs no tests isn't a trust test |
 | `skipped: <checks>` | Checks that couldn't run, because the manifest names no gate or template that exists | Fix the `workflow.json` lines, then run the check again |

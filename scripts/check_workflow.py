@@ -9,6 +9,13 @@ on every eval case, every sample output and the template, and runs the
 workflow's own tests. Prints PASS and exits 0, or prints each problem on its own
 line and exits 1.
 
+The shapes the contract allows: an eval case's output is output.md, or else the
+one other .md file at the top of its folder. A gate case's case.json expects
+"fail" (the gate refuses it and prints its says) or "pass" (a clean case the
+gate passes), and at least six expect "fail". workflow.json may name
+sample_inputs and sample_outputs, folders inside the workflow that stand in
+for sample/inputs/ and sample/outputs/.
+
 Every command runs from the workflow's folder, with this Python, a 120-second
 limit and no bytecode written, so the folder is left exactly as it was. The gate
 runs as a subprocess and is never imported. Standard library only, Python 3.9+.
@@ -31,6 +38,9 @@ STATUSES = ("draft", "live", "retired")
 RUNS = ("chat", "loop", "schedule")
 MIN_GATE_CASES = 6
 MIN_REVIEW_CASES = 2
+EXPECTS = ("fail", "pass")
+# Optional manifest keys, each a folder that stands in for its default.
+SAMPLE_FOLDERS = {"sample_inputs": "sample/inputs/", "sample_outputs": "sample/outputs/"}
 # standard/ on its own, never the tail of sample/standard/ or of a longer word.
 OWN_STANDARD = re.compile(r"(?<![\w/])standard/")
 RAN = re.compile(r"^Ran (\d+) tests?\b", re.M)
@@ -63,7 +73,54 @@ def rel(folder, path):
     return path.relative_to(folder).as_posix()
 
 
-def check_paths(folder, name):
+def output_candidates(case):
+    """The .md files at the top of a case folder, dot-files left out."""
+    return sorted(p for p in case.glob("*.md") if p.is_file() and not p.name.startswith("."))
+
+
+def case_output(case):
+    """The file the gate runs on for a case: output.md if it's there, then memo.md (the contract's default name
+    for an eval's output), else the case's only other .md file. None when there's no candidate, or more than one
+    and neither name."""
+    for name in ("output.md", "memo.md"):
+        if (case / name).is_file():
+            return case / name
+    # A case may name its output for the workflow's output, as its template is named (the contract).
+    templates = case.parent.parent.parent / "templates"
+    named = sorted(p for p in case.glob("*.md") if (templates / p.name).is_file())
+    if len(named) == 1:
+        return named[0]
+    found = output_candidates(case)
+    return found[0] if len(found) == 1 else None
+
+
+def sample_folders(folder, manifest):
+    """({key: the folder that holds it, or None when the manifest names one that can't be used}, problems).
+
+    A key the manifest doesn't carry keeps its default. One it carries must name a folder inside the workflow,
+    and when it doesn't, it's reported here and its checks find nothing: checking the default instead would
+    check the wrong place."""
+    where, found = {}, []
+    for key, default in SAMPLE_FOLDERS.items():
+        if not isinstance(manifest, dict) or key not in manifest:
+            where[key] = folder / default
+            continue
+        value = manifest[key]
+        path = (folder / value).resolve() if isinstance(value, str) and value else None
+        if path is None or path == folder or folder not in path.parents or not path.is_dir():
+            found.append('workflow.json: {} "{}" does not exist'.format(key, value))
+            where[key] = None
+        else:
+            where[key] = path
+    return where, found
+
+
+def shown(folder, path):
+    """A sample folder as its messages name it, ending in /."""
+    return rel(folder, path) + "/"
+
+
+def check_paths(folder, name, samples):
     """Every part of *The workflow folder* that isn't there."""
     found = []
     for path in ("workflow.json", "README.md", "agents/reviewer.md", "inbox/.gitkeep", "out/.gitkeep",
@@ -72,6 +129,9 @@ def check_paths(folder, name):
             found.append("missing: " + path)
     for path in ("standard/", "evals/gate/", "evals/review/", "sample/inputs/", "sample/outputs/",
                  "sample/standard/"):
+        key = next((k for k, default in SAMPLE_FOLDERS.items() if default == path), None)
+        if key and samples[key] != folder / path:
+            continue  # the manifest names another folder, and sample_folders checks it
         if not (folder / path).is_dir():
             found.append("missing: " + path)
     for pattern, what in (("templates/*.md", "a template"), ("skills/*/SKILL.md", "a skill"),
@@ -80,9 +140,15 @@ def check_paths(folder, name):
             found.append("missing: {} ({})".format(pattern, what))
     for kind in ("gate", "review"):
         for case in cases(folder, kind):
-            for part in ("case.json", "output.md"):
-                if not (case / part).is_file():
-                    found.append("missing: {}/{}".format(rel(folder, case), part))
+            if not (case / "case.json").is_file():
+                found.append("missing: {}/case.json".format(rel(folder, case)))
+            if case_output(case) is None:
+                count = len(output_candidates(case))
+                if count:
+                    found.append("{}: {} .md files and none is output.md, memo.md or named like a template, so it can't tell which one the gate "
+                                 "runs on".format(rel(folder, case), count))
+                else:
+                    found.append("missing: {}/output.md".format(rel(folder, case)))
     return found
 
 
@@ -143,30 +209,48 @@ def usable(folder, manifest, key):
     return None
 
 
-def check_gate(folder, gate, template):
+def read_case(case):
+    """(case.json as a dict, or None, and its problem, or None). A missing case.json is check_paths's."""
+    try:
+        spec = json.loads((case / "case.json").read_text())
+    except (ValueError, UnicodeDecodeError) as error:
+        return None, "case.json is not valid JSON ({})".format(error)
+    except OSError:
+        return None, None
+    if not isinstance(spec, dict):
+        return None, "case.json is not a JSON object"
+    return spec, None
+
+
+def check_gate(folder, gate, template, outputs_folder):
     """The trust tests that run the gate."""
     found = []
     gate_cases = cases(folder, "gate")
     review_cases = cases(folder, "review")
-    if len(gate_cases) < MIN_GATE_CASES:
-        found.append("evals/gate: {} case{}, and it needs at least {}".format(
-            len(gate_cases), "" if len(gate_cases) == 1 else "s", MIN_GATE_CASES))
+    fails = sum(1 for case in gate_cases if (read_case(case)[0] or {}).get("expect") == "fail")
+    if fails < MIN_GATE_CASES:
+        found.append("evals/gate: {} fail case{}, and it needs at least {}".format(
+            fails, "" if fails == 1 else "s", MIN_GATE_CASES))
     if len(review_cases) < MIN_REVIEW_CASES:
         found.append("evals/review: {} case{}, and it needs at least {}".format(
             len(review_cases), "" if len(review_cases) == 1 else "s", MIN_REVIEW_CASES))
     for case in gate_cases:
         found += check_gate_case(folder, gate, case)
     for case in review_cases:
-        if not (case / "output.md").is_file():
+        output_file = case_output(case)
+        if output_file is None:
             continue  # check_paths names it
-        code, output = run(folder, [gate, rel(folder, case / "output.md")])
+        code, output = run(folder, [gate, rel(folder, output_file)])
         if code != 0:
             found.append("{}: the gate fails it, so it sits in the wrong folder: a case the gate refuses "
                          "belongs in evals/gate/ ({})".format(rel(folder, case), first_line(output)))
-    outputs = sorted(p for p in (folder / "sample" / "outputs").glob("*") if p.is_file()
-                     and not p.name.startswith("."))
-    if (folder / "sample" / "outputs").is_dir() and not outputs:
-        found.append("sample/outputs/: no sample outputs, so nothing shows the gate passing")
+    if outputs_folder is None:
+        outputs = []  # sample_folders names it
+    else:
+        outputs = sorted(p for p in outputs_folder.glob("*") if p.is_file() and not p.name.startswith("."))
+        if outputs_folder.is_dir() and not outputs:
+            found.append("{}: no sample outputs, so nothing shows the gate passing".format(
+                shown(folder, outputs_folder)))
     for output_file in outputs:
         code, output = run(folder, [gate, rel(folder, output_file)])
         if code != 0:
@@ -181,21 +265,27 @@ def check_gate(folder, gate, template):
 
 def check_gate_case(folder, gate, case):
     name = rel(folder, case)
-    if not (case / "case.json").is_file() or not (case / "output.md").is_file():
+    output_file = case_output(case)
+    if not (case / "case.json").is_file() or output_file is None:
         return []  # check_paths names it
-    try:
-        spec = json.loads((case / "case.json").read_text())
-    except (ValueError, UnicodeDecodeError) as error:
-        return ["{}: case.json is not valid JSON ({})".format(name, error)]
-    if not isinstance(spec, dict):
-        return ["{}: case.json is not a JSON object".format(name)]
+    spec, problem = read_case(case)
+    if spec is None:
+        return ["{}: {}".format(name, problem)] if problem else []
+    expect = spec.get("expect")
+    if expect not in EXPECTS:
+        return ['{}: expect is "{}", and a gate case expects "fail" or "pass"'.format(name, expect)]
+    code, output = run(folder, [gate, rel(folder, output_file)])
+    if expect == "pass":
+        if code is None:
+            return ["{}: the gate {}".format(name, output)]
+        if code != 0:
+            return ['{}: expect is "pass", and the gate exited {}: a clean case must pass it ({})'.format(
+                name, code, first_line(output))]
+        return []
     found = []
-    if spec.get("expect") != "fail":
-        found.append('{}: expect is "{}", and a gate case expects "fail"'.format(name, spec.get("expect")))
     says = spec.get("says")
     if not isinstance(says, str) or not says:
         found.append("{}: case.json has no says".format(name))
-    code, output = run(folder, [gate, rel(folder, case / "output.md")])
     if code is None:
         found.append("{}: the gate {}".format(name, output))
     elif code != 1:
@@ -218,9 +308,11 @@ def frontmatter_says_invented(text):
     return False
 
 
-def check_inputs(folder):
+def check_inputs(folder, inputs_folder):
     found = []
-    for path in sorted((folder / "sample" / "inputs").glob("*")):
+    if inputs_folder is None:
+        return found  # sample_folders names it
+    for path in sorted(inputs_folder.glob("*")):
         if not path.is_file() or path.name.startswith("."):
             continue
         name = rel(folder, path)
@@ -244,13 +336,13 @@ def check_inputs(folder):
     return found
 
 
-def check_standard_refs(folder):
+def check_standard_refs(folder, outputs_folder):
     """Sample outputs and evals point at sample/standard/, never at standard/."""
     found = []
-    files = [p for p in (folder / "sample" / "outputs").glob("*") if p.is_file()]
+    files = [p for p in outputs_folder.glob("*") if p.is_file()] if outputs_folder else []
     for kind in ("gate", "review"):
         for case in cases(folder, kind):
-            files += [case / part for part in ("case.json", "output.md") if (case / part).is_file()]
+            files += [p for p in (case / "case.json", case_output(case)) if p and p.is_file()]
     for path in sorted(files):
         try:
             text = path.read_text()
@@ -285,20 +377,20 @@ def check_tests(folder):
 def check(folder):
     """Every problem with the workflow folder. An empty list means it passes."""
     folder = Path(folder).resolve()
-    found = check_paths(folder, folder.name)
     manifest, manifest_problems = read_manifest(folder)
-    found += manifest_problems
+    samples, sample_problems = sample_folders(folder, manifest)
+    found = check_paths(folder, folder.name, samples) + manifest_problems + sample_problems
     gate = usable(folder, manifest, "gate")
     template = usable(folder, manifest, "template")
     if gate:
-        found += check_gate(folder, gate, template)
+        found += check_gate(folder, gate, template, samples["sample_outputs"])
         if not template:
             found.append("skipped: the template check, because workflow.json names no template that exists")
     else:
         found.append("skipped: the gate's evals, sample outputs and template, because workflow.json "
                      "names no gate that exists")
-    found += check_inputs(folder)
-    found += check_standard_refs(folder)
+    found += check_inputs(folder, samples["sample_inputs"])
+    found += check_standard_refs(folder, samples["sample_outputs"])
     found += check_tests(folder)
     return found
 

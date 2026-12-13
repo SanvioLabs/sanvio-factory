@@ -60,6 +60,31 @@ class ExampleWorkflows(unittest.TestCase):
         self.assertTrue(workflow_folders(EXAMPLES), "examples/workflows/ holds no workflow, so nothing shows one passing")
         self.assertEqual(failures(EXAMPLES), {})
 
+    def test_every_example_still_passes_in_the_other_shapes_the_contract_allows(self):
+        """A workflow built from an example keeps its own tests passing when it renames a case's output,
+        adds a clean gate case, or keeps its samples in folders workflow.json names."""
+        for example in workflow_folders(EXAMPLES):
+            with self.subTest(example=example.name), tempfile.TemporaryDirectory() as tmp:
+                shutil.copytree(BLUEPRINTS, Path(tmp) / "blueprints")
+                folder = Path(tmp) / "workflows" / example.name
+                shutil.copytree(example, folder, ignore=shutil.ignore_patterns("__pycache__"))
+                for old, new in (("sample/inputs/", "sample/given/"), ("sample/outputs/", "sample/made/")):
+                    (folder / old).rename(folder / new)
+                    for path in sorted((folder / "evals").rglob("*")) + sorted((folder / "sample").rglob("*")):
+                        if path.is_file() and old in path.read_text():
+                            path.write_text(path.read_text().replace(old, new))
+                manifest = json.loads((folder / "workflow.json").read_text())
+                manifest.update(sample_inputs="sample/given", sample_outputs="sample/made")
+                (folder / "workflow.json").write_text(json.dumps(manifest, indent=2))
+                for kind in ("gate", "review"):
+                    first = sorted(p for p in (folder / "evals" / kind).iterdir() if p.is_dir())[0]
+                    (first / "output.md").rename(first / "draft.md")
+                clean = folder / "evals" / "gate" / "99-clean-output"
+                clean.mkdir()
+                (clean / "case.json").write_text('{"expect": "pass", "why": "A finished output the gate lets through."}')
+                shutil.copy(sorted((folder / "sample" / "made").glob("*.md"))[0], clean / "finished.md")
+                self.assertEqual(failures(folder.parent), {})
+
 
 class SupplierTermsExample(unittest.TestCase):
     def test_its_manifest_is_a_draft_that_runs_in_chat_and_the_loop(self):
