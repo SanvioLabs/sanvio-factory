@@ -46,6 +46,8 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 `python3 scripts/review_rules.py except` now asks `gh` whether the repo is public before it opens the exception's issue. On a public repo it opens nothing, writes nothing and exits 1, since the issue would publish a weakness the team chose not to fix, unless you rerun it with `--public-ok`. A private or internal repo works as before, and a visibility `gh` can't read stops it the same way a failed `gh issue create` does. `--dry-run` shows the check too. [`docs/review-rubric.md`](docs/review-rubric.md) (*Filing an exception instead of a fix*) has it.
 
+**Controls:** AC-5
+
 Files: [`scripts/review_rules.py`](scripts/review_rules.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** in a public repo, such as the public Sanvio Factory, file an exception's issue in a private repo, or add `--public-ok` when publishing it is meant.
