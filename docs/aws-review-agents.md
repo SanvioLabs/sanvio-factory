@@ -56,6 +56,12 @@ pipeline that applies it fills in.
 `aws-security --check` and `aws-devops --check` write nothing, and exit 1 with
 the difference where a copy isn't what the rules would write.
 
+A rule's `projects` list, and the factory's `loop.json` entry that sets a
+project's `base`, are matched by the name of the folder the project is in. In
+CI that's the folder the runner checked the repo out into, the repo's own name,
+so keep each project's folder under [`projects/`](../projects/) named as its repo is, or the
+check in CI and a run on your machine give different answers.
+
 ## The limits
 
 AWS sets these. A command that would go over one writes nothing and names the

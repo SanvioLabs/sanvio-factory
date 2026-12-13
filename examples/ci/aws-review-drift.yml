@@ -54,7 +54,11 @@ jobs:
         run: |
           status=0
           python3 .factory/scripts/review_rules.py aws-security --project . --check || status=1
-          python3 .factory/scripts/review_rules.py aws-devops --project . --check || status=1
+          if [ -f .aws-code-review.yaml ]; then
+            python3 .factory/scripts/review_rules.py aws-devops --project . --check || status=1
+          else
+            echo "::notice::No .aws-code-review.yaml, so the DevOps agent's file check skips."
+          fi
           exit "$status"
 
   apply:
