@@ -8072,19 +8072,16 @@ class Loop:
             if self.token is not None and token_clock() - self.token_at < GITHUB_TOKEN_REUSE:
                 return self.token, None
             self.token = None
-            try:
-                # shell=True: the command is loop.json's shell text, as state_sink_command's is, and only the
-                # factory's loop.json can set it.
-                done = subprocess.run(self.token_command(), shell=True, cwd=str(self.root),  # nosec B602
-                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                      text=True, encoding="utf-8", errors="replace", timeout=GITHUB_TOKEN_TIMEOUT)
-            except subprocess.TimeoutExpired:
+            # Through sh(), where every other shell command the loop runs goes: the command is loop.json's shell
+            # text, as state_sink_command's is, and only the factory's loop.json can set it. stdin is empty, and
+            # stderr=False keeps its stderr out of what comes back.
+            code, out = self.sh(self.token_command(), cwd=self.root, stdin="", timeout=GITHUB_TOKEN_TIMEOUT,
+                                shell=True, stderr=False)
+            if code == 124:
                 return None, "github_token_command failed: exit 124, stopped after {}s".format(GITHUB_TOKEN_TIMEOUT)
-            except OSError as err:
-                return None, "github_token_command failed: it couldn't start ({})".format(type(err).__name__)
-            if done.returncode != 0:
-                return None, "github_token_command failed: exit {}".format(done.returncode)
-            token = done.stdout.strip()
+            if code != 0:
+                return None, "github_token_command failed: exit {}".format(code)
+            token = out.strip()
             if not token:
                 return None, "github_token_command failed: it printed no token"
             if not GITHUB_TOKEN_SHAPE.fullmatch(token):
