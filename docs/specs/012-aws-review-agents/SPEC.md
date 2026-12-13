@@ -113,7 +113,7 @@ A generator that would go over a limit writes nothing and names the rule.
 ## Acceptance Criteria
 
 - [ ] Every requirement above has a test in [`tests/test_review_rules.py`](../../../tests/test_review_rules.py) or [`tests/test_loop.py`](../../../tests/test_loop.py)
-- [ ] `docs/aws-review-agents.md` covers the rule kinds, the limits, filing an exception, the recommended triggers (ready for review only; a `skip-review` exclude label; a review started by a comment ignores the filters) and what stays Claude-only
+- [ ] [`docs/aws-review-agents.md`](../../aws-review-agents.md) covers the rule kinds, the limits, filing an exception, the recommended triggers (ready for review only; a `skip-review` exclude label; a review started by a comment ignores the filters) and what stays Claude-only
 - [ ] The example CI runs the `--check` commands, skipped where a project has no `.awssecurityagent/` folder
 - [ ] [`controls.json`](../../../controls.json) has an entry for the drift check and `python3 scripts/controls.py` passes
 

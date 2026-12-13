@@ -97,7 +97,7 @@ notices and exits 0. A register that `check` fails prints the notice, then what
 writes the report to that file and prints only its path. Without it the report
 goes to the screen.
 
-For the shipped register, trimmed to two of its five controls, the Markdown
+For the shipped register, trimmed to two of its six controls, the Markdown
 reads:
 
 ```markdown

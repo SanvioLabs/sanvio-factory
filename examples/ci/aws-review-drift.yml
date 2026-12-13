@@ -1,0 +1,103 @@
+# Keeps a product repo's AWS review-agent files on the factory's rules. Copy it
+# into the product repo as .github/workflows/aws-review-drift.yml.
+#
+# The check job runs review_rules.py's --check commands from your factory's
+# repo, read with the same read-only deploy key review-pr.yml uses
+# (examples/ci/README.md, "The credential"). Set the repo variable
+# FACTORY_REPO to your factory's repo, as your-org/factory. It skips with a
+# notice in a repo with no .awssecurityagent/ folder, and fails when
+# filtering.md or .aws-code-review.yaml isn't what the rules would write: run
+# the commands in docs/aws-review-agents.md from the factory and commit the
+# result.
+#
+# The apply job is yours to configure, and off until you do: it puts the
+# requirement pack into AWS with your own credentials. The factory itself
+# never calls AWS.
+name: AWS review files
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: aws review files match the rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Look for the AWS review files
+        id: detect
+        run: |
+          if [ -d .awssecurityagent ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No .awssecurityagent/ folder, so the AWS review files check skips."
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.detect.outputs.found == 'true'
+        with:
+          repository: ${{ vars.FACTORY_REPO }}
+          ssh-key: ${{ secrets.FACTORY_DEPLOY_KEY }}
+          path: .factory
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/review_rules.py
+            review-rules.json
+            AGENTS.md
+            loop.json
+          sparse-checkout-cone-mode: false
+      - name: Check filtering.md and .aws-code-review.yaml
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          status=0
+          python3 .factory/scripts/review_rules.py aws-security --project . --check || status=1
+          python3 .factory/scripts/review_rules.py aws-devops --project . --check || status=1
+          exit "$status"
+
+  apply:
+    # Yours to configure. Switched off: remove this `if` once the role, the
+    # region and the pack exist, and give the job your own trigger (a push to
+    # main, say). It never runs from the factory's repo.
+    if: ${{ false }}
+    name: apply the requirement pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ vars.FACTORY_REPO }}
+          ssh-key: ${{ secrets.FACTORY_DEPLOY_KEY }}
+          path: .factory
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_REVIEW_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Write the pack and the DevOps instructions
+        run: |
+          python3 .factory/scripts/review_rules.py aws-pack --out pack
+          python3 .factory/scripts/review_rules.py aws-devops --project . --out devops
+      - name: Add each requirement to your pack
+        # One requirement a call, from each file aws-pack wrote. The API also
+        # asks for a domain and the evaluation criteria: fill them in to match
+        # your pack. Adding a requirement whose name is already in the pack is
+        # yours to handle, by skipping it or updating it.
+        env:
+          PACK_ID: ${{ vars.AWS_REVIEW_PACK_ID }}
+          DOMAIN: ${{ vars.AWS_REVIEW_DOMAIN }}
+        run: |
+          for file in pack/*.json; do
+            entry=$(jq -c --arg domain "$DOMAIN" \
+              '[{name: .name, description: .description, domain: $domain, evaluation: .description}]' "$file")
+            aws securityagent batch-create-security-requirements --pack-id "$PACK_ID" \
+              --security-requirements "$entry"
+          done
+      # The DevOps agent's instructions, devops/instructions.md, go in its
+      # Agent Space. AWS's guide sets them from the agent's page in the web
+      # app; where your account has an API for it, call it here.
