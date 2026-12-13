@@ -65,11 +65,11 @@ the task IDs it depends on, and the command that proves it.
   - Requirements: REQ-001, AC-004, FS-003
   - Depends on: T007
   - Verification: `python3 -m unittest tests.test_loop_host.TestMixedPair`
-- [ ] T009 Log one line when `run`, `review` or `review --pr` starts, naming the tracker and the code host (`github`, `azure-devops`), never an address or a credential, with a test for each of the three commands
+- [x] T009 Log one line when `run`, `review` or `review --pr` starts, naming the tracker and the code host (`github`, `azure-devops`), never an address or a credential, with a test for each of the three commands
   - Requirements: OBS-001
   - Depends on: T005
   - Verification: `python3 -m unittest tests.test_loop_host.TestStartLine`
-- [ ] T010 Describe the tracker and code host in [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) where it describes the host, and add a [`CHANGELOG.md`](../../../CHANGELOG.md) entry with the `**Controls:**` line `python3 scripts/controls.py touched origin/main` names
+- [x] T010 Describe the tracker and code host in [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) where it describes the host, and add a [`CHANGELOG.md`](../../../CHANGELOG.md) entry with the `**Controls:**` line `python3 scripts/controls.py touched origin/main` names
   - Requirements: REQ-003
   - Depends on: T009
   - Verification: `python3 -m unittest tests.test_changelog tests.test_steering tests.test_link_files tests.test_controls`
@@ -153,7 +153,7 @@ The origin test also gains a check that both Azure DevOps sides share one client
 FS-002, and it's recorded here: the assertions were about the old structure, not about GitHub's or Azure DevOps'
 behaviour.
 
-`whoami()` keeps its no-argument form, the code host's login, since `tests/test_loop_azure.py` asserts on it.
+`whoami()` keeps its no-argument form, the code host's login, since [`tests/test_loop_azure.py`](../../../tests/test_loop_azure.py) asserts on it.
 `discover` asks `whoami("tracker")`.
 
 ### T008
@@ -182,6 +182,35 @@ It also keeps every answer in the shape a real run reads.
 
 Mutation check: `pick_hosts()` made to replace a tracker a test sets, so issue calls reach the code host's
 backend. The test fails (FAILED, failures=1), and passes again once that's reverted.
+
+### T009
+
+Command:
+
+```
+python3 -m unittest tests.test_loop_host.TestStartLine
+```
+
+Result:
+
+```
+OK, 2 tests: one HOSTS line each for run, review and review --pr, naming github for both sides, and
+azure-devops for both on Azure DevOps. Mutation check: log_hosts() not called, FAILED (failures=3).
+```
+
+### T010
+
+Command:
+
+```
+python3 -m unittest tests.test_changelog tests.test_steering tests.test_link_files tests.test_controls
+```
+
+Result:
+
+```
+OK. controls.py touched origin/main names AC-5, and the entry's Controls line carries it.
+```
 
 ## Review Findings
 

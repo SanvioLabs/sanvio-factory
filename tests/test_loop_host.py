@@ -343,5 +343,40 @@ class TestMixedPair(unittest.TestCase):
         self.assertEqual([c for c in on_tracker if c.startswith("pr ")], [])
 
 
+
+class TestStartLine(unittest.TestCase):
+    """SPEC-013 OBS-001: run, review and review --pr each log one line naming the tracker and the code host, never an
+    address or a credential."""
+
+    setUp, tearDown = test_loop.TestAPass.setUp, test_loop.TestAPass.tearDown
+    lines, raw_lines = test_loop.TestAPass.lines, test_loop.TestAPass.raw_lines
+
+    def hosts_lines(self):
+        if not (self.work / ".loop" / "loop.log").exists():
+            return []
+        return [l for l in self.lines() if l.split()[2] == "HOSTS"]
+
+    def test_each_command_names_its_tracker_and_code_host_once(self):
+        starts = (("run", lambda run: run.run(once=True)), ("review", lambda run: run.review(once=True)),
+                  ("review --pr", lambda run: run.review_alone(7)))
+        for name, start in starts:
+            with self.subTest(command=name):
+                before = len(self.hosts_lines())
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    start(loop.Loop(self.work, self.cfg))
+                found = self.hosts_lines()[before:]
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].endswith(" HOSTS tracker github, code host github"), found[0])
+
+    def test_azure_devops_names_its_own(self):
+        run = loop.Loop(self.work, self.cfg)
+        client = mock.Mock()
+        repo = mock.Mock()
+        run.__dict__.update(_tracker=loop.AzureTracker(run, repo, client), _code_host=loop.AzureCodeHost(run, repo,
+                                                                                                             client))
+        run.log_hosts()
+        self.assertTrue(self.hosts_lines()[-1].endswith(" HOSTS tracker azure-devops, code host azure-devops"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5725,6 +5725,8 @@ class GitHubSide:
     """What GitHub's tracker and code host share (SPEC-013): the loop's gh(), the one place gh runs
     (SPEC-011 FS-003), and the login both sides run as."""
 
+    NAME = "github"  # as the HOSTS line names it (SPEC-013 OBS-001)
+
     def __init__(self, loop):
         self.loop = loop
 
@@ -5738,6 +5740,7 @@ class GitHubSide:
 
 class GitHubTracker(GitHubSide):
     """GitHub Issues as the loop's tracker (SPEC-013): issues, their labels, comments and dependencies."""
+
     def labels(self, timeout=None):
         """Every label's name, one JSON string a line."""
         return self.gh("api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq",
@@ -5794,6 +5797,7 @@ class GitHubTracker(GitHubSide):
 class GitHubCodeHost(GitHubSide):
     """GitHub as the loop's code host (SPEC-013): pull requests, their comments and labels, check runs,
     statuses and merges."""
+
     def repo_privacy(self):
         """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
         return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
@@ -5924,6 +5928,7 @@ class AzureSide:
     request labels, the reviewer and grading, merging) answers 1 without a call, and T018 refuses the settings
     that would reach it before a run starts."""
 
+    NAME = "azure-devops"  # as the HOSTS line names it (SPEC-013 OBS-001)
     CLOSED = {"Completed": "completed", "Removed": "not_planned"}
     PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
     BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
@@ -6071,6 +6076,7 @@ class AzureSide:
 
 class AzureTracker(AzureSide):
     """Azure Boards as the loop's tracker (SPEC-013): work items, their tags, comments and Predecessor links."""
+
     def labels(self, timeout=None):
         def read():
             found = self.client.call("tags") or {}
@@ -6209,6 +6215,7 @@ class AzureTracker(AzureSide):
 class AzureCodeHost(AzureSide):
     """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
     repository permissions a run needs."""
+
     def repo_privacy(self):
         def read():
             project = self.client.call("project") or {}
@@ -11511,13 +11518,19 @@ class Loop:
             (self.dir / "lock").unlink(missing_ok=True)
         return code or 0
 
+    def log_hosts(self):
+        """One HOSTS line naming the tracker and the code host, by kind alone: never an address or a credential
+        (SPEC-013 OBS-001)."""
+        self.log("HOSTS", "tracker {}, code host {}".format(self.tracker.NAME, self.code_host.NAME))
+
     def start_checks(self):
         """Before run, the review watcher or review --pr takes anything: 1 with one ERROR line when
         start_problem() finds a key it can't act on, else None, with one WARN line naming each provider
         setting set here that no agent would get. Names only, never a value. Under sandbox_strict, where the
         sandbox can't start, it's 1 with one ERROR line too (#703): a caller's profile is its own, and work()
         refuses a caller whose commands wouldn't run in the sandbox. Last, check_plugins() lists this machine's
-        plugins for the agents' settings (#743)."""
+        plugins for the agents' settings (#743). First, the HOSTS line (SPEC-013 OBS-001)."""
+        self.log_hosts()
         found = start_problem(self.cfg) or confidential_problem(self.cfg, os.environ)
         if not found and self.cfg.get("confidential_data") is True:
             why = self.private_repo_problem("the customer's code")

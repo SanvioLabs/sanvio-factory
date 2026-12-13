@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-12: The loop's forge is a tracker and a code host
+
+The loop now reaches a project's issues through a tracker and its pull requests through a code host, two separate parts, where before one host held both. GitHub and Azure DevOps each provide both, chosen from `origin` as before, so nothing changes for a factory on either. When `run`, `review` or `review --pr` starts, one new `HOSTS` line in the log names the two, such as `tracker github, code host github`. This is the first phase of [SPEC-013](docs/specs/013-loop-adapters/SPEC.md): the split is what lets a tracker with no code host of its own, such as Jira, be added later, which [SPEC-014](docs/specs/014-jira-tracker/SPEC.md) drafts.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_azure_devops_example.py`](tests/test_azure_devops_example.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/013-loop-adapters/`](docs/specs/013-loop-adapters/), [`docs/specs/014-jira-tracker/`](docs/specs/014-jira-tracker/), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. A script that reads `loop.log` sees one more line kind, `HOSTS`.
+
 ## 2026-12-12: The loop can run on a GitHub token from a command
 
 `github_token_command` in the factory's `loop.json` names a command that prints a GitHub token, such as a GitHub App's installation token, and every `gh` call and every push and fetch of the loop then use it in place of the machine's own login. It's asked for again once the token is 50 minutes old. The token goes in no process's environment or command line: `gh` reads it from a private folder inside `~/.config/gh`, removed when the run ends, and git from the new [`scripts/git_token_helper.py`](scripts/git_token_helper.py), through a pipe, with every other credential helper cleared so none stores it. Since only a sandbox keeps a file from code running as you, `run`, `review` and `review --pr` refuse the key unless every role is `claude` or `ollama`, `network_allow` is set, `sandbox_commands` works and `sandbox_allow` doesn't let `~/.config/gh` through, which in practice means macOS; each `claude` session is denied all of `~/.config/gh`, and [`.claude/hooks/guard.py`](.claude/hooks/guard.py) now refuses that folder and any path under it. That holds the places the loop runs model-written code, not code written to get out: a worktree's own Claude Code hooks, and a test's writes outside the worktree without `sandbox_strict`, still run later outside any sandbox, as they do without the key, where they reach the machine's own login. They also refuse a remote that isn't an `https://github.com/` address in every URL, and a repo whose own config could send a request elsewhere. A command that fails pauses the loop rather than blocking anything: no issue is taken, one already running stops at its next GitHub step and is left as it was, and no `gh` or `git` the loop runs falls back to the machine's own login.
