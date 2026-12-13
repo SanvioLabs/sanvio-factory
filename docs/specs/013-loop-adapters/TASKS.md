@@ -24,11 +24,11 @@ the task IDs it depends on, and the command that proves it.
 
 ## Phase 2: The split and the routing
 
-- [ ] T002 Split `GitHubHost` into `GitHubTracker` and `GitHubCodeHost`, each running `gh` through `Loop.gh()`, operations as PLAN.md's table, shapes unchanged
+- [x] T002 Split `GitHubHost` into `GitHubTracker` and `GitHubCodeHost`, each running `gh` through `Loop.gh()`, operations as PLAN.md's table, shapes unchanged
   - Requirements: REQ-002, REQ-003, SEC-001
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
-- [ ] T003 Split `AzureHost` into `AzureTracker` and `AzureCodeHost` over one shared client and the shared helpers (a base class), with `can_take` on the tracker and `ready_to_run` and `GIT_NEEDED` on the code host
+- [x] T003 Split `AzureHost` into `AzureTracker` and `AzureCodeHost` over one shared client and the shared helpers (a base class), with `can_take` on the tracker and `ready_to_run` and `GIT_NEEDED` on the code host
   - Requirements: REQ-002, REQ-003, SEC-001
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop_host.TestAdapterOperations`
@@ -106,6 +106,22 @@ Result:
 FAILED (failures=1, errors=4), as it should before T002 and T003: no GitHubTracker, GitHubCodeHost,
 AzureTracker or AzureCodeHost yet, and GitHubHost and AzureHost still there. Checked against stand-ins:
 the old single host on both sides fails; a correct split passes. The 38-operation list passes.
+```
+
+### T002, T003
+
+Command:
+
+```
+python3 -m unittest tests.test_loop_host.TestAdapterOperations
+```
+
+Result:
+
+```
+OK, 3 tests. Every method and constant of GitHubHost and AzureHost compared by AST before and after: none
+missing, none changed; only the class docstrings differ. The rest of loop.py still names the old classes
+until T005 and T006, so the broad suites aren't run yet.
 ```
 
 ## Review Findings

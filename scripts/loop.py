@@ -5721,14 +5721,9 @@ class FileLock:
         self.release()
 
 
-class GitHubHost:
-    """The loop's GitHub, the one host that runs gh (SPEC-011 FS-003). The loop's steps call these operations
-    and never gh themselves, so a second forge is a second host with the same operations, never a second copy
-    of the steps.
-
-    Each operation returns what gh returned for it, (exit code, output), with the output in the shape its
-    docstring names: the steps read that shape, so another host answers in it too. Every call goes through
-    the loop's gh(), which runs it in the loop's repo and names the pinned repo once a review has pinned one."""
+class GitHubSide:
+    """What GitHub's tracker and code host share (SPEC-013): the loop's gh(), the one place gh runs
+    (SPEC-011 FS-003), and the login both sides run as."""
 
     def __init__(self, loop):
         self.loop = loop
@@ -5736,19 +5731,17 @@ class GitHubHost:
     def gh(self, *args, **kwargs):
         return self.loop.gh(*args, **kwargs)
 
-    def repo_privacy(self):
-        """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
-        return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
-                       '.nameWithOwner + " " + (.isPrivate | tostring)')
+    def login(self):
+        """The login the loop runs as."""
+        return self.gh("api", "user", "-q", ".login")
 
+
+class GitHubTracker(GitHubSide):
+    """GitHub Issues as the loop's tracker (SPEC-013): issues, their labels, comments and dependencies."""
     def labels(self, timeout=None):
         """Every label's name, one JSON string a line."""
         return self.gh("api", "--paginate", "repos/{owner}/{repo}/labels?per_page=100", "--jq",
                        ".[].name | @json", timeout=timeout)
-
-    def login(self):
-        """The login the loop runs as."""
-        return self.gh("api", "user", "-q", ".login")
 
     def list_ready(self, label):
         """A JSON list of the open issues carrying label: number, title, body, labels and assignees."""
@@ -5779,11 +5772,6 @@ class GitHubHost:
         return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
                        "-F", "n={}".format(number), "-f", "query=" + CLOSED_BY_QUERY)
 
-    def merged_prs(self, base):
-        """A JSON list of the 200 pull requests most recently opened and since merged into base: number, body."""
-        return self.gh("pr", "list", "--state", "merged", "--base", base,
-                       "--limit", "200", "--json", "number,body")
-
     def comment(self, number, text):
         """One comment on the issue."""
         return self.gh("issue", "comment", str(number), "--body", text)
@@ -5801,6 +5789,20 @@ class GitHubHost:
     def issue_labels(self, number):
         """A JSON object whose labels is a list of objects, each with a name."""
         return self.gh("issue", "view", str(number), "--json", "labels")
+
+
+class GitHubCodeHost(GitHubSide):
+    """GitHub as the loop's code host (SPEC-013): pull requests, their comments and labels, check runs,
+    statuses and merges."""
+    def repo_privacy(self):
+        """'OWNER/NAME true' or 'OWNER/NAME false': the repo the pull requests go to, and whether it's private."""
+        return self.gh("repo", "view", "--json", "nameWithOwner,isPrivate", "-q",
+                       '.nameWithOwner + " " + (.isPrivate | tostring)')
+
+    def merged_prs(self, base):
+        """A JSON list of the 200 pull requests most recently opened and since merged into base: number, body."""
+        return self.gh("pr", "list", "--state", "merged", "--base", base,
+                       "--limit", "200", "--json", "number,body")
 
     def fork_repo(self, fork):
         """The fork, OWNER/NAME, as GitHub's REST API has it, as JSON."""
@@ -5839,7 +5841,7 @@ class GitHubHost:
 
     def create_pr(self, base, head, title, body, issue=None):
         """A new pull request from head into base; its url is the output's last line. GitHub links the issue
-        from the title, so issue, which AzureHost needs, isn't sent."""
+        from the title, so issue, which AzureCodeHost needs, isn't sent."""
         return self.gh("pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
 
     def add_pr_label(self, pr, label):
@@ -5904,10 +5906,11 @@ class GitHubHost:
                        "--jq", CHANGED_FILES_JQ)
 
 
-class AzureHost:
-    """The loop's Azure DevOps (SPEC-011 Goal 1): GitHubHost's operations over Azure Boards and Azure Repos, each
-    answering in the shape GitHubHost's docstring names, so the loop's steps run unchanged (FS-003). Every call
-    goes through azure_devops.Client, which makes only the calls on its list (REQ-009).
+class AzureSide:
+    """What Azure DevOps' tracker and code host share (SPEC-011 Goal 1, SPEC-013): GitHub's operations over Azure
+    Boards and Azure Repos, each answering in the shape the GitHub classes' docstrings name, so the loop's steps
+    run unchanged (FS-003). Every call goes through azure_devops.Client, which makes only the calls on its list
+    (REQ-009).
 
     A work item is an issue: its id the number, its tags the labels (Q1), its description the body, read as
     Markdown (azure_devops.markdown_of). Open and closed come from the state's category, since every process
@@ -5924,7 +5927,7 @@ class AzureHost:
     CLOSED = {"Completed": "completed", "Removed": "not_planned"}
     PREDECESSOR = "System.LinkTypes.Dependency-Reverse"  # Microsoft Learn, "Link type reference"
     BATCH = 200  # the most ids one batch read takes (Microsoft Learn, "Work Items - List")
-    MOST_READY = 1000  # as many as GitHubHost.list_ready asks gh for
+    MOST_READY = 1000  # as many as GitHubTracker.list_ready asks gh for
     STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
     # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
     # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
@@ -5984,21 +5987,95 @@ class AzureHost:
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
-    def repo_privacy(self):
-        def read():
-            project = self.client.call("project") or {}
-            name = "/".join(urllib.parse.quote(part, safe="") for part in self.repo)
-            return "{} {}".format(name, "true" if project.get("visibility") == "private" else "false")
-        return self.answer(read)
+    def login(self):
+        return self.answer(lambda: self.client.identity().casefold())
 
+    def set_tag(self, number, label, on):
+        """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
+        operation tests the revision read, so an edit a person made in between fails the change rather than
+        being overwritten. Nothing is sent when the tag is already as asked."""
+        def change():
+            item = self.item(number)
+            tags = self.tags(item)
+            has = label.casefold() in (t.casefold() for t in tags)
+            if has == on:
+                return ""
+            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
+            self.client.call("update_work_item", id=number, body=[
+                {"op": "test", "path": "/rev", "value": item.get("rev")},
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            return ""
+        return self.answer(change)
+
+    # -- pull requests --------------------------------------------------
+
+    @staticmethod
+    def pr_id(pr):
+        """The id in a pull request's web url, or a bare id, or None."""
+        text = str(pr).strip()
+        found = re.fullmatch(r"https://[^\s]+/pullrequest/(\d+)", text) or re.fullmatch(r"(\d+)", text)
+        return found.group(1) if found else None
+
+    def named(self, pr, fn):
+        id = self.pr_id(pr)
+        if id is None:
+            return 1, "azure-devops: {!r} isn't an Azure Repos pull request".format(str(pr)[:200])
+        return self.answer(lambda: fn(id))
+
+    def not_here(self, what):
+        return 1, "azure-devops: {} isn't done on Azure DevOps (SPEC-011 Goal 2)".format(what)
+
+    @staticmethod
+    def branch(ref):
+        ref = ref or ""
+        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+    @staticmethod
+    def web_url(pr):
+        return "{}/pullrequest/{}".format((pr.get("repository") or {}).get("webUrl", "").rstrip("/"),
+                                          pr.get("pullRequestId"))
+
+    @staticmethod
+    def head(pr):
+        return (pr.get("lastMergeSourceCommit") or {}).get("commitId") or ""
+
+    @staticmethod
+    def closed_at(pr):
+        """closedDate as GitHub gives closedAt, to the second, or ''."""
+        found = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", str(pr.get("closedDate") or ""))
+        return found.group(1) + "Z" if found else ""
+
+    def pull_request(self, id):
+        return self.client.call("pull_request", id=id) or {}
+
+    def state(self, pr):
+        return self.STATUS.get(pr.get("status"), "")
+
+    def policies(self, pr, url, issue):
+        """Log each required policy on the pull request that holds its completion back. Nothing is done about
+        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
+        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
+        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
+        try:
+            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
+        except self.ado.AzureDevOpsError as err:
+            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
+        for record in found.get("value") or []:
+            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
+            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
+                # The name is the organisation's own text, so it's kept to one line.
+                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
+                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
+                    name, record["status"], url), issue)
+
+
+class AzureTracker(AzureSide):
+    """Azure Boards as the loop's tracker (SPEC-013): work items, their tags, comments and Predecessor links."""
     def labels(self, timeout=None):
         def read():
             found = self.client.call("tags") or {}
             return "\n".join(json.dumps(t.get("name")) for t in found.get("value") or [] if isinstance(t, dict))
         return self.answer(read)
-
-    def login(self):
-        return self.answer(lambda: self.client.identity().casefold())
 
     def list_ready(self, label):
         def read():
@@ -6086,32 +6163,11 @@ class AzureHost:
         """None: closing_commits() already read the linked pull requests."""
         return 0, json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}})
 
-    def merged_prs(self, base):
-        """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
-        return 0, "[]"
-
     def comment(self, number, text):
         def post():
             self.client.call("add_comment", id=number, body={"text": text})
             return ""
         return self.answer(post)
-
-    def set_tag(self, number, label, on):
-        """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
-        operation tests the revision read, so an edit a person made in between fails the change rather than
-        being overwritten. Nothing is sent when the tag is already as asked."""
-        def change():
-            item = self.item(number)
-            tags = self.tags(item)
-            has = label.casefold() in (t.casefold() for t in tags)
-            if has == on:
-                return ""
-            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
-            self.client.call("update_work_item", id=number, body=[
-                {"op": "test", "path": "/rev", "value": item.get("rev")},
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
-            return ""
-        return self.answer(change)
 
     def remove_label(self, number, label):
         return self.set_tag(number, label, False)
@@ -6125,6 +6181,44 @@ class AzureHost:
 
     def issue_labels(self, number):
         return self.answer(lambda: json.dumps({"labels": [{"name": t} for t in self.tags(self.item(number))]}))
+
+    def can_take(self, number, label):
+        """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
+        off it, the change the loop makes when it opens the pull request. Sent with validateOnly, so nothing is
+        saved. Asked of each work item before any agent starts, since Edit work items is granted on an area and one
+        item's answer says nothing about another's. The client's own line is held back, so the caller's is the
+        one line. A yes is kept for the run, so each work item is asked once; a no is asked again at the next poll."""
+        if number in self.editable:
+            return None
+        held, self.client.log = self.client.log, lambda line: None
+        try:
+            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
+            self.client.call("validate_work_item", id=number, body=[
+                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+        except self.ado.AzureDevOpsError as err:
+            if err.status in (401, 403):
+                return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
+                        "node on its area").format(err)
+            return "couldn't ask Azure DevOps whether its tags can be changed ({})".format(err)
+        finally:
+            self.client.log = held
+        self.editable.add(number)
+        return None
+
+
+class AzureCodeHost(AzureSide):
+    """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
+    repository permissions a run needs."""
+    def repo_privacy(self):
+        def read():
+            project = self.client.call("project") or {}
+            name = "/".join(urllib.parse.quote(part, safe="") for part in self.repo)
+            return "{} {}".format(name, "true" if project.get("visibility") == "private" else "false")
+        return self.answer(read)
+
+    def merged_prs(self, base):
+        """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
+        return 0, "[]"
 
     def ready_to_run(self):
         """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
@@ -6150,73 +6244,6 @@ class AzureHost:
             return str(err)
         finally:
             self.client.log = held
-
-    def can_take(self, number, label):
-        """None, or why the loop can't take this work item: Azure DevOps refuses, or couldn't answer, taking label
-        off it, the change the loop makes when it opens the pull request. Sent with validateOnly, so nothing is
-        saved. Asked of each work item before any agent starts, since Edit work items is granted on an area and one
-        item's answer says nothing about another's. The client's own line is held back, so the caller's is the
-        one line. A yes is kept for the run, so each work item is asked once; a no is asked again at the next poll."""
-        if number in self.editable:
-            return None
-        held, self.client.log = self.client.log, lambda line: None
-        try:
-            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
-            self.client.call("validate_work_item", id=number, body=[
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
-        except self.ado.AzureDevOpsError as err:
-            if err.status in (401, 403):
-                return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
-                        "node on its area").format(err)
-            return "couldn't ask Azure DevOps whether its tags can be changed ({})".format(err)
-        finally:
-            self.client.log = held
-        self.editable.add(number)
-        return None
-
-    # -- pull requests --------------------------------------------------
-
-    @staticmethod
-    def pr_id(pr):
-        """The id in a pull request's web url, or a bare id, or None."""
-        text = str(pr).strip()
-        found = re.fullmatch(r"https://[^\s]+/pullrequest/(\d+)", text) or re.fullmatch(r"(\d+)", text)
-        return found.group(1) if found else None
-
-    def named(self, pr, fn):
-        id = self.pr_id(pr)
-        if id is None:
-            return 1, "azure-devops: {!r} isn't an Azure Repos pull request".format(str(pr)[:200])
-        return self.answer(lambda: fn(id))
-
-    def not_here(self, what):
-        return 1, "azure-devops: {} isn't done on Azure DevOps (SPEC-011 Goal 2)".format(what)
-
-    @staticmethod
-    def branch(ref):
-        ref = ref or ""
-        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-
-    @staticmethod
-    def web_url(pr):
-        return "{}/pullrequest/{}".format((pr.get("repository") or {}).get("webUrl", "").rstrip("/"),
-                                          pr.get("pullRequestId"))
-
-    @staticmethod
-    def head(pr):
-        return (pr.get("lastMergeSourceCommit") or {}).get("commitId") or ""
-
-    @staticmethod
-    def closed_at(pr):
-        """closedDate as GitHub gives closedAt, to the second, or ''."""
-        found = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", str(pr.get("closedDate") or ""))
-        return found.group(1) + "Z" if found else ""
-
-    def pull_request(self, id):
-        return self.client.call("pull_request", id=id) or {}
-
-    def state(self, pr):
-        return self.STATUS.get(pr.get("status"), "")
 
     def open_prs(self, branch, fields):
         """The open pull requests from branch, in gh's fields: number, url, headRefOid, isCrossRepository and
@@ -6248,23 +6275,6 @@ class AzureHost:
             self.policies(made, url, issue)
             return url
         return self.answer(open_one)
-
-    def policies(self, pr, url, issue):
-        """Log each required policy on the pull request that holds its completion back. Nothing is done about
-        any (Q9), and one that can't be read is said, not fatal: the pull request is open."""
-        project = ((pr.get("repository") or {}).get("project") or {}).get("id")
-        artifact = "vstfs:///CodeReview/CodeReviewId/{}/{}".format(project, pr.get("pullRequestId"))
-        try:
-            found = self.client.call("policy_evaluations", query={"artifactId": artifact}) or {}
-        except self.ado.AzureDevOpsError as err:
-            return self.loop.log("POLICY", "couldn't read the policies on {}: {}".format(url, err), issue)
-        for record in found.get("value") or []:
-            config = (record.get("configuration") or {}) if isinstance(record, dict) else {}
-            if config.get("isBlocking") is True and record.get("status") in self.PENDING:
-                # The name is the organisation's own text, so it's kept to one line.
-                name = " ".join(str((config.get("type") or {}).get("displayName") or "a policy").split())[:100]
-                self.loop.log("POLICY", "{} is {} on {}; a person completes it".format(
-                    name, record["status"], url), issue)
 
     def pr_comment(self, pr, text):
         """A new thread on the pull request, closed, since the loop's comments are a record and nothing for a
