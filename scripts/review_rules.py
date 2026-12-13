@@ -2,13 +2,17 @@
 """Hold review-rules.json to its shape, file a finding the team won't fix as an exception, and list
 the exceptions due for another look.
 
-    python3 scripts/review_rules.py except --finding "<text>" --reason "<why>" [--path <glob>] [--dry-run]
+    python3 scripts/review_rules.py except --finding "<text>" --reason "<why>" [--path <glob>] [--public-ok]
+        [--dry-run]
     python3 scripts/review_rules.py due
 
 except opens an issue for the finding with gh, in the current repo, then appends an ignore rule to
 review-rules.json carrying the finding, the reason, today's date, a review_by date 90 days on and the
 issue's number. The issue is opened first, so no rule exists without one, and a failed gh call leaves
-the file as it was. --dry-run prints the rule and the gh command, and writes and opens nothing.
+the file as it was. Before it, gh reads the repo's visibility: on a public repo the issue would publish
+a weakness the team chose not to fix, so except refuses unless --public-ok says to go ahead, and a
+visibility it can't read refuses too. --dry-run prints the rule and both gh commands, and writes and
+opens nothing.
 --path narrows where the accepted finding applies; it never means a path to skip.
 
 due lists each ignore rule whose review_by is before today, and exits 1 when it lists any. A rule past
@@ -41,6 +45,8 @@ TITLE_LIMIT = 60
 SOURCE = {"file": "docs/review-rubric.md", "heading": "Filing an exception instead of a fix"}
 STAND_IN_ISSUE = 1  # proves the rest of the rule's shape before gh opens anything; never written
 ISSUE_URL = re.compile(r"https://\S+/issues/(\d+)")
+VISIBILITY_CALL = ["repo", "view", "--json", "visibility", "-q", ".visibility"]
+VISIBILITIES = ("PUBLIC", "PRIVATE", "INTERNAL")
 GH_TIMEOUT = 120  # seconds: a gh call that hangs (the network, a prompt for a login) fails, never waits forever
 
 
@@ -206,6 +212,21 @@ def gh(args):
     return done.returncode, done.stdout, done.stderr
 
 
+def visibility_problem(public_ok):
+    """Why the issue mustn't be opened in this repo, or None: a public repo without --public-ok, or a
+    visibility gh couldn't give (#996)."""
+    code, out, err = gh(VISIBILITY_CALL)
+    seen = out.strip() if code == 0 else ""
+    if seen not in VISIBILITIES:
+        said = (err or out).strip() or "gh exited {}".format(code)
+        return "gh couldn't read the repo's visibility, so nothing was written: {}".format(said[:200])
+    if seen == "PUBLIC" and not public_ok:
+        return ("this repo is public, so the issue would publish a finding the team won't fix. Nothing "
+                "was written. Rerun with --public-ok to file it here anyway, or file the issue in a "
+                "private repo.")
+    return None
+
+
 def file_exception(args, path, today):
     try:
         rules, text = load(path)
@@ -239,9 +260,16 @@ def file_exception(args, path, today):
     if args.dry_run:
         shown = {key: value for key, value in rule.items() if key != "issue"}
         print(json.dumps(shown, indent=2, ensure_ascii=False))
+        print("Would check: " + " ".join(shlex.quote(part) for part in ["gh"] + VISIBILITY_CALL)
+              + (" (and go ahead on a public repo, with --public-ok)" if args.public_ok else
+                 " (and stop on a public repo)"))
         print("Would run: " + " ".join(shlex.quote(part) for part in ["gh"] + call))
         print("Nothing written, no issue opened.")
         return 0
+    refused = visibility_problem(args.public_ok)
+    if refused:
+        print("review_rules.py: " + refused, file=sys.stderr)
+        return 1
     code, out, err = gh(call)
     found = list(ISSUE_URL.finditer(out)) if code == 0 else []
     if not found:
@@ -298,6 +326,8 @@ def main(argv=None, today=None):
     except_.add_argument("--finding", required=True, help="the finding, as the review put it")
     except_.add_argument("--reason", required=True, help="why it's accepted rather than fixed")
     except_.add_argument("--path", default=None, help="a glob narrowing where the finding is accepted")
+    except_.add_argument("--public-ok", action="store_true",
+                         help="open the issue even where the repo is public, which publishes the finding")
     except_.add_argument("--dry-run", action="store_true", help="print the rule and the gh call, change nothing")
     sub.add_parser("due", parents=[common], help="list the exceptions past their review_by date")
     args = parser.parse_args(argv)

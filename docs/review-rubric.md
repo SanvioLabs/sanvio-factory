@@ -217,8 +217,15 @@ The command opens an issue for the finding with `gh`, in the repo you run it
 from, then adds an `ignore` rule to [`review-rules.json`](../review-rules.json) carrying the
 finding, the reason, today's date, a `review_by` date 90 days on, and the
 issue's number. The issue is opened first, so no rule exists without one. If
-`gh` fails, nothing is written. `--dry-run` prints the rule and the `gh` call
-and changes nothing. `--path <glob>` narrows where the accepted finding
+`gh` fails, nothing is written.
+
+Before it opens the issue, it asks `gh` whether the repo is public. A public
+repo's issues are public, so the issue would tell anyone a weakness the team
+chose not to fix: there it opens nothing, writes nothing and exits 1, unless
+you rerun it with `--public-ok`. The other way is to file the issue by hand in
+a private repo. A private or internal repo needs no flag. If `gh` can't say
+what the repo is, it stops the same way. `--dry-run` prints the rule and both
+`gh` calls and changes nothing. `--path <glob>` narrows where the accepted finding
 applies. It never means "skip this path": every other finding there is still
 reported. Change `review_by` by hand in the same pull request if 90 days is
 wrong. A rule with no work to track has `"issue": "none"` and an

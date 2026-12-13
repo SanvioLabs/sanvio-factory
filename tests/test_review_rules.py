@@ -356,8 +356,9 @@ OPENED = 'echo "https://github.com/o/r/issues/4242"'
 
 
 class Script(unittest.TestCase):
-    """A copy of the real rules file in a temp folder, and a fake gh first on PATH that logs its
-    arguments one a line to gh.log."""
+    """A copy of the real rules file in a temp folder, and a fake gh first on PATH. A `gh repo view` logs its
+    arguments one a line to visibility.log and prints self.visibility; any other call logs its arguments to
+    gh.log and runs the fake's script."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -366,6 +367,8 @@ class Script(unittest.TestCase):
         self.rules = self.root / "review-rules.json"
         self.rules.write_bytes(RULES.read_bytes())
         self.log = self.root / "gh.log"
+        self.visibility_log = self.root / "visibility.log"
+        self.fake_visibility("echo PRIVATE")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.fake_gh(OPENED)
@@ -374,9 +377,20 @@ class Script(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def fake_gh(self, script):
+        self.script = script
+        self.write_fake()
+
+    def fake_visibility(self, script):
+        self.visibility = script
+        if hasattr(self, "script"):
+            self.write_fake()
+
+    def write_fake(self):
         gh = self.bin / "gh"
-        gh.write_text('#!/bin/sh\nfor arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
-            self.log, script))
+        gh.write_text('#!/bin/sh\nif [ "$1" = repo ]; then\n'
+                      'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\nexit $?\nfi\n'
+                      'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
+                          self.visibility_log, self.visibility, self.log, self.script))
         gh.chmod(0o755)
 
     def run_script(self, *argv):
@@ -492,6 +506,65 @@ class Except(Script):
             self.assertTrue(err, finding)
         self.assertEqual(self.rules.read_bytes(), old)
         self.assertFalse(self.log.exists())
+
+
+class PublicRepo(Script):
+    """#996: on a public repo, except opens no issue unless --public-ok says to."""
+
+    def test_it_reads_the_current_repos_visibility_before_opening_the_issue(self):
+        self.assertEqual(self.file_one()[0], 0)
+        self.assertEqual(self.visibility_log.read_text().splitlines(),
+                         ["repo", "view", "--json", "visibility", "-q", ".visibility"])
+
+    def test_a_public_repo_opens_nothing_and_writes_nothing(self):
+        self.fake_visibility("echo PUBLIC")
+        old = self.rules.read_bytes()
+        code, _, err = self.file_one()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules.read_bytes(), old)
+        self.assertFalse(self.log.exists())
+        self.assertIn("public", err)
+        self.assertIn("--public-ok", err)
+        self.assertIn("private repo", err)
+
+    def test_public_ok_files_it_on_a_public_repo(self):
+        self.fake_visibility("echo PUBLIC")
+        code, _, err = self.file_one("A check runs only in the browser.", "Later.", "--public-ok")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.loaded()[-1]["issue"], 4242)
+        self.assertEqual(self.log.read_text().splitlines()[:2], ["issue", "create"])
+
+    def test_a_private_or_internal_repo_files_it_with_no_flag(self):
+        for visibility in ("PRIVATE", "INTERNAL"):
+            with self.subTest(visibility=visibility):
+                self.fake_visibility("echo " + visibility)
+                code, _, err = self.file_one()
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.loaded()[-1]["issue"], 4242)
+
+    def test_a_visibility_that_cant_be_read_opens_nothing_and_writes_nothing(self):
+        for script in ("echo 'HTTP 401: Bad credentials' >&2; exit 1", "echo", "echo SECRET", "sleep 5"):
+            with self.subTest(script=script):
+                self.fake_visibility(script)
+                old = self.rules.read_bytes()
+                with mock.patch.object(review_rules, "GH_TIMEOUT", 1):
+                    code, _, err = self.file_one()
+                self.assertEqual(code, 1)
+                self.assertEqual(self.rules.read_bytes(), old)
+                self.assertFalse(self.log.exists())
+                self.assertIn("nothing was written", err)
+
+    def test_a_dry_run_prints_the_visibility_check_and_calls_no_gh(self):
+        self.fake_visibility("echo PUBLIC")
+        code, out, _ = self.file_one("A check runs only in the browser.", "Later.", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("gh repo view --json visibility -q .visibility", out)
+        self.assertFalse(self.visibility_log.exists())
+        self.assertFalse(self.log.exists())
+
+    def test_a_rule_that_fails_its_shape_asks_nothing(self):
+        self.assertEqual(self.file_one("A finding.", "   ")[0], 1)
+        self.assertFalse(self.visibility_log.exists())
 
 
 class Due(Script):
