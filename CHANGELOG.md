@@ -52,6 +52,16 @@ Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`tests/test_ch
 
 **Do:** nothing.
 
+## 2026-12-12: Goose builds in the loop
+
+`agent` and `tester_agent` in `loop.json`, and a model rule's or an `on_fail`'s build, can now be `goose:ollama/<model>`, which runs Goose against Ollama on this machine. The loop runs `goose run` with only Goose's developer tools, and gives each session a Goose home folder of its own holding one plugin, whose `PreToolUse` hook is [`goose_guard.py`](.claude/hooks/goose_guard.py) with `on_failure: block`. The guard allows a call only when [`guard.py`](.claude/hooks/guard.py)'s rules pass it, held to the issue's worktree and the clone's `.git` as a Kiro build is. Goose has no file-read tool, so the shell runs read-only commands on plain arguments and, for a build, `git rm` and the test command, matched whole. Goose loads plugins and their settings from the checkout with no trust step (measured), so the loop refuses a Goose build in a worktree holding `.agents` or `.config/goose`, and the guard refuses writes there. `goose` can't plan, review or step back, can't build where `network_allow` is set, and runs only on local models, so `confidential_data` allows it. `run` won't start where `loop.json` names `goose` and the guard is missing.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_goose_guard.py`](tests/test_goose_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing unless you want Goose builds. Then install Goose (1.63.0 was measured) and Ollama with a local model, set `"agent": "goose:ollama/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
 ## 2026-12-12: Two managed settings hold, one process at a time
 
 [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) adds a run of #632's three settings at the managed tier, through Claude Code's `--managed-settings` flag, which applies managed settings to one process without touching the Mac's own file. The sandbox with `failIfUnavailable` and `allowUnsandboxedCommands: false` refused a command it couldn't sandbox, ignoring the retry's request to turn the sandbox off. A managed `allowedMcpServers` list matched on `serverCommand` kept an unlisted server from connecting, though the project had approved it. A managed `env` can't be tried this way, since that route never reaches a hook, but a settings `env` beats a person's `export` for the factory's own usage hook. The run on the administrator's file is still to do, and the doc's steps for it now match on `serverCommand`, since a `serverName` entry isn't a security control.
@@ -189,6 +199,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/opencode_guard/server.js`](.claude/hooks/opencode_guard/server.js), [`.claude/hooks/opencode_guard/package.json`](.claude/hooks/opencode_guard/package.json), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_opencode_guard.py`](tests/test_opencode_guard.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless you want OpenCode builds. Then install OpenCode (2.5.1 was measured), sign in to one of the four providers or run a local Ollama model, set `"agent": "opencode:<provider>/<model>"` or a model rule, and run [`scripts/eval_factory.py`](scripts/eval_factory.py) on it against your usual model before it takes real work.
+
+## 2026-12-11: Exceptions with a reason, a date and an issue
+
+A review finding the team won't fix is now recorded as an exception rather than silenced. `python3 scripts/review_rules.py except` opens an issue for the finding with `gh`, then adds an `ignore` rule to [`review-rules.json`](review-rules.json) with the reason, the date, a `review_by` date 90 days later and the issue's number. If `gh` fails, nothing is written. Every `ignore` rule now needs `issue` (a number, or `"none"` with an `issue_reason`) and `review_by`, and the test on the real file enforces both. `due` lists the exceptions past their `review_by` date and never removes them. [`docs/review-rubric.md`](docs/review-rubric.md)'s *Filing an exception instead of a fix* says when to file one, and that the rule goes in by its own reviewed pull request.
+
+**Needs:** 2026-12-11: Review rules in one file
+
+**Controls:** AC-5
+
+Files: [`scripts/review_rules.py`](scripts/review_rules.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`docs/review-rubric.md`](docs/review-rubric.md), `CHANGELOG.md`.
+
+**Do:** nothing until the team accepts a finding; then run `python3 scripts/review_rules.py except --finding "<text>" --reason "<why>"`, and run `python3 scripts/review_rules.py due` now and then.
 
 ## 2026-12-11: Review rules in one file
 

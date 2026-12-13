@@ -911,6 +911,7 @@ class TestPureParts(unittest.TestCase):
     def test_a_named_agent_stands_for_the_command_that_does_its_job(self):
         COPILOT = ("copilot --model {} --output-format json --no-ask-user --no-auto-update --disable-builtin-mcps "
                    "--disallow-temp-dir --disable-client-telemetry --available-tools=view,create,edit,grep,glob,bash")
+        GOOSE = ("goose run -i - --no-session --no-profile --with-builtin developer --output-format stream-json --provider ollama --model {}")
         reader = "codex exec --sandbox read-only -c shell_environment_policy.inherit=none"
         table = [
             ("agent", "claude", "claude -p --permission-mode acceptEdits", None),
@@ -945,6 +946,14 @@ class TestPureParts(unittest.TestCase):
             ("agent", "copilot:openrouter/x", None, "copilot's 'openrouter/x' isn't a Copilot model or ollama/<model>"),
             ("agent", "copilot:ollama/", None, "copilot's 'ollama/' isn't a Copilot model or ollama/<model>"),
             ("agent", "copilot:gpt 5; rm", None, "copilot's 'gpt 5; rm' isn't a Copilot model or ollama/<model>"),
+            ("agent", "goose:ollama/qwen3.6:35b-coding", GOOSE.format("qwen3.6:35b-coding"), None),
+            ("tester_agent", "goose:ollama/qwen3:8b", GOOSE.format("qwen3:8b"), None),
+            ("agent", "goose", None, "goose runs only as goose:ollama/<model>, on a local model"),
+            ("agent", "goose:qwen3:8b", None, "goose runs only as goose:ollama/<model>, on a local model"),
+            ("agent", "goose:anthropic/claude", None, "goose runs only as goose:ollama/<model>, on a local model"),
+            ("agent", "goose:ollama/gpt-oss:120b-cloud", None,
+             "goose:ollama runs local models only, and 'gpt-oss:120b-cloud' is a cloud one"),
+            ("agent", "goose:ollama/x y", None, "goose's 'x y' isn't an Ollama model"),
         ]
         for which in ("reader_agent", "review_agent"):
             table += [
@@ -964,6 +973,8 @@ class TestPureParts(unittest.TestCase):
                                                                     "since nothing here holds it to read tools"),
                 (which, "copilot:ollama/qwen3.6:35b-coding", None, "copilot runs only as a build or tester agent, "
                                                                    "since nothing here holds it to read tools"),
+                (which, "goose:ollama/qwen3.6:35b-coding", None, "goose runs only as a build or tester agent, "
+                                                                 "since nothing here holds it to read tools"),
             ]
         for which in ("agent", "reader_agent", "review_agent"):
             table += [
@@ -3321,6 +3332,177 @@ class TestAPass(unittest.TestCase):
         self.assertIs(loop.opencode_session_env(env, None), env)
         self.assertEqual(loop.opencode_session_env(env, {"OPENCODE_DISABLE_PROJECT_CONFIG": "1"}),
                          {"PATH": "/bin", "OPENCODE_DISABLE_PROJECT_CONFIG": "1"})
+
+    def test_a_goose_session_gets_no_goose_setting_but_the_loops(self):
+        env = {"PATH": "/bin", "GOOSE_PATH_ROOT": "/elsewhere", "GOOSE_MODE": "auto", "goose_provider": "x"}
+        self.assertEqual(loop.opencode_session_env(env, {"GOOSE_MODE": "auto"}), {"PATH": "/bin", "GOOSE_MODE": "auto"})
+
+    def goose(self):
+        """A goose stand-in on PATH and the factory's goose_guard.py in place. The stand-in runs as AGENT, and with
+        --output-format stream-json says what it would have said as goose run's events (#987), under names of its
+        own, since AGENT's claude branch takes stream-json too: its banner, a message with two tool calls, a refused
+        one's response, its reply in pieces, and a complete event whose input tokens a test can set in input-<step>.
+        It keeps the hook file its Goose home holds in <step>-goose-hook, since the home is gone once it ends."""
+        stand_in = Path(self.tmp.name) / "bin" / "goose"
+        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+            "prompt = sys.stdin.read()\n"
+            "if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format') + 1:][:1] == ['stream-json']:\n"
+            "    import atexit, io\n"
+            "    _g_real, _g_said = sys.stdout, io.StringIO()\n"
+            "    sys.stdout = _g_said\n"
+            "    _g_hook = os.path.join(os.environ.get('GOOSE_PATH_ROOT', ''), '.agents', 'plugins',\n"
+            "                           'sanvio-factory-guard', 'hooks', 'hooks.json')\n"
+            "    def _g_emit():\n"
+            "        state = os.environ['LOOP_TEST_STATE']\n"
+            "        if os.path.exists(_g_hook):\n"
+            "            open(os.path.join(state, step + '-goose-hook'), 'w').write(open(_g_hook).read())\n"
+            "        own = os.path.join(state, 'input-' + step)\n"
+            "        tokens = int(open(own).read()) if os.path.exists(own) else 100\n"
+            "        reply = _g_said.getvalue()\n"
+            "        half = len(reply) // 2\n"
+            "        def message(*content, role='assistant'):\n"
+            "            return {'type': 'message', 'message': {'id': 'm', 'role': role, 'content': list(content)}}\n"
+            "        def call(name, **arguments):\n"
+            "            return {'type': 'toolRequest', 'toolCall': {'status': 'success',\n"
+            "                                                        'value': {'name': name, 'arguments': arguments}}}\n"
+            "        events = [message(call('write', path='feature.txt'), call('shell', command='curl x')),\n"
+            "                  message({'type': 'toolResponse', 'toolResult': {'status': 'success', 'value': {\n"
+            "                      'content': [{'type': 'text', 'text': 'Tool call denied by policy hook: no'}]}}},\n"
+            "                      role='user'),\n"
+            "                  message({'type': 'text', 'text': reply[:half]}),\n"
+            "                  message({'type': 'text', 'text': reply[half:]}),\n"
+            "                  {'type': 'complete', 'total_tokens': tokens + 70, 'input_tokens': tokens + 20,\n"
+            "                   'output_tokens': 50, 'cache_read_input_tokens': 20, 'cache_write_input_tokens': 0}]\n"
+            "        _g_real.write('    __( O)>  goose is ready\\n')\n"
+            "        _g_real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
+            "        _g_real.flush()\n"
+            "    atexit.register(_g_emit)\n"), 1))
+        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+        hooks = self.work / ".claude" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "goose_guard.py").write_text("")
+        return hooks
+
+    def test_a_named_goose_build_runs_with_a_home_of_its_own_held_by_the_guard(self):
+        hooks = self.goose()
+        self.cfg.update(agent="goose:ollama/qwen3.6:35b-coding")
+        # Your own Goose settings never reach it: one could name another home, provider or mode.
+        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": "/elsewhere", "GOOSE_MODE": "chat",
+                                          "GOOSE_PROVIDER": "anthropic", "OLLAMA_HOST": "0.0.0.0:11434"}):
+            self.go()
+        argv = json.loads((self.state / "build-argv").read_text())
+        self.assertEqual(argv, loop.command(self.cfg, "agent")[0][1:])
+        environ = json.loads((self.state / "build-environ").read_text())
+        home = environ["GOOSE_PATH_ROOT"]
+        self.assertTrue(os.path.isabs(home) and home != "/elsewhere")
+        self.assertFalse(os.path.exists(home))  # this one session's, and gone once it ends
+        for name, value in loop.GOOSE_FLAGS.items():
+            self.assertEqual(environ[name], value, name)
+        self.assertEqual((environ["GOOSE_PROVIDER"], environ["GOOSE_MODEL"]), ("ollama", "qwen3.6:35b-coding"))
+        self.assertEqual(environ["SANVIO_UNATTENDED"], "1")
+        # Its one hook is the guard, failing closed, held to the issue's worktree and the clone's .git, as a kiro
+        # build is, and its shell to reading and git rm.
+        [rule] = json.loads((self.state / "build-goose-hook").read_text())["hooks"]["PreToolUse"]
+        [hook] = rule["hooks"]
+        self.assertEqual((hook["on_failure"], hook["timeout"]), ("block", loop.COPILOT_HOOK_TIMEOUT))
+        self.assertNotIn("matcher", rule)
+        words = shlex.split(hook["command"])
+        self.assertEqual(words[:2], [sys.executable, str((hooks / "goose_guard.py").absolute())])
+        self.assertEqual(words[2::2], ["--confine", "--confine"] + ["--shell"] * 4)
+        tree, git_dir = words[3], words[5]
+        self.assertEqual(Path(tree).parent, Path(os.path.realpath(self.cfg["worktree_dir"])))
+        self.assertEqual(git_dir, os.path.realpath(str(self.work / ".git")))
+        self.assertEqual(words[7::2], list(loop.GOOSE_READ_SHELL) + loop.kiro_shell_patterns())
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        built = [e for e in json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text())
+                 if e["step"] == "build"]
+        # Goose's input counts its cache reads, so they come out of input_tokens.
+        self.assertEqual([(e["model"], e["reported"], e["input_tokens"], e["output_tokens"], e["cache_read_tokens"],
+                           e["cache_write_tokens"], e["cost_usd"]) for e in built],
+                         [("ollama/qwen3.6:35b-coding", True, 100, 50, 20, 0, None)])
+        log = (self.work / ".loop" / "issue-12" / "agent.log").read_text()
+        self.assertIn('· write {"path": "feature.txt"}\n· shell {"command": "curl x"}\n', log)
+        self.assertIn("· refused or failed: Tool call denied by policy hook: no", log)
+
+    def test_a_goose_tester_reads_and_a_build_that_runs_tests_runs_them(self):
+        self.goose()
+        self.cfg.update(agent="goose:ollama/qwen3.6:35b-coding", builder_runs_tests=True)
+        self.go()
+        words = shlex.split(json.loads((self.state / "build-goose-hook").read_text())
+                            ["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        tests = self.cfg["test_command"].strip()
+        self.assertEqual([words[i + 1] for i in range(len(words)) if words[i] == "--shell"],
+                         list(loop.GOOSE_READ_SHELL) + loop.kiro_shell_patterns(tests))
+        lp = loop.Loop(self.work, dict(self.cfg, tester_agent="goose:ollama/qwen3.6:35b-coding"))
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        lp.goose_env("tester_agent", [str(self.work)], home)
+        hook = Path(home, ".agents", "plugins", "sanvio-factory-guard", "hooks", "hooks.json")
+        words = shlex.split(json.loads(hook.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertEqual([words[i + 1] for i in range(len(words)) if words[i] == "--shell"], list(loop.GOOSE_READ_SHELL))
+
+    def test_a_goose_build_is_refused_without_the_guard_or_in_a_worktree_goose_takes_plugins_from(self):
+        hooks = self.goose()
+        (hooks / "goose_guard.py").unlink()
+        for where in ({"agent": "goose:ollama/qwen3.6:35b-coding"},
+                      {"model_rules": [{"name": "docs", "labels": ["documentation"], "agent": "goose:ollama/qwen3:8b"}]},
+                      {"on_fail": {"tester_agent": "goose:ollama/qwen3.6:35b-coding"}}):
+            cfg = dict(self.cfg, **where)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(loop.Loop(self.work, cfg).run(once=True), 1)
+            errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+            self.assertIn("loop.json names goose, and the factory has no .claude/hooks/goose_guard.py to hold it, "
+                          "so no issue is taken", errors[-1])
+            self.assertFalse((self.state / "agents-started").exists())
+        built = dict(self.cfg, agent="goose:ollama/qwen3.6:35b-coding")
+        tree = Path(self.tmp.name) / "tree"
+        tree.mkdir()
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(tree)])[1],
+                         "agent is goose, and the factory has no .claude/hooks/goose_guard.py to hold it")
+        (hooks / "goose_guard.py").write_text("")
+        self.assertEqual(loop.Loop(self.work, dict(built, network_allow=[])).argv("agent", folders=[str(tree)])[1],
+                         "agent is goose, and with network_allow set a build runs only in Claude Code's sandbox")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent")[1],
+                         "agent is goose, and nothing says which worktree to hold it to")
+        self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(tree)]), loop.command(built, "agent"))
+        # A settings file there can switch the hook off, and a plugin there can replace it (measured).
+        for made, named_ in ((".agents/plugins/x", ".agents"), (".config/goose", ".config/goose")):
+            with self.subTest(folder=made):
+                (tree / made).mkdir(parents=True)
+                try:
+                    self.assertEqual(loop.Loop(self.work, built).argv("agent", folders=[str(tree)])[1],
+                                     "agent is goose, and the worktree holds {}, where Goose finds plugins and "
+                                     "settings that could switch its guard off".format(named_))
+                finally:
+                    shutil.rmtree(tree / made.split("/")[0])
+
+    def test_gooses_events_are_its_reply_its_progress_and_its_usage(self):
+        line = lambda event: json.dumps(event) + "\n"
+        message = lambda *content, role="assistant": line({"type": "message", "message": {"role": role,
+                                                                                          "content": list(content)}})
+        self.assertEqual(loop.goose_events(message({"type": "text", "text": "Done"}, {"type": "thinking",
+                                                                                      "thinking": "hm"})),
+                         [("text", "Done")])
+        self.assertEqual(loop.goose_events(message({"type": "text", "text": "the prompt"}, role="user")), [])
+        self.assertEqual(loop.goose_events(message(
+            {"type": "toolRequest", "toolCall": {"value": {"name": "shell", "arguments": {"command": "ls"}}}},
+            {"type": "toolRequest", "toolCall": {"value": {"name": "tree", "arguments": {"path": "."}}}})),
+            [("tool", '· shell {"command": "ls"}'), ("tool", '· tree {"path": "."}')])
+        denied = {"type": "toolResponse", "toolResult": {"status": "success", "value": {"content": [
+            {"type": "text", "text": "Tool call denied by policy hook `g`: no"}]}}}
+        ran = {"type": "toolResponse", "toolResult": {"status": "success", "value": {"content": [
+            {"type": "text", "text": "hello"}], "isError": False}}}
+        self.assertEqual(loop.goose_events(message(denied, ran, role="user")),
+                         [("tool", "· refused or failed: Tool call denied by policy hook `g`: no")])
+        self.assertEqual(loop.goose_events(line({"type": "complete", "total_tokens": 47004, "input_tokens": 45660,
+                                                 "output_tokens": 1344, "cache_read_input_tokens": 39551,
+                                                 "cache_write_input_tokens": 0})),
+                         [("usage", {"input_tokens": 6109, "output_tokens": 1344, "cache_write_tokens": 0,
+                                     "cache_read_tokens": 39551, "cost_usd": None})])
+        self.assertEqual(loop.goose_events(line({"type": "error", "error": "model not found"})),
+                         [("error", "model not found")])
+        for not_an_event in ("    __( O)>  goose is ready", "{not json", "[]", line({"message": {}})):
+            self.assertIsNone(loop.goose_events(not_an_event), not_an_event)
 
     def test_a_copilot_session_gets_no_copilot_setting_but_the_loops(self):
         env = {"PATH": "/bin", "COPILOT_ALLOW_ALL": "true", "copilot_home": "/x", "COPILOT_GITHUB_TOKEN": "t"}
@@ -21093,9 +21275,9 @@ class TestModelRules(unittest.TestCase):
          'rule "security" sets planner, which isn\'t agent, tester_agent, reader_agent, review_agent or '
          'step_back_agent'),
         ([{"name": "security", "labels": ["security"], "agent": "claude -p --model x"}],
-         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
+         'rule "security" gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode, copilot or goose'),
         ([{"name": "security", "labels": ["security"], "review_agent": 5}],
-         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
+         'rule "security" gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode, copilot or goose'),
         ([{"name": "security", "labels": ["security"], "agent": "ollama:qwen3"}],
          'rule "security" gives agent ollama:qwen3: Ollama has no tools to edit files with'),
         ([{"name": "security", "labels": ["security"], "tester_agent": "ollama:qwen3"}],
@@ -21622,9 +21804,9 @@ class TestOnFail(unittest.TestCase):
          'rule "docs"\'s on_fail sets planner, which isn\'t agent, tester_agent, reader_agent, review_agent or '
          'step_back_agent'),
         ({"agent": "claude -p --model x"},
-         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
+         'rule "docs"\'s on_fail gives agent \'claude -p --model x\', which isn\'t claude, codex, ollama, kiro, opencode, copilot or goose'),
         ({"review_agent": 5},
-         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode or copilot'),
+         'rule "docs"\'s on_fail gives review_agent 5, which isn\'t claude, codex, ollama, kiro, opencode, copilot or goose'),
         ({"agent": "ollama:qwen3"}, 'rule "docs"\'s on_fail gives agent ollama:qwen3: Ollama has no tools to edit'),
         ({"tester_agent": "ollama:qwen3"},
          'rule "docs"\'s on_fail gives tester_agent ollama:qwen3: Ollama has no tools to edit'),
@@ -21637,7 +21819,7 @@ class TestOnFail(unittest.TestCase):
         ({"planner": "codex"},
          "it sets planner, which isn't agent, tester_agent, reader_agent, review_agent or step_back_agent"),
         ({"agent": "claude -p"},
-         "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro, opencode or copilot"),
+         "it gives agent 'claude -p', which isn't claude, codex, ollama, kiro, opencode, copilot or goose"),
         ({"agent": "ollama:qwen3"}, "it gives agent ollama:qwen3: Ollama has no tools to edit files with"),
         ({"tester_agent": "ollama:qwen3"}, "it gives tester_agent ollama:qwen3: Ollama has no tools to edit"),
         ({"review_agent": "ollama"}, "it gives review_agent ollama: a model is needed"),
@@ -22346,7 +22528,7 @@ class TestStepBackRule(unittest.TestCase):
     def test_a_rule_that_gives_the_step_back_a_build_only_agent_or_a_command_stops_the_run(self):
         for value, said in (("kiro", "kiro runs only as a build or tester agent"),
                             ("copilot:gpt-5", "copilot runs only as a build or tester agent"),
-                            ("claude -p --model x", "which isn't claude, codex, ollama, kiro, opencode or copilot")):
+                            ("claude -p --model x", "which isn't claude, codex, ollama, kiro, opencode, copilot or goose")):
             with self.subTest(value=value):
                 self.tearDown()
                 self.setUp()
@@ -23581,6 +23763,11 @@ class TestConfidentialData(unittest.TestCase):
                  (["copilot", "--model", "gpt-5.3-codex", "--output-format", "json"], {},
                   "copilot's GitHub login and its Copilot plan can't be told from here"),
                  (["copilot"], {}, "only copilot:ollama/<model> runs with confidential_data"),
+                 # goose (#987): a local Ollama model, the only kind it runs.
+                 (loop.command({"agent": "goose:ollama/qwen3:8b"}, "agent")[0], {}, None),
+                 (["goose", "run", "--provider", "ollama", "--model", "gpt-oss:120b-cloud"], {},
+                  "goose runs with confidential_data only on a local Ollama model"),
+                 (["goose", "run"], {}, "goose runs with confidential_data only on a local Ollama model"),
                  (["/usr/local/bin/my-agent"], {}, "my-agent is a command whose account can't be told"))
         for argv, answers, said in cases:
             with self.subTest(argv=argv, answers=answers):

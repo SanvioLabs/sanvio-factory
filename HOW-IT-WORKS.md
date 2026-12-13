@@ -283,7 +283,8 @@ that's `json`.
 `init` event names, or, without one, the model the setting names, so
 `ollama:qwen3:8b` records `qwen3:8b`, `kiro:amazon-ergo` records
 `amazon-ergo`, `opencode:ollama/qwen3:8b` records `ollama/qwen3:8b` and
-`copilot:gpt-5.3-codex` records `gpt-5.3-codex`. A bare
+`copilot:gpt-5.3-codex` records `gpt-5.3-codex` and
+`goose:ollama/qwen3:8b` records `qwen3:8b`. A bare
 `codex` or `kiro`, or a command line, records `null`.
 Kiro bills in credits and prints no usage when nobody's watching, so a `kiro`
 run's tokens and cost are always `not reported`. For a `claude` run, the issue's window shows `· model <id>` ahead of
@@ -433,11 +434,11 @@ keeps its default:
 
 | Key | Default | Is |
 |---|---|---|
-| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`, or `copilot:<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build*, *An OpenCode build* and *A Copilot build* below have what each gets |
-| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
-| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`, or `copilot:<model>`, or `goose:ollama/<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build*, *An OpenCode build*, *A Copilot build* and *A Goose build* below have what each gets |
+| `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode` or `copilot`. Empty means `reader_agent` does. A rule in `model_rules`, or an `on_fail`, can set it for the issues it matches. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
+| `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` does. A rule in `model_rules`, or an `on_fail`, can set it for the issues it matches. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason |
 | `generate_command` | For this repo, `UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample; python3 scripts/draw_dashboard.py`. For a project, empty | Run by the script after each build, before the commit, in the worktree, with the same environment and timeout as `test_command`. What it writes goes in that round's commit, for files the build agent can't make itself. Empty runs nothing. One that fails logs a `GENERATE` line with its exit code, and the round goes on |
 | `state_sink_command` | empty | A command the script runs each time an issue run's state changes, so the state can be copied off a machine that's thrown away. It runs through the shell with two more arguments: `status N` after each write of `status.json` from issue N's run, `history N` after its `.loop/history.jsonl` line is written, and `done N` once, after the run's last write to `.loop/issue-N/`, whether the run opened a pull request, was blocked or failed. An issue that never got past the pick gets no `done`, and a run stopped with Ctrl-C may not get one, since the loop doesn't wait for its worker. It runs in the state folder, `.loop/` or a project's folder under it, with nothing on stdin, and its output is never logged. It gets the agents' environment: nothing named like a secret, but the model's own sign-in variables, such as `ANTHROPIC_API_KEY`, and the `agent_env` names do reach it. Where and how it sends the state is up to the command. Each call has 30 seconds, and one that runs longer is stopped. A call that exits non-zero, can't start or is stopped logs one `WARN` line, `state sink failed: exit N`, once per run for each different code: `127` for a command that isn't there, `126` for one that can't start, and `124` for one stopped at the limit. The run carries on. The script waits for each call, so a slow command slows the loop. Empty runs nothing. It doesn't run for `review`. Only the factory's `loop.json` or its `projects` entry sets it, and a project's own that sets it is refused, since it chooses what runs on this machine and where the state goes |
@@ -680,6 +681,48 @@ partway. Copilot prices in AI credits, not dollars, so its cost is `not
 reported`. With `confidential_data: true`, only `copilot:ollama/<model>` runs:
 which Copilot plan a GitHub login is on can't be read from here. Measured on
 Copilot CLI 1.0.125 with a local Ollama model.
+
+**A Goose build.** `"agent": "goose:ollama/<model>"`, or `tester_agent`, or a
+rule's or an `on_fail`'s build, runs Goose as `goose run -i -`, with
+`--no-session`, `--no-profile`, `--with-builtin developer`, `--output-format
+stream-json` and `--provider ollama`, against Ollama on this machine
+(`OLLAMA_HOST=http://127.0.0.1:11434`, set by the loop whatever yours says). It
+runs local models only: Goose's hosted providers aren't held here, and a model
+tagged `cloud` is refused. `GOOSE_TELEMETRY_OFF` is set, and `GOOSE_MODE` is
+`auto`, so the hook alone decides what runs.
+
+The session has Goose's developer tools: `write`, `edit`, `shell` and `tree`,
+plus `load_skill` and `read_image`, which the guard refuses. Goose has no tool
+that reads a file, so its agent reads with the shell. Each session gets a Goose
+home folder of its own (`GOOSE_PATH_ROOT`) holding one plugin, whose
+`PreToolUse` hook is [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py)
+with `on_failure: block`, so a hook that fails, times out or prints something
+Goose can't read refuses the call (measured). The guard puts each call to
+`guard.py`'s rules, in the session's working folder, held to the issue's
+worktree and the clone's `.git` as a Kiro build is. It holds the shell to
+reading with `cat`, `head`, `tail`, `sed -n`, `wc`, `nl`, `ls` or `grep` on
+plain arguments (never a recursive `grep`, which would read a credential file
+it never names), and, for a build, `git rm` and, with `builder_runs_tests`, the
+test command, each matched whole. It always prints an answer, because Goose
+takes empty output from a hook that exited 0 as an allow (measured).
+
+Goose loads plugins and their settings from the session's own folder with no
+trust step: a `.config/goose/settings.json` there turned the loop's hook off,
+and a same-named plugin in `.agents/plugins/` replaced it (measured). So the
+loop refuses a Goose build in a worktree that holds `.agents` or
+`.config/goose`, checked every round, and the guard refuses a write to either,
+or to a Goose home folder. No `GOOSE_` setting from your environment reaches
+the session. Goose fetches the public model catalog from models.dev when it
+starts, with no prompt or project content in the request, and there's no
+setting to stop it.
+
+`goose` builds only, and like `kiro` it runs only where `network_allow` is
+unset, and never in a caller project. `run` refuses to start, with one `ERROR`
+line, where `loop.json` names `goose` and `goose_guard.py` is missing. Its
+tokens come from the stream's last event, so `usage.json` records them once
+each run is over, and its cost is `not reported`. It runs with
+`confidential_data: true`, since its model is local. Measured on Goose 1.63.0
+with a local Ollama model.
 
 **Moving up after a failed round.** To build small changes on a mid-tier
 model and move one up to the strongest when its tests fail or its review says
@@ -1521,7 +1564,7 @@ here knows how to confine another tool, so with any other command it reviews
 nothing and logs why. That includes `codex`: its read-only sandbox can still
 read files outside the checkout, and what it read could end up in the posted
 comment. When `review_agent` is set, it's the one that reviews, so the same
-holds for it. The issue loop still takes Codex, Kiro, OpenCode or Copilot, because the issues it
+holds for it. The issue loop still takes Codex, Kiro, OpenCode, Copilot or Goose, because the issues it
 builds from are checked first.
 
 The comment opens with a line saying an agent wrote it from the pull request's

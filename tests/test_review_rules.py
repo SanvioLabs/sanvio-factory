@@ -2,77 +2,41 @@
 
 review-rules.json holds the review rules the prose states, each copied word for word
 from one section of one file. These tests hold the file to its shape, and fail when
-a rule's heading or words drift from the prose it was copied from.
+a rule's heading or words drift from the prose it was copied from. An ignore rule is
+a finding the team accepted, not prose, so only its heading is held.
+scripts/review_rules.py holds the shape, files an exception and lists the due ones.
 """
+import contextlib
 import copy
 import datetime
+import importlib.util
+import io
 import json
+import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RULES = ROOT / "review-rules.json"
+SCRIPT = ROOT / "scripts" / "review_rules.py"
 
-KINDS = ("look-for", "ignore", "boundary")
-ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 HEADING = re.compile(r"^(#{1,6}) (.+?)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
-IGNORE_LIMIT = 500
 
 
-def validate(rules):
-    """The problems with the rules' shape, as a list of strings. Empty when it holds."""
-    if not isinstance(rules, list):
-        return ["the rules are not a list"]
-    problems = []
-    seen = set()
-    for n, rule in enumerate(rules):
-        where = "rule {}".format(n)
-        if not isinstance(rule, dict):
-            problems.append(where + ": not an object")
-            continue
-        rid = rule.get("id")
-        if not isinstance(rid, str) or not ID.match(rid):
-            problems.append(where + ": id missing or not kebab-case")
-        else:
-            where = rid
-            if rid in seen:
-                problems.append(where + ": id used twice")
-            seen.add(rid)
-        kind = rule.get("kind")
-        if kind not in KINDS:
-            problems.append(where + ": kind {!r} is not one of {}".format(kind, ", ".join(KINDS)))
-        text = rule.get("text")
-        if not isinstance(text, str) or not text.strip():
-            problems.append(where + ": text missing")
-        source = rule.get("source")
-        if not (isinstance(source, dict)
-                and isinstance(source.get("file"), str) and source["file"].strip()
-                and isinstance(source.get("heading"), str) and source["heading"].strip()):
-            problems.append(where + ": source needs a file and a heading")
-        if kind == "ignore":
-            reason = rule.get("reason")
-            if not isinstance(reason, str) or not reason.strip():
-                problems.append(where + ": an ignore rule needs a reason")
-            date = rule.get("date")
-            if not valid_date(date):
-                problems.append(where + ": an ignore rule needs a date as YYYY-MM-DD")
-            if isinstance(text, str) and len(text) > IGNORE_LIMIT:
-                problems.append(where + ": an ignore rule's text is over {} characters".format(IGNORE_LIMIT))
-    return problems
+def _load_script():
+    spec = importlib.util.spec_from_file_location("review_rules_script", str(SCRIPT))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def valid_date(value):
-    if not isinstance(value, str) or not DATE.match(value):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
+review_rules = _load_script()
+validate = review_rules.validate
+valid_date = review_rules.valid_date
 
 
 def _headings_with_lines(path):
@@ -117,7 +81,8 @@ def collapse(text):
 
 
 def drift(root, rules):
-    """The rules whose heading or words no longer match the prose they name."""
+    """The rules whose heading or words no longer match the prose they name. An ignore rule's text is a
+    finding, not a copy of prose, so only its heading is checked."""
     problems = []
     for rule in rules:
         path = Path(root) / rule["source"]["file"]
@@ -128,6 +93,8 @@ def drift(root, rules):
         body = section(path, heading)
         if body is None:
             problems.append("{}: no heading {!r} in {}".format(rule["id"], heading, rule["source"]["file"]))
+            continue
+        if rule.get("kind") == "ignore":
             continue
         if collapse(rule["text"]) not in collapse(body):
             problems.append("{}: its text is not in {} under {!r}".format(
@@ -143,6 +110,8 @@ def ignore_rule(**changes):
         "source": {"file": "prose.md", "heading": "Alpha"},
         "reason": "It is an example.",
         "date": "2026-12-11",
+        "review_by": "2027-03-11",
+        "issue": 12,
     }
     rule.update(changes)
     return rule
@@ -291,6 +260,41 @@ class Shape(unittest.TestCase):
         self.assertNotIn("date", rule)
         self.assertEqual(validate([rule]), [])
 
+    def test_an_ignore_rule_without_an_issue_fails(self):
+        rule = ignore_rule()
+        del rule["issue"]
+        self.assertTrue(validate([rule]))
+
+    def test_an_ignore_rule_without_a_review_by_fails(self):
+        rule = ignore_rule()
+        del rule["review_by"]
+        self.assertTrue(validate([rule]))
+
+    def test_an_ignore_rule_with_a_bad_review_by_fails(self):
+        for bad in ("11/03/2027", "2027-02-30", "2027-3-11", "", 20270311):
+            self.assertTrue(validate([ignore_rule(review_by=bad)]), bad)
+
+    def test_a_review_by_before_the_date_fails_and_the_same_day_passes(self):
+        self.assertTrue(validate([ignore_rule(review_by="2026-12-10")]))
+        self.assertEqual(validate([ignore_rule(review_by="2026-12-11")]), [])
+
+    def test_an_issue_that_is_not_a_positive_number_fails(self):
+        for bad in (0, -3, True, "12", 1.5, None, "None"):
+            self.assertTrue(validate([ignore_rule(issue=bad)]), bad)
+
+    def test_issue_none_needs_an_issue_reason(self):
+        self.assertTrue(validate([ignore_rule(issue="none")]))
+        self.assertTrue(validate([ignore_rule(issue="none", issue_reason="  ")]))
+        self.assertEqual(validate([ignore_rule(issue="none", issue_reason="Nothing is left to do.")]), [])
+
+    def test_a_path_when_present_is_a_non_empty_string(self):
+        for bad in ("", "  ", 7, None, ["src/*"]):
+            self.assertTrue(validate([ignore_rule(path=bad)]), bad)
+        self.assertEqual(validate([ignore_rule(path="scripts/legacy/**")]), [])
+
+    def test_a_look_for_rule_needs_no_issue_or_review_by(self):
+        self.assertEqual(validate([look_for_rule()]), [])
+
 
 class Drift(unittest.TestCase):
     def setUp(self):
@@ -331,6 +335,11 @@ class Drift(unittest.TestCase):
         rule = look_for_rule(source={"file": "gone.md", "heading": "Alpha"})
         self.assertTrue(drift(self.root, [rule]))
 
+    def test_an_ignore_rule_is_held_to_its_heading_not_its_text(self):
+        self.assertEqual(drift(self.root, [ignore_rule(text="A finding no prose holds.")]), [])
+        moved = ignore_rule(source={"file": "prose.md", "heading": "Gone"})
+        self.assertTrue(drift(self.root, [moved]))
+
     def test_a_line_in_a_code_fence_is_not_a_heading(self):
         found = headings(self.root / "prose.md")
         self.assertEqual(found, ["Title", "Alpha", "Beta"])
@@ -340,6 +349,180 @@ class Drift(unittest.TestCase):
         body = section(self.root / "prose.md", "Alpha")
         self.assertIn("The second says more.", body)
         self.assertNotIn("Only in beta.", body)
+
+
+TODAY = datetime.date(2026, 12, 11)
+OPENED = 'echo "https://github.com/o/r/issues/4242"'
+
+
+class Script(unittest.TestCase):
+    """A copy of the real rules file in a temp folder, and a fake gh first on PATH that logs its
+    arguments one a line to gh.log."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rules = self.root / "review-rules.json"
+        self.rules.write_bytes(RULES.read_bytes())
+        self.log = self.root / "gh.log"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.fake_gh(OPENED)
+        patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_gh(self, script):
+        gh = self.bin / "gh"
+        gh.write_text('#!/bin/sh\nfor arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
+            self.log, script))
+        gh.chmod(0o755)
+
+    def run_script(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review_rules.main(list(argv) + ["--rules", str(self.rules)], today=TODAY)
+        return code, out.getvalue(), err.getvalue()
+
+    def file_one(self, finding="A check runs only in the browser.", reason="The server check lands in #900.",
+                 *extra):
+        return self.run_script("except", "--finding", finding, "--reason", reason, *extra)
+
+    def loaded(self):
+        return json.loads(self.rules.read_text())
+
+
+class Except(Script):
+    def test_a_real_run_appends_one_rule_with_its_issue_and_dates(self):
+        before = self.loaded()
+        code, out, err = self.file_one()
+        self.assertEqual(code, 0, err)
+        after = self.loaded()
+        self.assertEqual(after[:-1], before)
+        self.assertEqual(len(after), len(before) + 1)
+        rule = after[-1]
+        self.assertEqual(rule["kind"], "ignore")
+        self.assertEqual(rule["text"], "A check runs only in the browser.")
+        self.assertEqual(rule["reason"], "The server check lands in #900.")
+        self.assertEqual(rule["issue"], 4242)
+        self.assertEqual(rule["date"], "2026-12-11")
+        self.assertEqual(rule["review_by"], "2027-03-11")
+        self.assertEqual(rule["source"], {"file": "docs/review-rubric.md",
+                                          "heading": "Filing an exception instead of a fix"})
+        self.assertNotIn("path", rule)
+        self.assertEqual(validate(after), [])
+        self.assertIn("https://github.com/o/r/issues/4242", out)
+
+    def test_only_the_appended_lines_change(self):
+        old = self.rules.read_text()
+        self.assertEqual(self.file_one()[0], 0)
+        new = self.rules.read_text()
+        kept = old.rstrip()[:-1].rstrip()
+        self.assertTrue(new.startswith(kept + ",\n"))
+        self.assertTrue(new.endswith("\n]\n"))
+
+    def test_the_stand_in_issue_never_reaches_the_file(self):
+        self.assertEqual(self.file_one()[0], 0)
+        issues = [rule.get("issue") for rule in self.loaded() if rule["kind"] == "ignore"]
+        self.assertEqual(issues, [4242])
+
+    def test_a_path_is_stored_and_the_finding_stays_in_text(self):
+        code, _, err = self.file_one("SQL built from input in the report export.", "Fixed in the rewrite.",
+                                     "--path", "scripts/legacy/**")
+        self.assertEqual(code, 0, err)
+        rule = self.loaded()[-1]
+        self.assertEqual(rule["path"], "scripts/legacy/**")
+        self.assertEqual(rule["text"], "SQL built from input in the report export.")
+
+    def test_a_dry_run_writes_nothing_and_calls_no_gh(self):
+        old = self.rules.read_bytes()
+        code, out, _ = self.file_one("A check runs only in the browser.", "Later.", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.rules.read_bytes(), old)
+        self.assertFalse(self.log.exists())
+        self.assertIn("gh issue create", out)
+        self.assertNotIn('"issue"', out)
+
+    def test_a_failed_gh_writes_nothing(self):
+        self.fake_gh("echo 'HTTP 401: Bad credentials' >&2; exit 1")
+        old = self.rules.read_bytes()
+        code, _, err = self.file_one()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules.read_bytes(), old)
+        self.assertIn("nothing was written", err)
+
+    def test_a_gh_that_prints_no_url_writes_nothing(self):
+        self.fake_gh("echo 'done'")
+        old = self.rules.read_bytes()
+        self.assertEqual(self.file_one()[0], 1)
+        self.assertEqual(self.rules.read_bytes(), old)
+
+    def test_a_repeat_finding_gets_a_suffix_and_the_first_is_untouched(self):
+        self.assertEqual(self.file_one()[0], 0)
+        first = self.loaded()[-1]
+        self.assertEqual(self.file_one()[0], 0)
+        rules = self.loaded()
+        self.assertEqual(rules[-2], first)
+        self.assertEqual(rules[-1]["id"], first["id"] + "-2")
+        self.assertEqual(self.file_one()[0], 0)
+        self.assertEqual(self.loaded()[-1]["id"], first["id"] + "-3")
+
+    def test_the_id_is_a_kebab_slug_of_at_most_40_characters(self):
+        finding = "A route with NO auth check, on /admin/users, and the export, too! " * 2
+        self.assertEqual(self.file_one(finding)[0], 0)
+        rid = self.loaded()[-1]["id"]
+        self.assertTrue(rid.startswith("ignore-a-route-with-no-auth-check"))
+        self.assertLessEqual(len(rid), len("ignore-") + 40)
+        self.assertFalse(rid.endswith("-"))
+        self.assertEqual(validate(self.loaded()), [])
+
+    def test_the_gh_call_names_no_repo(self):
+        self.assertEqual(self.file_one()[0], 0)
+        args = self.log.read_text().splitlines()
+        self.assertEqual(args[:2], ["issue", "create"])
+        self.assertIn("--title=Exception: A check runs only in the browser.", args)
+        self.assertFalse([arg for arg in args if arg.startswith("--repo") or arg == "-R"])
+
+    def test_a_rule_that_fails_its_shape_writes_nothing_and_calls_no_gh(self):
+        old = self.rules.read_bytes()
+        for finding, reason in (("A finding.", "   "), ("x" * 501, "Too long."), ("!!!", "No words.")):
+            code, _, err = self.file_one(finding, reason)
+            self.assertEqual(code, 1, finding)
+            self.assertTrue(err, finding)
+        self.assertEqual(self.rules.read_bytes(), old)
+        self.assertFalse(self.log.exists())
+
+
+class Due(Script):
+    def write_rules(self, *rules):
+        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n")
+
+    def test_a_rule_past_its_date_is_listed_and_kept(self):
+        self.write_rules(look_for_rule(), ignore_rule(id="ignore-old", review_by="2026-12-10"))
+        old = self.rules.read_bytes()
+        code, out, _ = self.run_script("due")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines(), ["ignore-old  2026-12-10  12"])
+        self.assertEqual(self.rules.read_bytes(), old)
+        self.assertIn("ignore-old", [rule["id"] for rule in self.loaded()])
+
+    def test_a_rule_due_today_is_not_listed(self):
+        self.write_rules(ignore_rule(review_by="2026-12-11"))
+        code, out, _ = self.run_script("due")
+        self.assertEqual(code, 0)
+        self.assertNotIn("ignore-example", out)
+
+    def test_a_look_for_rule_is_never_listed(self):
+        self.write_rules(look_for_rule(review_by="2020-01-01"), look_for_rule(id="boundary-x", kind="boundary",
+                                                                             review_by="2020-01-01"))
+        code, out, _ = self.run_script("due")
+        self.assertEqual(code, 0)
+        self.assertNotIn("example", out)
+
+    def test_no_overdue_rule_exits_0(self):
+        self.assertEqual(self.run_script("due")[0], 0)
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == "__main__":
