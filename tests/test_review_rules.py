@@ -567,6 +567,176 @@ class PublicRepo(Script):
         self.assertFalse(self.visibility_log.exists())
 
 
+class AwsSecurity(unittest.TestCase):
+    """#964: aws-security writes a clone's .awssecurityagent/filtering.md from the ignore rules, within AWS's
+    limits, and --check says whether the clone's copy matches."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rules = self.root / "review-rules.json"
+        self.clone = self.root / "projects" / "app"
+        self.clone.mkdir(parents=True)
+        self.out = self.clone / ".awssecurityagent" / "filtering.md"
+
+    def write_rules(self, *rules):
+        self.rules.write_text(json.dumps([look_for_rule()] + list(rules), indent=2) + "\n")
+
+    def run_script(self, *extra, project=None):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["aws-security", "--project", str(project or self.clone), "--rules", str(self.rules)] + list(extra)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review_rules.main(argv, today=TODAY)
+        return code, out.getvalue(), err.getvalue()
+
+    def hint_rule(self, n, **changes):
+        return ignore_rule(id="ignore-hint-{}".format(n), text="Finding {}.".format(n), **changes)
+
+    def test_a_valid_set_writes_the_code_review_heading_patterns_and_hints(self):
+        self.write_rules(
+            ignore_rule(id="ignore-generated", text="Generated code is reviewed where it's generated.",
+                        skip=["generated/**", "**/*.snap"], reason="Its generator is reviewed.",
+                        date="2026-12-01", review_by="2027-03-01"),
+            ignore_rule(path="scripts/legacy/**"))
+        code, _, err = self.run_script()
+        self.assertEqual(code, 0, err)
+        text = self.out.read_text()
+        self.assertIn("\n## Code Review\n", text)
+        patterns = text.split("### IgnorePatterns\n", 1)[1].split("### ContextHints\n", 1)[0]
+        self.assertEqual(patterns, "\ngenerated/**\n\n**/*.snap\n\n")
+        hints = text.split("### ContextHints\n", 1)[1].strip().splitlines()
+        self.assertEqual(hints, [
+            "- Generated code is reviewed where it's generated. Reason: Its generator is reviewed. (2026-12-01)",
+            "- An example finding to leave out. Applies to scripts/legacy/**. Reason: It is an example. (2026-12-11)",
+        ])
+        self.assertNotIn("The first rule says what to check", text)
+
+    def test_a_rule_past_its_review_by_date_is_still_written(self):
+        self.write_rules(ignore_rule(date="2026-01-01", review_by="2026-02-01"))
+        self.assertEqual(self.run_script()[0], 0)
+        self.assertIn("- An example finding to leave out.", self.out.read_text())
+
+    def test_the_output_is_the_same_each_run(self):
+        self.write_rules(ignore_rule())
+        self.assertEqual(self.run_script()[0], 0)
+        first = self.out.read_bytes()
+        self.assertEqual(self.run_script()[0], 0)
+        self.assertEqual(self.out.read_bytes(), first)
+
+    def test_twenty_hints_pass_and_twenty_one_write_nothing_and_name_the_rule(self):
+        self.write_rules(*[self.hint_rule(n) for n in range(20)])
+        self.assertEqual(self.run_script()[0], 0)
+        self.out.unlink()
+        self.write_rules(*[self.hint_rule(n) for n in range(21)])
+        code, _, err = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("ignore-hint-20", err)
+        self.assertIn("20", err)
+
+    def test_a_hint_over_500_characters_writes_nothing_and_names_the_rule(self):
+        self.write_rules(ignore_rule(id="ignore-long", text="x" * 460, reason="y" * 40))
+        code, _, err = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("ignore-long", err)
+        self.assertIn("500", err)
+
+    def test_a_hint_of_500_characters_passes(self):
+        line = "- " + "x" * 10 + " Reason: " + "y" * 10 + " (2026-12-11)"
+        text = "x" * (10 + 500 - len(line))
+        self.write_rules(ignore_rule(text=text, reason="y" * 10))
+        code, _, err = self.run_script()
+        self.assertEqual(code, 0, err)
+        hint = [l for l in self.out.read_text().splitlines() if l.startswith("- ")][0]
+        self.assertEqual(len(hint), 500)
+
+    def test_over_1000_patterns_write_nothing_and_name_the_rule(self):
+        self.write_rules(ignore_rule(id="ignore-many", skip=["p{}/**".format(n) for n in range(1001)]))
+        code, _, err = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("ignore-many", err)
+        self.assertIn("1,000", err)
+        self.write_rules(ignore_rule(skip=["p{}/**".format(n) for n in range(1000)]))
+        self.assertEqual(self.run_script()[0], 0)
+
+    def test_a_refusal_leaves_an_existing_file_as_it_was(self):
+        self.out.parent.mkdir()
+        self.out.write_text("old\n")
+        self.write_rules(*[self.hint_rule(n) for n in range(21)])
+        self.assertEqual(self.run_script()[0], 1)
+        self.assertEqual(self.out.read_text(), "old\n")
+
+    def test_check_exits_0_when_equal_and_writes_nothing(self):
+        self.write_rules(ignore_rule())
+        self.assertEqual(self.run_script()[0], 0)
+        before = self.out.stat().st_mtime_ns
+        code, out, err = self.run_script("--check")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.out.stat().st_mtime_ns, before)
+
+    def test_check_exits_1_and_prints_the_difference_when_it_differs(self):
+        self.write_rules(ignore_rule())
+        self.assertEqual(self.run_script()[0], 0)
+        self.out.write_text(self.out.read_text().replace("It is an example.", "Changed by hand."))
+        changed = self.out.read_text()
+        code, out, _ = self.run_script("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("-- An example finding to leave out. Reason: Changed by hand. (2026-12-11)", out)
+        self.assertIn("+- An example finding to leave out. Reason: It is an example. (2026-12-11)", out)
+        self.assertEqual(self.out.read_text(), changed)
+
+    def test_check_on_a_clone_with_no_file_exits_1(self):
+        self.write_rules(ignore_rule())
+        self.assertEqual(self.run_script("--check")[0], 1)
+        self.assertFalse(self.out.exists())
+
+    def test_a_rule_with_projects_goes_only_to_those_projects(self):
+        other = self.root / "projects" / "web"
+        other.mkdir()
+        self.write_rules(ignore_rule(id="ignore-app-only", text="Only the app's.", projects=["app"]),
+                         ignore_rule(id="ignore-everywhere", text="Everyone's."))
+        self.assertEqual(self.run_script()[0], 0)
+        self.assertEqual(self.run_script(project=other)[0], 0)
+        app = self.out.read_text()
+        web = (other / ".awssecurityagent" / "filtering.md").read_text()
+        self.assertIn("Only the app's.", app)
+        self.assertNotIn("Only the app's.", web)
+        self.assertIn("Everyone's.", app)
+        self.assertIn("Everyone's.", web)
+
+    def test_a_project_that_isnt_a_folder_writes_nothing(self):
+        self.write_rules(ignore_rule())
+        code, _, err = self.run_script(project=self.root / "missing")
+        self.assertEqual(code, 1)
+        self.assertTrue(err)
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_rules_that_fail_their_shape_write_nothing(self):
+        self.write_rules(ignore_rule(reason=""))
+        self.assertEqual(self.run_script()[0], 1)
+        self.assertFalse(self.out.exists())
+
+
+class Fields(unittest.TestCase):
+    """#964: the projects list any rule may carry, and an ignore rule's skip globs."""
+
+    def test_projects_is_a_list_of_names(self):
+        self.assertEqual(validate([look_for_rule(projects=["app", "web"])]), [])
+        for bad in ([], "app", [""], ["app", 3], ["a/b"]):
+            with self.subTest(projects=bad):
+                self.assertTrue(validate([look_for_rule(projects=bad)]))
+
+    def test_skip_is_a_list_of_one_line_globs_on_an_ignore_rule(self):
+        self.assertEqual(validate([ignore_rule(skip=["generated/**"])]), [])
+        for bad in ([], "generated/**", [""], ["a\nb"], [" "], [3]):
+            with self.subTest(skip=bad):
+                self.assertTrue(validate([ignore_rule(skip=bad)]))
+        self.assertTrue(validate([look_for_rule(skip=["generated/**"])]))
+
+
 class Due(Script):
     def write_rules(self, *rules):
         self.rules.write_text(json.dumps(list(rules), indent=2) + "\n")

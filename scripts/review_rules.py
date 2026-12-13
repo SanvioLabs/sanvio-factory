@@ -5,6 +5,7 @@ the exceptions due for another look.
     python3 scripts/review_rules.py except --finding "<text>" --reason "<why>" [--path <glob>] [--public-ok]
         [--dry-run]
     python3 scripts/review_rules.py due
+    python3 scripts/review_rules.py aws-security --project <clone> [--check]
 
 except opens an issue for the finding with gh, in the current repo, then appends an ignore rule to
 review-rules.json carrying the finding, the reason, today's date, a review_by date 90 days on and the
@@ -18,11 +19,19 @@ opens nothing.
 due lists each ignore rule whose review_by is before today, and exits 1 when it lists any. A rule past
 its date stays in effect: due never writes, and a pull request changes or removes the rule.
 
+aws-security writes <clone>/.awssecurityagent/filtering.md, the one file the AWS Security Agent's pull
+request review reads, from the ignore rules: each rule's skip globs as IgnorePatterns, and each rule as one
+ContextHint ending with its reason and date. A rule past its review_by date is still written. A rule with a
+projects list goes only to the clones those folder names name. Over AWS's limits (20 hints, 500 characters a
+hint, 1,000 patterns) it writes nothing and names the rule. --check writes nothing, prints the difference
+and exits 1 where the clone's file differs from what it would write, and exits 0 where it's the same.
+
 Each takes --rules <file>, default review-rules.json at the factory's root. docs/review-rubric.md's
 "Filing an exception instead of a fix" says when to file one.
 """
 import argparse
 import datetime
+import difflib
 import json
 import os
 import re
@@ -47,6 +56,10 @@ STAND_IN_ISSUE = 1  # proves the rest of the rule's shape before gh opens anythi
 ISSUE_URL = re.compile(r"https://\S+/issues/(\d+)")
 VISIBILITY_CALL = ["repo", "view", "--json", "visibility", "-q", ".visibility"]
 VISIBILITIES = ("PUBLIC", "PRIVATE", "INTERNAL")
+HINT_LIMIT = 500  # AWS: a ContextHint is one line of at most 500 characters
+HINTS_MOST = 20  # AWS: at most 20 ContextHints
+PATTERNS_MOST = 1000  # AWS: at most 1,000 IgnorePatterns
+FILTERING = Path(".awssecurityagent") / "filtering.md"
 GH_TIMEOUT = 120  # seconds: a gh call that hangs (the network, a prompt for a login) fails, never waits forever
 
 
@@ -82,6 +95,14 @@ def validate(rules):
             problems.append(where + ": source needs a file and a heading")
         if kind == "ignore":
             problems.extend(where + ": " + problem for problem in ignore_problems(rule, text))
+        elif "skip" in rule:
+            problems.append(where + ": only an ignore rule can carry skip")
+        if "projects" in rule:
+            projects = rule["projects"]
+            if not (isinstance(projects, list) and projects
+                    and all(isinstance(name, str) and name.strip() and "/" not in name and "\\" not in name
+                            for name in projects)):
+                problems.append(where + ": projects, when present, is a list of project folder names")
     return problems
 
 
@@ -110,6 +131,12 @@ def ignore_problems(rule, text):
         path = rule["path"]
         if not isinstance(path, str) or not path.strip():
             problems.append("an ignore rule's path, when it has one, can't be empty")
+    if "skip" in rule:
+        skip = rule["skip"]
+        if not (isinstance(skip, list) and skip
+                and all(isinstance(glob, str) and glob.strip() and "\n" not in glob and "\r" not in glob
+                        for glob in skip)):
+            problems.append("an ignore rule's skip, when it has one, is a list of one-line globs")
     if isinstance(text, str) and len(text) > IGNORE_LIMIT:
         problems.append("an ignore rule's text is over {} characters".format(IGNORE_LIMIT))
     return problems
@@ -315,6 +342,89 @@ def due(path, today):
     return 1 if listed else 0
 
 
+def one_line(text):
+    return " ".join(text.split())
+
+
+def hint(rule):
+    """The rule as one ContextHint line: the finding, where it applies, then its reason and date."""
+    where = " Applies to {}.".format(one_line(rule["path"])) if "path" in rule else ""
+    return "- {}{} Reason: {} ({})".format(one_line(rule["text"]), where, one_line(rule["reason"]), rule["date"])
+
+
+def filtering(rules, project):
+    """(filtering.md's text, None), or (None, why) where AWS's limits would be broken, naming the rule."""
+    chosen = [rule for rule in rules if rule["kind"] == "ignore"
+              and ("projects" not in rule or project in rule["projects"])]
+    patterns, hints = [], []
+    for rule in chosen:
+        for glob in rule.get("skip", []):
+            if glob not in patterns:
+                patterns.append(glob)
+                if len(patterns) > PATTERNS_MOST:
+                    return None, "{}: it takes the IgnorePatterns over AWS's limit of 1,000".format(rule["id"])
+        line = hint(rule)
+        if len(line) > HINT_LIMIT:
+            return None, "{}: its ContextHint is {} characters, over AWS's limit of {}".format(
+                rule["id"], len(line), HINT_LIMIT)
+        hints.append(line)
+        if len(hints) > HINTS_MOST:
+            return None, "{}: it takes the ContextHints over AWS's limit of {}".format(rule["id"], HINTS_MOST)
+    lines = ["# filtering.md", "",
+             "<!-- Written by scripts/review_rules.py aws-security from review-rules.json. Change the rules,",
+             "not this file. -->", "", "## Code Review", "", "### IgnorePatterns", ""]
+    for glob in patterns:
+        lines += [glob, ""]
+    lines += ["### ContextHints", ""] + hints
+    return "\n".join(lines).rstrip("\n") + "\n", None
+
+
+def aws_security(path, project, check):
+    try:
+        rules, _ = load(path)
+    except ValueError as err:
+        print("review_rules.py: {}".format(err), file=sys.stderr)
+        return 1
+    problems = validate(rules)
+    if problems:
+        print("review_rules.py: the rules don't hold their shape, so nothing was written:", file=sys.stderr)
+        for problem in problems:
+            print("  " + problem, file=sys.stderr)
+        return 1
+    clone = Path(project)
+    if not clone.is_dir():
+        print("review_rules.py: {} isn't a folder".format(clone), file=sys.stderr)
+        return 1
+    text, why = filtering(rules, clone.resolve().name)
+    if why:
+        print("review_rules.py: nothing was written: " + why, file=sys.stderr)
+        return 1
+    target = clone / FILTERING
+    if check:
+        try:
+            current = target.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            print("{} is missing; aws-security would write it".format(target))
+            return 1
+        except OSError as err:
+            print("review_rules.py: can't read {}: {}".format(target, err), file=sys.stderr)
+            return 1
+        if current == text:
+            print("{} matches the rules".format(target))
+            return 0
+        sys.stdout.writelines(difflib.unified_diff(current.splitlines(True), text.splitlines(True),
+                                                   str(target), "from the rules"))
+        return 1
+    try:
+        target.parent.mkdir(exist_ok=True)
+        write(target, text)
+    except OSError as err:
+        print("review_rules.py: can't write {}: {}".format(target, err), file=sys.stderr)
+        return 1
+    print("Wrote {}".format(target))
+    return 0
+
+
 def main(argv=None, today=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--rules", default=None, help="the rules file, default review-rules.json at the root")
@@ -330,11 +440,17 @@ def main(argv=None, today=None):
                          help="open the issue even where the repo is public, which publishes the finding")
     except_.add_argument("--dry-run", action="store_true", help="print the rule and the gh call, change nothing")
     sub.add_parser("due", parents=[common], help="list the exceptions past their review_by date")
+    aws = sub.add_parser("aws-security", parents=[common],
+                         help="write a clone's .awssecurityagent/filtering.md from the ignore rules")
+    aws.add_argument("--project", required=True, help="the clone to write it in")
+    aws.add_argument("--check", action="store_true", help="say whether the clone's copy matches, change nothing")
     args = parser.parse_args(argv)
     path = Path(args.rules) if args.rules else RULES
     today = today or datetime.date.today()
     if args.command == "except":
         return file_exception(args, path, today)
+    if args.command == "aws-security":
+        return aws_security(path, args.project, args.check)
     return due(path, today)
 
 
