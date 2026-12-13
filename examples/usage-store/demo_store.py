@@ -201,8 +201,10 @@ def bundle(node, day, runs, loops, rng, mode="general", last=None):
 
 
 def heartbeat(node, spec, last, rng, now):
-    """One machine's latest heartbeat: each loop working or idle, the pull requests it opened, its model."""
+    """One machine's latest heartbeat: each loop working or idle, the pull requests it opened, its model. At least
+    one loop is working, so a running issue's panels, such as alert-budget.sql's, have a row on any date."""
     loops = []
+    labels = list(spec["loops"])
     for label, model in spec["loops"].items():
         runs = last.get(label, [])
         prs = []
@@ -215,7 +217,7 @@ def heartbeat(node, spec, last, rng, now):
             closed = None if state == "open" else stamp(min(now, opened + datetime.timedelta(hours=rng.uniform(1, 30))))
             prs.append({"issue": run["issue"], "pr": 1000 + run["issue"], "state": state, "opened": stamp(opened),
                         "closed": closed})
-        working = rng.random() < 0.5
+        working = rng.random() < 0.5 or (label == labels[-1] and not any(loop["issue"] for loop in loops))
         next_issue = (runs[-1]["issue"] + 1) if runs else 1
         step = rng.choice(["SHAPE", "BUILD", "TEST", "VALIDATE"])
         work = [{"issue": next_issue, "step": step, "round": 1, "max_rounds": 5, "pr": None,
