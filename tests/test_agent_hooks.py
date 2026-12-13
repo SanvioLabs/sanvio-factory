@@ -985,7 +985,9 @@ class MoreCredentials(unittest.TestCase):
 
     NAMES = ("certs/store.p12", "certs/STORE.P12", "client.pfx", "app.jks", "release.keystore",
              "/home/me/.kube/config", "keys/service-account-prod.json", "/srv/site/.htpasswd",
-             "/home/me/.docker/config.json", "/home/me/.gnupg/secring.gpg")
+             "/home/me/.docker/config.json", "/home/me/.gnupg/secring.gpg",
+             # gh's login, and the loop's token folder for github_token_command (#872)
+             "/home/me/.config/gh/hosts.yml", "~/.config/gh/sanvio-loop/run-1-x/hosts.yml")
 
     def test_each_is_refused_to_every_tool_that_names_it(self):
         for name in self.NAMES:
@@ -994,8 +996,15 @@ class MoreCredentials(unittest.TestCase):
                 self.assertEqual(verdict[0] if verdict else None, "deny", name)
 
     def test_a_folder_of_them_is_refused_to_a_search(self):
-        for folder in ("/home/me/.gnupg", "/home/me/.kube/", "~/.gnupg"):
+        for folder in ("/home/me/.gnupg", "/home/me/.kube/", "~/.gnupg", "~/.config/gh", "/home/me/.config/gh/"):
             self.assertEqual(call("Grep", pattern="x", path=folder)[0], "deny", folder)
+
+    def test_ghs_folder_is_refused_whole_and_its_neighbours_are_not(self):
+        # #872: the loop's token folder is inside it, so listing or copying the folder itself reads it.
+        for command in ("ls ~/.config/gh", "cp -r ~/.config/gh /tmp/x", "tar cf - /home/me/.config/gh"):
+            self.assertEqual(call("Bash", command=command)[0], "deny", command)
+        for command in ("ls ~/.config/ghostty", "cat ~/.config/gh-dash.yml"):
+            self.assertIsNone(call("Bash", command=command), command)
 
     def test_a_glob_that_can_only_match_one_is_refused(self):
         for glob in ("*.p12", "*.P12", ".kube/*", "*.{pfx,jks}", "service-account*.json"):

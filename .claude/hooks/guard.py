@@ -88,6 +88,7 @@ CREDENTIAL = re.compile(
     r"|\.aws/credentials|\.azure/[^\s'\";|&>)]*|msal_token_cache[\w.-]*|\.ssh/[\w.-]+|\.netrc|\.npmrc|\.pypirc"  # .azure/: az's tokens
     r"|[\w.-]*\.(p12|pfx|jks|keystore)|\.kube/config|service-account[\w.-]*\.json"
     r"|\.htpasswd|\.docker/config\.json|\.gnupg/[\w.-]+"
+    r"|\.config/gh(?:/[^\s'\";|&>)]*)?"  # gh's own login, and the loop's token folder, or the folder (#872)
     r")(?=$|[\s'\";|&>)])"
 )
 # The usage log and the loop's logs. An agent reads them, never writes, moves or deletes them (AU-9).
@@ -595,7 +596,7 @@ NEGATED_CLASS = re.compile(r"\[\^")
 # More {a,b} alternatives than this and the guard refuses rather than check some of them.
 MAX_ALTERNATIVES = 64
 # A folder that holds credentials and little else, so searching it reads them.
-CREDENTIAL_DIR = re.compile(r"(^|/)(\.ssh|\.aws|\.azure|\.gnupg|\.kube)$")
+CREDENTIAL_DIR = re.compile(r"(^|/)(\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.config/gh)$")
 # Names only a credential file has, and names any project has. A glob that matches one of the
 # first and none of the second can only be after credentials: .en?, id_*, .e[n]v.
 CREDENTIAL_NAMES = (".env", ".env.local", ".env.production", "server.pem", "server.key", "id_rsa",
