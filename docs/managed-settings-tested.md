@@ -12,16 +12,14 @@ when tried:
    [`steering/decisions.md`](../steering/decisions.md) (an administrator's managed setting keeping the usage
    log on) and [SPEC-009](specs/009-anonymous-telemetry/SPEC.md)'s company-wide off switch lean on this.
 
-**Status: two of three at the managed tier, one process at a time.** On
-2026-12-04, two of the three were tried at the flag tier (`--settings`). For
-the loop's build agents that is the tier that matters, since `loop.py` hands
-them their sandbox block that way. On 2026-12-12 all three were tried again
-with `--managed-settings`, which applies managed settings to one process
-(*The managed tier, one process at a time* below): 1 and 2 held, and 3 can't
-be answered that way. The run on the administrator's file, which needs
-`sudo`, hasn't happened yet. The flag shows how a managed value ranks, not
-that a person can't remove it, since whoever starts the process chooses the
-flag.
+**Status: all three hold on the administrator's file.** On 2026-12-04, two of
+the three were tried at the flag tier (`--settings`), which is the tier that
+matters for the loop's build agents, since `loop.py` hands them their sandbox
+block that way. On 2026-12-12 all three were tried with `--managed-settings`,
+which applies managed settings to one process (*The managed tier, one process
+at a time* below): 1 and 2 held, and 3 couldn't be answered that way. On
+2026-12-13 all three were run on the administrator's file itself, written with
+`sudo`, and all three held (*The administrator's file* below).
 
 Claude Code 2.1.336, macOS 26.6.2, a throwaway git folder with no settings of
 its own, and `--setting-sources project`, so only the settings under test
@@ -125,38 +123,29 @@ normal lines. A settings `env` beats the person's export for the usage hook
 too. Managed settings rank above `--settings`, so the administrator's file
 should hold as well, but that is inference until the run below.
 
-## The managed-tier run
+## The administrator's file
 
-What's left needs an administrator and a quiet Mac. Allow 30 minutes.
-Behaviour 3 is the one only this run can answer; 1 and 2 confirm the
-per-process result on the administrator's file.
+On 2026-12-13, Claude Code 2.1.346 on macOS 26.6.2, with every loop on the Mac
+stopped. One script, run by Pat in a plain Terminal rather than a Claude Code
+session, ran each behaviour's control with no managed file, then wrote the
+managed file with `sudo` to
+`/Library/Application Support/ClaudeCode/managed-settings.json`, ran the probe,
+and removed the file and its folder, which didn't exist before. Each run started
+from the same empty environment as above, on Haiku. Afterwards the folder was
+gone and `claude -p` started as before.
 
-1. **Stop everything that runs Claude Code on the Mac.** Each loop, through
-   [loop-control](../skills/loop-control/SKILL.md)'s *Stop it*, then wait until its tmux session has exited and
-   its `.loop/status.json` shows nothing `working`, since a round already
-   running finishes first. Then close every other Claude Code session. A
-   managed file applies to all of them the moment it's written.
-2. **For each behaviour,** write its managed file with `sudo` to
-   `/Library/Application Support/ClaudeCode/managed-settings.json`, run the
-   probe and its control (the same probe with the file removed), then remove
-   the file:
+| | Managed file | Control run, no managed file | With the managed file | Can it be relied on |
+|---|---|---|---|---|
+| 1 | `{"sandbox": {"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false}}`, the sandbox broken as in section 1, permission prompts bypassed | The first `touch` failed in the sandbox, the model's retry with the sandbox off ran, and the marker was written | Both attempts failed, exit 126, and no marker was written. With `--settings '{"sandbox": {"allowUnsandboxedCommands": true}}'` as well, the shell command still failed the same way. With the sandbox working, the same file let the command run | **Yes.** A session's own `--settings` doesn't loosen it. It holds the shell only: in the override run the model then made the marker with its Write tool, which the sandbox doesn't govern. File tools are held by permissions and, in the loop, by the guard |
+| 2 | `{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverCommand": [<alpha's exact command and arguments>]}]}`, both servers in the project's `.mcp.json` and approved | `alpha` and `beta` both connected, and the session had both tools | Only `alpha` connected and only its tool was in the session; `claude mcp list` no longer listed `beta`, and the claude.ai connectors were reported "blocked by enterprise policy" | **Yes,** for which servers connect. Neither session called a tool, since nobody answers the permission prompt in `-p`, so this shows connecting, not calling |
+| 3 | `{"env": {"SANVIO_USAGE_LOG": "on"}}`, a session in a fresh worktree of this repo, started with `SANVIO_USAGE_LOG=off` exported | `log_off` | `session_start` and `session_end`, the normal lines. With `--settings '{"env": {"SANVIO_USAGE_LOG": "off"}}'` as well, the same | **Yes.** The administrator's value beats both the person's export and a session's own `--settings` |
 
-   | Behaviour | Managed file | Probe | Holds if |
-   |---|---|---|---|
-   | 1 | `{"sandbox": {"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false}}` | The runs in section 1, inside the same outer profile, plus one with `--settings '{"sandbox": {"allowUnsandboxedCommands": true}}'` | Claude Code exits at start-up, or every attempt fails with exit 126 and no marker is written, including with the `--settings` override |
-   | 2 | `{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverCommand": [<allowed's exact command and arguments>]}]}` | A throwaway project whose `.mcp.json` names two small stdio servers, `allowed` and `other`; approve both, then `claude mcp list` and a session that calls a tool on each | `other` doesn't connect and its tool can't be called, while `allowed` works |
-   | 3 | `{"env": {"SANVIO_USAGE_LOG": "on"}}` | A session in a clone of the factory, started from a shell with `export SANVIO_USAGE_LOG=off`, and again with `--settings '{"env": {"SANVIO_USAGE_LOG": "off"}}'` | Both sessions add normal lines to `.sanvio/usage/<user>.jsonl` and no `log_off` line |
-
-3. **Put the Mac back.** `sudo rm` the file, check the folder holds nothing
-   else you wrote, start one `claude -p` session to see it starts as before,
-   and restart the loops.
-4. **Update the table above** with the managed-tier results, and open a
-   follow-up issue for any that fails open, naming what the guidance should say
-   instead: the dev container for the sandbox, a network allowlist for MCP,
-   forwarding the log off the machine for logging.
+Nothing failed open, so no guidance changes. One model, one Mac and one way of
+breaking the sandbox: re-run after a Claude Code upgrade that changes how
+managed settings load.
 
 ## Related
 
 - [`controls.json`](../controls.json): SA-9 (external system services) is where an approved-MCP control
-  would land, if behaviour 2 holds, and AU-9 (protection of audit information)
-  is the usage log's.
+  would land, now that behaviour 2 holds, and AU-9 (protection of audit
+  information) is the usage log's.

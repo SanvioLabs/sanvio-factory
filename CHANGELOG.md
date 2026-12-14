@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-14: Three managed settings hold on the administrator's file
+
+[`docs/managed-settings-tested.md`](docs/managed-settings-tested.md) now records the run #632 asked for, on the real managed-settings file in `/Library/Application Support/ClaudeCode/`. All three hold on Claude Code 2.1.346: the sandbox refusing a command it can't sandbox, even when a session's own `--settings` allows unsandboxed commands; a managed MCP allowlist keeping an unlisted server from connecting; and a managed `env` value keeping the usage log on over a person's `export SANVIO_USAGE_LOG=off`. The sandbox holds shell commands only: file tools are held by permissions and the guard.
+
+Files: [`docs/managed-settings-tested.md`](docs/managed-settings-tested.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing. To keep the usage log on or hold a team to approved MCP servers, an administrator's managed file is now a tested way to do it.
+
 ## 2026-12-13: Ticket check
 
 Before the context reader and Shape, a reader now checks every ticket against itself and the repository. It looks for two statements that can't both hold: two in the ticket, or one the repository contradicts, such as a path in Scope that doesn't hold what the ticket says. A conflict writes no plan: the issue is blocked with a comment quoting both statements and asking which holds, and the history line's `reason` is `ticket-conflict`. The answer is in `.loop/issue-N/ticket-check.md`, `loop.log` has a `TICKETCHECK` line, and its usage is under the step `ticket-check`. A check that fails or gives no verdict goes on as if the ticket were consistent. It costs one read-only agent run each time Shape runs.
