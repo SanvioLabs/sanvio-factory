@@ -101,10 +101,15 @@ skill checks them and asks before it labels.
   with nobody watching, so nothing in a ticket can make it stop and ask.
 - Its dependencies can be left to the loop. It waits until each `Depends on
   #N` line's issues, and each issue GitHub lists as blocking it, are closed
-  as completed, so `loop-ready` can go on a dependent issue straight away. One
-  closed as not planned, a number that isn't an issue, or a cycle blocks it
-  with a comment. The loop doesn't read priority: of the issues with nothing
-  left to wait for, it takes the lowest-numbered.
+  as completed, and each pull request the line names is merged into `base`, so
+  `loop-ready` can go on a dependent issue straight away. Write another
+  repo's issue or pull request as `owner/repo#N`: the loop reads it there, and
+  it counts once a merged change closed it, or once it merged. One closed as
+  not planned, a pull request closed without merging or merged into another
+  branch, a number that's neither an issue nor a pull request, a repo the
+  loop's token can't read, or a cycle blocks it with a comment. The loop
+  doesn't read priority: of the issues with nothing left to wait for, it takes
+  the lowest-numbered.
 - It isn't assigned to someone else.
 - It carries exactly one type label: `bug`, `enhancement`, `documentation` or
   `chore`.
