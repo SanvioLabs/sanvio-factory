@@ -23,6 +23,8 @@ session, outside the sandbox. This spec closes that route, the first of the two
 #995 names, by giving every loop session only the settings the loop passes it.
 The second route, writes outside the worktree, is #1009.
 
+**Parked 2026-12-13 (Pat).** #1009 holds test commands from writing the worktree's [`.claude/`](../../../.claude/) and `.mcp.json`, and Claude Code 2.1.346 refuses its own sessions those writes (Q4), so the route is closed today and #995 is closed. Build this if a Claude Code upgrade lets a headless session write either again: re-measure as Q4 describes after each upgrade.
+
 ## Problem
 
 A caller project's build and tester sessions run with
