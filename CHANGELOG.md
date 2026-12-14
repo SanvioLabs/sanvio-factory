@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Test commands can't write what runs later in your home folder or worktree
+
+`test_command`, `generate_command` and `setup_command` in the Mac sandbox can still read, but no longer write, the files in your home folder that run later as you with no sandbox: Claude Code's `~/.claude` and `~/.claude.json`, the shells' startup files, login items under `~/Library/LaunchAgents`, and the settings of other coding agents and editors. This holds with `sandbox_strict` on or off; under strict, `~/.claude` could be written before. Nor can they write their worktree's own [`.claude/`](.claude/) or `.mcp.json`, which the next Claude Code session there loads, hooks included. Claude Code already refuses those writes from its own sessions, measured on 2.1.346, so a test command was the way left. Between them, these close both routes #995 names. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) lists every path.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** if a project's tests write one of these files, such as a test that sets up a shell profile or a `.mcp.json`, point it at a temporary folder instead; under the sandbox the write now fails with `Operation not permitted`.
+
 ## 2026-12-13: Warn about network_allow entries anyone can register under
 
 When `run` starts, each `network_allow` entry that anyone can register a host under, such as `github.io`, `pages.dev`, `herokuapp.com` or `co.uk`, gets one `WARN` line in `loop.log`. Allowing one lets the loop's agents reach any host someone puts there, so an allowed name could carry data out. The loop already refused a one-label entry such as `com`, and these passed that check. The list is short and built in, `SHARED_SUFFIXES` in [`scripts/loop.py`](scripts/loop.py), not the full Public Suffix List. A name under one, such as `myorg.github.io`, isn't warned about, and the run carries on either way.

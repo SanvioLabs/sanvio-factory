@@ -2752,6 +2752,17 @@ SANDBOX_NEVER_ALLOWED = (".loop",)
 # extensions.worktreeConfig turns on. sandbox_allow never names one: none is on the two lists above.
 SANDBOX_ROOT_WRITE_DENIED = ("loop.json", "scripts", ".claude", ".githooks", "AGENTS.md", "steering",
                              ".git/config", ".git/hooks", ".git/commondir", ".git/config.worktree")
+# What those commands may read but not write under the home folder (#995): what runs later, as the person and
+# outside any sandbox, when it's there. Claude Code's settings, hooks and config, which every session on the
+# machine loads; the shells' startup files; login items; and the other coding agents' and editors' settings.
+SANDBOX_HOME_WRITE_DENIED = (".claude", ".claude.json", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
+                             ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish",
+                             ".config/autostart", "Library/LaunchAgents", ".codex", ".gemini", ".kiro",
+                             ".config/goose", ".cursor", ".vscode")
+# What those commands may not write in their own worktree (#995): the project settings and MCP servers the next
+# Claude Code session there loads, hooks included, which run outside the sandbox. Claude Code keeps its own
+# sessions from writing them (measured on 2.1.346: both are "sensitive" in -p); a test command isn't one.
+TREE_SESSION_HELD = (".claude", ".mcp.json")
 # What git reads from the home folder whatever GIT_CONFIG_GLOBAL says: its default ignore and attributes files
 # under ~/.config/git, or XDG_CONFIG_HOME's git folder. It warns on every command where reading one is refused,
 # so in the sandbox both point at /dev/null instead.
@@ -2988,14 +2999,20 @@ def sandbox_denials(home, root, environ=None, extra=(), allow=()):
     return resolved_denials(paths)
 
 
+def tree_session_held(tree):
+    """TREE_SESSION_HELD in tree, which a sandboxed command there may not write (#995)."""
+    return [Path(tree) / name for name in TREE_SESSION_HELD]
+
+
 def sandbox_write_denials(home, root, extra=()):
     """(the paths sandbox_profile() denies writing but not reading, the folders it guards from unlinking for
     them): SANDBOX_ROOT_WRITE_DENIED under root, resolved and guarded as sandbox_denials() does root's paths,
-    then each path in extra, guarded from root's base where it's under root, home where it's under home, and /
+    then SANDBOX_HOME_WRITE_DENIED under home, guarded from home (#995), then each path in extra, guarded from root's base where it's under root, home where it's under home, and /
     otherwise, so no folder that holds it can be renamed aside and another put in its place (#811)."""
     home_real, root_real = Path(home).resolve(), Path(root).resolve()
     root_base = Path(home) if root_real == home_real or home_real in root_real.parents else Path(root)
     paths = [(Path(root) / name, root_base) for name in SANDBOX_ROOT_WRITE_DENIED]
+    paths += [(Path(home) / name, Path(home)) for name in SANDBOX_HOME_WRITE_DENIED]
     for path in extra:
         real = Path(path).resolve()
         paths.append((Path(path), root_base if real == root_real or root_real in real.parents
@@ -7200,7 +7217,8 @@ class Loop:
         """sandbox_profile() for a default-sandbox command in tree: sandbox_allow's names let through, and tree's
         git held as tree_git_held() and tree_git_areas() say (#811)."""
         areas, back = self.tree_git_areas(tree)
-        return sandbox_profile(Path.home(), self.root, allow=allow, write_extra=self.tree_git_held(tree),
+        return sandbox_profile(Path.home(), self.root, allow=allow,
+                               write_extra=self.tree_git_held(tree) + tree_session_held(tree),
                                write_areas=areas, write_back=back)
 
     def tree_git_folders(self, tree):
@@ -8174,7 +8192,7 @@ class Loop:
             git_dir = worktree_git_dir(tree, self.repo)
             writable = [tree, scratch, git_dir] + let + extra
             # #714: what the loop's own git reads there, outside the sandbox, stays as it was.
-            held = [git_dir / name for name in STRICT_GIT_HELD] + [Path(tree) / ".git"]
+            held = [git_dir / name for name in STRICT_GIT_HELD] + [Path(tree) / ".git"] + tree_session_held(tree)
             profile = sandbox_profile(home, self.root, allow=allow, strict=True, writable=writable,
                                       network=self.cfg.get("sandbox_network", DEFAULTS["sandbox_network"]),
                                       held=held, held_folders=[git_dir], no_git_under=[tree],
