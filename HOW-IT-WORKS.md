@@ -819,12 +819,22 @@ To give a ticket a new dependency, add it yourself first:
 - Commit the dependency and its lockfile straight to `base`, and the ticket
   needs nothing more. Or open an issue for it, leave `loop-ready` off it, and
   merge a pull request that says `Closes #N`. Then put `Depends on #N` on the
-  ticket, naming that issue rather than the pull request: the loop blocks a
-  number that isn't an issue, or an issue closed by hand. On a `base` that
+  ticket, naming either that issue or the pull request. A pull request counts
+  once it's merged into `base`, and the ticket waits while it's open. One
+  closed without merging, or merged into another branch, blocks the ticket, as
+  does a number that's neither, or an issue closed by hand. On a `base` that
   isn't the default branch, a merged pull request into `base` whose body closes
   the issue counts. Only the 200 most recently opened pull requests merged into
   `base` are read, so an older dependency is refused until someone takes the
   `Depends on` line out.
+- A dependency in another GitHub repo is written `owner/repo#N`, and the loop
+  reads it in that repo. A pull request there counts once it's merged into any
+  branch. An issue there counts once a merged change closed it: a commit on its
+  closed event, or a merged pull request GitHub lists as closing it. This
+  repo's merged pull requests aren't searched for it. Either one waits while
+  it's open. A repo the loop's token can't read blocks the ticket, with a
+  comment naming the repo. Written `repo #N`, with a space, it's still this
+  repo's `#N`. On Azure Boards, `owner/repo#N` isn't read.
 - If the ticket has already blocked, its old checkout and branch are reused as
   they are when it's relabelled, without your dependency. Remove both first,
   `git worktree remove <worktree_dir>/issue-N` then `git branch -D

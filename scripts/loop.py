@@ -515,6 +515,8 @@ CLOSED_BY_QUERY = """query($owner: String!, $name: String!, $n: Int!) {
 # out of both. It isn't a sandbox: on a Mac, Loop.own_command runs the test, generate and setup commands in one.
 SECRET_ENV = names.SECRET_ENV  # one copy, in names.py, which usage_scrub.py reads too
 DEPENDS_ON = re.compile(r"(?im)^\s*depends on\b.*$")
+DEPENDS_HERE = re.compile(r"(?<![\w./-])#(\d+)")  # this repo's #N on a Depends on line
+DEPENDS_THERE = re.compile(r"(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)")  # another repo's owner/repo#N on one
 SCOPE = re.compile(r"(?ims)^##[ \t]+scope[ \t]*$(.*?)(?=^#{1,2}\s|\Z)")  # a ticket's Scope section
 SCOPE_IN = re.compile(r"(?is)\*\*in:\*\*(.*?)(?=\*\*out:\*\*|\Z)")  # the In half of it
 # The sections a caller's issue needs before any agent reads it, each a ## heading with text under it, read the
@@ -1858,10 +1860,21 @@ def ready(issues, me, cfg):
 
 
 def depends_on(body):
-    """The issue numbers on an issue's "Depends on" lines, lowest first, each once."""
+    """This repo's issue numbers on an issue's "Depends on" lines, lowest first, each once.
+
+    A #N counts only when it doesn't follow a word character, a dot, a slash or a hyphen, so the #12 in
+    owner/repo#12 is another repo's (depends_elsewhere) and never this one's #12."""
     found = set()
     for line in DEPENDS_ON.findall(body or ""):
-        found.update(int(n) for n in re.findall(r"#(\d+)", line))
+        found.update(int(n) for n in DEPENDS_HERE.findall(line))
+    return sorted(found)
+
+
+def depends_elsewhere(body):
+    """The ("owner/repo", N) pairs an issue's "Depends on" lines name as owner/repo#N, sorted, each once."""
+    found = set()
+    for line in DEPENDS_ON.findall(body or ""):
+        found.update((repo, int(n)) for repo, n in DEPENDS_THERE.findall(line))
     return sorted(found)
 
 
@@ -6201,24 +6214,29 @@ class GitHubTracker(GitHubSide):
         return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
                        "-F", "n={}".format(number), "-f", "query=" + ISSUE_QUERY)
 
-    def issue(self, number):
-        """The issue as GitHub's REST API has it, as JSON; a missing one fails with HTTP 404 in the output."""
-        return self.gh("api", "repos/{owner}/{repo}/issues/" + str(number))
+    def issue(self, number, repo=None):
+        """The issue as GitHub's REST API has it, as JSON; a missing one fails with HTTP 404 in the output.
+        In repo, OWNER/NAME, when given; this repo's otherwise. So for closing_commits() and closed_by()."""
+        return self.gh("api", "repos/{}/issues/{}".format(repo or "{owner}/{repo}", number))
 
     def blocked_by(self, number):
         """The numbers of the issues GitHub lists as blocking the issue, one a line."""
         return self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(number) +
                        "/dependencies/blocked_by", "--jq", ".[].number")
 
-    def closing_commits(self, number):
+    def closing_commits(self, number, repo=None):
         """For each time the issue was closed, in order, the commit that closed it, or an empty line."""
-        return self.gh("api", "--paginate", "repos/{owner}/{repo}/issues/" + str(number) + "/timeline",
+        return self.gh("api", "--paginate", "repos/{}/issues/{}/timeline".format(repo or "{owner}/{repo}", number),
                        "--jq", '.[] | select(.event=="closed") | .commit_id // ""')
 
-    def closed_by(self, number):
+    def closed_by(self, number, repo=None):
         """CLOSED_BY_QUERY's answer for the issue, as JSON."""
-        return self.gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
-                       "-F", "n={}".format(number), "-f", "query=" + CLOSED_BY_QUERY)
+        if repo:
+            owner, name = repo.split("/", 1)
+            where = ["-f", "owner=" + owner, "-f", "name=" + name]
+        else:
+            where = ["-F", "owner={owner}", "-F", "name={repo}"]
+        return self.gh("api", "graphql", *where, "-F", "n={}".format(number), "-f", "query=" + CLOSED_BY_QUERY)
 
     def comment(self, number, text):
         """One comment on the issue."""
@@ -6254,8 +6272,17 @@ class GitHubCodeHost(GitHubSide):
                        "--limit", "200", "--json", "number,body")
 
     def fork_repo(self, fork):
-        """The fork, OWNER/NAME, as GitHub's REST API has it, as JSON."""
+        """The fork, OWNER/NAME, as GitHub's REST API has it, as JSON. Any repo by OWNER/NAME, so a Depends on
+        line's other repo too: one the loop's token can't see fails with HTTP 404 in the output, as a missing
+        one does."""
         return self.gh("api", "repos/" + fork)
+
+    def pr_merged(self, number, repo=None):
+        """The pull request as GitHub's REST API has it, as JSON: state, open or closed, merged, true or false, and
+        base.ref, the branch it went to. In repo, OWNER/NAME, when given; this repo's otherwise. The REST path
+        rather than gh pr view, which a pinned repo's -R would point back at this repo."""
+        return self.gh("api", "repos/{}/pulls/{}".format(repo or "{owner}/{repo}", number),
+                       "--jq", "{state: .state, merged: .merged, base: {ref: .base.ref}}")
 
     def open_prs(self, branch, fields):
         """A JSON list of the open pull requests from branch, with fields."""
@@ -6676,6 +6703,10 @@ class AzureCodeHost(AzureSide):
     def merged_prs(self, base):
         """None: a work item names its pull requests by link, which closing_commits() read, not in their text."""
         return 0, "[]"
+
+    def pr_merged(self, number, repo=None):
+        """Never asked: a Depends on number on Azure Boards is always a work item, never a pull request."""
+        return 1, "a pull request on a Depends on line is read only on GitHub"
 
     def ready_to_run(self):
         """None, or why the loop can't run here, checked before it takes anything (REQ-010): az signed in, the
@@ -10056,22 +10087,29 @@ class Loop:
     def dependencies(self, number, body, busy=()):
         """What this issue waits on, from its "Depends on" lines and the issues GitHub lists as blocking it.
 
-        ("ok", []) when nothing is left, ("wait", [open numbers]), ("block", why) when one can never be
+        ("ok", []) when nothing is left, ("wait", [what's open]), ("block", why) when one can never be
         met, or ("error", gh's output) when GitHub couldn't say. Each issue is read once per call.
         One in busy, which a worker here is still on, counts as open whatever GitHub says.
-        """
-        found = {}  # number -> the issue as GitHub has it, or None for one that isn't there
 
-        def read(n):
-            if n not in found:
-                code, out = self.tracker.issue(n)
+        A #N that is a pull request counts once it's merged into base and waits while it's open. On GitHub, an
+        owner/repo#N is read in that repo: a pull request there counts once it's merged into any branch, an issue
+        once a merged change closed it. What's open is listed as a number for this repo's, and as "owner/repo#N"
+        for another's.
+        """
+        found = {}  # number, or "owner/repo#N" -> the issue as GitHub has it, or None for one that isn't there
+        base = self.cfg["base"]
+
+        def read(n, repo=None):
+            key = "{}#{}".format(repo, n) if repo else n
+            if key not in found:
+                code, out = self.tracker.issue(n, repo) if repo else self.tracker.issue(n)
                 if code != 0 and "HTTP 404" in out:
-                    found[n] = None
+                    found[key] = None
                 elif code != 0:
                     raise LookupError(out)
                 else:
-                    found[n] = json.loads(out)
-            return found[n]
+                    found[key] = json.loads(out)
+            return found[key]
 
         def needs(n, text):
             code, out = self.tracker.blocked_by(n)
@@ -10079,22 +10117,23 @@ class Loop:
                 raise LookupError(out)
             return sorted(set(depends_on(text)) | {int(w) for w in out.split() if w.isdigit()})
 
-        def merged(n):
+        def merged(n, repo=None):
             """Whether a merged change closed n the last time it was closed, not a hand.
 
             A commit on the last closed event says so. Without one, a merged pull request GitHub lists as
             closing n says so: a pull request merged with "Closes #n" can close it with no commit on the event.
             GitHub fills in those references only for the default branch, so failing that, a merged pull
-            request into base whose body closes n says so. That list is the 200 most recently opened.
+            request into base whose body closes n says so. That list is the 200 most recently opened, and
+            only this repo's, so it's never read for another repo's issue.
             The jq runs once per page with --paginate, so the last closed event is the last line out.
             """
-            code, out = self.tracker.closing_commits(n)
+            code, out = self.tracker.closing_commits(n, repo) if repo else self.tracker.closing_commits(n)
             if code != 0:
                 raise LookupError(out)
             lines = out.splitlines()
             if lines and lines[-1].strip():
                 return True
-            code, out = self.tracker.closed_by(n)
+            code, out = self.tracker.closed_by(n, repo) if repo else self.tracker.closed_by(n)
             if code != 0:
                 raise LookupError(out)
             try:
@@ -10103,11 +10142,54 @@ class Loop:
                 raise LookupError(out)
             if any(pr.get("merged") for pr in prs):
                 return True
-            code, out = self.code_host.merged_prs(self.cfg["base"])
+            if repo:
+                return False
+            code, out = self.code_host.merged_prs(base)
             if code != 0:
                 raise LookupError(out)
             closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{}\b".format(n), re.IGNORECASE)
             return any(closes.search(pr.get("body") or "") for pr in json.loads(out))
+
+        def pull_verdict(name, n, repo=None):
+            """None once the pull request counts, "wait" while it's open, or why it never will. Here, it counts
+            merged into base; in another repo, where base means nothing, merged into any branch."""
+            code, out = self.code_host.pr_merged(n, repo)
+            if code != 0:
+                raise LookupError(out)
+            pr = json.loads(out)
+            if pr.get("merged"):
+                into = (pr.get("base") or {}).get("ref")
+                if repo or into == base:
+                    return None
+                return ("{0} was merged into {1}, not {2}, so its work isn't on {2}. Name the change that brings it "
+                        "to {2} on the `Depends on` line instead").format(name, into, base)
+            if pr.get("state") == "open":
+                return "wait"
+            return ("{0} is a pull request that was closed without merging, so its work won't land from it. Name the "
+                    "change that does its work on the `Depends on` line instead, or take {0} off it").format(name)
+
+        def issue_verdict(name, n, got, repo=None):
+            """None once the closed issue counts, or why it never will."""
+            # No reason at all is an issue closed before GitHub recorded one: closed the plain way.
+            reason = got.get("state_reason")
+            if reason not in (None, "completed"):
+                return "{} was closed as {}".format(name, reason.replace("_", " "))
+            # Closed as completed counts only when a merged change closed it: by hand, its work isn't in.
+            if merged(n, repo):
+                return None
+            if repo:
+                return ("{0} was closed without a merged change. Reopen it and merge its work, or take the "
+                        "`Depends on {0}` line out if its work is already done").format(name)
+            return ("{0} was closed without a merged change, so its work isn't on {1}. Reopen it and merge its work, "
+                    "or take the `Depends on {0}` line out if the work is already on {1}").format(name, base)
+
+        def verdict(name, n, got, repo=None):
+            """None once it counts, "wait" while it's open, or why it never will."""
+            if got.get("pull_request"):
+                return pull_verdict(name, n, repo)
+            if got.get("state") == "closed":
+                return issue_verdict(name, n, got, repo)
+            return "wait"
 
         def is_open(got):
             return bool(got) and not got.get("pull_request") and got.get("state") == "open"
@@ -10116,22 +10198,39 @@ class Loop:
             direct = needs(number, body)
             if number in direct:
                 return "block", "it depends on itself"
+            waits = []
             for d in direct:
                 got = read(d)
-                if got is None or got.get("pull_request"):
+                if got is None:
                     return "block", "#{} isn't an issue".format(d)
-                # No reason at all is an issue closed before GitHub recorded one: closed the plain way.
-                reason = got.get("state_reason")
-                if got.get("state") == "closed" and reason not in (None, "completed"):
-                    return "block", "#{} was closed as {}".format(d, reason.replace("_", " "))
-                # Closed as completed counts only when a merged change closed it: by hand, its work isn't in.
-                if got.get("state") == "closed" and not merged(d):
-                    return "block", ("#{0} was closed without a merged change, so its work isn't on {1}. Reopen "
-                                     "it and merge its work, or take the `Depends on #{0}` line out if the work "
-                                     "is already on {1}").format(d, self.cfg["base"])
-            waits = [d for d in direct if d in busy or is_open(read(d))]
-            # Follow what each open dependency waits on in turn: if it comes back here, none can start.
-            seen, todo = set(waits), [(d, d) for d in waits]
+                why = verdict("#{}".format(d), d, got)
+                if why not in (None, "wait"):
+                    return "block", why
+                if why == "wait" or d in busy:
+                    waits.append(d)
+            # Another repo's issue is read only on GitHub: on Azure Boards every Depends on number is a work item.
+            for repo, n in depends_elsewhere(body) if isinstance(self.tracker, GitHubTracker) else []:
+                name = "{}#{}".format(repo, n)
+                got = read(n, repo)
+                if got is None:
+                    # A repo the token can't see answers 404 as a missing one does: reading the repo says which.
+                    code, out = self.code_host.fork_repo(repo)
+                    if code != 0 and "HTTP 404" in out:
+                        return "block", ("the loop's token can't read {0}, so it can't tell whether {1} is done. "
+                                         "Give it read access to {0}, or take {1} off the `Depends on` line").format(
+                                             repo, name)
+                    if code != 0:
+                        raise LookupError(out)
+                    return "block", "{} isn't an issue".format(name)
+                why = verdict(name, n, got, repo)
+                if why not in (None, "wait"):
+                    return "block", why
+                if why == "wait":
+                    waits.append(name)
+            # Follow what each open issue here waits on in turn: if it comes back here, none can start. A pull
+            # request, or another repo's issue, is never followed.
+            follow = [d for d in waits if isinstance(d, int) and not read(d).get("pull_request")]
+            seen, todo = set(follow), [(d, d) for d in follow]
             while todo:
                 start, n = todo.pop()
                 for m in needs(n, read(n).get("body")):
@@ -10159,11 +10258,13 @@ class Loop:
             else:
                 self.block(number, "not taken: " + detail)
         elif verdict == "wait":
-            self.log_once("WAITING", "on " + ", ".join("#{}".format(d) for d in detail), number)
+            named = (d if isinstance(d, str) else "#{}".format(d) for d in detail)
+            self.log_once("WAITING", "on " + ", ".join(named), number)
             with self.write_lock:
                 for row in self.status["queue"]:
                     if row["number"] == number:
-                        row["waiting_on"] = detail
+                        # Numbers only, as the factory-floor mod reads them: another repo's waits are in the log.
+                        row["waiting_on"] = [d for d in detail if isinstance(d, int)]
                 self.save_status()
         elif verdict == "error":
             self.log_once("ERROR", "could not read its dependencies: " + detail.strip()[:200], number)
