@@ -47,6 +47,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 A skill case's `case.json` can now hold `must_block`, texts in `must_find`'s format whose finding has to carry `**Kind:** blocks`. A finding that names the problem but grades it a nit, or has no `**Kind:**` line, fails the case as `graded nit:`, so a review that spots a bug and waves it through no longer passes. `02-empty-except`, `03-hardcoded-password` and `10-skipped-payment-record` use it, so a `--baseline` against a run saved before this change can show them newly failing. An agent case that sets `must_block` stops the load with an error naming its folder, since an agent's findings carry a Severity, not a Kind. A finding's **Kind:** line directly under its **Where:** line now stays with that finding when no blank line separates it from the next.
 
 **Needs:** 2026-12-04: Eval cases from a real commit
+**Controls:** AC-5, prompt-injection
 
 Files: [`scripts/eval_agents.py`](scripts/eval_agents.py), [`examples/ci/evals/02-empty-except/case.json`](examples/ci/evals/02-empty-except/case.json), [`examples/ci/evals/03-hardcoded-password/case.json`](examples/ci/evals/03-hardcoded-password/case.json), [`examples/ci/evals/10-skipped-payment-record/case.json`](examples/ci/evals/10-skipped-payment-record/case.json), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
 
