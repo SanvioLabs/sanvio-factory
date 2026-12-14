@@ -230,6 +230,7 @@ class Provisioning(unittest.TestCase):
         board = json.loads(render.floor())
         (box,) = board["panels"]
         self.assertEqual((box["type"], box["title"], box["repeat"]), ("table", "$node", "node"))
+        self.assertGreaterEqual(box["gridPos"]["h"], 14)  # 12 lines before it scrolls; 11 cut off a busy machine's last
         self.assertEqual([v["name"] for v in board["templating"]["list"]], ["node"])
         self.assertEqual(board["templating"]["list"][0]["query"], render.NODES)
         text = box["targets"][0]["rawSql"]

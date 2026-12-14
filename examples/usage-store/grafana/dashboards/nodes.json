@@ -15,7 +15,7 @@
       "title": "$node",
       "description": "A box for each node, as of its latest heartbeat: its status, what each of its loops is doing (the step, issue and round, and how long it has been at that step), the issues waiting, its runs and pull requests over the last 7 days, its Claude plan, and when it last reported. A node that hasn't reported for 30 minutes is silent. Factory health has the same loops as a table, with links to GitHub.",
       "gridPos": {
-        "h": 11,
+        "h": 14,
         "w": 8,
         "x": 0,
         "y": 0

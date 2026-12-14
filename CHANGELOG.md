@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Factory nodes' boxes hold twelve lines
+
+Each box on *Factory nodes* is taller, so a machine with several loops shows every line, *Reported* included, without scrolling inside the box.
+
+**Needs:** 2026-12-13: Factory nodes' lines are all one height
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/nodes.json`](examples/usage-store/grafana/dashboards/nodes.json), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** rebuild your usage store's Grafana image.
+
 ## 2026-12-13: Factory nodes' lines are all one height
 
 Each box on *Factory nodes* is now a table with no header, so every line is the same height whatever the number of lines, and a colored line is colored across the whole row. A stat panel stretched its lines to fill the box, so a box with few lines had tall, spread-out ones.
