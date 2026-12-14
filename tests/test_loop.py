@@ -8871,6 +8871,7 @@ class TestSandbox(unittest.TestCase):
         self.assertEqual(self.denied(profile), expected)
         # One rule a line, and every " or \ in a path escaped: unescaped, the patterns above couldn't match them.
         written = [str((root / n).resolve()) for n in loop.SANDBOX_ROOT_WRITE_DENIED]
+        written += [str((home / n).resolve()) for n in loop.SANDBOX_HOME_WRITE_DENIED]  # #995
         self.assertEqual(self.written(profile), written)
         self.assertEqual(len(profile.splitlines()), 1 + len(expected) + len(written) + len(self.guarded(profile)))
         self.assertIn('\\"quoted\\" \\\\ name', profile)
@@ -9183,6 +9184,53 @@ class TestSandbox(unittest.TestCase):
         self.assertEqual((root / ".git" / "config").read_text(), config)
         for path in ("scripts/x", ".git/hooks/pre-push", ".git/commondir", ".git/config.worktree"):
             self.assertFalse((root / path).exists(), path)
+
+    def test_on_a_real_mac_a_command_cant_write_what_runs_later_in_the_home_folder_and_can_read_it(self):
+        """#995, run live: Claude Code's settings, a shell's startup file and a login item, written by a test
+        command, would run later as the person with no sandbox. Strict or not."""
+        self.real_sandbox()
+        home, root, tree = self.root / "home", self.root / "home" / "factory", self.root / "trees" / "issue-1"
+        files = {".claude/settings.json": "{}\n", ".zshrc": "# rc\n",
+                 "Library/LaunchAgents/a.plist": "<plist/>\n",
+                 ".vscode/extensions/e.js": "// e\n"}
+        for name, text in files.items():
+            (home / name).parent.mkdir(parents=True, exist_ok=True)
+            (home / name).write_text(text)
+        root.mkdir(parents=True)
+        (tree / ".claude").mkdir(parents=True)
+        (tree / ".claude" / "settings.json").write_text("{}\n")
+        refused = ['echo x >> "{h}/.claude/settings.json"', 'mkdir -p "{h}/.claude/hooks"',
+                   # The next Claude Code session in the worktree loads these, hooks and all.
+                   "echo x >> .claude/settings.json", "mkdir -p .claude/hooks", "echo x > .mcp.json",
+                   "mv .claude moved",
+                   'echo x > "{h}/.claude.json"',
+                   'echo x >> "{h}/.zshrc"', 'echo x > "{h}/.bash_profile"', 'echo x > "{h}/.profile"',
+                   'echo x > "{h}/Library/LaunchAgents/b.plist"', 'echo x >> "{h}/.vscode/extensions/e.js"',
+                   'mv "{h}/.claude" "{h}/moved"', 'rm "{h}/.zshrc"', 'echo x >> "{h}/.ZSHRC"']
+        allowed = ['cat "{h}/.claude/settings.json" "{h}/.zshrc" .claude/settings.json', 'echo x > "{h}/notes.txt"',
+                   "echo x > notes.txt",
+                   'mkdir -p "{h}/.cache/tool" && echo x > "{h}/.cache/tool/x"']
+        for strict in (False, True):
+            lp = loop.Loop(root, dict(loop.DEFAULTS, sandbox_strict=strict, sandbox_write_allow=["~/.cache"]
+                                      if strict else []))
+            with self.at_home(home):
+                for command in refused:
+                    with self.subTest(command=command, strict=strict):
+                        code, out = lp.own_command(command.format(h=home), tree)
+                        self.assertNotEqual(code, 0, out)
+                        self.assertIn("Operation not permitted", out)
+                if not strict:  # strict denies writing the home folder anyway, but what write_allow names
+                    for command in allowed:
+                        with self.subTest(command=command):
+                            code, out = lp.own_command(command.format(h=home), tree)
+                            self.assertEqual(code, 0, out)
+        for name, text in files.items():
+            self.assertEqual((home / name).read_text(), text, name)
+        for path in (".claude/hooks", ".claude.json", ".bash_profile", ".profile", "Library/LaunchAgents/b.plist"):
+            self.assertFalse((home / path).exists(), path)
+        self.assertEqual((tree / ".claude" / "settings.json").read_text(), "{}\n")
+        for path in (".claude/hooks", ".mcp.json", "moved"):
+            self.assertFalse((tree / path).exists(), path)
 
     def test_a_worktrees_own_git_files_are_held_and_a_clones_own_git_folder_isnt(self):
         """#811: in the default sandbox, tree's .git file and STRICT_GIT_HELD in its git folder can't be written,
@@ -9903,6 +9951,7 @@ class TestSandboxStrict(unittest.TestCase):
                 self.assertFalse(scratch.exists())
                 held = [git_dir / name for name in ("commondir", "gitdir", "config", "config.worktree", "hooks")]
                 held.append(tree / ".git")
+                held += [tree / ".claude", tree / ".mcp.json"]  # #995
                 expected = loop.sandbox_profile(Path.home(), factory, allow=allow, strict=True,
                                                 writable=[tree, str(scratch), git_dir] + more,
                                                 network=cfg.get("sandbox_network", "any"), held=held,
@@ -16236,6 +16285,26 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write* (subpath "/nowhere-639/home/work/factory/.git/hooks"))
 (deny file-write* (subpath "/nowhere-639/home/work/factory/.git/commondir"))
 (deny file-write* (subpath "/nowhere-639/home/work/factory/.git/config.worktree"))
+(deny file-write* (subpath "/nowhere-639/home/.claude"))
+(deny file-write* (subpath "/nowhere-639/home/.claude.json"))
+(deny file-write* (subpath "/nowhere-639/home/.zshrc"))
+(deny file-write* (subpath "/nowhere-639/home/.zshenv"))
+(deny file-write* (subpath "/nowhere-639/home/.zprofile"))
+(deny file-write* (subpath "/nowhere-639/home/.zlogin"))
+(deny file-write* (subpath "/nowhere-639/home/.zlogout"))
+(deny file-write* (subpath "/nowhere-639/home/.bashrc"))
+(deny file-write* (subpath "/nowhere-639/home/.bash_profile"))
+(deny file-write* (subpath "/nowhere-639/home/.bash_login"))
+(deny file-write* (subpath "/nowhere-639/home/.profile"))
+(deny file-write* (subpath "/nowhere-639/home/.config/fish"))
+(deny file-write* (subpath "/nowhere-639/home/.config/autostart"))
+(deny file-write* (subpath "/nowhere-639/home/Library/LaunchAgents"))
+(deny file-write* (subpath "/nowhere-639/home/.codex"))
+(deny file-write* (subpath "/nowhere-639/home/.gemini"))
+(deny file-write* (subpath "/nowhere-639/home/.kiro"))
+(deny file-write* (subpath "/nowhere-639/home/.config/goose"))
+(deny file-write* (subpath "/nowhere-639/home/.cursor"))
+(deny file-write* (subpath "/nowhere-639/home/.vscode"))
 (deny file-write-unlink (literal "/nowhere-639/home"))
 (deny file-write-unlink (literal "/nowhere-639/home/.config"))
 (deny file-write-unlink (literal "/nowhere-639/home/.m2"))
