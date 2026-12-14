@@ -549,7 +549,10 @@ class Due(Runs):
 
 
 TAG = "missing payment terms"
-BRANCH = "workflow/supplier-terms-missing-payment-terms-" + date.today().strftime("%Y%m%d")
+def branch():
+    """The branch a draft goes on today, read when a test runs, not when this file loads: a run that crosses
+    midnight would otherwise expect yesterday's."""
+    return "workflow/supplier-terms-missing-payment-terms-" + date.today().strftime("%Y%m%d")
 REASONS = {"not a recurring correction", "the worktree isn't on its branch", "the draft isn't committed",
            "the branch changes nothing", "it changes files outside the workflow's folder",
            "it adds a link or a submodule", "it changes what the workflow is checked by",
@@ -581,7 +584,7 @@ class Drafted(Runs):
         self.git("init", "-q", "-b", "main")
         self.commit("the base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.git("checkout", "-q", "-b", BRANCH)
+        self.git("checkout", "-q", "-b", branch())
 
     def git(self, *args):
         done = subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c",
@@ -643,7 +646,7 @@ class Draft(Drafted):
     def setUp(self):
         super().setUp()
         self.git("checkout", "-q", "main")
-        self.git("branch", "-q", "-D", BRANCH)
+        self.git("branch", "-q", "-D", branch())
         agent = self.tmp / "fake-agent"
         agent.write_text(FAKE_AGENT.format(python=sys.executable))
         agent.chmod(0o755)
@@ -663,7 +666,7 @@ class Draft(Drafted):
         done = self.drafted()
         self.assertEqual(done.returncode, 0, done.stderr)
         (entry,) = self.held_lines()
-        self.assertEqual(self.git("rev-parse", "refs/heads/" + BRANCH).strip(), entry["commit"])
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + branch()).strip(), entry["commit"])
         changed = self.git("diff", "--name-only", "main", entry["commit"]).split()
         self.assertEqual(changed, [self.inside("skills/check-supplier-terms/SKILL.md")])
         seen = json.loads(self.log.read_text())
@@ -678,7 +681,7 @@ class Draft(Drafted):
         self.assertIn("```json", args[args.index("-p") + 1])
         self.assertEqual(self.local_state()[0], config)
         self.assertEqual(set(self.local_state()[1].splitlines()) - set(refs.splitlines()),
-                         {"refs/heads/{} {}".format(BRANCH, entry["commit"])})
+                         {"refs/heads/{} {}".format(branch(), entry["commit"])})
 
     def test_draft_runs_no_agent_without_a_recurring_correction(self):
         done = self.drafted()
@@ -694,7 +697,7 @@ class Draft(Drafted):
                 self.assertEqual(done.returncode, 1)
                 self.assertEqual(done.stderr.splitlines()[0], "not held: " + reason)
                 self.assertEqual(self.held_lines(), [])
-                self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+                self.assertEqual(self.git("branch", "--list", branch()).strip(), "")
 
     def test_draft_refuses_a_change_outside_the_folder_and_drops_its_branch(self):
         self.pattern()
@@ -702,7 +705,7 @@ class Draft(Drafted):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(done.stderr.splitlines()[0], "not held: it changes files outside the workflow's folder")
         self.assertEqual(self.held_lines(), [])
-        self.assertEqual(self.git("branch", "--list", BRANCH).strip(), "")
+        self.assertEqual(self.git("branch", "--list", branch()).strip(), "")
         self.assertEqual((self.repo / "scripts" / "tool.py").read_text(), "print('a script outside the workflow')\n")
 
 
@@ -712,7 +715,7 @@ class Hold(Drafted):
 
     def test_branch_names_the_one_branch_a_draft_goes_on(self):
         done = self.run_it("branch", self.NAME, TAG)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, BRANCH))
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, branch()))
 
     def test_hold_keeps_a_drafted_change_waiting_for_a_yes_pinned_to_its_commit(self):
         self.pattern()
@@ -721,7 +724,7 @@ class Hold(Drafted):
         self.assertEqual(done.returncode, 0, done.stderr)
         [entry] = self.held_lines()
         self.assertEqual((entry["workflow"], entry["tag"], entry["branch"], entry["state"], entry["since"],
-                          entry["voted"]), (self.NAME, TAG, BRANCH, "propose", date.today().isoformat(), None))
+                          entry["voted"]), (self.NAME, TAG, branch(), "propose", date.today().isoformat(), None))
         self.assertEqual(entry["commit"], self.git("rev-parse", "HEAD").strip())
         self.assertEqual(len(entry["runs"]), 3)
         self.assertEqual(self.patterns(self.NAME)["patterns"], [])  # held, so it isn't drafted twice
@@ -1051,7 +1054,9 @@ else:
     sys.exit(1)
 """
 URL = "https://github.com/example/factory/pull/77"
-YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+def yesterday():
+    """Yesterday's date, read when a test runs, as branch() is."""
+    return (date.today() - timedelta(days=1)).isoformat()
 
 
 class Voted(Drafted):
@@ -1104,9 +1109,10 @@ class Voted(Drafted):
     def closed(self):
         """Proposed, and its day is over."""
         self.proposed()
-        self.asked(YESTERDAY)
+        self.asked(yesterday())
 
-    def answer(self, *labels, day=YESTERDAY, asked=YESTERDAY):
+    def answer(self, *labels, day=None, asked=None):
+        day, asked = day or yesterday(), asked or yesterday()
         question = "workflow-supplier-terms-missing-payment-terms-" + asked
         for n, label in enumerate(labels):
             with open(self.pulse / "answers" / "person{}.jsonl".format(n), "a") as out:
@@ -1195,7 +1201,7 @@ class Vote(Voted):
     def test_vote_still_open_or_decided_is_not_asked_again(self):
         self.proposed()
         self.assertEqual(self.act("propose", self.NAME, TAG).returncode, 1)
-        self.asked(YESTERDAY)
+        self.asked(yesterday())
         self.answer("Yes", "Yes", "Yes")
         self.assertEqual(self.act("propose", self.NAME, TAG).returncode, 1)
 
@@ -1278,13 +1284,13 @@ class PullRequest(Voted):
         done = self.act("open", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(URL, done.stdout)
-        pushed = subprocess.run(["git", "-C", str(self.remote), "rev-parse", "refs/heads/" + BRANCH],
+        pushed = subprocess.run(["git", "-C", str(self.remote), "rev-parse", "refs/heads/" + branch()],
                                 capture_output=True, text=True).stdout.strip()
         [entry] = self.held_lines()
         self.assertEqual(pushed, entry["commit"])
         self.assertEqual((entry["state"], entry["pr"]), ("opened", URL))
         [create] = [c for c in self.gh_calls() if c[:2] == ["pr", "create"]]
-        self.assertEqual(create[create.index("--head") + 1], BRANCH)
+        self.assertEqual(create[create.index("--head") + 1], branch())
         self.assertEqual(create[create.index("--base") + 1], "main")
         self.assertEqual(create[create.index("--repo") + 1], "example/factory")
         self.assertNotIn("main", self.remote_branches())  # only the change's branch was pushed
