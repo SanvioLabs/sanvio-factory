@@ -229,19 +229,21 @@ class Provisioning(unittest.TestCase):
     def test_the_floor_board_repeats_a_box_for_each_node_reading_only_that_node(self):
         board = json.loads(render.floor())
         (box,) = board["panels"]
-        self.assertEqual((box["type"], box["title"], box["repeat"]), ("stat", "$node", "node"))
+        self.assertEqual((box["type"], box["title"], box["repeat"]), ("table", "$node", "node"))
         self.assertEqual([v["name"] for v in board["templating"]["list"]], ["node"])
         self.assertEqual(board["templating"]["list"][0]["query"], render.NODES)
         text = box["targets"][0]["rawSql"]
         for source in ("heartbeats", "loop_beats", "loop_runs"):
             self.assertIn("FROM (SELECT * FROM {} WHERE node IN (${{node:sqlstring}}))".format(source), text)
             self.assertNotRegex(text, r"FROM {}\b(?! WHERE node)".format(source))
-        # Each row is a field named by its line: Grafana's stat matches fields by their display name, so a
-        # displayName per row hid every value ("No data").
-        (rows_to_fields,) = box["transformations"]
-        self.assertEqual(rows_to_fields["id"], "rowsToFields")
-        self.assertEqual(box["options"]["reduceOptions"]["fields"], "/.*/")
-        patterns = [m["options"]["pattern"] for m in box["fieldConfig"]["defaults"]["mappings"]]
+        # A table with no header: every line the same height, as a stat panel's weren't, and the whole row colored.
+        self.assertEqual((box["options"]["showHeader"], box["options"]["cellHeight"]), (False, "sm"))
+        overrides = {o["matcher"]["options"]: {p["id"]: p["value"] for p in o["properties"]}
+                     for o in box["fieldConfig"]["overrides"]}
+        self.assertEqual((overrides["node"], overrides["n"]), ({"custom.hidden": True}, {"custom.hidden": True}))
+        value = overrides["value"]
+        self.assertEqual(value["custom.cellOptions"], {"type": "color-background", "mode": "basic", "applyToRow": True})
+        patterns = [m["options"]["pattern"] for m in value["mappings"]]
         self.assertTrue(all(p.startswith("/") and p.endswith("/") for p in patterns), patterns)
         self.assertIn({"title": "Factory health", "type": "link", "url": "/d/factory-health", "icon": "dashboard"},
                       board["links"])
