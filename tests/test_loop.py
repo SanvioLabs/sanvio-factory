@@ -22809,6 +22809,26 @@ class TestTicketCheck(unittest.TestCase):
                                          "100; going on as CONSISTENT"])
         self.assertTrue((self.folder() / "plan.md").exists())
 
+    def test_a_run_over_the_budget_after_the_check_goes_on_as_consistent(self):
+        # Under the limit before the check; the stand-in puts the run over only for the first call after the check
+        # has written ticket-check.md, which is the call that reads its answer.
+        real, after = loop.Loop.over_budget, []
+
+        def over_budget(this, number):
+            if (self.folder() / "ticket-check.md").exists() and not after:
+                after.append(number)
+                return "used 150 tokens this run, over max_issue_tokens 100"
+            return real(this, number)
+        with mock.patch.object(loop.Loop, "over_budget", over_budget):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(after, [12])
+        self.assertEqual(self.started_steps(), ["ticket-check", "plan", "build", "review"])
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK used 150 tokens this run, over max_issue_tokens 100; "
+                                         "going on as CONSISTENT"])
+        self.assertTrue((self.folder() / "plan.md").exists())
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        self.assertIsNone(self.history()[0]["reason"])
+
     def test_a_check_stopped_over_the_budget_blocks_the_issue_with_nothing_planned(self):
         # No usage is reported here, so the reason is the one for a stop whose usage couldn't be written (#871).
         self.cfg["max_issue_tokens"] = 1_000_000
