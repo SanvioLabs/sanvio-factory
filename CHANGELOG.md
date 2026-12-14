@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Ticket check
+
+Before the context reader and Shape, a reader now checks every ticket against itself and the repository. It looks for two statements that can't both hold: two in the ticket, or one the repository contradicts, such as a path in Scope that doesn't hold what the ticket says. A conflict writes no plan: the issue is blocked with a comment quoting both statements and asking which holds, and the history line's `reason` is `ticket-conflict`. The answer is in `.loop/issue-N/ticket-check.md`, `loop.log` has a `TICKETCHECK` line, and its usage is under the step `ticket-check`. A check that fails or gives no verdict goes on as if the ticket were consistent. It costs one read-only agent run each time Shape runs.
+
+**Needs:** 2026-12-04: A plan that contradicts itself stops before the build; 2026-12-05: Every streaming Claude agent stops at the issue's token cap; 2026-12-13: A reviewer's plan conflict is checked before it blocks
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-13: A Depends on line accepts a merged pull request and another repo's issue
 
 A `Depends on #N` that names a pull request no longer blocks the ticket as "isn't an issue". The ticket waits while the pull request is open and is taken once it's merged into `base`. One closed without merging, or merged into another branch, blocks it with a comment saying so. `owner/repo#N` is now read in that GitHub repo, where it was misread as this repo's `#N`. A pull request there counts once merged, an issue once a merged change closed it, and either one waits while open. A repo the loop's token can't read blocks the ticket with a comment naming the repo. `repo #N`, with a space, still means this repo's `#N`, and Azure Boards doesn't read `owner/repo#N`. The WAITING line in the log names another repo's dependencies, and the queue's `waiting_on` still lists only this repo's numbers.

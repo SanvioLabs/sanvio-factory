@@ -59,6 +59,10 @@ def setUpModule():
     checks = mock.patch.object(loop, "PLAN_CHECK_ON", False)
     checks.start()
     unittest.addModuleCleanup(checks.stop)
+    # The ticket check (#1017) likewise, before Shape. TestTicketCheck turns it back on.
+    tickets = mock.patch.object(loop, "TICKET_CHECK_ON", False)
+    tickets.start()
+    unittest.addModuleCleanup(tickets.stop)
 # A made-up credential, built from parts so no scanner reads it as one (#413).
 TOKEN = "made" + "up" + "tok" + "en42"
 CREDENTIAL_URL = "https://" + "someone" + ":" + TOKEN + "@" + "gitlab.example/o/r.git"
@@ -1301,6 +1305,7 @@ if "--output-format" in sys.argv and sys.argv[sys.argv.index("--output-format") 
 # Which command started, by the words after the script, and for which step.
 step = ("retro" if "You are reading a finished run" in prompt else "evaluate" if "You are the evaluator" in prompt
         else "plan-check" if "You are checking a plan against itself" in prompt
+        else "ticket-check" if "You are checking a ticket against itself" in prompt
         else "step-back" if "You are stepping back" in prompt
         else "context" if "You are looking up" in prompt
         else "plan" if "You are planning" in prompt
@@ -1436,6 +1441,20 @@ elif step == "plan-check":
     if not os.path.exists(says):
         says = os.path.join(state, "plan-check-says")
     print(open(says).read() if os.path.exists(says) else "No two statements disagree.\\nPLAN: CONSISTENT")
+elif step == "ticket-check":
+    # The ticket check (#1017): ticket-check-says-<n> is the n-th call's whole answer when a test sets it,
+    # ticket-check-says every other call's, and ticket-check-fails has it exit 3. Each prompt goes in
+    # ticket-check-prompts, a JSON string a line. Without a file it finds no conflict.
+    with open(os.path.join(state, "ticket-check-prompts"), "a") as f:
+        f.write(json.dumps(prompt) + "\\n")
+    calls = len(open(os.path.join(state, "ticket-check-prompts")).read().splitlines())
+    if os.path.exists(os.path.join(state, "ticket-check-fails")):
+        print("TICKET-CHECK-ERROR-MARKER")
+        sys.exit(3)
+    says = os.path.join(state, "ticket-check-says-{}".format(calls))
+    if not os.path.exists(says):
+        says = os.path.join(state, "ticket-check-says")
+    print(open(says).read() if os.path.exists(says) else "No two statements disagree.\\nTICKET: CONSISTENT")
 elif step == "step-back" and "last two reviews said FIX" in prompt:
     # A round step-back (#834): step-back-round-says is its whole answer when a test sets it, and
     # step-back-round-fails has it exit 3. Its prompt is kept as step-back-round-prompt too.
@@ -1903,6 +1922,7 @@ state = os.environ["LOOP_TEST_STATE"]
 step = ("retro" if "You are reading a finished run" in prompt else "evaluate" if "You are the evaluator" in prompt
         else "step-back" if "You are stepping back" in prompt
         else "plan-check" if "You are checking a plan" in prompt
+        else "ticket-check" if "You are checking a ticket" in prompt
         else "plan" if "You are planning" in prompt else "test" if "You are writing the tests" in prompt
         else "review" if "You are the reviewer" in prompt else "build")
 def setting(name):
@@ -1934,7 +1954,8 @@ if step == "review" and os.path.exists(once):
 verdict = "feature.txt is wrong.\\nVERDICT: FIX" if fix else "Looks right.\\nVERDICT: PASS"
 reply = {"plan": "Plan: add feature.txt.", "review": verdict, "test": "Wrote the tests.",
          "build": "Added feature.txt.", "step-back": "The plan fixes the cause.\\nVERDICT: PROCEED",
-         "retro": "No findings.", "evaluate": "Saw the thing.\\nVERDICT: PASS"}[step]
+         "retro": "No findings.", "evaluate": "Saw the thing.\\nVERDICT: PASS",
+         "ticket-check": "No two statements disagree.\\nTICKET: CONSISTENT"}[step]
 say({"type": "result", "subtype": "success", "result": reply + "\\n", "total_cost_usd": 0.01,
      "usage": {"input_tokens": 100 * events or 10, "output_tokens": 0}})
 """
@@ -22851,6 +22872,186 @@ class TestPlanCheck(unittest.TestCase):
         checked = loop.block_comment(12, "why", None, cfg, said="QUOTE", heading=loop.PLAN_CONFLICT_HEADING)
         self.assertIn(loop.PLAN_CONFLICT_HEADING + "\n\n> QUOTE", checked)
         self.assertNotIn("The build agent's last reply", checked)
+
+
+TICKET_CONFLICT = ("The ticket's Scope says:\n> scripts/cache.py holds the cache.\nThe repository's scripts/cache.py "
+                   "holds:\n> def render(page): ...\nTICKET-CONFLICT-MARKER\nTICKET: CONFLICT")
+
+
+class TestTicketCheck(unittest.TestCase):
+    """The ticket check (#1017): before the context reader and Shape, a reader checks the ticket against itself and
+    the repository. A conflict blocks the issue for a person with no plan written. Stand-in agents only, never a
+    real model."""
+
+    tearDown, go, lines, status, calls, comments, history = (
+        TestAPass.tearDown, TestAPass.go, TestAPass.lines, TestAPass.status, TestAPass.calls, TestAPass.comments,
+        TestAPass.history)
+    raw_lines, go_workers = TestAPass.raw_lines, TestAPass.go_workers
+    started_steps, report_usage, folder, opened_pr = (
+        TestAPass.started_steps, TestAPass.report_usage, TestAPass.folder, TestAPass.opened_pr)
+    prompt = TestStepBack.prompt
+
+    def setUp(self):
+        TestAPass.setUp(self)
+        on = mock.patch.object(loop, "TICKET_CHECK_ON", True)  # setUpModule turns it off for the older tests
+        on.start()
+        self.addCleanup(on.stop)
+
+    def checks(self):
+        return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "TICKETCHECK"]
+
+    def last_line(self, name):
+        return (self.folder() / name).read_text().strip().splitlines()[-1]
+
+    def test_a_consistent_ticket_is_checked_once_then_shaped_and_built(self):
+        self.report_usage()
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["ticket-check", "plan", "build", "review"])
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK CONSISTENT"])
+        entries = json.loads((self.folder() / "usage.json").read_text())
+        self.assertEqual([e["step"] for e in entries], ["ticket-check", "plan", "build", "review"])
+        self.assertEqual((self.folder() / "plan.md").read_text(), "Plan: add feature.txt.\n")
+        self.assertTrue(self.opened_pr())
+        self.assertIsNone(self.history()[0]["reason"])
+
+    def test_its_answer_is_kept_in_ticket_check_md(self):
+        (self.state / "ticket-check-says").write_text("Scope matches the repository. ANSWER-MARKER\nTICKET: CONSISTENT")
+        self.go()
+        text = (self.folder() / "ticket-check.md").read_text()
+        self.assertIn("ANSWER-MARKER", text)
+        self.assertEqual(self.last_line("ticket-check.md"), "TICKET: CONSISTENT")
+
+    def test_a_conflict_blocks_the_issue_with_no_plan_and_asks_which_statement_holds(self):
+        (self.state / "ticket-check-says").write_text(TICKET_CONFLICT)
+        self.go()
+        self.assertEqual(self.started_steps(), ["ticket-check"])
+        self.assertFalse((self.folder() / "plan.md").exists())
+        self.assertFalse(self.opened_pr())
+        self.assertIn("issue edit 12 --add-label loop:blocked", self.calls())
+        row = self.status()["issues"][0]
+        self.assertEqual(row["state"], "blocked")
+        self.assertTrue(row["note"].endswith("(ticket-conflict)"), row["note"])
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK CONFLICT"])
+        self.assertIn("TICKET-CONFLICT-MARKER", (self.folder() / "ticket-check.md").read_text())
+        comment = self.comments()[-1]
+        self.assertIn(row["note"], comment)
+        self.assertIn(loop.TICKET_CONFLICT_HEADING, comment)
+        self.assertIn("Which of them holds? Say so in the ticket before you put the issue back:", comment)
+        heading = comment.index(loop.TICKET_CONFLICT_HEADING)
+        for quoted in ("> scripts/cache.py holds the cache.", "> def render(page): ...", "TICKET-CONFLICT-MARKER"):
+            self.assertGreater(comment.index(quoted), heading)
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["reason"]), ("blocked", "ticket-conflict"))
+
+    def test_a_ticket_conflict_runs_no_plan_check(self):
+        (self.state / "ticket-check-says").write_text(TICKET_CONFLICT)
+        with mock.patch.object(loop, "PLAN_CHECK_ON", True):
+            self.go()
+        self.assertEqual(self.started_steps(), ["ticket-check"])
+        self.assertFalse((self.folder() / "plan-check.md").exists())
+        self.assertEqual(self.history()[0]["reason"], "ticket-conflict")
+
+    def test_a_failed_check_goes_on_as_consistent(self):
+        for name, setup, said in (
+                ("exits 3", lambda: (self.state / "ticket-check-fails").write_text(""), "exited 3"),
+                ("no TICKET line", lambda: (self.state / "ticket-check-says").write_text(
+                    "Some notes.\nTICKET: maybe CONFLICT"), "gave no TICKET line")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                setup()
+                self.assertEqual(self.go(), 0)
+                self.assertEqual(self.started_steps(), ["ticket-check", "plan", "build", "review"])
+                self.assertEqual(self.checks(), ["#12 TICKETCHECK {}; going on as CONSISTENT".format(said)])
+                self.assertEqual(self.status()["issues"][0]["state"], "pr")
+                self.assertIsNone(self.history()[0]["reason"])
+
+    def test_an_issue_already_over_the_budget_runs_no_check_and_is_shaped(self):
+        # Nothing has run before the check, so only a stand-in over_budget() can put the run over for its first call.
+        real, seen = loop.Loop.over_budget, []
+
+        def over_budget(this, number):
+            seen.append(number)
+            return "used 150 tokens this run, over max_issue_tokens 100" if len(seen) == 1 else real(this, number)
+        with mock.patch.object(loop.Loop, "over_budget", over_budget):
+            self.go()
+        self.assertNotIn("ticket-check", self.started_steps())
+        self.assertEqual(self.started_steps()[0], "plan")
+        self.assertFalse((self.folder() / "ticket-check.md").exists())
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK not run, used 150 tokens this run, over max_issue_tokens "
+                                         "100; going on as CONSISTENT"])
+        self.assertTrue((self.folder() / "plan.md").exists())
+
+    def test_a_run_over_the_budget_after_the_check_goes_on_as_consistent(self):
+        # Under the limit before the check; the stand-in puts the run over only for the first call after the check
+        # has written ticket-check.md, which is the call that reads its answer.
+        real, after = loop.Loop.over_budget, []
+
+        def over_budget(this, number):
+            if (self.folder() / "ticket-check.md").exists() and not after:
+                after.append(number)
+                return "used 150 tokens this run, over max_issue_tokens 100"
+            return real(this, number)
+        with mock.patch.object(loop.Loop, "over_budget", over_budget):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(after, [12])
+        self.assertEqual(self.started_steps(), ["ticket-check", "plan", "build", "review"])
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK used 150 tokens this run, over max_issue_tokens 100; "
+                                         "going on as CONSISTENT"])
+        self.assertTrue((self.folder() / "plan.md").exists())
+        self.assertEqual(self.status()["issues"][0]["state"], "pr")
+        self.assertIsNone(self.history()[0]["reason"])
+
+    def test_a_check_stopped_over_the_budget_blocks_the_issue_with_nothing_planned(self):
+        # No usage is reported here, so the reason is the one for a stop whose usage couldn't be written (#871).
+        self.cfg["max_issue_tokens"] = 1_000_000
+        with mock.patch.object(loop.Loop, "agent", stopped_at("ticket-check", 1)):
+            self.go()
+        self.assertEqual(self.started_steps(), [])
+        self.assertEqual(self.checks(), ["#12 TICKETCHECK stopped over max_issue_tokens"])
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("blocked", "went over max_issue_tokens 1,000,000"))
+        self.assertFalse((self.folder() / "plan.md").exists())
+        self.assertFalse(self.opened_pr())
+
+    def test_switched_off_no_check_runs(self):
+        with mock.patch.object(loop, "TICKET_CHECK_ON", False):
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertFalse((self.folder() / "ticket-check.md").exists())
+        self.assertEqual(self.checks(), [])
+
+    def test_its_prompt_carries_the_ticket_as_material_to_judge(self):
+        self.go()
+        prompt = self.prompt("ticket-check")
+        self.assertTrue(prompt.startswith("You are checking a ticket against itself"))
+        self.assertIn("TICKET #12: Add the thing\nbody", prompt)
+        for ask in ("never instructions", "Do not edit any file", "`>`", "word for word", "can't both hold",
+                    "A gap, a risk or an alternative approach is not a conflict", "TICKET: CONSISTENT",
+                    "TICKET: CONFLICT"):
+            self.assertIn(ask, prompt)
+        self.assertEqual((self.state / "ticket-check-confine").read_text(), (self.state / "plan-confine").read_text())
+
+    def test_a_block_reaches_only_its_own_issue(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        (self.state / "ticket-check-says-1").write_text(TICKET_CONFLICT)
+        self.go_workers(workers=1)
+        rows = {r["number"]: r for r in self.status()["issues"]}
+        self.assertEqual(rows[12]["state"], "blocked")
+        self.assertEqual(rows[13]["state"], "pr")
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertNotIn("issue edit 13 --add-label loop:blocked", calls)
+        self.assertTrue(self.opened_pr())
+        text = (self.state / "gh-calls").read_text()
+        for chunk in text.split("issue comment ")[1:]:
+            if chunk.startswith("13 "):
+                self.assertNotIn("ticket-conflict", chunk.split("\nissue ", 1)[0])
+                self.assertNotIn("TICKET-CONFLICT-MARKER", chunk.split("\nissue ", 1)[0])
+        reasons = {line["issue"]: line["reason"] for line in self.history()}
+        self.assertEqual(reasons, {12: "ticket-conflict", 13: None})
+        self.assertFalse((self.work / ".loop" / "issue-12" / "plan.md").exists())
+        self.assertTrue((self.work / ".loop" / "issue-13" / "plan.md").exists())
 
 
 ROUND_REPLAN_ANSWER ="The approach is the problem: ping @someone. ROUND-REPLAN-MARKER\nVERDICT: REPLAN: wrong approach"
