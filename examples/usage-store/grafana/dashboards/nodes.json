@@ -1,0 +1,200 @@
+{
+  "uid": "factory-nodes",
+  "title": "Factory nodes",
+  "editable": false,
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "$node",
+      "description": "A box for each node, as of its latest heartbeat: its status, what each of its loops is doing (the step, issue and round, and how long it has been at that step), the issues waiting, its runs and pull requests over the last 7 days, its Claude plan, and when it last reported. A node that hasn't reported for 30 minutes is silent. Factory health has the same loops as a table, with links to GitHub.",
+      "gridPos": {
+        "h": 11,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "repeat": "node",
+      "repeatDirection": "h",
+      "maxPerRow": 3,
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "usage"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "usage"
+          },
+          "rawSql": "-- Nodes: each node now, as the lines of its box on the Factory nodes board, from its latest heartbeat. A row for\n-- each line, in order (n): its status, then a line for each loop that's running or died with what it's doing, one\n-- line counting the loops stopped on purpose (a machine keeps every loop it ever ran), then the issues waiting,\n-- its runs and pull requests over the last 7 days, its Claude plan, and how long since it reported. The board\n-- draws one box for each node, from that node's rows. \"silent\" is the silent-node alert's 30 minutes, and a loop\n-- \"died\" is what the dead-loop alert fires on. Step, issue and round show only for a project the machine lists in\n-- export_projects.\nWITH latest AS (\n    SELECT node, ts, claude FROM (SELECT * FROM heartbeats WHERE node IN (${node:sqlstring}))\n    QUALIFY row_number() OVER (PARTITION BY node ORDER BY ts DESC) = 1\n),\nloops AS (\n    SELECT node, label, waiting,\n           CASE WHEN alive AND len(coalesce(work, [])) > 0 THEN 'working'\n                WHEN alive THEN 'idle'\n                WHEN coalesce(on_purpose, false) THEN 'stopped' ELSE 'died' END AS state,\n           list_transform(list_sort(coalesce(work, []), 'ASC'),\n                          w -> coalesce(w.step, 'working') || ' #' || w.issue\n                               || coalesce(', round ' || w.round || coalesce('/' || w.max_rounds, ''), '')\n                               || coalesce(', ' || date_diff('minute', w.since, now()) || ' min', '')) AS doing\n    FROM (SELECT * FROM loop_beats WHERE node IN (${node:sqlstring}))\n),\nper_node AS (\n    SELECT h.node, h.ts, h.claude,\n           count(l.label) FILTER (WHERE l.state = 'died') AS died,\n           count(l.label) FILTER (WHERE l.state = 'working') AS working,\n           count(l.label) FILTER (WHERE l.state IN ('working', 'idle')) AS running,\n           count(l.label) FILTER (WHERE l.state = 'stopped') AS stopped,\n           sum(l.waiting) AS waiting\n    FROM latest AS h LEFT JOIN loops AS l ON l.node = h.node\n    GROUP BY h.node, h.ts, h.claude\n),\nweek AS (\n    SELECT node, count(*) AS runs, count(*) FILTER (WHERE outcome = 'pr') AS prs\n    FROM (SELECT * FROM loop_runs WHERE node IN (${node:sqlstring})) WHERE CAST(started AS TIMESTAMP) > now() - INTERVAL 7 DAY\n    GROUP BY node\n)\nSELECT node, 0 AS n, 'Status' AS line,\n       CASE WHEN date_diff('minute', ts, now()) > 30 THEN '\ud83d\udd34 silent'\n            WHEN died > 0 THEN '\ud83d\udd34 a loop died'\n            WHEN working > 0 THEN '\ud83d\udfe2 working'\n            WHEN running > 0 THEN '\u26aa idle'\n            WHEN stopped > 0 THEN '\u26aa loops stopped'\n            ELSE '\u26aa runs no loops' END AS value\nFROM per_node\nUNION ALL\nSELECT node, 1 AS n, label AS line,\n       CASE state WHEN 'working' THEN array_to_string(doing, '; ') ELSE state END AS value\nFROM loops WHERE state <> 'stopped'\nUNION ALL\nSELECT node, 2 AS n, 'Stopped' AS line, stopped || CASE stopped WHEN 1 THEN ' loop' ELSE ' loops' END AS value\nFROM per_node WHERE stopped > 0\nUNION ALL\nSELECT p.node, 3 AS n, 'Waiting' AS line, coalesce(p.waiting, 0) || CASE coalesce(p.waiting, 0) WHEN 1 THEN ' issue' ELSE ' issues' END AS value FROM per_node AS p\nUNION ALL\nSELECT p.node, 4 AS n, 'Last 7 days' AS line,\n       coalesce(w.runs, 0) || ' runs, ' || coalesce(w.prs, 0) || ' pull requests' AS value\nFROM per_node AS p LEFT JOIN week AS w ON w.node = p.node\nUNION ALL\nSELECT node, 5 AS n, 'Claude plan' AS line,\n       coalesce(claude.plan, 'unknown') || coalesce(' ' || nullif(claude.tier, ''), '') AS value\nFROM per_node\nUNION ALL\nSELECT node, 6 AS n, 'Reported' AS line, date_diff('minute', ts, now()) || ' min ago' AS value FROM per_node\nORDER BY node, n, line;",
+          "format": 1,
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "rowsToFields",
+          "options": {
+            "mappings": [
+              {
+                "fieldName": "line",
+                "handlerKey": "field.name"
+              },
+              {
+                "fieldName": "value",
+                "handlerKey": "field.value"
+              },
+              {
+                "fieldName": "node",
+                "handlerKey": "__ignore"
+              },
+              {
+                "fieldName": "n",
+                "handlerKey": "__ignore"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^\ud83d\udd34/",
+                "result": {
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^\ud83d\udfe2/",
+                "result": {
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^\u26aa/",
+                "result": {
+                  "color": "text",
+                  "index": 2
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^died$/",
+                "result": {
+                  "color": "red",
+                  "index": 3
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "/^(SHAPE|BUILD|TEST|VALIDATE|SCALE) /",
+                "result": {
+                  "color": "blue",
+                  "index": 4
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/"
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 14
+        }
+      }
+    }
+  ],
+  "tags": [
+    "sanvio-factory",
+    "usage"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "usage"
+        },
+        "query": "SELECT DISTINCT node FROM heartbeats ORDER BY 1",
+        "definition": "SELECT DISTINCT node FROM heartbeats ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      }
+    ]
+  },
+  "refresh": "1m",
+  "links": [
+    {
+      "title": "Factory health",
+      "type": "link",
+      "url": "/d/factory-health",
+      "icon": "dashboard"
+    }
+  ]
+}

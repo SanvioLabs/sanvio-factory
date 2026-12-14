@@ -18,7 +18,7 @@ Nothing here names a store, an account or a person. Senders point at a store fro
 
 | Path | What it is |
 |---|---|
-| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity* and the `health-*.sql` files *Factory health*, `health-timeline.sql` answering RQ-10, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
+| [`queries/`](queries/) | The one copy of the SQL. `views.sql` reads `accepted/`, `views-detailed.sql` the detailed bundles, `rq-1.sql` to `rq-7.sql` answer the spec's seven questions, the `activity-*.sql` files draw *Factory activity* and the `health-*.sql` files *Factory health*, `health-timeline.sql` answering RQ-10, `nodes-boxes.sql` draws *Factory nodes*, the `alert-*.sql` files feed the alert rules, and `lock.sql`, last in every data source, limits DuckDB to the store. `${USAGE_ROOT}` is the folder or bucket |
 | [`validator.py`](validator.py) | Moves each object from `incoming/` to `accepted/` or `rejected/`, checked against [`scripts/usage_shape.py`](../../scripts/usage_shape.py), and marks a chain that changed between sends. On a folder it also removes what's older than 90 days, as the bucket's lifecycle does in the cloud |
 | [`render.py`](render.py) | Writes Grafana's provisioning files from [`queries/`](queries/). Run it after changing a query; `--check` says if any is stale, and the tests run it |
 | [`grafana/`](grafana/) | What [`render.py`](render.py) writes: the data sources, the dashboards and the alert rules |
@@ -63,6 +63,12 @@ detail comes only from a project the machine lists in `export_projects`, with th
 machine signs in on, such as `max` and `max_20x` or `team`, from `claude auth status`, and *Loops now* the model
 each loop's agent last ran on, from its newest usage record. Only those words leave the machine: never the
 login's email, organization or ids.
+
+*Factory nodes* shows the same thing as a box for each node, refreshed every minute: its status (green working,
+grey idle or stopped, red silent or a loop died), a line for each running or dead loop with its step, issue, round and
+minutes on the step, a count of the loops stopped on purpose,
+the issues waiting, its runs and pull requests over the last 7 days, its Claude plan, and when it last reported.
+The Node picker narrows it to the machines chosen. Each box reads only its own node's rows, by the picker's value.
 
 The *Step timeline* below them answers what each node's loop worked on through the day. It has a lane for
 each node and loop, such as `pi-1 / web-app`, and a bar for each step a run worked at, labelled with the step
