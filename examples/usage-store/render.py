@@ -272,26 +272,29 @@ def health():
 def floor():
     text = NODE_PICKED.sub(lambda found: "FROM (SELECT * FROM {} WHERE node IN (${{node:sqlstring}}))".format(
         found.group(1)), sql("nodes-boxes.sql"))
-    box = {"id": 1, "type": "stat", "title": "$node", "description": FLOOR_NOTE,
+    # A table with no header, so every line is the same height however many a box has: its line on the left, its
+    # value on the right, and the whole row colored by what the value starts with.
+    colors = [{"type": "regex", "options": {"pattern": "/%s/" % pattern, "result": {"color": color, "index": i}}}
+              for i, (pattern, color) in enumerate(FLOOR_COLORS)]
+    box = {"id": 1, "type": "table", "title": "$node", "description": FLOOR_NOTE,
            "gridPos": {"h": 11, "w": 8, "x": 0, "y": 0}, "repeat": "node", "repeatDirection": "h", "maxPerRow": 3,
            "datasource": {"type": PLUGIN, "uid": GENERAL},
            "targets": [{"refId": "A", "datasource": {"type": PLUGIN, "uid": GENERAL}, "rawSql": text,
                         "format": TABLE, "editorMode": "code", "rawQuery": True}],
-           # Each row becomes a field named by its line, so the box shows a line for each, in the query's order,
-           # colored by what its value starts with.
-           "transformations": [{"id": "rowsToFields", "options": {"mappings": [
-               {"fieldName": "line", "handlerKey": "field.name"}, {"fieldName": "value", "handlerKey": "field.value"},
-               {"fieldName": "node", "handlerKey": "__ignore"}, {"fieldName": "n", "handlerKey": "__ignore"}]}}],
-           "fieldConfig": {"defaults": {
-               "color": {"mode": "thresholds"},
-               "thresholds": {"mode": "absolute", "steps": [{"color": "transparent", "value": None}]},
-               "mappings": [{"type": "regex", "options": {"pattern": "/%s/" % pattern,
-                                                          "result": {"color": color, "index": i}}}
-                            for i, (pattern, color) in enumerate(FLOOR_COLORS)]}, "overrides": []},
-           "options": {"reduceOptions": {"values": False, "calcs": ["lastNotNull"], "fields": "/.*/"},
-                       "orientation": "horizontal", "textMode": "value_and_name", "colorMode": "background",
-                       "graphMode": "none", "justifyMode": "auto", "wideLayout": True,
-                       "text": {"titleSize": 14, "valueSize": 14}}}
+           "fieldConfig": {"defaults": {"custom": {"align": "left"}}, "overrides": [
+               # The line's name narrow, so the value, the longer of the two, gets the rest of the box.
+               {"matcher": {"id": "byName", "options": "line"}, "properties": [{"id": "custom.width", "value": 140}]},
+               {"matcher": {"id": "byName", "options": "value"}, "properties": [
+                   {"id": "custom.align", "value": "right"},
+                   {"id": "color", "value": {"mode": "thresholds"}},
+                   {"id": "thresholds", "value": {"mode": "absolute",
+                                                  "steps": [{"color": "transparent", "value": None}]}},
+                   {"id": "mappings", "value": colors},
+                   {"id": "custom.cellOptions", "value": {"type": "color-background", "mode": "basic",
+                                                          "applyToRow": True}}]}] + [
+               {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "custom.hidden", "value": True}]}
+               for column in ("node", "n")]},
+           "options": {"showHeader": False, "cellHeight": "sm", "footer": {"show": False}}}
     picker = {"name": "node", "label": "Node", "type": "query", "datasource": {"type": PLUGIN, "uid": GENERAL},
               "query": NODES, "definition": NODES, "refresh": 2, "multi": True, "includeAll": True, "sort": 1,
               "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "options": []}

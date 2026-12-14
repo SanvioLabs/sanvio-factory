@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Factory nodes' lines are all one height
+
+Each box on *Factory nodes* is now a table with no header, so every line is the same height whatever the number of lines, and a colored line is colored across the whole row. A stat panel stretched its lines to fill the box, so a box with few lines had tall, spread-out ones.
+
+**Needs:** 2026-12-13: Factory nodes, a box for each machine
+
+Files: [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/nodes.json`](examples/usage-store/grafana/dashboards/nodes.json), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** rebuild your usage store's Grafana image.
+
 ## 2026-12-13: Factory nodes, a box for each machine
 
 A new Grafana dashboard, *Factory nodes*, shows each node as a box with its status colored (green working, grey idle, red silent or a loop died), a line for each running or dead loop with what it's doing now, a count of the stopped ones, the issues waiting, its last 7 days of runs and pull requests, its Claude plan and when it last reported. It refreshes every minute, and a Node picker narrows it. One query, [`examples/usage-store/queries/nodes-boxes.sql`](examples/usage-store/queries/nodes-boxes.sql), gives the lines for every node, and each repeated box reads only its own.
