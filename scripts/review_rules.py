@@ -6,6 +6,8 @@ the exceptions due for another look.
         [--dry-run]
     python3 scripts/review_rules.py due
     python3 scripts/review_rules.py aws-security --project <clone> [--check]
+    python3 scripts/review_rules.py aws-pack --out <dir>
+    python3 scripts/review_rules.py aws-devops --project <clone> [--out <dir>] [--check]
 
 except opens an issue for the finding with gh, in the current repo, then appends an ignore rule to
 review-rules.json carrying the finding, the reason, today's date, a review_by date 90 days on and the
@@ -25,6 +27,14 @@ ContextHint ending with its reason and date. A rule past its review_by date is s
 projects list goes only to the clones those folder names name. Over AWS's limits (20 hints, 500 characters a
 hint, 1,000 patterns) it writes nothing and names the rule. --check writes nothing, prints the difference
 and exits 1 where the clone's file differs from what it would write, and exits 0 where it's the same.
+
+aws-pack writes one JSON file per look-for rule into <dir>, each a requirement for the Security Agent's
+requirement pack: its name (the rule's id, at most 80 characters), its description (the rule's text, at most
+500) and the id, for a team's pipeline to apply one at a time. aws-devops writes <clone>/.aws-code-review.yaml,
+asking the DevOps agent for verification testing on pull requests into the project's base and static
+analysis on the rest, and with --out, <dir>/instructions.md: the boundary rules and the definition of done
+from AGENTS.md, at most 25 KB, for the Agent Space's instructions. --check works as aws-security's does.
+None of them calls AWS: a team's own pipeline applies what they write, with its own credentials.
 
 Each takes --rules <file>, default review-rules.json at the factory's root. docs/review-rubric.md's
 "Filing an exception instead of a fix" says when to file one.
@@ -60,6 +70,13 @@ HINT_LIMIT = 500  # AWS: a ContextHint is one line of at most 500 characters
 HINTS_MOST = 20  # AWS: at most 20 ContextHints
 PATTERNS_MOST = 1000  # AWS: at most 1,000 IgnorePatterns
 FILTERING = Path(".awssecurityagent") / "filtering.md"
+NAME_LIMIT = 80  # AWS: a security requirement's name is at most 80 characters
+DESCRIPTION_LIMIT = 500  # AWS: its description at most 500
+INSTRUCTIONS_LIMIT = 25 * 1024  # AWS: an Agent Space's instructions are at most 25 KB
+AGENTS = ROOT / "AGENTS.md"
+DONE_HEADING = "## Done means the gate passes"
+LOOP_JSON = ROOT / "loop.json"
+CODE_REVIEW = ".aws-code-review.yaml"
 GH_TIMEOUT = 120  # seconds: a gh call that hangs (the network, a prompt for a login) fails, never waits forever
 
 
@@ -380,16 +397,8 @@ def filtering(rules, project):
 
 
 def aws_security(path, project, check):
-    try:
-        rules, _ = load(path)
-    except ValueError as err:
-        print("review_rules.py: {}".format(err), file=sys.stderr)
-        return 1
-    problems = validate(rules)
-    if problems:
-        print("review_rules.py: the rules don't hold their shape, so nothing was written:", file=sys.stderr)
-        for problem in problems:
-            print("  " + problem, file=sys.stderr)
+    rules = checked_rules(path)
+    if rules is None:
         return 1
     clone = Path(project)
     if not clone.is_dir():
@@ -399,12 +408,17 @@ def aws_security(path, project, check):
     if why:
         print("review_rules.py: nothing was written: " + why, file=sys.stderr)
         return 1
-    target = clone / FILTERING
+    return settle(clone / FILTERING, text, check)
+
+
+def settle(target, text, check):
+    """Write text to target, or with check, say whether target holds it: 0 when written or the same, 1 with
+    the difference when it isn't, or when it can't be read or written."""
     if check:
         try:
             current = target.read_text(encoding="utf-8")
         except FileNotFoundError:
-            print("{} is missing; aws-security would write it".format(target))
+            print("{} is missing; it would be written".format(target))
             return 1
         except OSError as err:
             print("review_rules.py: can't read {}: {}".format(target, err), file=sys.stderr)
@@ -416,13 +430,129 @@ def aws_security(path, project, check):
                                                    str(target), "from the rules"))
         return 1
     try:
-        target.parent.mkdir(exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         write(target, text)
     except OSError as err:
         print("review_rules.py: can't write {}: {}".format(target, err), file=sys.stderr)
         return 1
     print("Wrote {}".format(target))
     return 0
+
+
+def checked_rules(path):
+    """The rules, or None after saying why they can't be used."""
+    try:
+        rules, _ = load(path)
+    except ValueError as err:
+        print("review_rules.py: {}".format(err), file=sys.stderr)
+        return None
+    problems = validate(rules)
+    if problems:
+        print("review_rules.py: the rules don't hold their shape, so nothing was written:", file=sys.stderr)
+        for problem in problems:
+            print("  " + problem, file=sys.stderr)
+        return None
+    return rules
+
+
+def aws_pack(path, out):
+    rules = checked_rules(path)
+    if rules is None:
+        return 1
+    files = []
+    for rule in rules:
+        if rule["kind"] != "look-for":
+            continue
+        if len(rule["id"]) > NAME_LIMIT:
+            why = "its id is {} characters, over AWS's limit of {} for a name".format(len(rule["id"]), NAME_LIMIT)
+        elif len(rule["text"]) > DESCRIPTION_LIMIT:
+            why = "its text is {} characters, over AWS's limit of {} for a description".format(
+                len(rule["text"]), DESCRIPTION_LIMIT)
+        else:
+            requirement = {"name": rule["id"], "description": rule["text"], "id": rule["id"]}
+            files.append((rule["id"] + ".json", json.dumps(requirement, indent=2, ensure_ascii=False) + "\n"))
+            continue
+        print("review_rules.py: nothing was written: {}: {}".format(rule["id"], why), file=sys.stderr)
+        return 1
+    folder = Path(out)
+    for name, text in files:
+        if settle(folder / name, text, False):
+            return 1
+    return 0
+
+
+def done_text():
+    """The first paragraph under AGENTS.md's definition of done, or None."""
+    try:
+        lines = AGENTS.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    if DONE_HEADING not in lines:
+        return None
+    paragraph = []
+    for line in lines[lines.index(DONE_HEADING) + 1:]:
+        if line.strip():
+            if line.startswith("#"):
+                break
+            paragraph.append(line)
+        elif paragraph:
+            break
+    return "\n".join(paragraph) or None
+
+
+def project_base(clone):
+    """The project's base branch as the loop reads it: its own loop.json, then its entry in the factory's,
+    then main."""
+    for path, keys in ((clone / "loop.json", ()), (LOOP_JSON, ("projects", clone.resolve().name))):
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for key in keys:
+            found = found.get(key) if isinstance(found, dict) else None
+        if isinstance(found, dict) and isinstance(found.get("base"), str) and found["base"].strip():
+            return found["base"].strip()
+    return "main"
+
+
+def aws_devops(path, project, out, check):
+    rules = checked_rules(path)
+    if rules is None:
+        return 1
+    clone = Path(project)
+    if not clone.is_dir():
+        print("review_rules.py: {} isn't a folder".format(clone), file=sys.stderr)
+        return 1
+    instructions = None
+    if out is not None:
+        done = done_text()
+        if done is None:
+            print("review_rules.py: nothing was written: {} has no {!r} paragraph".format(AGENTS, DONE_HEADING),
+                  file=sys.stderr)
+            return 1
+        boundaries = ["- " + one_line(rule["text"]) for rule in rules if rule["kind"] == "boundary"]
+        instructions = "\n".join(["# Instructions", "", "## Boundaries", ""] + (boundaries or ["- None set."])
+                                 + ["", "## Done", "", done, ""])
+        size = len(instructions.encode("utf-8"))
+        if size > INSTRUCTIONS_LIMIT:
+            print("review_rules.py: nothing was written: the instructions are {:,} bytes, over AWS's limit of "
+                  "25 KB".format(size), file=sys.stderr)
+            return 1
+    review = "\n".join([
+        "# Written by scripts/review_rules.py aws-devops. Change the project's base, not this file.",
+        "version: 1",
+        "reviews:",
+        "  default:",
+        "    review_depth: static-analysis",
+        "  overrides:",
+        "    - when:",
+        "        target_branch: " + json.dumps(project_base(clone)),
+        "      review_depth: verification-testing",
+        ""])
+    code = settle(clone / CODE_REVIEW, review, check)
+    if instructions is not None:
+        code = settle(Path(out) / "instructions.md", instructions, check) or code
+    return code
 
 
 def main(argv=None, today=None):
@@ -440,6 +570,13 @@ def main(argv=None, today=None):
                          help="open the issue even where the repo is public, which publishes the finding")
     except_.add_argument("--dry-run", action="store_true", help="print the rule and the gh call, change nothing")
     sub.add_parser("due", parents=[common], help="list the exceptions past their review_by date")
+    pack = sub.add_parser("aws-pack", parents=[common], help="write a requirement file per look-for rule")
+    pack.add_argument("--out", required=True, help="the folder to write them in")
+    devops = sub.add_parser("aws-devops", parents=[common],
+                            help="write a clone's .aws-code-review.yaml, and the DevOps agent's instructions")
+    devops.add_argument("--project", required=True, help="the clone to write .aws-code-review.yaml in")
+    devops.add_argument("--out", default=None, help="the folder to write instructions.md in")
+    devops.add_argument("--check", action="store_true", help="say whether the copies match, change nothing")
     aws = sub.add_parser("aws-security", parents=[common],
                          help="write a clone's .awssecurityagent/filtering.md from the ignore rules")
     aws.add_argument("--project", required=True, help="the clone to write it in")
@@ -451,6 +588,10 @@ def main(argv=None, today=None):
         return file_exception(args, path, today)
     if args.command == "aws-security":
         return aws_security(path, args.project, args.check)
+    if args.command == "aws-pack":
+        return aws_pack(path, args.out)
+    if args.command == "aws-devops":
+        return aws_devops(path, args.project, args.out, args.check)
     return due(path, today)
 
 

@@ -720,6 +720,222 @@ class AwsSecurity(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
 
+def boundary_rule(**changes):
+    rule = {
+        "id": "boundary-example",
+        "kind": "boundary",
+        "text": "Never merge a pull request.",
+        "source": {"file": "prose.md", "heading": "Alpha"},
+    }
+    rule.update(changes)
+    return rule
+
+
+AGENTS = """# How to work here
+
+## Done means the gate passes
+
+Work that has a gate is done when its gate passes.
+Run it and show the output.
+
+The guard also runs before every tool call.
+
+## Next
+"""
+
+
+class AwsOutputs(unittest.TestCase):
+    """#965: aws-pack writes one requirement file per look-for rule; aws-devops writes the DevOps agent's
+    instructions and a clone's .aws-code-review.yaml."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rules = self.root / "review-rules.json"
+        self.agents = self.root / "AGENTS.md"
+        self.agents.write_text(AGENTS)
+        self.clone = self.root / "projects" / "app"
+        self.clone.mkdir(parents=True)
+        self.out = self.root / "out"
+        self.yaml = self.clone / ".aws-code-review.yaml"
+        for name, value in (("AGENTS", self.agents), ("LOOP_JSON", self.root / "loop.json")):
+            patcher = mock.patch.object(review_rules, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_rules(self, *rules):
+        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n")
+
+    def run_script(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review_rules.main(list(argv) + ["--rules", str(self.rules)], today=TODAY)
+        return code, out.getvalue(), err.getvalue()
+
+    def pack(self):
+        return self.run_script("aws-pack", "--out", str(self.out))
+
+    def devops(self, *extra):
+        return self.run_script("aws-devops", "--project", str(self.clone), *extra)
+
+    def test_the_pack_is_one_file_per_look_for_rule(self):
+        self.write_rules(look_for_rule(), look_for_rule(id="look-for-other", text="Another check."), ignore_rule(),
+                         boundary_rule())
+        code, _, err = self.pack()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["look-for-example.json", "look-for-other.json"])
+        self.assertEqual(json.loads((self.out / "look-for-example.json").read_text()), {
+            "name": "look-for-example", "description": "The first rule says what to check.",
+            "id": "look-for-example"})
+
+    def test_the_real_rules_make_a_pack(self):
+        self.rules.write_bytes(RULES.read_bytes())
+        code, _, err = self.pack()
+        self.assertEqual(code, 0, err)
+        looks = [rule for rule in json.loads(RULES.read_text()) if rule["kind"] == "look-for"]
+        self.assertEqual(len(list(self.out.iterdir())), len(looks))
+
+    def test_a_description_of_500_passes_and_501_writes_nothing_and_names_the_rule(self):
+        self.write_rules(look_for_rule(text="x" * 500))
+        self.assertEqual(self.pack()[0], 0)
+        self.write_rules(look_for_rule(id="look-for-ok"), look_for_rule(id="look-for-long", text="x" * 501))
+        out = self.root / "out2"
+        code, _, err = self.run_script("aws-pack", "--out", str(out))
+        self.assertEqual(code, 1)
+        self.assertFalse(out.exists())
+        self.assertIn("look-for-long", err)
+        self.assertIn("500", err)
+
+    def test_a_name_over_80_characters_writes_nothing(self):
+        self.write_rules(look_for_rule(id="look-for-" + "x" * 72))
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("80", err)
+
+    def test_instructions_hold_the_boundaries_and_the_definition_of_done(self):
+        self.write_rules(look_for_rule(), boundary_rule(), boundary_rule(id="boundary-two", text="Never deploy."))
+        code, _, err = self.devops("--out", str(self.out))
+        self.assertEqual(code, 0, err)
+        text = (self.out / "instructions.md").read_text()
+        self.assertIn("- Never merge a pull request.\n- Never deploy.\n", text)
+        self.assertIn("Work that has a gate is done when its gate passes.\nRun it and show the output.\n", text)
+        self.assertNotIn("The guard also runs", text)
+        self.assertNotIn("The first rule says what to check", text)
+        self.assertNotIn("---", text.splitlines()[0])
+
+    def test_instructions_over_25_kb_write_nothing(self):
+        many = [boundary_rule(id="boundary-{}".format(n), text="y" * 499) for n in range(60)]
+        self.write_rules(*many)
+        code, _, err = self.devops("--out", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.yaml.exists())
+        self.assertIn("25 KB", err)
+
+    def test_no_done_section_writes_nothing(self):
+        for text in ("# How to work here\n", "## Done means the gate passes\n\n## Next\n\nNot the definition.\n"):
+            with self.subTest(text=text):
+                self.agents.write_text(text)
+                self.write_rules(boundary_rule())
+                code, _, err = self.devops("--out", str(self.out))
+                self.assertEqual(code, 1)
+                self.assertFalse(self.out.exists())
+                self.assertIn("Done means the gate passes", err)
+
+    def test_no_done_section_at_all_writes_nothing(self):
+        self.agents.write_text("# How to work here\n")
+        self.write_rules(boundary_rule())
+        code, _, err = self.devops("--out", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("Done means the gate passes", err)
+
+    def test_the_yaml_verifies_pull_requests_into_the_projects_base(self):
+        (self.clone / "loop.json").write_text(json.dumps({"test_command": "npm test", "base": "develop"}))
+        self.write_rules(look_for_rule())
+        code, _, err = self.devops()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.yaml.read_text(), "\n".join([
+            "# Written by scripts/review_rules.py aws-devops. Change the project's base, not this file.",
+            "version: 1",
+            "reviews:",
+            "  default:",
+            "    review_depth: static-analysis",
+            "  overrides:",
+            "    - when:",
+            '        target_branch: "develop"',
+            "      review_depth: verification-testing",
+            ""]))
+        self.assertFalse(self.out.exists())
+
+    def test_the_factorys_entry_for_the_project_sets_the_base_when_its_own_doesnt(self):
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"app": {"base": "trunk"}}}))
+        self.write_rules(look_for_rule())
+        self.assertEqual(self.devops()[0], 0)
+        self.assertIn('target_branch: "trunk"', self.yaml.read_text())
+
+    def test_with_no_base_set_it_is_main(self):
+        self.write_rules(look_for_rule())
+        self.assertEqual(self.devops()[0], 0)
+        self.assertIn('target_branch: "main"', self.yaml.read_text())
+
+    def test_check_exits_0_when_equal_and_1_with_the_difference(self):
+        self.write_rules(boundary_rule())
+        self.assertEqual(self.devops("--out", str(self.out))[0], 0)
+        code, _, err = self.devops("--out", str(self.out), "--check")
+        self.assertEqual(code, 0, err)
+        self.yaml.write_text(self.yaml.read_text().replace("static-analysis", "verification-testing"))
+        changed = self.yaml.read_text()
+        code, out, _ = self.devops("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("+    review_depth: static-analysis", out)
+        self.assertEqual(self.yaml.read_text(), changed)
+        self.assertEqual(self.devops()[0], 0)
+        (self.out / "instructions.md").write_text("changed\n")
+        code, out, _ = self.devops("--out", str(self.out), "--check")
+        self.assertEqual(code, 1)
+        self.assertIn("+- Never merge a pull request.", out)
+
+    def test_a_project_that_isnt_a_folder_writes_nothing(self):
+        self.write_rules(boundary_rule())
+        code, _, _ = self.run_script("aws-devops", "--project", str(self.root / "missing"))
+        self.assertEqual(code, 1)
+        self.assertFalse((self.root / "missing").exists())
+
+
+class NoAws(unittest.TestCase):
+    """SPEC-012 REQ-009: review_rules.py runs gh and nothing else, imports no network library, and names no AWS
+    endpoint."""
+
+    def test_the_only_command_it_runs_is_gh(self):
+        import ast
+        tree = ast.parse(SCRIPT.read_text())
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)]
+        starts = [node.func.attr for node in calls if node.func.value.id == "os"
+                  and node.func.attr.startswith(("system", "popen", "spawn", "exec", "fork", "posix_spawn"))]
+        self.assertEqual(starts, [])
+        runs = [node for node in calls if node.func.value.id == "subprocess"]
+        self.assertTrue(runs)
+        for node in runs:
+            self.assertEqual(node.func.attr, "run", ast.dump(node))
+            first = node.args[0]
+            self.assertIsInstance(first, ast.BinOp, ast.dump(node))
+            self.assertEqual(first.left.elts[0].value, "gh")
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imported.add((node.module or "").split(".")[0])
+        self.assertFalse(imported & {"urllib", "http", "socket", "ssl", "boto3", "botocore", "requests",
+                                      "asyncio", "ftplib", "smtplib"}, imported)
+        self.assertNotIn("amazonaws", SCRIPT.read_text())
+        self.assertNotRegex(SCRIPT.read_text(), r"[\"\[]aws[\"\s,]")
+
+
 class Fields(unittest.TestCase):
     """#964: the projects list any rule may carry, and an ignore rule's skip globs."""
 
