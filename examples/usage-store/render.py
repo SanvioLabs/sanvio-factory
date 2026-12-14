@@ -276,8 +276,10 @@ def floor():
     # value on the right, and the whole row colored by what the value starts with.
     colors = [{"type": "regex", "options": {"pattern": "/%s/" % pattern, "result": {"color": color, "index": i}}}
               for i, (pattern, color) in enumerate(FLOOR_COLORS)]
+    # 14 grid rows hold 12 lines before the box scrolls: a status, the summary lines and a stopped count, and room
+    # for five loops running or dead.
     box = {"id": 1, "type": "table", "title": "$node", "description": FLOOR_NOTE,
-           "gridPos": {"h": 11, "w": 8, "x": 0, "y": 0}, "repeat": "node", "repeatDirection": "h", "maxPerRow": 3,
+           "gridPos": {"h": 14, "w": 8, "x": 0, "y": 0}, "repeat": "node", "repeatDirection": "h", "maxPerRow": 3,
            "datasource": {"type": PLUGIN, "uid": GENERAL},
            "targets": [{"refId": "A", "datasource": {"type": PLUGIN, "uid": GENERAL}, "rawSql": text,
                         "format": TABLE, "editorMode": "code", "rawQuery": True}],
