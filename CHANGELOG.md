@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Factory nodes, a box for each machine
+
+A new Grafana dashboard, *Factory nodes*, shows each node as a box with its status colored (green working, grey idle, red silent or a loop died), a line for each running or dead loop with what it's doing now, a count of the stopped ones, the issues waiting, its last 7 days of runs and pull requests, its Claude plan and when it last reported. It refreshes every minute, and a Node picker narrows it. One query, [`examples/usage-store/queries/nodes-boxes.sql`](examples/usage-store/queries/nodes-boxes.sql), gives the lines for every node, and each repeated box reads only its own.
+
+**Needs:** 2026-12-05: Factory health shows each machine's Claude plan and each loop's model
+
+Files: [`examples/usage-store/queries/nodes-boxes.sql`](examples/usage-store/queries/nodes-boxes.sql), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/grafana/dashboards/nodes.json`](examples/usage-store/grafana/dashboards/nodes.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_usage_store.py`](tests/test_usage_store.py), `CHANGELOG.md`.
+
+**Do:** rebuild your usage store's Grafana image to get the board.
+
 ## 2026-12-13: Test commands can't write what runs later in your home folder or worktree
 
 `test_command`, `generate_command` and `setup_command` in the Mac sandbox can still read, but no longer write, the files in your home folder that run later as you with no sandbox: Claude Code's `~/.claude` and `~/.claude.json`, the shells' startup files, login items under `~/Library/LaunchAgents`, and the settings of other coding agents and editors. This holds with `sandbox_strict` on or off; under strict, `~/.claude` could be written before. Nor can they write their worktree's own [`.claude/`](.claude/) or `.mcp.json`, which the next Claude Code session there loads, hooks included. Claude Code already refuses those writes from its own sessions, measured on 2.1.346, so a test command was the way left. Between them, these close both routes #995 names. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) lists every path.

@@ -202,6 +202,7 @@ class Provisioning(unittest.TestCase):
         names = [p[0] for p in render.PANELS + render.DETAILED_PANELS + render.ACTIVITY_PANELS + render.HEALTH_PANELS]
         self.assertEqual(sorted(set(names) - {p[0] for p in render.ACTIVITY_PANELS + render.HEALTH_PANELS}),
                          sorted("rq-{}.sql".format(n) for n in range(1, 8)))
+        names.append("nodes-boxes.sql")
         for name in names + [a[0] for a in render.ALERTS]:
             body = render.sql(name).splitlines()[-1].strip()
             self.assertIn(body, texts, name)
@@ -224,6 +225,26 @@ class Provisioning(unittest.TestCase):
         self.assertEqual([v["name"] for v in board["templating"]["list"]], ["project"])
         for n in (1, 2, 4, 5):
             self.assertNotIn("${project", panels[n]["targets"][0]["rawSql"], n)
+
+    def test_the_floor_board_repeats_a_box_for_each_node_reading_only_that_node(self):
+        board = json.loads(render.floor())
+        (box,) = board["panels"]
+        self.assertEqual((box["type"], box["title"], box["repeat"]), ("stat", "$node", "node"))
+        self.assertEqual([v["name"] for v in board["templating"]["list"]], ["node"])
+        self.assertEqual(board["templating"]["list"][0]["query"], render.NODES)
+        text = box["targets"][0]["rawSql"]
+        for source in ("heartbeats", "loop_beats", "loop_runs"):
+            self.assertIn("FROM (SELECT * FROM {} WHERE node IN (${{node:sqlstring}}))".format(source), text)
+            self.assertNotRegex(text, r"FROM {}\b(?! WHERE node)".format(source))
+        # Each row is a field named by its line: Grafana's stat matches fields by their display name, so a
+        # displayName per row hid every value ("No data").
+        (rows_to_fields,) = box["transformations"]
+        self.assertEqual(rows_to_fields["id"], "rowsToFields")
+        self.assertEqual(box["options"]["reduceOptions"]["fields"], "/.*/")
+        patterns = [m["options"]["pattern"] for m in box["fieldConfig"]["defaults"]["mappings"]]
+        self.assertTrue(all(p.startswith("/") and p.endswith("/") for p in patterns), patterns)
+        self.assertIn({"title": "Factory health", "type": "link", "url": "/d/factory-health", "icon": "dashboard"},
+                      board["links"])
 
     def test_the_team_data_source_has_no_detailed_view_and_the_store_comes_from_the_environment(self):
         general = (STORE / "grafana" / "provisioning" / "datasources" / "usage.yaml").read_text()
@@ -463,6 +484,55 @@ class Queries(Fixture):
         self.assertEqual((node["claude_plan"], node["claude_tier"]), ("max", "max_20x"))
         (row,) = self.rows("health-loops.sql")
         self.assertEqual((row["loop"], row["model"]), ("factory", "claude-opus-5-5"))
+
+    def floor(self):
+        """Each node's box on the floor board, as {node: [(line, value), ...]} in the order the box shows them."""
+        out = {}
+        for row in self.rows("nodes-boxes.sql"):
+            out.setdefault(row["node"], []).append((row["line"], row["value"]))
+        return out
+
+    def test_the_floor_shows_a_working_loop_its_step_issue_and_round(self):
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [5], "issues": [
+            {"number": 3, "state": "working", "step": "BUILD", "round": 2, "since": "2026-11-22T10:00:00"}]}))
+        (self.repo / ".loop" / "lock").write_text(str(os.getpid()))
+        login = {"method": "claude.ai", "plan": "max", "tier": "max_20x"}
+        with mock.patch.object(send_usage, "claude_login", lambda: login):
+            send_usage.send_heartbeat(self.repo)
+        validator.sort_all(validator.FolderStore(self.store))
+        (loop_row,) = self.rows("health-loops.sql")
+        box = dict(self.floor()["bench"])
+        self.assertEqual(box["Status"], "🟢 working")
+        self.assertTrue(box["factory"].startswith("{} #3, round {}".format(loop_row["step"], loop_row["round"])),
+                        box["factory"])
+        self.assertEqual((box["Waiting"], box["Claude plan"], box["Last 7 days"]),
+                         ("1 issue", "max max_20x", "0 runs, 0 pull requests"))
+        self.assertEqual([line for line, _ in self.floor()["bench"]][0], "Status")
+        self.assertEqual([line for line, _ in self.floor()["bench"]][-1], "Reported")
+
+    def test_the_floor_shows_a_dead_loop_and_a_silent_node_in_red(self):
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": []}))
+        (self.repo / ".loop" / "lock").write_text("999999")
+        import loop
+        with mock.patch.object(loop, "pid_alive", lambda pid: False):
+            send_usage.send_heartbeat(self.repo)
+        old = dict(send_usage.heartbeat(self.repo), node="gone", loops=[], ts="2026-01-01T00:00:00Z")
+        path = self.store / "incoming" / "gone" / "heartbeat" / "old.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(old))
+        validator.sort_all(validator.FolderStore(self.store))
+        floor = {node: dict(lines) for node, lines in self.floor().items()}
+        self.assertEqual((floor["bench"]["Status"], floor["bench"]["factory"]), ("🔴 a loop died", "died"))
+        self.assertEqual(floor["gone"]["Status"], "🔴 silent")
+
+    def test_the_floor_counts_stopped_loops_on_one_line(self):
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}))
+        (self.repo / ".loop" / "lock").unlink(missing_ok=True)
+        send_usage.send_heartbeat(self.repo)
+        validator.sort_all(validator.FolderStore(self.store))
+        box = dict(self.floor()["bench"])
+        self.assertNotIn("factory", box)
+        self.assertEqual((box["Status"], box["Stopped"]), ("⚪ loops stopped", "1 loop"))
 
     def test_a_node_that_runs_no_loops_still_shows_in_nodes_now_with_its_plan(self):
         obj = dict(send_usage.heartbeat(self.repo), node="bot-host", loops=[],

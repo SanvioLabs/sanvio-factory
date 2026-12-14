@@ -100,6 +100,20 @@ TIMELINE_NOTE = ("A lane for each node and loop, showing the step it was at and 
                  "live step sits apart from the ones before it. The Project picker narrows the lanes to the "
                  "projects chosen, and a step shows if it ended inside the time range.")
 
+# The nodes board: a box for each node, saying what it and each of its loops is doing now. nodes-boxes.sql has a row for
+# each line of every node's box, and each box reads its own node's rows: the Node picker repeats the panel, and
+# NODE_PICKED narrows the query's sources to the one node the box is for.
+FLOOR = "factory-nodes"
+NODES = "SELECT DISTINCT node FROM heartbeats ORDER BY 1"
+NODE_PICKED = re.compile(r"FROM (heartbeats|loop_beats|loop_runs)\b")
+FLOOR_NOTE = ("A box for each node, as of its latest heartbeat: its status, what each of its loops is doing (the step, "
+              "issue and round, and how long it has been at that step), the issues waiting, its runs and pull requests "
+              "over the last 7 days, its Claude plan, and when it last reported. A node that hasn't reported for 30 "
+              "minutes is silent. Factory health has the same loops as a table, with links to GitHub.")
+# A box's line colors, by what its value starts with: the status, then a loop's step or state.
+FLOOR_COLORS = [("^🔴", "red"), ("^🟢", "green"), ("^⚪", "text"), ("^died$", "red"),
+                ("^(SHAPE|BUILD|TEST|VALIDATE|SCALE) ", "blue")]
+
 ALERTS = [
     ("alert-silent-node.sql", "usage-silent-node", "A node stopped sending heartbeats", "minutes_silent", 30),
     ("alert-budget.sql", "usage-budget", "A run passed 80% of its token budget", "percent_of_budget", 80),
@@ -255,6 +269,38 @@ def health():
     return board(HEALTH, "Factory health", panels, "now-30d", variables=[project_picker()])
 
 
+def floor():
+    text = NODE_PICKED.sub(lambda found: "FROM (SELECT * FROM {} WHERE node IN (${{node:sqlstring}}))".format(
+        found.group(1)), sql("nodes-boxes.sql"))
+    box = {"id": 1, "type": "stat", "title": "$node", "description": FLOOR_NOTE,
+           "gridPos": {"h": 11, "w": 8, "x": 0, "y": 0}, "repeat": "node", "repeatDirection": "h", "maxPerRow": 3,
+           "datasource": {"type": PLUGIN, "uid": GENERAL},
+           "targets": [{"refId": "A", "datasource": {"type": PLUGIN, "uid": GENERAL}, "rawSql": text,
+                        "format": TABLE, "editorMode": "code", "rawQuery": True}],
+           # Each row becomes a field named by its line, so the box shows a line for each, in the query's order,
+           # colored by what its value starts with.
+           "transformations": [{"id": "rowsToFields", "options": {"mappings": [
+               {"fieldName": "line", "handlerKey": "field.name"}, {"fieldName": "value", "handlerKey": "field.value"},
+               {"fieldName": "node", "handlerKey": "__ignore"}, {"fieldName": "n", "handlerKey": "__ignore"}]}}],
+           "fieldConfig": {"defaults": {
+               "color": {"mode": "thresholds"},
+               "thresholds": {"mode": "absolute", "steps": [{"color": "transparent", "value": None}]},
+               "mappings": [{"type": "regex", "options": {"pattern": "/%s/" % pattern,
+                                                          "result": {"color": color, "index": i}}}
+                            for i, (pattern, color) in enumerate(FLOOR_COLORS)]}, "overrides": []},
+           "options": {"reduceOptions": {"values": False, "calcs": ["lastNotNull"], "fields": "/.*/"},
+                       "orientation": "horizontal", "textMode": "value_and_name", "colorMode": "background",
+                       "graphMode": "none", "justifyMode": "auto", "wideLayout": True,
+                       "text": {"titleSize": 14, "valueSize": 14}}}
+    picker = {"name": "node", "label": "Node", "type": "query", "datasource": {"type": PLUGIN, "uid": GENERAL},
+              "query": NODES, "definition": NODES, "refresh": 2, "multi": True, "includeAll": True, "sort": 1,
+              "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "options": []}
+    out = json.loads(board(FLOOR, "Factory nodes", [box], "now-7d", variables=[picker]))
+    out["refresh"] = "1m"
+    out["links"] = [{"title": "Factory health", "type": "link", "url": "/d/factory-health", "icon": "dashboard"}]
+    return json.dumps(out, indent=2) + "\n"
+
+
 def rules():
     lines = ["apiVersion: 1", "", "groups:", "  - orgId: 1", "    name: usage", "    folder: Factory usage",
              "    interval: 1m", "    rules:"]
@@ -326,6 +372,7 @@ def files():
         GRAFANA / "dashboards" / "usage.json": dashboard("factory-usage", "Factory usage", PANELS),
         GRAFANA / "dashboards" / "activity.json": activity(),
         GRAFANA / "dashboards" / "health.json": health(),
+        GRAFANA / "dashboards" / "nodes.json": floor(),
         GRAFANA / "local" / "datasources" / "detailed.yaml":
             datasource(DETAILED, "Usage, detailed", ["views.sql", "views-detailed.sql"], False),
         GRAFANA / "local" / "dashboards" / "usage.yaml": DASHBOARD_PROVIDER.format(name="usage-detailed", path="/etc/grafana/local-dashboards"),
