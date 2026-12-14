@@ -46,6 +46,8 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 When `run` starts, each `network_allow` entry that anyone can register a host under, such as `github.io`, `pages.dev`, `herokuapp.com` or `co.uk`, gets one `WARN` line in `loop.log`. Allowing one lets the loop's agents reach any host someone puts there, so an allowed name could carry data out. The loop already refused a one-label entry such as `com`, and these passed that check. The list is short and built in, `SHARED_SUFFIXES` in [`scripts/loop.py`](scripts/loop.py), not the full Public Suffix List. A name under one, such as `myorg.github.io`, isn't warned about, and the run carries on either way.
 
+**Controls:** AC-5
+
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if `loop.log` warns about an entry, replace it with the exact hosts you need under it, such as `myorg.github.io` for `github.io`.
