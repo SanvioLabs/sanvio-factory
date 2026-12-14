@@ -11,11 +11,11 @@
   "panels": [
     {
       "id": 1,
-      "type": "stat",
+      "type": "table",
       "title": "$node",
       "description": "A box for each node, as of its latest heartbeat: its status, what each of its loops is doing (the step, issue and round, and how long it has been at that step), the issues waiting, its runs and pull requests over the last 7 days, its Claude plan, and when it last reported. A node that hasn't reported for 30 minutes is silent. Factory health has the same loops as a table, with links to GitHub.",
       "gridPos": {
-        "h": 11,
+        "h": 14,
         "w": 8,
         "x": 0,
         "y": 0
@@ -40,117 +40,149 @@
           "rawQuery": true
         }
       ],
-      "transformations": [
-        {
-          "id": "rowsToFields",
-          "options": {
-            "mappings": [
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "line"
+            },
+            "properties": [
               {
-                "fieldName": "line",
-                "handlerKey": "field.name"
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "value"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
               },
               {
-                "fieldName": "value",
-                "handlerKey": "field.value"
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
               },
               {
-                "fieldName": "node",
-                "handlerKey": "__ignore"
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    }
+                  ]
+                }
               },
               {
-                "fieldName": "n",
-                "handlerKey": "__ignore"
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "/^\ud83d\udd34/",
+                      "result": {
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "/^\ud83d\udfe2/",
+                      "result": {
+                        "color": "green",
+                        "index": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "/^\u26aa/",
+                      "result": {
+                        "color": "text",
+                        "index": 2
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "/^died$/",
+                      "result": {
+                        "color": "red",
+                        "index": 3
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "/^(SHAPE|BUILD|TEST|VALIDATE|SCALE) /",
+                      "result": {
+                        "color": "blue",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic",
+                  "applyToRow": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "node"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "n"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           }
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "transparent",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "regex",
-              "options": {
-                "pattern": "/^\ud83d\udd34/",
-                "result": {
-                  "color": "red",
-                  "index": 0
-                }
-              }
-            },
-            {
-              "type": "regex",
-              "options": {
-                "pattern": "/^\ud83d\udfe2/",
-                "result": {
-                  "color": "green",
-                  "index": 1
-                }
-              }
-            },
-            {
-              "type": "regex",
-              "options": {
-                "pattern": "/^\u26aa/",
-                "result": {
-                  "color": "text",
-                  "index": 2
-                }
-              }
-            },
-            {
-              "type": "regex",
-              "options": {
-                "pattern": "/^died$/",
-                "result": {
-                  "color": "red",
-                  "index": 3
-                }
-              }
-            },
-            {
-              "type": "regex",
-              "options": {
-                "pattern": "/^(SHAPE|BUILD|TEST|VALIDATE|SCALE) /",
-                "result": {
-                  "color": "blue",
-                  "index": 4
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "/.*/"
-        },
-        "orientation": "horizontal",
-        "textMode": "value_and_name",
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "wideLayout": true,
-        "text": {
-          "titleSize": 14,
-          "valueSize": 14
+        "showHeader": false,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
         }
       }
     }
