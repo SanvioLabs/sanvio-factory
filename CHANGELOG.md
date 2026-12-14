@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: A caller's commands reach the network only through the loop's proxy
+
+A caller project's `setup_command` now reaches the network only through a proxy the loop runs for it on one free port of `127.0.0.1`, and the same port of `::1`, outside the sandbox, which forwards to the domains in `network_allow` and their subdomains: `CONNECT` to port 443 and a plain `GET` on port 80, whose answer comes back while nothing more sent on that connection goes on, with the usual proxy variables pointing at it. It connects only where a name resolves to a public address, so an allowed name pointed at loopback, a private network or a cloud's metadata service gets nowhere, and it holds at most 32 connections at once. Anything else gets 403, and each host it refuses is one `NET` line in the log, at most 20 a command, naming the host alone. Its `test_command` and `generate_command` reach no network at all, loopback and name lookups included, and no caller command can open a TCP or UDP listener, only unix sockets in its own worktree and temp folder. The sandbox's profile allows the proxy's one port and nothing else, so no other local listener is reachable either. Where the proxy can't start, `setup_command` doesn't run and the issue blocks after one `ERROR` line. The proxy limits where data can go, not what is sent to an allowed host, and it doesn't inspect TLS. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (`caller`) has the rest.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** for a caller project, check its tests don't need the network: a test that fetches anything, or that starts a local server and connects to it, now fails under `test_command`. Move what needs fetching into `setup_command`, and make sure `network_allow` lists each registry setup uses; the `NET` lines name any it was refused.
+
 ## 2026-12-13: An eval case can require a blocking finding
 
 A skill case's `case.json` can now hold `must_block`, texts in `must_find`'s format whose finding has to carry `**Kind:** blocks`. A finding that names the problem but grades it a nit, or has no `**Kind:**` line, fails the case as `graded nit:`, so a review that spots a bug and waves it through no longer passes. `02-empty-except`, `03-hardcoded-password` and `10-skipped-payment-record` use it, so a `--baseline` against a run saved before this change can show them newly failing. An agent case that sets `must_block` stops the load with an error naming its folder, since an agent's findings carry a Severity, not a Kind. A finding's **Kind:** line directly under its **Where:** line now stays with that finding when no blank line separates it from the next.

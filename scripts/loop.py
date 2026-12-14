@@ -81,9 +81,12 @@ import plistlib
 import re
 import secrets
 import select
+import selectors
 import shlex
 import shutil
 import signal
+import socket
+import socketserver
 import ssl
 import stat
 import subprocess
@@ -304,7 +307,9 @@ DEFAULTS = {
     # The domains the build and tester agents' shell commands may reach, through Claude Code's sandbox: a list,
     # even an empty one, runs a claude build agent's Bash in it, with writes held to the worktree and temp and
     # the home folder's credential folders unreadable. null leaves it off. The loop's own test, setup and
-    # generate commands run outside it. A machine key: a clone anyone can push to mustn't open the network.
+    # generate commands run outside it, but for a caller project, whose setup_command reaches only these domains,
+    # through CallerProxy, and whose other commands reach none (#806). A machine key: a clone anyone can push to
+    # mustn't open the network.
     "network_allow": None,
     # The file that turns a posted review's verdict into a grade out of 10, from the factory's root. A machine
     # key: a clone anyone can push to mustn't grade its own pull requests. A project sets its own in the
@@ -3203,7 +3208,7 @@ def worktree_git_dir(tree, clone):
 
 
 def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=(), write_allow=(), environ=None,
-                   extra=(), tag=None, marks=None):
+                   extra=(), tag=None, marks=None, proxy_port=None):
     """sandbox-exec's profile for a caller project's test_command, generate_command or setup_command (#639).
     It starts from (deny default) and allows back CALLER_ALLOWED alone, so an operation or a macOS service nobody
     named is refused (#807). sandbox-exec takes the last rule that matches a path, so the order is the guarantee,
@@ -3214,8 +3219,11 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
     2. Allowed back: reading the caller's clone, its worktree, scratch (the run's own temp folder) and each
        path in read_allow, and the metadata alone of each folder above them, which /bin/sh's cd looks at;
        writing the worktree, scratch, each path in write_allow and CALLER_DEVICES. Not files: no unix socket
-       but CALLER_SOCKETS and those under the worktree and scratch, no CALLER_MACH_DENIED service, and none of
-       CALLER_OUTSIDE_DENIED.
+       but those under the worktree and scratch, no CALLER_MACH_DENIED service, and none of
+       CALLER_OUTSIDE_DENIED. Then every outbound connection is denied, name lookups included,
+       and only the unix sockets under the worktree and scratch allowed back, and with proxy_port, as for
+       setup_command, outbound to that one loopback port, CallerProxy's. No binding or taking a connection
+       either, but on those unix sockets (#806).
     3. Writing is denied under the factory's root again, whatever write_allow says, git's own folder for this
        worktree included: CALLER_WORKTREE_GIT_WRITABLE, empty, would be allowed back there.
     4. Denied last, reading and writing: everything sandbox_profile() denies (credentials, the factory's
@@ -3253,13 +3261,27 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
     rules += rule("allow file-read-metadata", "literal", above)
     rules += rule("allow file-write*", "subpath", [tree, real(scratch)] + [real(p) for p in write_allow])
     rules.append("(allow file-write* {})".format(" ".join(CALLER_DEVICES)))
-    # Not files, so their order against the file rules doesn't matter: no unix socket but DNS and its own folders',
-    # no keychain or clipboard, and nothing that starts work outside the sandbox.
+    # Not files, so their order against the file rules doesn't matter: no unix socket but its own folders', no
+    # keychain or clipboard, and nothing that starts work outside the sandbox. Measured live: a link in those
+    # folders to a socket outside them is judged at the socket it names, and refused (#806).
     rules.append("(deny network-outbound (remote unix-socket))")
-    rules += ['(allow network-outbound (remote unix-socket (path-literal "{}")))'.format(sbpl(path))
-              for path in CALLER_SOCKETS]
     rules += ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(sbpl(path))
               for path in (tree, real(scratch))]
+    # #806: no network at all, so no name lookup either: the proxy resolves names, outside the sandbox. Not
+    # CALLER_SOCKETS' allow, which a later deny doesn't undo: measured live, an allow naming the socket's path wins
+    # over (deny network-outbound) wherever it sits. Then the run's own unix sockets again, and for setup_command
+    # the proxy's one loopback port, so no other local listener is reachable either.
+    rules.append("(deny network-outbound)")
+    rules += ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(sbpl(path))
+              for path in (tree, real(scratch))]
+    if proxy_port is not None:
+        rules.append('(allow network-outbound (remote ip "localhost:{}"))'.format(int(proxy_port)))
+    # No listener either, but the run's own unix sockets: a TCP or UDP one could take a connection from the LAN and
+    # answer it with what the command can read, or sit on a port a trusted local program connects to.
+    rules.append("(deny network-bind)")
+    rules.append("(deny network-inbound)")
+    rules.append("(allow network-bind network-inbound {})".format(" ".join(
+        '(local unix-socket (subpath "{}"))'.format(sbpl(path)) for path in (tree, real(scratch)))))
     rules.append("(deny mach-lookup {})".format(" ".join('(global-name "{}")'.format(name)
                                                          for name in CALLER_MACH_DENIED)))
     rules += ["(deny {})".format(operation) for operation in CALLER_OUTSIDE_DENIED]
@@ -3285,6 +3307,293 @@ def caller_profile(home, root, tree, clone, scratch, trees, state, read_allow=()
         rules = [line[:-1] + message + ")" if line.startswith("(deny ") else line for line in rules]
         rules.append("(deny default{})".format(message))
     return "\n".join(rules)
+
+
+PROXY_HEAD_MOST = 16384  # bytes of a request's line and headers CallerProxy reads before it refuses it
+PROXY_TIMEOUT = 60  # seconds CallerProxy waits on a quiet connection before it closes it
+PROXY_NET_MOST = 20  # NET lines one command's proxy logs, so a command can't fill the log
+PROXY_CONNECTIONS_MOST = 32  # connections one proxy holds at once; more get 503, so a command can't use up the loop's
+PROXY_HEAD_SECONDS = 10  # seconds a client has to send its whole request line and headers
+PROXY_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "npm_config_proxy", "npm_config_https_proxy")
+PROXY_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z")
+PROXY_BAD_BYTES = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")  # in a line of a head split on CRLF: a bare CR or LF too
+# IPv6 prefixes that carry an IPv4 address the network translates to, whatever that address is: NAT64 and 6to4.
+# Python counts NAT64 as reserved already, but 6to4 as global before 3.13, so proxy_connect names them all (#806).
+PROXY_TRANSLATED = tuple(ipaddress.ip_network(net) for net in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16"))
+PROXY_DROPPED_HEADERS = ("host", "connection", "keep-alive", "proxy-connection", "proxy-authorization",
+                         "te", "trailer", "transfer-encoding", "upgrade", "content-length")
+
+
+def proxy_name(host):
+    """host as CallerProxy compares it, lower case and with no trailing dot, or None for anything that isn't a
+    host name: an address in any spelling inet_aton takes (decimal, octal, hex), IPv6, or other characters."""
+    if not isinstance(host, str):
+        return None
+    host = host.strip().lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if len(host) > 253 or not PROXY_NAME.match(host):
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(host)
+        return None
+    except OSError:
+        return host
+
+
+def proxy_allows(host, domains):
+    """Whether CallerProxy forwards to host: a name that is a domain in domains (network_allow) or a subdomain of one,
+    compared at a dot, so a name that only ends in the same letters isn't one. A "*." before a domain is dropped, and
+    a domain of one label lets nothing through."""
+    name = proxy_name(host)
+    if name is None:
+        return False
+    for domain in domains if isinstance(domains, (list, tuple)) else ():
+        if isinstance(domain, str) and domain.startswith("*."):
+            domain = domain[2:]
+        domain = proxy_name(domain)
+        # A domain of one label, as "com", would let through every name under it: never a registry's.
+        if domain and "." in domain and (name == domain or name.endswith("." + domain)):
+            return True
+    return False
+
+
+def proxy_shown(text):
+    """A host as a NET line names it: printable letters alone, cut short, since it came from the command."""
+    return re.sub(r"[^A-Za-z0-9.:_\-\[\]]", "?", text)[:100] or "(none)"
+
+
+class ProxyRefused(Exception):
+    """A name CallerProxy won't connect to: its address isn't a public one."""
+
+
+def proxy_connect(address, resolve=socket.getaddrinfo, make=socket.socket):
+    """A socket to (name, port) at the first address the name resolves to, which has to be a public one: an
+    allowed name that resolves to loopback, a private network, link-local (a cloud's metadata service) or
+    anything else not global raises ProxyRefused. It connects to that address itself, never the name again, so
+    a second answer can't swap it for another between the check and the connect (#806). resolve and make stand
+    in for socket.getaddrinfo and socket.socket in tests."""
+    name, port = address
+    for family, kind, proto, _, found in resolve(name, port, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(found[0].split("%", 1)[0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or any(ip in net for net in PROXY_TRANSLATED):
+            raise ProxyRefused("{} resolves to an address that isn't public".format(name))
+        sock = make(family, kind, proto)
+        try:
+            sock.settimeout(PROXY_TIMEOUT)
+            sock.connect(found)
+        except OSError:
+            sock.close()
+            raise
+        return sock
+    raise OSError("{} resolves to nothing".format(name))
+
+
+class CallerProxy:
+    """The one place a caller's setup_command reaches the network (#806): a proxy on a free port of 127.0.0.1,
+    run by the loop outside the sandbox, whose profile allows that port alone. It takes CONNECT host:443 and a plain
+    GET http://host/ (port 80) for a host proxy_allows() names whose address proxy_connect() finds public, and
+    answers 403 to anything else, telling refused() each host it refused. At most PROXY_CONNECTIONS_MOST at once:
+    past that a connection is refused where it's taken, before any thread starts for it, with 503 sent and the
+    connection closed at once, so a client that has already sent its request may see a reset instead. And
+    PROXY_HEAD_SECONDS for a request's head. A GET's answer comes back, and nothing more the client sends goes on.
+    It judges the name in the request and doesn't inspect TLS. It listens on ::1 at the same port as well, where
+    the system has ::1, since the profile's "localhost" port names both. connect stands in for proxy_connect in
+    tests. stop() closes the listeners and every connection."""
+
+    def __init__(self, domains, refused, connect=None):
+        self.domains = list(domains)
+        self.refused = refused
+        self.connect = connect or proxy_connect
+        self.lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(PROXY_CONNECTIONS_MOST)
+        self.open = set()
+        proxy = self
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                proxy.serve(self.request)
+
+        class Server(socketserver.ThreadingTCPServer):
+            daemon_threads = True
+            allow_reuse_address = False
+
+            def process_request(self, request, client_address):
+                # The cap holds before a thread or a drain: one over it costs a send and a close, here.
+                if not proxy.slots.acquire(blocking=False):
+                    with contextlib.suppress(OSError):
+                        request.setblocking(False)
+                        request.send(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                     b"Connection: close\r\n\r\n")
+                    self.shutdown_request(request)
+                    return
+                try:
+                    super().process_request(request, client_address)
+                except BaseException:
+                    proxy.slots.release()
+                    raise
+
+        class Server6(Server):
+            address_family = socket.AF_INET6
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.servers = [self.server]
+        try:
+            self.servers.append(Server6(("::1", self.port), Handler))
+        except OSError as err:
+            if err.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):  # taken: someone else has it
+                self.server.server_close()
+                raise
+        for server in self.servers:
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
+
+    def stop(self):
+        for server in self.servers:
+            with contextlib.suppress(OSError):
+                server.shutdown()
+                server.server_close()
+        with self.lock:
+            sockets, self.open = list(self.open), set()
+        for sock in sockets:
+            with contextlib.suppress(OSError):
+                sock.close()
+
+    def track(self, sock):
+        with self.lock:
+            self.open.add(sock)
+
+    def serve(self, client):
+        """One connection, holding the slot Server.process_request took for it, which it gives back."""
+        self.track(client)
+        upstream = None
+        try:
+            deadline = time.monotonic() + PROXY_HEAD_SECONDS
+            head = b""
+            while b"\r\n\r\n" not in head:
+                left = deadline - time.monotonic()
+                if len(head) > PROXY_HEAD_MOST or left <= 0:
+                    return self.refuse(client, "(a request too long or too slow to read)", shown=True)
+                client.settimeout(left)
+                try:
+                    chunk = client.recv(4096)
+                except socket.timeout:
+                    return self.refuse(client, "(a request too long or too slow to read)", shown=True)
+                if not chunk:
+                    return None
+                head += chunk
+            client.settimeout(PROXY_TIMEOUT)
+            head, rest = head.split(b"\r\n\r\n", 1)
+            if len(head) > PROXY_HEAD_MOST:
+                return self.refuse(client, "(a request too long or too slow to read)", shown=True)
+            raw = head.split(b"\r\n")
+            if any(PROXY_BAD_BYTES.search(line) or line[:1] in (b" ", b"\t") for line in raw):
+                return self.refuse(client, "(a request with control characters or folded lines)", shown=True)
+            lines = [line.decode("latin-1") for line in raw]
+            parts = lines[0].split(" ")
+            if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+                return self.refuse(client, "(a request it couldn't read)", shown=True)
+            method, target = parts[0], parts[1]
+            if method == "CONNECT":
+                host, colon, port = target.rpartition(":")
+                if not colon or port != "443" or not proxy_allows(host, self.domains):
+                    return self.refuse(client, target)
+                upstream = self.reach(client, proxy_name(host), 443)
+                if upstream is None:
+                    return None
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                if rest:  # what the client sent after its request, the start of its TLS say, goes on
+                    upstream.sendall(rest)
+            elif method == "GET":
+                found = urllib.parse.urlsplit(target)
+                try:
+                    port = found.port
+                except ValueError:
+                    port = -1
+                if (found.scheme != "http" or found.username is not None or found.password is not None
+                        or port not in (None, 80) or not proxy_allows(found.hostname, self.domains)):
+                    return self.refuse(client, found.hostname or target)
+                host = proxy_name(found.hostname)
+                path = urllib.parse.urlunsplit(("", "", found.path or "/", found.query, ""))
+                kept = [line for line in lines[1:]
+                        if line.split(":", 1)[0].strip().lower() not in PROXY_DROPPED_HEADERS]
+                request = (["GET {} HTTP/1.1".format(path), "Host: {}".format(host)] + kept
+                           + ["Connection: close", "", ""])
+                upstream = self.reach(client, host, 80)
+                if upstream is None:
+                    return None
+                upstream.sendall("\r\n".join(request).encode("latin-1"))
+                self.relay(client, upstream, forward=False)
+                return None
+            else:
+                return self.refuse(client, target)
+            self.relay(client, upstream)
+        except (OSError, ValueError, UnicodeError):
+            return None
+        finally:
+            for sock in (client, upstream):
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+                    with self.lock:
+                        self.open.discard(sock)
+            self.slots.release()
+        return None
+
+    def reach(self, client, host, port):
+        """A tracked socket to host's public address on port, or None after a 403 where it has none."""
+        try:
+            upstream = self.connect((host, port))
+        except ProxyRefused:
+            self.refuse(client, host)
+            return None
+        self.track(upstream)
+        return upstream
+
+    def refuse(self, client, host, shown=False):
+        """403 to client, and refused() told the host, or with shown, the loop's own words for what it refused."""
+        self.refused(host if shown else proxy_shown(host))
+        self.answer(client, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        return None
+
+    @staticmethod
+    def answer(client, status):
+        """status to client, then its write side closed and what it still sends read and dropped for up to a second:
+        closed with that unread, the system would reset the connection and the client might never see status."""
+        with contextlib.suppress(OSError):
+            client.sendall(status)
+            client.shutdown(socket.SHUT_WR)
+            client.settimeout(1)
+            stop = time.monotonic() + 1
+            while time.monotonic() < stop and client.recv(65536):
+                pass
+
+    def relay(self, client, upstream, forward=True):
+        """Bytes both ways until either side closes, or both are quiet for PROXY_TIMEOUT. Without forward, as for a
+        GET, only upstream's answer: what the client sends after its request is read and dropped, so a second
+        request on the same connection, with its own method and Host, never reaches upstream (#806)."""
+        pair = {client: upstream, upstream: client}
+        with selectors.DefaultSelector() as watch:  # not select(), which fails on a descriptor past 1024
+            for sock in pair:
+                watch.register(sock, selectors.EVENT_READ)
+            while True:
+                ready = watch.select(PROXY_TIMEOUT)
+                if not ready:
+                    return
+                for key, _ in ready:
+                    data = key.fileobj.recv(65536)
+                    if key.fileobj is client and not forward:
+                        if not data:  # the client is done sending; its answer still comes back
+                            watch.unregister(client)
+                        continue
+                    if not data:
+                        return
+                    pair[key.fileobj].sendall(data)
 
 
 def stop_process(proc, wait=2.0):
@@ -6784,7 +7093,7 @@ class Loop:
                 return self.sandbox_error
         return None
 
-    def own_command(self, command, tree, partial=False):
+    def own_command(self, command, tree, partial=False, network=False):
         """sh for test_command, generate_command or setup_command: in tree, with test_timeout and the test
         environment. Where sandboxed() says so, inside sandbox-exec, which can't read or write what
         sandbox_profile denies but what sandbox_allow lets through, with sandbox_env's git settings, so git
@@ -6796,14 +7105,17 @@ class Loop:
         that isn't true or false runs nothing, and a sandbox_allow that isn't a list of denied names lets
         nothing through: the loop refuses both at start, and this holds for any path that reaches here anyway.
         For a project that isn't a caller's, launch() builds what runs, so app_up() runs app_command the same way.
-        Under strict_git(), held_git() looks for a .git nested in tree before and after it, as for a caller (#766)."""
+        Under strict_git(), held_git() looks for a .git nested in tree before and after it, as for a caller (#766).
+        network, for setup_command alone: a caller's command reaches network_allow's domains through CallerProxy;
+        without it, a caller's command reaches no network (#806)."""
         if not isinstance(self.cfg.get("sandbox_commands", DEFAULTS["sandbox_commands"]), bool):
             return 126, "refused: sandbox_commands in loop.json isn't true or false"
         env, timeout = env_for_tests(os.environ), self.cfg["test_timeout"]
         if self.sandboxed() and self.caller():
             # #640: what the loop's own git reads next is checked before and after.
             return self.held_result(tree, self.held_git(
-                "a command the loop ran", tree, lambda: self.caller_command(command, tree, env, timeout, partial)))
+                "a command the loop ran", tree,
+                lambda: self.caller_command(command, tree, env, timeout, partial, network=network)))
         if self.caller():
             # work() refuses such a caller before any issue; this holds for any path that reaches here anyway.
             return 126, "refused: a caller project's commands run only in sandbox-exec, which can't run here"
@@ -7583,23 +7895,34 @@ class Loop:
             os.unlink(copy)
         return copy
 
-    def caller_command(self, command, tree, env, timeout, partial):
+    def caller_command(self, command, tree, env, timeout, partial, network=False):
         """own_command() for a caller project (#639): held to its own folders, reads and writes, with a temp
-        folder and caches of its own, removed after. One that fails says what the sandbox refused it (#807)."""
+        folder and caches of its own, removed after. One that fails says what the sandbox refused it (#807).
+        No network but, with network, network_allow's domains through a CallerProxy of its own, stopped after;
+        where the proxy can't start, the command doesn't run, with one ERROR line (#806)."""
         scratch = tempfile.mkdtemp(prefix="sanvio-caller-")
         tag = "sanvio-" + secrets.token_hex(8)  # this command's alone, so another worker's refusals aren't named
-        marks = None
+        marks = proxy = None
         try:
             marks = self.sandbox_marks(tree, scratch)
             if isinstance(marks, str):
                 return 1, marks
+            if network:
+                proxy = self.start_proxy()
+                if isinstance(proxy, str):
+                    return 1, proxy
             profile = caller_profile(Path.home(), self.root, tree, self.repo, scratch, self.checkout_folders(),
                                      state_dir(self.root, self.project.name if self.project else None),
                                      self.cfg.get("caller_read_allow") or (), self.cfg.get("caller_write_allow") or (),
-                                     extra=caller_denied(self.root, self.repo), tag=tag, marks=marks)
+                                     extra=caller_denied(self.root, self.repo), tag=tag, marks=marks,
+                                     proxy_port=proxy.port if proxy else None)
             argv = [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command]
             # Its git reads and writes a copy of the worktree's index, which it can't write (#640).
             env = caller_env(env, scratch)
+            for name in ("NO_PROXY", "no_proxy") + PROXY_ENV:
+                env.pop(name, None)
+            if proxy:
+                env.update({name: "http://127.0.0.1:{}".format(proxy.port) for name in PROXY_ENV})
             env["GIT_INDEX_FILE"] = self.index_copy(tree, scratch)
             env["PWD"] = str(tree)  # the shell checks it, and the loop's own folder would be a refusal of no use
             with self.refusals(tag) as refused:
@@ -7613,9 +7936,33 @@ class Loop:
                     "" if len(lines) == 1 else "s", "\n".join(lines))
             return code, out
         finally:
+            if proxy and not isinstance(proxy, str):
+                proxy.stop()
             shutil.rmtree(scratch, ignore_errors=True)
             if isinstance(marks, Marks) and marks not in self.kept_marks:
                 self.drop_marks(marks)
+
+    def start_proxy(self):
+        """A started CallerProxy for setup_command over network_allow, logging at most PROXY_NET_MOST NET lines for
+        the hosts it refuses, or why it couldn't start, after one ERROR line saying so (#806)."""
+        domains = self.cfg.get("network_allow")
+        shown = []
+
+        def refused(host):
+            with self.write_lock:
+                if len(shown) >= PROXY_NET_MOST:
+                    return
+                shown.append(host)
+            self.log("NET", "refused {} for setup_command".format(host))
+
+        try:
+            if not isinstance(domains, list):
+                raise ValueError("network_allow isn't a list")
+            return CallerProxy(domains, refused)
+        except (OSError, ValueError) as err:
+            why = "setup_command didn't run: its network proxy couldn't start ({})".format(type(err).__name__)
+            self.log("ERROR", why)
+            return "refused: " + why
 
     def sandbox_marks(self, tree, scratch, also=()):
         """Marks for one caller's command's sandbox (#805): a folder of the system's temp folder's, made for it, holding
@@ -10039,7 +10386,7 @@ class Loop:
                                "run: it would run what an agent wrote. Remove the worktree and the branch, then put "
                                "the issue back".format(number))
             return False
-        code, out = self.own_command(command, tree, partial=True)
+        code, out = self.own_command(command, tree, partial=True, network=True)
         if code != 0:
             # Kept on this machine: an install's output can name paths, hosts or secrets, and a comment is public.
             folder = self.dir / "issue-{}".format(number)
