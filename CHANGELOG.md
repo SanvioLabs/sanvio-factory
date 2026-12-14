@@ -46,6 +46,8 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 A `Depends on #N` that names a pull request no longer blocks the ticket as "isn't an issue". The ticket waits while the pull request is open and is taken once it's merged into `base`. One closed without merging, or merged into another branch, blocks it with a comment saying so. `owner/repo#N` is now read in that GitHub repo, where it was misread as this repo's `#N`. A pull request there counts once merged, an issue once a merged change closed it, and either one waits while open. A repo the loop's token can't read blocks the ticket with a comment naming the repo. `repo #N`, with a space, still means this repo's `#N`, and Azure Boards doesn't read `owner/repo#N`. The WAITING line in the log names another repo's dependencies, and the queue's `waiting_on` still lists only this repo's numbers.
 
+**Controls:** AC-5
+
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), `CHANGELOG.md`.
 
 **Do:** nothing. To depend on another repo, the loop's token needs read access to it.
