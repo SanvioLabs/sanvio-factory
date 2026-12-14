@@ -28,6 +28,9 @@ case.json that says what a good review of it looks like:
     brief           optional: the job's brief, a path from the harness root
     must_find       texts from the work file that at least one finding must quote. An entry can be a
                     list of alternatives, and any one of them in a finding is enough
+    must_block      optional: entries in must_find's format, each of which at least one finding quoting it must
+                    grade **Kind:** blocks. A finding with no **Kind:** line doesn't block. Skill cases only: an
+                    agent case that sets it raises ValueError
     must_cover      optional: lines of the work file, each a number or "first-last", that at least one
                     finding's **Where:** line must name, as :N or :N-M overlapping it. For a skill case
                     the work is a diff, so the lines are the changed file's, as a review cites them
@@ -37,10 +40,12 @@ case.json that says what a good review of it looks like:
     verdict         optional: the **Verdict:** the reply must end on
 
 A finding is the block around a **Where:** line. It starts at the title and severity lines just
-above it: the lines directly above, back to a blank line, a heading, a closing line or the previous
-**Where:** line. So a finding written with no blank line before the next one can lose its last lines
-to the next, which changes no grade. It ends at the next finding or the first closing line after its
-**Where:**: a heading, or a line starting **Recommendations:**, **Not checked:** or **Summary:**.
+above it: the lines directly above, back to a blank line, a heading, a closing line, or the previous
+finding's **Where:** line or the **Kind:** line directly under it. So a finding written with no blank
+line before the next one can lose its last lines to the next, though never that **Kind:** line, and a
+must_block anchor in a lost line is graded by the next finding's Kind. It ends at the next finding or
+the first closing line after its **Where:**: a heading, or a line starting **Recommendations:**,
+**Not checked:** or **Summary:**.
 Matching ignores case.
 
 A case passes a run when its reply meets all of that and the agent left the checkout as it found it.
@@ -57,8 +62,9 @@ skill.
 
 Exits 0 when no case is failing, 1 when one is, 2 when the folder has no cases or a default is asked of
 cases for more than one reviewer. A case that names both agent and skill, or neither, raises ValueError, and
-so does one that has both source and work, one with no source whose work file doesn't exist, and one whose
-source isn't an object holding git and commit as strings.
+so does one that is an agent case and sets must_block, one that has both source and work, one with no
+source whose work file doesn't exist, and one whose source isn't an object holding git and commit as
+strings.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -84,6 +90,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SAVED = names.state_dir(ROOT) / "evals"  # where --save with no file writes, and --baseline latest reads
 TIMEOUT = 900  # seconds one agent session may take
 WHERE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*Where:\*\*", re.M)
+KIND = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*Kind:\*\*", re.I | re.M)
+KIND_BLOCKS = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*Kind:\*\*\s*blocks\b", re.I | re.M)
 CLOSING = re.compile(r"^(?:#+ |\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*(?:Recommendations|Not checked|Summary):\*\*)", re.M)
 LINES = re.compile(r":(\d+)(?:-(\d+))?")
 VERDICT = re.compile(r"\*\*Verdict:\*\*\s*([A-Za-z][A-Za-z-]*)")
@@ -102,6 +110,9 @@ def load_cases(folder):
         if ("agent" in case) == ("skill" in case):
             raise ValueError("{}: case.json names {} of agent and skill; it needs exactly one".format(
                 spec.parent.name, "both" if "agent" in case else "neither"))
+        if "agent" in case and case.get("must_block"):
+            raise ValueError("{}: case.json sets must_block, but an agent case's findings carry a Severity, "
+                             "not a Kind".format(spec.parent.name))
         if "source" in case:
             if "work" in case:
                 raise ValueError("{}: case.json has both source and work; it needs one".format(spec.parent.name))
@@ -113,6 +124,7 @@ def load_cases(folder):
             raise ValueError("{}: case.json has no source and its work file {} doesn't exist".format(
                 spec.parent.name, case.get("work", "work.md")))
         case.setdefault("must_find", [])
+        case.setdefault("must_block", [])
         case.setdefault("must_cover", [])
         case.setdefault("must_mention", [])
         case.setdefault("must_not_flag", [])
@@ -238,11 +250,20 @@ def opening(reply, line, floor):
     return line
 
 
+def floor_after(reply, at):
+    """Where the next finding's walk back stops, for the finding whose **Where:** line starts at at: after that
+    line, and after a **Kind:** line directly under it, so the Kind stays with its own finding."""
+    end = reply.find("\n", at) + 1
+    if end and KIND.match(reply, end):
+        end = reply.find("\n", end) + 1 or len(reply)
+    return end
+
+
 def findings(reply):
     """The reply's findings: a block around each **Where:** line, from its title to the next finding or the
     first closing line. A reply with no **Where:** line has zero."""
     lines = [reply.rfind("\n", 0, m.end()) + 1 for m in WHERE.finditer(reply)]
-    floors = [0] + [reply.find("\n", at) + 1 for at in lines[:-1]]
+    floors = [0] + [floor_after(reply, at) for at in lines[:-1]]
     starts = [opening(reply, at, floor) for at, floor in zip(lines, floors)]
     found = []
     for at, start, end in zip(lines, starts, starts[1:] + [len(reply)]):
@@ -276,6 +297,15 @@ def grade(case, reply, changed=()):
         options = anchor if isinstance(anchor, list) else [anchor]
         if not any(option.lower() in text for option in options):
             reasons.append("missed: " + " | ".join(options))
+    for anchor in case.get("must_block", []):
+        options = anchor if isinstance(anchor, list) else [anchor]
+        quoting = [f for f in found if any(option.lower() in f.lower() for option in options)]
+        if not quoting:
+            missed = "missed: " + " | ".join(options)
+            if missed not in reasons:
+                reasons.append(missed)
+        elif not any(KIND_BLOCKS.search(f) for f in quoting):
+            reasons.append("graded nit: " + " | ".join(options))
     ranges = [r for finding in found for r in covered(finding)]
     for entry in case["must_cover"]:
         first, last = span(entry)

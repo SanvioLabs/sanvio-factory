@@ -42,6 +42,17 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: An eval case can require a blocking finding
+
+A skill case's `case.json` can now hold `must_block`, texts in `must_find`'s format whose finding has to carry `**Kind:** blocks`. A finding that names the problem but grades it a nit, or has no `**Kind:**` line, fails the case as `graded nit:`, so a review that spots a bug and waves it through no longer passes. `02-empty-except`, `03-hardcoded-password` and `10-skipped-payment-record` use it, so a `--baseline` against a run saved before this change can show them newly failing. An agent case that sets `must_block` stops the load with an error naming its folder, since an agent's findings carry a Severity, not a Kind. A finding's **Kind:** line directly under its **Where:** line now stays with that finding when no blank line separates it from the next.
+
+**Needs:** 2026-12-04: Eval cases from a real commit
+**Controls:** AC-5, prompt-injection
+
+Files: [`scripts/eval_agents.py`](scripts/eval_agents.py), [`examples/ci/evals/02-empty-except/case.json`](examples/ci/evals/02-empty-except/case.json), [`examples/ci/evals/03-hardcoded-password/case.json`](examples/ci/evals/03-hardcoded-password/case.json), [`examples/ci/evals/10-skipped-payment-record/case.json`](examples/ci/evals/10-skipped-payment-record/case.json), [`tests/test_eval_agents.py`](tests/test_eval_agents.py), [`examples/ci/README.md`](examples/ci/README.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** nothing, unless you compare eval runs: a `--baseline` saved before this change can show `02-empty-except`, `03-hardcoded-password` or `10-skipped-payment-record` newly failing where the review graded the bug a nit.
+
 ## 2026-12-13: A guide and a CI check for the AWS review agents
 
 [`docs/aws-review-agents.md`](docs/aws-review-agents.md) is for a team that runs the AWS Security Agent or the AWS DevOps agent beside the factory's reviewers. It covers the three kinds of review rule and where each goes, the commands that write each agent's files, AWS's limits, filing an exception, the triggers we recommend (ready for review only, a `skip-review` exclude label, and that a review started by a comment ignores the filters) and what stays with Claude. [`examples/ci/aws-review-drift.yml`](examples/ci/aws-review-drift.yml) runs `aws-security --check` and `aws-devops --check` on each pull request in a product repo, skipping where it has no `.awssecurityagent/` folder, and holds a job, off until you configure it, that applies the requirement pack with your own AWS credentials. [`controls.json`](controls.json) gains NIST SP 800-53 CM-3, configuration change control, for the check, so the register now lists six controls. This completes [SPEC-012](docs/specs/012-aws-review-agents/SPEC.md)'s tickets.
