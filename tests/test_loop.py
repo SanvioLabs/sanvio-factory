@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
 import contextlib
+import errno
 import importlib.util
 import io
 import itertools
@@ -10,6 +11,7 @@ import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -4265,10 +4267,10 @@ class TestAPass(unittest.TestCase):
         now = [0.0]
         own_command, agent = loop.Loop.own_command, loop.Loop.agent
 
-        def timed_command(this, command, tree, partial=False):
+        def timed_command(this, command, tree, partial=False, network=False):
             if command == this.cfg["test_command"]:
                 now[0] += 3
-            return own_command(this, command, tree, partial)
+            return own_command(this, command, tree, partial, network)
 
         def timed_agent(this, which, prompt, cwd, **kwargs):
             now[0] += {"review": 7, "evaluate": 5}.get(kwargs.get("step"), 0)
@@ -16936,8 +16938,9 @@ class TestCallerSandbox(unittest.TestCase):
         self.assertIn(terminals, lines)
         self.assertGreater(lines.index(terminals), max(i for i, line in enumerate(lines) if line.startswith("(allow file")))
         sockets = lines.index("(deny network-outbound (remote unix-socket))")
-        for line in ['(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
-                     '(allow network-outbound (remote unix-socket (subpath "{}")))'.format(tree),
+        # #806: no allow for mDNSResponder's socket, which no later deny would undo, so a name lookup is refused.
+        self.assertFalse([line for line in lines if "mDNSResponder" in line], lines)
+        for line in ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(tree),
                      '(allow network-outbound (remote unix-socket (subpath "{}")))'.format(scratch)]:
             with self.subTest(line=line):
                 self.assertGreater(lines.index(line), sockets)
@@ -24648,3 +24651,476 @@ class TestGitHubTokenGitConfig(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertIn(MINTED, first.stdout)
         self.assertEqual(second.stdout, "")
+
+
+class StandIn:
+    """A server on a free loopback port standing in for a registry: a GET gets 200 with its request line in the
+    body, and anything else is echoed back after "echo:". Every request line it saw is in self.seen, and what a
+    GET's connection carried after its head, within half a second, in self.after."""
+
+    def __init__(self):
+        self.seen, self.after = [], []
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(16)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.answer, args=(conn,), daemon=True).start()
+
+    def answer(self, conn):
+        with conn:
+            conn.settimeout(10)
+            try:
+                data = conn.recv(65536)
+                if data.startswith(b"GET "):
+                    while b"\r\n\r\n" not in data:
+                        data += conn.recv(65536)
+                    head, rest = data.split(b"\r\n\r\n", 1)
+                    head = head.decode("latin-1")
+                    self.seen.append(head)
+                    conn.settimeout(0.5)
+                    try:
+                        rest += conn.recv(65536)
+                    except socket.timeout:
+                        pass
+                    conn.settimeout(10)
+                    self.after.append(rest)
+                    body = ("reached " + head.split("\r\n")[0]).encode()
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+                else:
+                    while data:
+                        conn.sendall(b"echo:" + data)
+                        data = conn.recv(65536)
+            except OSError:
+                pass
+
+    def close(self):
+        self.listener.close()
+
+    def connect(self, address):
+        """CallerProxy's connect: every name the proxy forwards to reaches this server instead."""
+        return socket.create_connection(("127.0.0.1", self.port), timeout=10)
+
+
+class TestCallerProxy(unittest.TestCase):
+    """#806: a caller's setup_command reaches the network only through a proxy on one loopback port that forwards
+    to network_allow's domains; its test_command and generate_command reach none."""
+
+    DOMAINS = ["registry.example", "*.pkgs.example"]
+
+    def setUp(self):
+        self.standin = StandIn()
+        self.addCleanup(self.standin.close)
+        self.refused = []
+        self.proxy = loop.CallerProxy(self.DOMAINS, self.refused.append, connect=self.standin.connect)
+        self.addCleanup(self.proxy.stop)
+
+    def ask(self, raw):
+        """Everything the proxy sends back for raw, sent on a new connection, until it closes or goes quiet."""
+        sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+        with sock:
+            sock.sendall(raw)
+            got = b""
+            sock.settimeout(2)
+            try:
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    got += chunk
+                    if raw.startswith(b"CONNECT") and b"echo:" in got:
+                        break
+            except socket.timeout:
+                pass
+        return got
+
+    def test_the_allow_rule_takes_a_listed_domain_and_its_subdomains_at_a_dot(self):
+        cases = {
+            "registry.example": True, "REGISTRY.Example.": True, "a.b.registry.example": True,
+            "pkgs.example": True, "x.pkgs.example": True,
+            "evilregistry.example": False, "registry.example.evil": False, "example": False, "": False,
+            "127.0.0.1": False, "2130706433": False, "0x7f.0.0.1": False, "017700000001": False, "::1": False,
+            "[::1]": False, "registry.example:443": False, "registry_example": False, "-a.registry.example": False,
+            "registry.example/x": False, " registry.example": True, "registry..example": False,
+        }
+        for host, allowed in cases.items():
+            with self.subTest(host=host):
+                self.assertEqual(loop.proxy_allows(host, self.DOMAINS), allowed)
+        self.assertFalse(loop.proxy_allows("registry.example", None))
+        self.assertFalse(loop.proxy_allows("registry.example", ["*.", 3, None]))
+        # A domain of one label would let through every name under it.
+        for domain in ("example", "*.example", "com"):
+            self.assertFalse(loop.proxy_allows("registry.example", [domain]), domain)
+        # network_allow names domains: an address listed there, in any spelling, lets nothing through.
+        for address in ("127.0.0.1", "2130706433", "0x7f.0.0.1", "::1"):
+            self.assertFalse(loop.proxy_allows(address, [address]), address)
+
+    def test_connect_to_a_listed_host_on_443_is_tunnelled(self):
+        got = self.ask(b"CONNECT registry.example:443 HTTP/1.1\r\nHost: registry.example:443\r\n\r\nping")
+        self.assertTrue(got.startswith(b"HTTP/1.1 200 Connection established\r\n\r\n"), got)
+        self.assertIn(b"echo:ping", got)
+        self.assertEqual(self.refused, [])
+
+    def test_connect_to_any_other_port_or_host_is_refused(self):
+        for target in (b"registry.example:8443", b"registry.example:80", b"registry.example", b"evil.example:443",
+                       b"127.0.0.1:443", b"[::1]:443", b"registryXexample:443"):
+            with self.subTest(target=target):
+                got = self.ask(b"CONNECT " + target + b" HTTP/1.1\r\n\r\n")
+                self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        self.assertEqual(self.standin.seen, [])
+        self.assertEqual(len(self.refused), 7)
+
+    def test_a_plain_get_to_a_listed_host_is_forwarded_by_the_urls_host_not_the_header(self):
+        got = self.ask(b"GET http://registry.example/simple/six/?q=1 HTTP/1.1\r\nHost: evil.example\r\n"
+                       b"Proxy-Authorization: Basic x\r\nAccept: */*\r\n\r\n")
+        self.assertIn(b"200 OK", got)
+        self.assertIn(b"reached GET /simple/six/?q=1 HTTP/1.1", got)
+        head = self.standin.seen[0].split("\r\n")
+        self.assertIn("Host: registry.example", head)
+        self.assertIn("Accept: */*", head)
+        self.assertNotIn("Host: evil.example", head)
+        self.assertFalse([line for line in head if line.lower().startswith("proxy-")])
+
+    def test_after_a_get_nothing_more_the_client_sends_reaches_upstream(self):
+        sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+        with sock:
+            sock.sendall(b"GET http://registry.example/a HTTP/1.1\r\n\r\n")
+            time.sleep(0.2)  # after the proxy has its head, while upstream still reads: what the relay would carry
+            sock.sendall(b"POST /b HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 4\r\n\r\ndata")
+            sock.settimeout(5)
+            got = b""
+            while b"reached" not in got:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                got += chunk
+        self.assertIn(b"reached GET /a HTTP/1.1", got)
+        self.assertEqual(self.standin.after, [b""])
+
+    def test_a_get_whose_url_names_another_host_or_port_is_refused_whatever_its_host_header(self):
+        for url in (b"http://evil.example/", b"http://registry.example:8080/", b"https://registry.example/",
+                    b"http://user:pw@registry.example/", b"/relative", b"http://127.0.0.1/"):
+            with self.subTest(url=url):
+                got = self.ask(b"GET " + url + b" HTTP/1.1\r\nHost: registry.example\r\n\r\n")
+                self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        self.assertEqual(self.standin.seen, [])
+
+    def test_any_other_method_or_an_unreadable_request_is_refused(self):
+        for raw in (b"POST http://registry.example/ HTTP/1.1\r\n\r\n", b"PUT http://registry.example/ HTTP/1.1\r\n\r\n",
+                    b"GET http://registry.example/\r\n\r\n", b"nonsense\r\n\r\n",
+                    b"GET http://registry.example/ HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n"):
+            with self.subTest(raw=raw[:40]):
+                got = self.ask(raw)
+                self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        self.assertEqual(self.standin.seen, [])
+
+    def test_a_refused_host_is_named_in_printable_letters_alone(self):
+        self.ask(b'CONNECT ev"il<x>%0a.example:443 HTTP/1.1\r\n\r\n')
+        self.assertEqual(len(self.refused), 1)
+        self.assertRegex(self.refused[0], r"^[A-Za-z0-9.:_\-\[\]?]+$")
+
+    def test_control_characters_or_a_folded_line_anywhere_in_the_head_are_refused(self):
+        for raw in (b"CONNECT ev\x1bil.example:443 HTTP/1.1\r\n\r\n",
+                    b"GET http://registry.example/ HTTP/1.1\r\nX-A: a\nHost: evil.example\r\n\r\n",
+                    b"GET http://registry.example/ HTTP/1.1\r\nX-A: a\rB\r\n\r\n",
+                    b"GET http://registry.example/ HTTP/1.1\r\nX-A: a\r\n Host: evil.example\r\n\r\n",
+                    b"GET http://registry.example/ HTTP/1.1\r\nX-A: a\x00\r\n\r\n"):
+            with self.subTest(raw=raw):
+                got = self.ask(raw)
+                self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        self.assertEqual(self.standin.seen, [])
+        self.assertEqual(self.refused, ["(a request with control characters or folded lines)"] * 5)
+
+    def test_a_name_that_resolves_to_an_address_that_isnt_public_is_refused(self):
+        made = mock.Mock()
+        addresses = ("127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1", "fe80::1", "224.0.0.1",
+                     "100.64.0.1", "0.0.0.0", "::ffff:127.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::a00:1", "2002:a00:1::1")
+        for address in addresses:
+            family = socket.AF_INET6 if ":" in address else socket.AF_INET
+            found = (address, 443) if family == socket.AF_INET else (address, 443, 0, 0)
+            answer = [(family, socket.SOCK_STREAM, 6, "", found)]
+            self.proxy.connect = lambda where, answer=answer: loop.proxy_connect(
+                where, resolve=lambda *a, **k: answer, make=made)
+            with self.subTest(address=address):
+                got = self.ask(b"CONNECT registry.example:443 HTTP/1.1\r\n\r\n")
+                self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        made.assert_not_called()
+        self.assertEqual(self.refused, ["registry.example"] * len(addresses))
+
+    def test_a_public_address_is_connected_to_itself_not_the_name_again(self):
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))]
+        made, asked = mock.Mock(), mock.Mock(return_value=answer)
+        self.assertIs(loop.proxy_connect(("registry.example", 443), resolve=asked, make=lambda *a: made), made)
+        asked.assert_called_once()
+        made.connect.assert_called_once_with(("93.184.215.14", 443))
+
+    def test_past_32_connections_at_once_the_proxy_answers_503_and_starts_no_thread_for_them(self):
+        held = []
+        self.addCleanup(lambda: [sock.close() for sock in held])
+        for _ in range(loop.PROXY_CONNECTIONS_MOST):
+            sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+            sock.sendall(b"CONNECT registry.example:443 HTTP/1.1\r\n\r\n")
+            self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200"))
+            held.append(sock)
+        threads = threading.active_count()
+        for _ in range(10):  # held open, sending nothing: a thread started for one would still be alive
+            sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+            held.append(sock)
+            self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 503 Service Unavailable"))
+            self.assertEqual(sock.recv(4096), b"")  # and closed
+        self.assertEqual(threading.active_count(), threads)
+        for sock in held[:loop.PROXY_CONNECTIONS_MOST]:
+            sock.close()
+        time.sleep(0.5)  # their slots come back
+        self.assertIn(b"echo:ping", self.ask(b"CONNECT registry.example:443 HTTP/1.1\r\n\r\nping"))
+
+    def test_a_head_sent_too_slowly_is_refused_at_the_deadline(self):
+        with mock.patch.object(loop, "PROXY_HEAD_SECONDS", 1):
+            sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+            with sock:
+                started = time.monotonic()
+                for _ in range(4):
+                    sock.sendall(b"X")
+                    time.sleep(0.4)
+                got = sock.recv(4096)
+        self.assertTrue(got.startswith(b"HTTP/1.1 403 Forbidden"), got)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.refused, ["(a request too long or too slow to read)"])
+
+    def test_it_listens_on_loopback_alone_and_stop_closes_it(self):
+        self.assertEqual(self.proxy.server.server_address[0], "127.0.0.1")
+        self.assertTrue(all(server.server_address[0] in ("127.0.0.1", "::1") for server in self.proxy.servers))
+        self.proxy.stop()
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", self.proxy.port), timeout=2).close()
+
+    def test_it_holds_the_same_port_on_ipv6_loopback_so_no_one_else_can(self):
+        try:
+            probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            probe.bind(("::1", 0))
+            probe.close()
+        except OSError:
+            self.skipTest("no ::1 here")
+        self.assertEqual([server.server_address[:2] for server in self.proxy.servers[1:]], [("::1", self.proxy.port)])
+        sock = socket.create_connection(("::1", self.proxy.port), timeout=10)
+        with sock:
+            sock.sendall(b"CONNECT registry.example:443 HTTP/1.1\r\n\r\n")
+            self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200"))
+
+    def test_a_proxy_whose_ipv6_port_is_taken_doesnt_start(self):
+        taken = OSError(errno.EADDRINUSE, "Address already in use")
+        real = socketserver.TCPServer.server_bind
+
+        def bind(server):
+            if server.address_family == socket.AF_INET6:
+                raise taken
+            return real(server)
+
+        with mock.patch.object(socketserver.TCPServer, "server_bind", bind), self.assertRaises(OSError):
+            loop.CallerProxy(self.DOMAINS, self.refused.append)
+
+    def profile(self, **extra):
+        return TestCallerSandbox.profile(self, **extra)
+
+    def test_the_profile_denies_every_outbound_connection_after_every_network_allow(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        for port in (None, 4321):
+            with self.subTest(port=port):
+                lines, args = self.profile(proxy_port=port)
+                tree, scratch = Path(args["tree"]).resolve(), Path(args["scratch"]).resolve()
+                deny = lines.index("(deny network-outbound)")
+                allows = [i for i, line in enumerate(lines) if line.startswith("(allow network")]
+                after = [lines[i] for i in allows if i > deny]
+                expected = ['(allow network-outbound (remote unix-socket (subpath "{}")))'.format(loop.sbpl(tree)),
+                            '(allow network-outbound (remote unix-socket (subpath "{}")))'.format(loop.sbpl(scratch))]
+                if port:
+                    expected.append('(allow network-outbound (remote ip "localhost:4321"))')
+                expected.append('(allow network-bind network-inbound (local unix-socket (subpath "{}")) '
+                                '(local unix-socket (subpath "{}")))'.format(loop.sbpl(tree), loop.sbpl(scratch)))
+                self.assertEqual(after, expected)
+                self.assertLess(lines.index("(deny network-inbound)"), lines.index(expected[-1]))
+                self.assertLess(lines.index("(deny network-bind)"), lines.index(expected[-1]))
+                self.assertFalse([line for line in lines if "remote ip" in line and "4321" not in line])
+
+    def caller(self, cfg=None):
+        """A caller's Loop over a made-up layout, sh replaced: (the Loop, tree, what sh was handed)."""
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        clone = self.root / "factory" / "projects" / "app"
+        tree = self.root / "trees" / "app" / "issue-3"
+        for folder in (clone, tree):
+            folder.mkdir(parents=True)
+        lp = loop.Loop(self.root / "factory", dict(loop.DEFAULTS, caller=True, network_allow=["registry.example"],
+                                                    **(cfg or {})), project=clone)
+        seen = {}
+
+        def sh(cmd, **kwargs):
+            seen.update(cmd=cmd, env=kwargs.get("env"))
+            return 0, "ran\n"
+
+        lp.sh = sh
+        lp.index_copy = lambda tree, scratch: str(Path(scratch) / "index")
+        return lp, tree, seen
+
+    def test_setup_gets_the_proxy_and_its_variables_and_nothing_else_does(self):
+        lp, tree, seen = self.caller()
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://elsewhere:1", "NO_PROXY": "*"}):
+            for network in (True, False):
+                with self.subTest(network=network):
+                    started = []
+                    real = loop.CallerProxy
+
+                    def made(*args, **kwargs):
+                        started.append(real(*args, **kwargs))
+                        return started[-1]
+
+                    with mock.patch.object(loop, "CallerProxy", made):
+                        self.assertEqual(lp.caller_command("true", tree, dict(os.environ), 30, False,
+                                                           network=network), (0, "ran\n"))
+                    env, profile = seen["env"], seen["cmd"][2]
+                    self.assertNotIn("NO_PROXY", env)
+                    self.assertNotIn("no_proxy", env)
+                    if network:
+                        self.assertEqual(len(started), 1)
+                        port = started[0].port
+                        for name in loop.PROXY_ENV:
+                            self.assertEqual(env[name], "http://127.0.0.1:{}".format(port))
+                        self.assertIn('(allow network-outbound (remote ip "localhost:{}"))'.format(port), profile)
+                        with self.assertRaises(OSError):  # stopped once the command ended
+                            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+                    else:
+                        self.assertEqual(started, [])
+                        self.assertFalse([name for name in loop.PROXY_ENV if name in env])
+                        self.assertNotIn("remote ip", profile)
+
+    def test_a_proxy_that_cant_start_runs_nothing_and_logs_one_error(self):
+        lp, tree, seen = self.caller()
+        with mock.patch.object(loop, "CallerProxy", side_effect=OSError("no port")):
+            code, out = lp.caller_command("true", tree, dict(os.environ), 30, False, network=True)
+        self.assertEqual(code, 1)
+        self.assertIn("network proxy couldn't start", out)
+        self.assertEqual(seen, {})
+        errors = [l for l in (lp.dir / "loop.log").read_text().splitlines() if l.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("setup_command didn't run", errors[0])
+
+    def test_refused_hosts_are_net_lines_at_most_20_a_command(self):
+        lp, tree, _ = self.caller()
+        proxy = lp.start_proxy()
+        self.addCleanup(proxy.stop)
+        for n in range(25):
+            proxy.refused("host{}.example".format(n))
+        lines = [l for l in (lp.dir / "loop.log").read_text().splitlines() if l.split()[2] == "NET"]
+        self.assertEqual(len(lines), 20)
+        self.assertTrue(lines[0].endswith(" NET refused host0.example for setup_command"), lines[0])
+
+    def test_setup_is_the_one_command_run_with_the_network(self):
+        source = Path(loop.__file__).read_text()
+        self.assertEqual(source.count("network=True"), 1)
+        setup = source[source.index("    def setup(self, number, tree):"):]
+        setup = setup[:setup.index("\n    def ", 10)]
+        self.assertIn("self.own_command(command, tree, partial=True, network=True)", setup)
+
+    def live(self, command, network, connect=None):
+        """(code, output, the log's NET lines) for command run live as a caller's, with the proxy reaching the
+        stand-in when network is set."""
+        sandbox = TestCallerSandbox.__new__(TestCallerSandbox)
+        sandbox.root = self.root
+        home, factory, clone, tree = TestCallerSandbox.caller_layout(sandbox, self.root / "live-{}".format(len(
+            list(self.root.iterdir()))))
+        lp = loop.Loop(factory, dict(loop.DEFAULTS, caller=True, worktree_dir=str(tree.parent.parent),
+                                     network_allow=["registry.example"]), project=clone)
+        real = loop.CallerProxy
+        with mock.patch.object(loop, "CallerProxy",
+                               lambda domains, refused: real(domains, refused, connect=self.standin.connect)), \
+                TestSandbox.at_home(sandbox, home):
+            code, out = lp.own_command(command.replace("{python}", sys.executable), tree, network=network)
+        log = lp.dir / "loop.log"
+        net = [l for l in log.read_text().splitlines() if l.split()[2] == "NET"] if log.exists() else []
+        return code, out, net
+
+    def test_on_a_real_mac_setup_reaches_only_listed_hosts_through_the_proxy_and_nothing_else_reaches_anything(self):
+        TestSandbox.real_sandbox(self)
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        other.bind(("127.0.0.1", 0))
+        other.listen(4)
+        self.addCleanup(other.close)
+        get = ("{python} -c \"import urllib.request as u, urllib.error as e\ntry:\n print(u.urlopen('http://%s/x', "
+               "timeout=10).read().decode())\nexcept e.HTTPError as err:\n print('status', err.code)\"")
+        tunnel = ("{python} -c \"import os, socket, urllib.parse as p\nu = p.urlsplit(os.environ['HTTPS_PROXY'])\n"
+                  "s = socket.create_connection((u.hostname, u.port), timeout=10)\n"
+                  "s.sendall(b'CONNECT registry.example:443 HTTP/1.1\\r\\n\\r\\nping')\nimport time; time.sleep(1)\n"
+                  "print(s.recv(4096))\"")
+        direct = "{python} -c \"import socket; socket.create_connection(('%s', %d), timeout=5)\""
+        reached = self.live(get % "registry.example", True)[1]
+        self.assertIn("reached GET /x HTTP/1.1", reached)
+        self.assertIn("echo:ping", self.live(tunnel, True)[1])
+        code, out, net = self.live(get % "evil.example", True)
+        self.assertIn("status 403", out)
+        self.assertEqual(len(net), 1)
+        self.assertTrue(net[0].endswith(" NET refused evil.example for setup_command"), net)
+        for label, command in (("an outside address", direct % ("1.1.1.1", 443)),
+                               ("another loopback port", direct % ("127.0.0.1", other.getsockname()[1])),
+                               ("the stand-in itself", direct % ("127.0.0.1", self.standin.port)),
+                               ("its own name lookup", "{python} -c \"import socket; "
+                                                       "socket.getaddrinfo('registry.example', 443)\"")):
+            for network in (True, False):
+                with self.subTest(label=label, network=network):
+                    code, out, _ = self.live(command, network)
+                    self.assertNotEqual(code, 0, out)
+        # No listener: a TCP or UDP one could take a connection in and answer it with what the command reads.
+        for label, command in (("listen on TCP", "{python} -c \"import socket; s = socket.socket(); "
+                                                 "s.bind(('0.0.0.0', 0)); s.listen(1)\""),
+                               ("bind UDP", "{python} -c \"import socket; socket.socket(socket.AF_INET, "
+                                            "socket.SOCK_DGRAM).bind(('127.0.0.1', 0))\"")):
+            for network in (True, False):
+                with self.subTest(label=label, network=network):
+                    code, out, _ = self.live(command, network)
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Operation not permitted", out)
+        # A name that does resolve here, so a refusal is the sandbox's and not a name that doesn't exist.
+        try:
+            socket.getaddrinfo("apple.com", 443)
+        except OSError:
+            pass
+        else:
+            for network in (True, False):
+                with self.subTest(label="a real name lookup", network=network):
+                    code, out, _ = self.live("{python} -c \"import socket; socket.getaddrinfo('apple.com', 443)\"",
+                                             network)
+                    self.assertNotEqual(code, 0, out)
+                    # Refused by the sandbox, at the name service's socket, not lost some other way.
+                    self.assertIn("deny(1) network-outbound /private/var/run/mDNSResponder", out)
+        # A link in the worktree to a socket outside it is judged at the socket it names: refused, both kinds.
+        outside = Path(tempfile.mkdtemp(dir="/private/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(outside / "o.sock"))
+        listener.listen(4)
+        self.addCleanup(listener.close)
+        reach = "{python} -c \"import socket; socket.socket(socket.AF_UNIX).connect('%s')\""
+        for label, command in (("a symlink to a socket outside", "ln -s %s l.sock && " % (outside / "o.sock")
+                                + reach % "l.sock"),
+                               ("a symlink to the name service's socket", "ln -s /var/run/mDNSResponder m.sock && "
+                                + reach % "m.sock"),
+                               ("a hard link to a socket outside", "ln %s h.sock && " % (outside / "o.sock")
+                                + reach % "h.sock")):
+            for network in (True, False):
+                with self.subTest(label=label, network=network):
+                    code, out, _ = self.live(command, network)
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Operation not permitted", out)
+        # test_command and generate_command run with no proxy: the proxy's port is as closed to them as any other.
+        code, out, _ = self.live(direct % ("127.0.0.1", self.proxy.port), False)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Operation not permitted", out)
