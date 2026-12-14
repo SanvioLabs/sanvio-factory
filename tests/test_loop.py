@@ -361,6 +361,16 @@ class TestPureParts(unittest.TestCase):
         self.assertEqual(loop.depends_on("Mentions #9 only."), [])
         self.assertEqual(loop.depends_on(None), [])
 
+    def test_depends_on_leaves_another_repos_issue_to_depends_elsewhere(self):
+        body = ("Depends on #5, o/r#12, other-org/my.repo#7 and (#3)\n"
+                "Depends on o/r#12 again, foo/bar#2\nSee x/y#9 and #8.")
+        self.assertEqual(loop.depends_on(body), [3, 5])
+        self.assertEqual(loop.depends_elsewhere(body), [("foo/bar", 2), ("o/r", 12), ("other-org/my.repo", 7)])
+        # The bare form, a repo's name and a space, is still this repo's number.
+        self.assertEqual(loop.depends_on("Depends on other-repo #12"), [12])
+        self.assertEqual(loop.depends_elsewhere("Depends on other-repo #12"), [])
+        self.assertEqual(loop.depends_elsewhere(None), [])
+
     def test_scope_paths_reads_only_the_in_half_of_the_scope_section(self):
         body = ("## Why\n\n`why/not.py`\n\n## Scope\n\n"
                 "**In:** `scripts/loop.py`, `README.md`, `src/app`, `./docs/guide.md`, `dir/`\n"
@@ -1611,13 +1621,17 @@ elif args[0] == "api" and any("/labels" in a for a in args):
         print(json.dumps(name))
 elif args[:2] == ["api", "graphql"] and any("closedByPullRequestsReferences" in a for a in args):
     # The pull requests that close issue N: its "closed_by" in deps.json, [{"merged": ...}], none by default.
+    # Another repo's issue is keyed "owner/repo#N", from the owner= and name= the call names.
     import json
     if os.path.exists(os.path.join(state, "closed-by-fail")):
         print("HTTP 502", file=sys.stderr)
         sys.exit(1)
     path = os.path.join(state, "deps.json")
     n = [a for a in args if a.startswith("n=")][0][2:]
-    found = (json.load(open(path)) if os.path.exists(path) else {}).get(n) or {}
+    owner = [a for a in args if a.startswith("owner=")][0][len("owner="):]
+    name = [a for a in args if a.startswith("name=")][0][len("name="):]
+    key = n if owner == "{owner}" else "%s/%s#%s" % (owner, name, n)
+    found = (json.load(open(path)) if os.path.exists(path) else {}).get(key) or {}
     nodes = found.get("closed_by", [])
     print(json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": nodes}}}}}))
 elif args[:2] == ["api", "graphql"]:
@@ -1649,13 +1663,15 @@ elif args[:2] == ["api", "--paginate"] and args[2].endswith("/dependencies/block
         print(n)
 elif args[:2] == ["api", "--paginate"] and args[2].endswith("/timeline"):
     # Each closed event's commit_id, or an empty line, from the issue's "timeline" in deps.json.
-    # A closed issue without one was closed by a merge.
+    # A closed issue without one was closed by a merge. Another repo's issue is keyed "owner/repo#N".
     import json
     if os.path.exists(os.path.join(state, "timeline-fail")):
         print("HTTP 502", file=sys.stderr)
         sys.exit(1)
     path = os.path.join(state, "deps.json")
-    found = (json.load(open(path)) if os.path.exists(path) else {}).get(args[2].split("/")[4]) or {}
+    parts = args[2].split("/")
+    key = parts[4] if parts[1:3] == ["{owner}", "{repo}"] else "%s/%s#%s" % (parts[1], parts[2], parts[4])
+    found = (json.load(open(path)) if os.path.exists(path) else {}).get(key) or {}
     merge = [{"event": "closed", "commit_id": "abc123"}] if found.get("state") == "closed" else []
     for event in found.get("timeline", merge):
         if event["event"] == "closed":
@@ -1675,6 +1691,30 @@ elif args[0] == "api" and len(args) == 2 and len(args[1].split("/")) == 3 and "{
         sys.exit(1)
     path = os.path.join(state, "repos.json")
     found = (json.load(open(path)) if os.path.exists(path) else {}).get(args[1][len("repos/"):])
+    if found is None:
+        print('{"message": "Not Found"}')
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(found))
+elif args[0] == "api" and __import__("re").fullmatch(r"repos/[^/]+/[^/]+/pulls/\\d+", args[1]):
+    # One pull request by number from pulls.json, {"N": {...}}, or {"owner/repo#N": {...}} for another repo's;
+    # any not in it isn't there.
+    import json
+    parts = args[1].split("/")
+    key = parts[4] if parts[1:3] == ["{owner}", "{repo}"] else "%s/%s#%s" % (parts[1], parts[2], parts[4])
+    path = os.path.join(state, "pulls.json")
+    found = (json.load(open(path)) if os.path.exists(path) else {}).get(key)
+    if found is None:
+        print('{"message": "Not Found"}')
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(found))
+elif args[0] == "api" and __import__("re").fullmatch(r"repos/[^/{]+/[^/]+/issues/\\d+", args[1]):
+    # Another repo's issue from deps.json, {"owner/repo#N": {...}}; any not in it isn't there.
+    import json
+    parts = args[1].split("/")
+    path = os.path.join(state, "deps.json")
+    found = (json.load(open(path)) if os.path.exists(path) else {}).get("%s/%s#%s" % (parts[1], parts[2], parts[4]))
     if found is None:
         print('{"message": "Not Found"}')
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
@@ -5273,9 +5313,9 @@ class TestAPass(unittest.TestCase):
         self.go()
         self.assertTrue(any(c.startswith("pr create --base main --head loop/issue-2") for c in self.calls()))
 
-    def blocked_on(self, deps):
-        """Run #2, which depends on #3 as deps has it. Returns the one comment #2 got."""
-        self.with_dependencies([dict(issue(2), body="Depends on #3")], deps=deps)
+    def blocked_on(self, deps, body="Depends on #3"):
+        """Run #2, which depends on #3 as deps has it, or on what body names. Returns the one comment #2 got."""
+        self.with_dependencies([dict(issue(2), body=body)], deps=deps)
         self.go()
         self.assertFalse((self.state / "plan-cwd").exists())
         calls = self.calls()
@@ -5424,9 +5464,142 @@ class TestAPass(unittest.TestCase):
     def test_a_dependency_that_isnt_there_blocks_the_issue(self):
         self.assertIn("not taken: #3 isn't an issue", self.blocked_on({}))
 
-    def test_a_dependency_that_is_a_pull_request_blocks_the_issue(self):
-        self.assertIn("not taken: #3 isn't an issue",
-                      self.blocked_on({"3": {"state": "open", "body": "", "pull_request": {"url": "x"}}}))
+    @staticmethod
+    def a_pull_request(state):
+        """A pull request as GitHub's issues API has it: an issue with pull_request set."""
+        return {"state": state, "body": "", "pull_request": {"url": "x"}}
+
+    def with_pulls(self, pulls):
+        """The pull requests as GitHub's pulls API has them: {"N": {...}}, or {"owner/repo#N": {...}} for another
+        repo's."""
+        (self.state / "pulls.json").write_text(json.dumps(pulls))
+
+    def taken(self, number=2):
+        return any(c.startswith("pr create --base main --head loop/issue-{}".format(number)) for c in self.calls())
+
+    def test_a_dependency_that_is_an_open_pull_request_waits(self):
+        self.with_dependencies([dict(issue(2), body="Depends on #3")], deps={"3": self.a_pull_request("open")})
+        self.with_pulls({"3": {"state": "open", "merged": False, "base": {"ref": "main"}}})
+        self.assertEqual(self.go(), 0)
+        self.assertFalse((self.state / "plan-cwd").exists())
+        self.assertIn("#2 WAITING on #3", "\n".join(self.lines()))
+        self.assertFalse(any("issue edit" in c or "issue comment" in c for c in self.calls()))
+        # Once it merges into base, the issue is taken.
+        self.with_dependencies([dict(issue(2), body="Depends on #3")], deps={"3": self.a_pull_request("closed")})
+        self.with_pulls({"3": {"state": "closed", "merged": True, "base": {"ref": "main"}}})
+        self.go()
+        self.assertTrue(self.taken())
+
+    def test_a_dependency_that_is_a_pull_request_merged_into_base_lets_the_issue_be_taken(self):
+        self.with_dependencies([dict(issue(2), body="Depends on #3")], deps={"3": self.a_pull_request("closed")})
+        self.with_pulls({"3": {"state": "closed", "merged": True, "base": {"ref": "main"}}})
+        self.go()
+        self.assertTrue(any(c.startswith("api repos/{owner}/{repo}/pulls/3 ") for c in self.calls()))
+        self.assertTrue(self.taken())
+        self.assertFalse(any(c.endswith("/timeline") or "/timeline " in c for c in self.calls()))
+
+    def test_a_dependency_that_is_a_pull_request_merged_into_another_branch_blocks_the_issue(self):
+        self.with_pulls({"3": {"state": "closed", "merged": True, "base": {"ref": "release"}}})
+        self.assertIn("not taken: #3 was merged into release, not main",
+                      self.blocked_on({"3": self.a_pull_request("closed")}))
+
+    def test_a_dependency_that_is_a_pull_request_closed_without_merging_blocks_the_issue(self):
+        self.with_pulls({"3": {"state": "closed", "merged": False, "base": {"ref": "main"}}})
+        self.assertIn("not taken: #3 is a pull request that was closed without merging",
+                      self.blocked_on({"3": self.a_pull_request("closed")}))
+
+    @staticmethod
+    def closed_with_no_commit(**how):
+        """An issue closed as completed with no commit on its closed event; how adds to it."""
+        return dict({"state": "closed", "state_reason": "completed", "body": "",
+                     "timeline": [{"event": "closed", "commit_id": None}]}, **how)
+
+    def test_another_repos_issue_a_merged_change_closed_lets_the_issue_be_taken(self):
+        self.with_dependencies([dict(issue(2), body="Depends on o/r#3")],
+                               deps={"o/r#3": self.closed_with_no_commit(closed_by=[{"merged": True}])})
+        self.go()
+        calls = self.calls()
+        self.assertIn("api repos/o/r/issues/3", calls)
+        self.assertTrue(any(c.startswith("api --paginate repos/o/r/issues/3/timeline ") for c in calls))
+        self.assertTrue(any(c.startswith("api graphql -f owner=o -f name=r -F n=3 ") for c in calls))
+        self.assertTrue(self.taken())
+
+    def test_another_repos_issue_a_commit_closed_lets_the_issue_be_taken(self):
+        self.with_dependencies([dict(issue(2), body="Depends on o/r#3")],
+                               deps={"o/r#3": self.closed_with_no_commit(
+                                   timeline=[{"event": "closed", "commit_id": "abc123"}])})
+        self.go()
+        self.assertTrue(self.taken())
+
+    def test_another_repos_issue_closed_by_hand_blocks_without_reading_this_repos_merged_pull_requests(self):
+        # A merged pull request here that says it closes #3 speaks for this repo's #3, never another repo's.
+        (self.state / "merged-prs.json").write_text(json.dumps([{"number": 9, "body": "Closes #3", "base": "main"}]))
+        comment = self.blocked_on({"o/r#3": self.closed_with_no_commit()}, body="Depends on o/r#3")
+        self.assertIn("not taken: o/r#3 was closed without a merged change", comment)
+        self.assertFalse(any(c.startswith("pr list --state merged") for c in self.calls()))
+
+    def test_another_repos_issue_closed_as_not_planned_blocks_the_issue(self):
+        self.assertIn("not taken: o/r#3 was closed as not planned", self.blocked_on(
+            {"o/r#3": {"state": "closed", "state_reason": "not_planned", "body": ""}}, body="Depends on o/r#3"))
+
+    def test_another_repos_open_issue_waits_and_this_repos_issue_of_that_number_is_never_read(self):
+        # This repo's #3 would block the issue, so reading it in place of o/r#3 shows.
+        self.with_dependencies([dict(issue(2), body="Depends on o/r#3")],
+                               deps={"3": {"state": "closed", "state_reason": "not_planned", "body": ""},
+                                     "o/r#3": {"state": "open", "body": ""}})
+        self.assertEqual(self.go(), 0)
+        self.assertFalse((self.state / "plan-cwd").exists())
+        self.assertIn("#2 WAITING on o/r#3", "\n".join(self.lines()))
+        self.assertIn("api repos/o/r/issues/3", self.calls())
+        self.assertNotIn("api repos/{owner}/{repo}/issues/3", self.calls())
+        self.assertFalse(any("issue edit" in c or "issue comment" in c for c in self.calls()))
+
+    def test_a_queue_entry_waiting_on_another_repo_too_lists_only_this_repos_numbers(self):
+        self.with_dependencies([dict(issue(2), body="Depends on #3, o/r#4")],
+                               deps={"3": {"state": "open", "body": ""}, "o/r#4": {"state": "open", "body": ""}})
+        runner = loop.Loop(self.work, self.cfg)
+        polls = []
+
+        def poll_twice(seconds):
+            polls.append(seconds)
+            if len(polls) == 2:
+                (self.work / ".loop" / "STOP").write_text("")
+
+        with mock.patch.object(loop, "time", mock.Mock(wraps=time, sleep=poll_twice)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runner.run()
+        self.assertIn("#2 WAITING on #3, o/r#4", "\n".join(self.lines()))
+        self.assertEqual(self.status()["queue"], [{"number": 2, "title": "Add the thing", "waiting_on": [3]}])
+
+    def test_another_repo_the_token_cant_read_blocks_the_issue_naming_the_repo(self):
+        comment = self.blocked_on({}, body="Depends on o/r#3")
+        self.assertIn("the loop's token can't read o/r", comment)
+        self.assertIn("api repos/o/r", self.calls())
+
+    def test_another_repos_number_that_isnt_there_blocks_the_issue(self):
+        (self.state / "repos.json").write_text(json.dumps({"o/r": {"full_name": "o/r"}}))
+        self.assertIn("not taken: o/r#3 isn't an issue", self.blocked_on({}, body="Depends on o/r#3"))
+
+    def test_another_repos_pull_request_merged_into_any_branch_lets_the_issue_be_taken(self):
+        self.with_dependencies([dict(issue(2), body="Depends on o/r#3")],
+                               deps={"o/r#3": self.a_pull_request("closed")})
+        self.with_pulls({"o/r#3": {"state": "closed", "merged": True, "base": {"ref": "develop"}}})
+        self.go()
+        self.assertTrue(any(c.startswith("api repos/o/r/pulls/3 ") for c in self.calls()))
+        self.assertTrue(self.taken())
+
+    def test_another_repos_open_pull_request_waits(self):
+        self.with_dependencies([dict(issue(2), body="Depends on o/r#3")],
+                               deps={"o/r#3": self.a_pull_request("open")})
+        self.with_pulls({"o/r#3": {"state": "open", "merged": False, "base": {"ref": "main"}}})
+        self.assertEqual(self.go(), 0)
+        self.assertFalse((self.state / "plan-cwd").exists())
+        self.assertIn("#2 WAITING on o/r#3", "\n".join(self.lines()))
+
+    def test_another_repos_pull_request_closed_without_merging_blocks_the_issue(self):
+        self.with_pulls({"o/r#3": {"state": "closed", "merged": False, "base": {"ref": "main"}}})
+        self.assertIn("not taken: o/r#3 is a pull request that was closed without merging",
+                      self.blocked_on({"o/r#3": self.a_pull_request("closed")}, body="Depends on o/r#3"))
 
     def test_a_dependency_that_depends_back_blocks_the_issue(self):
         self.assertIn("not taken: #3 depends back on #2",
