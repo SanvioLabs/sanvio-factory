@@ -147,7 +147,7 @@ class Check(unittest.TestCase):
 
     def test_the_shipped_register_passes(self):
         code, out = run("check", cwd=ROOT)
-        self.assertEqual((code, out), (0, ["controls.json: 5 controls, all evidence present"]))
+        self.assertEqual((code, out), (0, ["controls.json: 6 controls, all evidence present"]))
 
     def test_an_empty_register_passes_with_no_controls(self):
         self.assertEqual(self.check([], name="controls.json"), (0, ["controls.json: 0 controls, all evidence present"]))
@@ -282,7 +282,7 @@ THE_NOTICE = ("This report is not a compliance assessment, certification or audi
               "words. Do your own compliance check, with someone qualified to make it, before you rely on any of it.")
 NO_CONTROLS = "This register lists no controls."
 HEADER = ["framework", "id", "name", "status", "summary", "setup", "evidence"]
-SHIPPED = ("AC-5", "AT-2", "AU-9", "SA-9", "prompt-injection")
+SHIPPED = ("AC-5", "AT-2", "AU-9", "CM-3", "SA-9", "prompt-injection")
 HOSTILE = '=1+1, "quoted"\n# Heading\n' + NOTICE
 
 
@@ -348,7 +348,7 @@ class Report(unittest.TestCase):
             self.assertEqual((code, rows[0], rows[1], rows[-1]), (0, [NOTICE], HEADER, [NOTICE]), rows)
             self.assertEqual([row[1] for row in rows[2:-1]], list(SHIPPED))
 
-    def test_the_shipped_report_says_what_you_have_to_do_and_lists_all_five(self):
+    def test_the_shipped_report_says_what_you_have_to_do_and_lists_all_six(self):
         code, out = run("report", cwd=ROOT)
         self.assertEqual(code, 0, out)
         start = out.index("## What you have to do")
@@ -358,7 +358,7 @@ class Report(unittest.TestCase):
         for line in todo:
             framework = next(f for f in (NIST, OWASP) if line.startswith("- {} ".format(f)))
             idents.append(line[len("- {} ".format(framework)):].split()[0])
-        self.assertEqual(idents, ["AC-5", "AT-2", "AU-9", "prompt-injection"])
+        self.assertEqual(idents, ["AC-5", "AT-2", "AU-9", "CM-3", "prompt-injection"])
         self.assertIn("- {} AC-5 Separation of duties: Keep auto_merge off".format(NIST), "\n".join(todo))
         rest = out[end:]
         self.assertEqual([line for line in rest if line.startswith("## ")], ["## " + NIST, "## " + OWASP])
