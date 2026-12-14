@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-13: Warn about network_allow entries anyone can register under
+
+When `run` starts, each `network_allow` entry that anyone can register a host under, such as `github.io`, `pages.dev`, `herokuapp.com` or `co.uk`, gets one `WARN` line in `loop.log`. Allowing one lets the loop's agents reach any host someone puts there, so an allowed name could carry data out. The loop already refused a one-label entry such as `com`, and these passed that check. The list is short and built in, `SHARED_SUFFIXES` in [`scripts/loop.py`](scripts/loop.py), not the full Public Suffix List. A name under one, such as `myorg.github.io`, isn't warned about, and the run carries on either way.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+
+**Do:** if `loop.log` warns about an entry, replace it with the exact hosts you need under it, such as `myorg.github.io` for `github.io`.
+
 ## 2026-12-13: A caller's commands reach the network only through the loop's proxy
 
 A caller project's `setup_command` now reaches the network only through a proxy the loop runs for it on one free port of `127.0.0.1`, and the same port of `::1`, outside the sandbox, which forwards to the domains in `network_allow` and their subdomains: `CONNECT` to port 443 and a plain `GET` on port 80, whose answer comes back while nothing more sent on that connection goes on, with the usual proxy variables pointing at it. It connects only where a name resolves to a public address, so an allowed name pointed at loopback, a private network or a cloud's metadata service gets nowhere, and it holds at most 32 connections at once. Anything else gets 403, and each host it refuses is one `NET` line in the log, at most 20 a command, naming the host alone. Its `test_command` and `generate_command` reach no network at all, loopback and name lookups included, and no caller command can open a TCP or UDP listener, only unix sockets in its own worktree and temp folder. The sandbox's profile allows the proxy's one port and nothing else, so no other local listener is reachable either. Where the proxy can't start, `setup_command` doesn't run and the issue blocks after one `ERROR` line. The proxy limits where data can go, not what is sent to an allowed host, and it doesn't inspect TLS. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (`caller`) has the rest.

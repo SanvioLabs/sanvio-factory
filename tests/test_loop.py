@@ -2456,6 +2456,27 @@ class TestAPass(unittest.TestCase):
         for step in ("plan", "review"):
             self.assertNotIn("sandbox", self.settings_for(step), step)
 
+    def test_a_network_allow_entry_anyone_can_register_under_is_warned_about_and_the_run_goes_on(self):
+        # #1007: github.io and co.uk pass the one-label check, yet anyone can put a host under them.
+        self.claude_agents()
+        self.cfg.update(network_allow=["GitHub.io.", "*.co.uk", "myorg.github.io", "pypi.org"])
+        with mock.patch.object(loop, "sandbox_problem", return_value=None), \
+                mock.patch.object(loop, "bwrap_probe", return_value=None), \
+                mock.patch.object(loop, "sandbox_probe", return_value=None):
+            self.go()
+        warned = [line for line in self.lines() if " WARN network_allow in loop.json lists " in line]
+        self.assertEqual(len(warned), 2, self.lines())
+        self.assertIn("lists 'GitHub.io.', which anyone can register a host under", warned[0])
+        self.assertIn("lists '*.co.uk', which anyone can register a host under", warned[1])
+        # The run went on: the issue was built, under the same list.
+        self.assertEqual(self.settings_for("build")["sandbox"]["network"]["allowedDomains"],
+                         ["GitHub.io.", "*.co.uk", "myorg.github.io", "pypi.org"])
+
+    def test_shared_suffixes_names_the_suffix_itself_and_not_a_name_under_it(self):
+        self.assertEqual(loop.shared_suffixes(["github.io", "x.github.io", "pypi.org", "CO.JP", "*.pages.dev",
+                                               "example.co.uk"]), ["github.io", "CO.JP", "*.pages.dev"])
+        self.assertEqual(loop.shared_suffixes([]), [])
+
     def test_a_run_ends_what_a_killed_loops_refusal_streams_left_before_taking_an_issue(self):
         # #848: once, under the lock, before any issue; a dry run changes nothing, so it leaves them.
         with mock.patch.object(loop.Loop, "end_left_streams") as ended:
