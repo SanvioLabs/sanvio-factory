@@ -54,19 +54,29 @@ fi
 # anywhere: staged, it's a link no other clone can follow. The path is matched
 # without case, since on macOS and Windows Company/ is the same folder.
 normalize_url() {
+  # Scheme names fold to lower case first (git accepts HTTPS:// and git+ssh://), then any scheme's user
+  # and password go, up to the last @, so nothing printed from a URL carries a token.
   printf '%s\n' "$1" | sed \
+    -e 's#^[Hh][Tt][Tt][Pp][Ss]://#https://#' \
+    -e 's#^[Hh][Tt][Tt][Pp]://#http://#' \
+    -e 's#^[Gg][Ii][Tt]+[Ss][Ss][Hh]://#ssh://#' \
+    -e 's#^[Ss][Ss][Hh]+[Gg][Ii][Tt]://#ssh://#' \
+    -e 's#^[Ss][Ss][Hh]://#ssh://#' \
+    -e 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
     -e 's#^[A-Za-z0-9._-]*@\([^/:]*\):#https://\1/#' \
     -e 's#^ssh://\([^@/]*@\)\{0,1\}\([^/:]*\)\(:[0-9]*\)\{0,1\}/#https://\2/#' \
-    -e 's#^\(https\{0,1\}://\)[^/]*@#\1#' \
     -e 's#/*$##' \
     -e 's#\.git$##'
 }
 gh_visibility() {
   # 20 seconds at most: a network that hangs rather than fails mustn't hang the commit. gh ignores SIGALRM,
   # so perl runs it as a child and kills it when the time is up.
+  # The child gets a process group of its own, and the whole group goes, so nothing gh started holds the
+  # output open past the cap.
   if command -v perl >/dev/null 2>&1; then
-    GH_PROMPT_DISABLED=1 perl -e '$t = shift; defined($p = fork) or exit 125; if (!$p) { exec @ARGV or exit 127 }
-      $SIG{ALRM} = sub { kill "KILL", $p; exit 124 }; alarm $t; waitpid $p, 0; exit($? >> 8)' \
+    GH_PROMPT_DISABLED=1 perl -e '$t = shift; defined($p = fork) or exit 125;
+      if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+      $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 }; alarm $t; waitpid $p, 0; exit($? >> 8)' \
       20 gh repo view "$1" --json visibility -q .visibility 2>/dev/null
   else
     GH_PROMPT_DISABLED=1 gh repo view "$1" --json visibility -q .visibility 2>/dev/null
@@ -90,10 +100,13 @@ if [ -n "$company" ]; then
     url=$(normalize_url "$push")
     visibility=""
     # The public starter is public whatever gh says or can't say.
-    case "$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')" in
-      https://github.com/sanviolabs/sanvio-factory) visibility=PUBLIC ;;
-      https://*) visibility=$(gh_visibility "$url") ;;
-    esac
+    if printf '%s\n' "$url" | grep -qiE '^https?://(ssh\.)?github\.com/sanviolabs/sanvio-factory$'; then
+      visibility=PUBLIC
+    else
+      case "$url" in
+        https://*) visibility=$(gh_visibility "$url") ;;
+      esac
+    fi
     case "$visibility" in
       PRIVATE|INTERNAL) ;;
       PUBLIC)
@@ -101,7 +114,7 @@ if [ -n "$company" ]; then
         status=1
         ;;
       *)
-        if ! printf '%s\n' "$vouched" | grep -qxF -- "$url"; then
+        if [ -z "$url" ] || ! printf '%s\n' "$vouched" | grep -qxF -- "$url"; then
           printf '%s\n' "BLOCKED: company/ is staged, and gh couldn't confirm $url is private. Unstage it: git reset -- company"
           printf '%s\n' "  If a person has checked it's private, README.md's Where things live says how they vouch for it."
           status=1

@@ -95,20 +95,36 @@ class PreCommitHook(unittest.TestCase):
     def test_a_token_in_a_push_url_is_never_printed(self):
         env, _ = self.fake_gh("", code=1)
         user, word = "x-access-token", "made" + "up"  # built here, so no scanner reads a credential
-        self.git("remote", "set-url", "origin", "https" + "://" + user + ":" + word + "@" + "github.com/acme/factory.git")
-        self.stage("company/COMPANY.md", "# Company\n")
-        code, out = self.commit(env)
-        self.assertNotEqual(code, 0, out)
-        self.assertIn("gh couldn't confirm https://github.com/acme/factory is private", out)
-        self.assertNotIn(word, out)
+        for scheme in ("https", "HTTPS", "git+ssh", "ssh"):
+            with self.subTest(scheme=scheme):
+                self.git("remote", "set-url", "origin",
+                         scheme + "://" + user + ":" + word + "@" + "github.com/acme/factory.git")
+                self.stage("company/COMPANY.md", "# Company, " + scheme + "\n")
+                code, out = self.commit(env)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("gh couldn't confirm https://github.com/acme/factory is private", out)
+                self.assertNotIn(word, out)
+
+    def test_a_push_url_with_nothing_to_ask_about_is_refused(self):
+        env, _ = self.fake_gh("", code=1)
+        for remote in ("/", ".git", "///"):
+            with self.subTest(remote=remote):
+                self.git("remote", "set-url", "origin", remote)
+                self.stage("company/COMPANY.md", "# Company, " + remote + "\n")
+                code, out = self.commit(env)
+                self.assertNotEqual(code, 0, out)
 
     def test_the_public_starter_is_refused_whatever_gh_says(self):
-        for said, exit_code in (("PRIVATE", 0), ("", 1)):
-            with self.subTest(said=said):
+        for said, exit_code, remote in (("PRIVATE", 0, "https://github.com/SanvioLabs/sanvio-factory.git"),
+                                        ("", 1, "https://github.com/SanvioLabs/sanvio-factory.git"),
+                                        ("", 1, "git+ssh://git@github.com/SanvioLabs/sanvio-factory.git"),
+                                        ("", 1, "ssh://git@ssh.github.com:443/SanvioLabs/sanvio-factory.git"),
+                                        ("", 1, "http://github.com/sanviolabs/sanvio-factory")):
+            with self.subTest(said=said, remote=remote):
                 env, _ = self.fake_gh(said, code=exit_code)
-                self.git("remote", "set-url", "origin", "https://github.com/SanvioLabs/sanvio-factory.git")
-                self.git("config", "--local", "sanvio.private", "https://github.com/SanvioLabs/sanvio-factory")
-                self.stage("company/COMPANY.md", "# Company, " + said + "\n")
+                self.git("remote", "set-url", "origin", remote)
+                self.git("config", "--local", "sanvio.private", remote)
+                self.stage("company/COMPANY.md", "# Company, " + said + remote + "\n")
                 code, out = self.commit(env)
                 self.assertNotEqual(code, 0, out)
                 self.assertIn("sanvio-factory, which is public", out)

@@ -107,6 +107,8 @@ def repo_ref(url):
     ssh://[user@]host[:port]/owner/repo become https://host/owner/repo, as .githooks/pre-commit reads them, and
     a trailing slash and .git go."""
     url = safe_url(url)
+    url = re.sub(r"^(?:git\+ssh|ssh\+git|ssh)://", "ssh://", url, flags=re.I)
+    url = re.sub(r"^https://", "https://", url, flags=re.I)
     scp = re.match(r"^[^/@:]+@([^/:]+):(.+)$", url)
     if scp:
         url = "https://{}/{}".format(scp.group(1), scp.group(2))

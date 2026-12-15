@@ -321,7 +321,8 @@ class SetupCheck(unittest.TestCase):
     def test_a_committed_record_with_a_public_origin_fails_in_every_remote_form(self):
         for remote in ("git@github.com:acme/pub.git", "ssh://git@github.com/acme/pub.git",
                        "ssh://github.com:22/acme/pub.git", "https://github.com/acme/pub/",
-                       "https://github.com/acme/pub.git/"):
+                       "https://github.com/acme/pub.git/", "git+ssh://git@github.com/acme/pub.git",
+                       "SSH://git@github.com/acme/pub.git", "HTTPS://github.com/acme/pub.git"):
             with self.subTest(remote=remote):
                 shutil.rmtree(self.root / "company", ignore_errors=True)
                 subprocess.run(["git", "-C", str(self.root), "remote", "remove", "origin"],
