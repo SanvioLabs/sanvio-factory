@@ -192,7 +192,7 @@ doesn't read the variable: the owner suspends that rule by hand.
 
 Orientation is the factory's training, and who went through it is recorded in
 the `## Onboarding` table of `company/COMPANY.md`, which the company keeps, not
-in a tracked file.
+in a file this repo tracks unless a private copy commits it.
 
 ## The test
 

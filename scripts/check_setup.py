@@ -103,12 +103,19 @@ def marked(text):
 
 
 def repo_ref(url):
-    """The remote as a credential-free https URL gh accepts: git@host:owner/repo becomes https://host/owner/repo."""
+    """The remote as a credential-free https URL gh accepts: git@host:owner/repo and
+    ssh://[user@]host[:port]/owner/repo become https://host/owner/repo, as .githooks/pre-commit reads them, and
+    a trailing slash and .git go."""
     url = safe_url(url)
+    url = re.sub(r"^(?:git\+ssh|ssh\+git|ssh)://", "ssh://", url, flags=re.I)
+    url = re.sub(r"^https://", "https://", url, flags=re.I)
     scp = re.match(r"^[^/@:]+@([^/:]+):(.+)$", url)
     if scp:
         url = "https://{}/{}".format(scp.group(1), scp.group(2))
-    return re.sub(r"\.git/?$", "", url)
+    ssh = re.match(r"^ssh://(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?/(.+)$", url)
+    if ssh:
+        url = "https://{}/{}".format(ssh.group(1), ssh.group(2))
+    return re.sub(r"\.git$", "", url.rstrip("/"))
 
 
 def check_remote(root):
@@ -118,8 +125,8 @@ def check_remote(root):
     shown = marked(safe_url(url))
     if STARTER.search(url):
         return ("WARN", "remote: origin is the public Sanvio Factory ({})".format(shown),
-                "company/ stays on your machine either way. Make your own private copy "
-                "before you push your own work: anything pushed to a public repo is public.")
+                "Make your own private copy before you push your own work: anything pushed to "
+                "a public repo is public, and the pre-commit hook refuses company/ there.")
     return ("WARN", "remote: origin is {}".format(shown),
             "If that repo is public, keep company material out of it. "
             "Check: gh repo view --json visibility")
@@ -145,6 +152,18 @@ def check_gate(root):
 GH_TIMEOUT = 15
 
 
+def repo_visibility(ref):
+    """PUBLIC, PRIVATE or INTERNAL as gh reports it for ref, or "" when gh can't say."""
+    if not shutil.which("gh"):
+        return ""
+    try:
+        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
+                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip().upper() if result.returncode == 0 else ""
+
+
 def check_company_repo(company):
     """company/ is its own clone: ask GitHub whether the repo it pushes to is private."""
     origin = git(company, "remote", "get-url", "origin")
@@ -161,12 +180,7 @@ def check_company_repo(company):
     if not shutil.which("gh"):
         return ("WARN", "company: company/ is a clone of {}, and without gh its visibility can't be "
                 "checked".format(shown), "Install gh, or check by hand: " + command)
-    try:
-        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
-        visibility = result.stdout.strip().upper() if result.returncode == 0 else ""
-    except (OSError, subprocess.TimeoutExpired):
-        visibility = ""
+    visibility = repo_visibility(ref)
     if visibility == "PUBLIC":
         return ("FAIL", "company: company/ is a clone of {}, which is public".format(shown),
                 "Make that repo private now: anyone can read what's in it.")
@@ -176,15 +190,66 @@ def check_company_repo(company):
             "Check by hand: " + command)
 
 
+def push_visibilities(root):
+    """[(ref, visibility)] for each URL origin pushes to, pushurl and pushInsteadOf as git expands them.
+    visibility is "" where gh can't say or the URL isn't a plain https one gh can be asked about."""
+    seen = []
+    for url in (git(root, "remote", "get-url", "--push", "--all", "origin") or "").splitlines():
+        ref = repo_ref(url.strip())
+        plain = PLAIN_REF.fullmatch(ref) and len(ref) <= 200
+        seen.append((ref, repo_visibility(ref) if plain else ""))
+    return seen
+
+
+def confirmed_private(seen):
+    """True when origin has a push URL and gh says every one is private or internal."""
+    return bool(seen) and all(visibility in ("PRIVATE", "INTERNAL") for _, visibility in seen)
+
+
+def check_company_unshared(root):
+    """company/ is gitignored, and a private copy shares it with `git add -f`. A WARN when it's written, not
+    committed, and not ignored here (someone took the line out of .gitignore), unless gh confirms every
+    URL origin pushes to is private: there `git add -A` would stage it on the way to a public repo. A
+    repo gh can't say about warns too, since the copy most likely to have no gh is the one with no hooks."""
+    if git(root, "check-ignore", "-q", "company/COMPANY.md") is not None:
+        return None
+    pushes = git(root, "remote", "get-url", "--push", "--all", "origin")
+    if not pushes:
+        return None
+    if STARTER.search(pushes):
+        where = "the public Sanvio Factory"
+    else:
+        seen = push_visibilities(root)
+        if confirmed_private(seen):
+            return None
+        public = [marked(ref) for ref, visibility in seen if visibility == "PUBLIC"]
+        where = ("public ({})".format(", ".join(public)) if public
+                 else "a repo gh couldn't confirm is private")
+    return ("WARN", "company: company/COMPANY.md isn't gitignored here, and origin is {}".format(where),
+            "Put company/ back in .gitignore, where the starter keeps it, so git add -A can't stage it. "
+            "A private copy shares the record with git add -f company/.")
+
+
 def check_company(root):
     if (root / "company" / ".git").exists():
         return check_company_repo(root / "company")
     if git(root, "ls-files", "company/"):
+        seen = push_visibilities(root)
+        public = [marked(ref) for ref, visibility in seen if visibility == "PUBLIC"]
+        if public:
+            return ("FAIL", "company: the company record is committed in this repo, and origin pushes to {}, "
+                    "which is public".format(", ".join(public)),
+                    "Make that repo private now, or stop sharing the record: git rm -r --cached company, "
+                    "then commit.")
+        if confirmed_private(seen):
+            return ("PASS", "company: the company record is committed in this repo, which pushes only to "
+                    "private repos", None)
         return ("WARN", "company: the company record is committed in this repo, so it goes wherever "
-                "the repo is pushed", "Keep this repo private. Check: gh repo view --json visibility")
+                "the repo is pushed, and gh couldn't confirm that's private",
+                "Keep this repo private. Check: gh repo view --json visibility")
     record = root / "company" / "COMPANY.md"
     if record.is_file():
-        return ("PASS", "company: company/COMPANY.md is written", None)
+        return check_company_unshared(root) or ("PASS", "company: company/COMPANY.md is written", None)
     return ("WARN", "company: no company record yet, so the agent doesn't know who it works for",
             "Run /orientation, or say \"get me started\", and it interviews you for it.")
 

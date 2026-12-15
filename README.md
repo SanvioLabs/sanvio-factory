@@ -241,11 +241,25 @@ Every session reads `company/COMPANY.md` (who the company is) and
 | A short `COMPANY.md` whose sections name wiki pages, with the wiki's connector in `DATA.md` | The answers already live in a wiki |
 
 `company/` is gitignored, so by default the record stays on your machine. To
-commit it in your copy, first check the copy is private
-(`gh repo view --json visibility -q .visibility` prints `PRIVATE`), then
-delete the `company/` line from [`.gitignore`](.gitignore). With a company repo,
-`python3 scripts/check_setup.py` asks GitHub for its visibility and fails if
-it's public.
+share it with your team, first check your copy is private
+(`gh repo view --json visibility -q .visibility` prints `PRIVATE`), then add
+it once with `git add -f company/` and commit. Files already committed keep
+updating like any other; a file you add to `company/` later needs `-f` again,
+and `git rm -r --cached company` stops sharing it. With the hooks on
+(`git config core.hooksPath .githooks`),
+[`.githooks/pre-commit`](.githooks/pre-commit) refuses a commit that holds
+`company/` unless GitHub says every push URL of `origin` is private. For a
+private repo `gh` can't reach, a person who has checked it sets
+`git config --local sanvio.private <origin's push URL>`, once for each push
+URL, and it holds only while origin pushes there. The hook sees a commit, not a
+push: it can't stop a push to another remote, such as an `upstream` pointing at
+the public starter, and `python3 scripts/check_setup.py` fails once origin
+pushes somewhere public. `git rm -r --cached company` stops sharing new
+versions, but history keeps every committed one. Once it's committed, anything
+that runs git in your clone can read it, the loop's test commands and every
+build agent included: where the agents mustn't see the record, keep it in a
+company repo cloned in instead, as the table above says. With a company repo,
+`check_setup.py` asks GitHub for its visibility and fails if it's public.
 
 ## The five layers, one step at a time
 
@@ -341,7 +355,7 @@ every day.
 | Piece | Where | What it does |
 |---|---|---|
 | Steering | [`steering/`](steering/) | Standing guidance, one topic per file: how the agent operates and replies, what data may go to which tool, writing, new-project setup, building and testing, deploying, gates, and model choice. Three load every session; the rest when their moment comes. Light versions of what a working harness runs on, to edit into yours |
-| A company record | `company/` | Who the agent works for: what you sell, how you sound, what you won't do, and where your data lives. `/orientation` interviews you for it. Gitignored, so it never reaches a public repo by accident |
+| A company record | `company/` | Who the agent works for: what you sell, how you sound, what you won't do, and where your data lives. `/orientation` interviews you for it. Gitignored, so it never reaches a public repo by accident; a private copy can share it with `git add -f company/` |
 | Guards inside the agent | [`.claude/settings.json`](.claude/settings.json), [`.claude/hooks/`](.claude/hooks/) | Claude Code runs `guard.py` before every tool call: it refuses credential files (env files, keys, keystores, cloud and cluster config) to reads and searches, asks you before any connector tool whose name doesn't say it's a plain read, and holds the security reviewer's shell to read-only audits. A Kiro build the loop starts gets the same rules through `kiro_guard.py`, an OpenCode build through `opencode_guard.py`, a Copilot build through `copilot_guard.py`, and a Goose build through `goose_guard.py`. A session-start check says out loud when the git hook is off |
 | Your repos, inside it | [`projects/`](projects/) | Clone your code repos here and start the agent from the harness root, so every repo works under the same rules, skills and guards. [`projects/README.md`](projects/README.md) has the catch we measured: start inside a project and the hooks and skills don't load |
 | Review skills | [`skills/review-pr/`](skills/review-pr/), [`skills/review-tests/`](skills/review-tests/), [`skills/repo-audit/`](skills/repo-audit/) | A PR review that runs the tests and ranks findings by cost, a test review that breaks the code on purpose, in a scratch copy, to see which tests notice, and a repo audit, from Stelliad, that checks a whole repo against the baseline its phase needs and says which gaps block it |
