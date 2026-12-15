@@ -85,11 +85,44 @@ class PreCommitHook(unittest.TestCase):
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
         self.assertIn("gh couldn't confirm https://github.com/acme/factory is private", out)
-        self.assertIn("git config --local sanvio.private git@github.com:acme/factory.git", out)
+        self.assertIn("README.md's Where things live says how they vouch", out)
+        self.assertNotIn("git config", out)  # no command an agent could run to clear it
         self.git("config", "--local", "sanvio.private", "true")  # a bare yes vouches for nothing
         self.assertNotEqual(self.commit(env)[0], 0)
         self.git("config", "--local", "sanvio.private", "git@github.com:acme/factory.git")
         self.assertEqual(self.commit(env)[0], 0)
+
+    def test_a_token_in_a_push_url_is_never_printed(self):
+        env, _ = self.fake_gh("", code=1)
+        user, word = "x-access-token", "made" + "up"  # built here, so no scanner reads a credential
+        self.git("remote", "set-url", "origin", "https" + "://" + user + ":" + word + "@" + "github.com/acme/factory.git")
+        self.stage("company/COMPANY.md", "# Company\n")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("gh couldn't confirm https://github.com/acme/factory is private", out)
+        self.assertNotIn(word, out)
+
+    def test_the_public_starter_is_refused_whatever_gh_says(self):
+        for said, exit_code in (("PRIVATE", 0), ("", 1)):
+            with self.subTest(said=said):
+                env, _ = self.fake_gh(said, code=exit_code)
+                self.git("remote", "set-url", "origin", "https://github.com/SanvioLabs/sanvio-factory.git")
+                self.git("config", "--local", "sanvio.private", "https://github.com/SanvioLabs/sanvio-factory")
+                self.stage("company/COMPANY.md", "# Company, " + said + "\n")
+                code, out = self.commit(env)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("sanvio-factory, which is public", out)
+
+    def test_each_of_two_unconfirmed_push_urls_can_be_vouched_for(self):
+        env, _ = self.fake_gh("", code=1)
+        self.git("config", "--add", "remote.origin.pushurl", "git@github.com:acme/factory.git")
+        self.git("config", "--add", "remote.origin.pushurl", "git@github.com:acme/mirror.git")
+        self.git("config", "--local", "sanvio.private", "git@github.com:acme/factory.git")
+        self.stage("company/COMPANY.md", "# Company\n")
+        self.assertNotEqual(self.commit(env)[0], 0)  # the mirror isn't vouched for yet
+        self.git("config", "--local", "--add", "sanvio.private", "git@github.com:acme/mirror.git")
+        code, out = self.commit(env)
+        self.assertEqual(code, 0, out)
 
     def test_a_vouch_stops_holding_once_origin_pushes_somewhere_else(self):
         env, _ = self.fake_gh("", code=1)

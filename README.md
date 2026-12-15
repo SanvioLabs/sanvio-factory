@@ -250,11 +250,16 @@ and `git rm -r --cached company` stops sharing it. With the hooks on
 [`.githooks/pre-commit`](.githooks/pre-commit) refuses a commit that holds
 `company/` unless GitHub says every push URL of `origin` is private. For a
 private repo `gh` can't reach, a person who has checked it sets
-`git config --local sanvio.private <origin's push URL>`, which holds only
-while the push URL is that one. Once it's committed, each loop worktree holds a
-copy: the loop's test, setup and generate commands can't read it, but a build
-on an agent other than Claude can. With a company repo, `check_setup.py` asks
-GitHub for its visibility and fails if it's public.
+`git config --local sanvio.private <origin's push URL>`, once for each push
+URL, and it holds only while origin pushes there. The hook sees a commit, not a
+push: it can't stop a push to another remote, such as an `upstream` pointing at
+the public starter, and `python3 scripts/check_setup.py` fails once origin
+pushes somewhere public. `git rm -r --cached company` stops sharing new
+versions, but history keeps every committed one. Once it's committed, anything
+that runs git in your clone can read it, the loop's test commands and every
+build agent included: where the agents mustn't see the record, keep it in a
+company repo cloned in instead, as the table above says. With a company repo,
+`check_setup.py` asks GitHub for its visibility and fails if it's public.
 
 ## The five layers, one step at a time
 

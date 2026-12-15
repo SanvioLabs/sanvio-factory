@@ -103,12 +103,17 @@ def marked(text):
 
 
 def repo_ref(url):
-    """The remote as a credential-free https URL gh accepts: git@host:owner/repo becomes https://host/owner/repo."""
+    """The remote as a credential-free https URL gh accepts: git@host:owner/repo and
+    ssh://[user@]host[:port]/owner/repo become https://host/owner/repo, as .githooks/pre-commit reads them, and
+    a trailing slash and .git go."""
     url = safe_url(url)
     scp = re.match(r"^[^/@:]+@([^/:]+):(.+)$", url)
     if scp:
         url = "https://{}/{}".format(scp.group(1), scp.group(2))
-    return re.sub(r"\.git/?$", "", url)
+    ssh = re.match(r"^ssh://(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?/(.+)$", url)
+    if ssh:
+        url = "https://{}/{}".format(ssh.group(1), ssh.group(2))
+    return re.sub(r"\.git$", "", url.rstrip("/"))
 
 
 def check_remote(root):

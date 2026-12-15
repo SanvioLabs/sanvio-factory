@@ -7282,20 +7282,11 @@ class Loop:
         profile = self.default_profile(tree, allow)
         yield [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command], False, sandbox_env(env, allow)
 
-    def tree_root_denied(self, tree, allow=()):
-        """SANDBOX_ROOT_DENIED in tree, for a worktree of the factory itself, which a sandboxed command there may
-        not read or write, as under the factory's root: a private copy that commits company/ with
-        `git add -f` puts the record in every worktree (#927). A project's worktree holds its own folders by
-        those names, so it gets none of this."""
-        if Path(self.repo).resolve() != Path(self.root).resolve():
-            return []
-        return [Path(tree) / name for name in SANDBOX_ROOT_DENIED if name not in allow]
-
     def default_profile(self, tree, allow=()):
-        """sandbox_profile() for a default-sandbox command in tree: sandbox_allow's names let through, tree's
-        git held as tree_git_held() and tree_git_areas() say (#811), and tree_root_denied() denied (#927)."""
+        """sandbox_profile() for a default-sandbox command in tree: sandbox_allow's names let through, and tree's
+        git held as tree_git_held() and tree_git_areas() say (#811)."""
         areas, back = self.tree_git_areas(tree)
-        return sandbox_profile(Path.home(), self.root, allow=allow, extra=self.tree_root_denied(tree, allow),
+        return sandbox_profile(Path.home(), self.root, allow=allow,
                                write_extra=self.tree_git_held(tree) + tree_session_held(tree),
                                write_areas=areas, write_back=back)
 
@@ -8271,8 +8262,7 @@ class Loop:
             writable = [tree, scratch, git_dir] + let + extra
             # #714: what the loop's own git reads there, outside the sandbox, stays as it was.
             held = [git_dir / name for name in STRICT_GIT_HELD] + [Path(tree) / ".git"] + tree_session_held(tree)
-            profile = sandbox_profile(home, self.root, allow=allow, extra=self.tree_root_denied(tree, allow),
-                                      strict=True, writable=writable,
+            profile = sandbox_profile(home, self.root, allow=allow, strict=True, writable=writable,
                                       network=self.cfg.get("sandbox_network", DEFAULTS["sandbox_network"]),
                                       held=held, held_folders=[git_dir], no_git_under=[tree],
                                       sockets=[tree, scratch])

@@ -318,6 +318,23 @@ class SetupCheck(unittest.TestCase):
                 self.fake_gh("echo " + said)
                 self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
 
+    def test_a_committed_record_with_a_public_origin_fails_in_every_remote_form(self):
+        for remote in ("git@github.com:acme/pub.git", "ssh://git@github.com/acme/pub.git",
+                       "ssh://github.com:22/acme/pub.git", "https://github.com/acme/pub/",
+                       "https://github.com/acme/pub.git/"):
+            with self.subTest(remote=remote):
+                shutil.rmtree(self.root / "company", ignore_errors=True)
+                subprocess.run(["git", "-C", str(self.root), "remote", "remove", "origin"],
+                               capture_output=True, env=ISOLATED)
+                self.written_record(remote)
+                self.git("add", "-f", "company/COMPANY.md")
+                shutil.rmtree(self.root / "bin", ignore_errors=True)
+                os.environ["PATH"] = self.env.get("PATH", "")
+                self.fake_gh("echo PUBLIC")
+                status, line, _ = check_setup.check_company(self.root)
+                self.assertEqual(status, "FAIL", line)
+                self.assertIn("https://github.com/acme/pub,", line)
+
     def test_a_committed_record_is_checked_against_every_push_url(self):
         self.written_record("git@github.com:acme/factory.git")
         self.git("add", "-f", "company/COMPANY.md")
