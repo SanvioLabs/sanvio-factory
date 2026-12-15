@@ -1552,11 +1552,15 @@ elif os.path.exists(os.path.join(state, "build-noop")):
     print("REPLY-START " + "x" * 3000 + " ping @someone. NOTHING-TO-DO-MARKER")
 elif os.path.exists(os.path.join(state, "build-writes")):
     # Writes feature.txt, then each path in build-writes: one per line, a leading - deletes it,
-    # a leading + writes it and stages it with git add -f, past a .gitignore (#1022), and "old>new" renames it.
+    # a leading + writes it and stages it with git add -f, past a .gitignore (#1022), a leading ! runs the rest of
+    # the line in the shell, as a build that commits for itself does, and "old>new" renames it.
     open("feature.txt", "a").write("done")
     for line in open(os.path.join(state, "build-writes")).read().splitlines():
         if line.startswith("-"):
             os.remove(line[1:])
+        elif line.startswith("!"):
+            import subprocess
+            subprocess.run(line[1:], shell=True, check=True)
         elif line.startswith("+"):
             import subprocess
             os.makedirs(os.path.dirname(line[1:]) or ".", exist_ok=True)
@@ -2111,15 +2115,18 @@ class TestChangelogRedated(unittest.TestCase):
         self.assertEqual(changes, [("Older", "2026-11-05", self.TODAY)])
 
 
-def stopped_at(step, nth):
+def stopped_at(step, nth, worked=False):
     """A Loop.agent that returns OVER_BUDGET, as stream() does when it stops an agent part way (#871), for the nth
-    call of step, and runs every other call as it would."""
+    call of step, and runs every other call as it would. With worked, that call runs first, so what the agent
+    wrote is there when it's stopped."""
     real, seen = loop.Loop.agent, []
 
     def agent(this, which, prompt, cwd, *args, **kwargs):
         if kwargs.get("step") == step:
             seen.append(step)
             if len(seen) == nth:
+                if worked:
+                    real(this, which, prompt, cwd, *args, **kwargs)
                 return loop.OVER_BUDGET, ""
         return real(this, which, prompt, cwd, *args, **kwargs)
     return agent
@@ -5025,24 +5032,107 @@ class TestAPass(unittest.TestCase):
         self.go()
         self.assert_blocked_on_company("Company/COMPANY.md")
 
-    def test_a_company_record_the_base_already_tracks_passes_until_a_round_changes_it(self):
+    def assert_held_before_the_push(self, path):
+        """Built and tested, then blocked before the push, the log line and the comment naming path: nothing on
+        origin and no PR (#1022)."""
+        lines = self.lines()
+        self.assertIn("VALIDATE", [l.split()[2] for l in lines])
+        self.assertEqual(lines[-1].split()[2], "BLOCKED")
+        self.assertIn(path, lines[-1])
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertFalse(any(c.startswith("pr create") for c in calls))
+        comment = self.comments()[0]
+        self.assertIn(path, comment)
+        self.assertIn("nothing was pushed", comment)
+        self.assertEqual(git(self.work, "ls-remote", "origin", "loop/issue-12").stdout, "")
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_company_record_the_base_already_tracks_passes_when_a_round_leaves_it_alone(self):
         self.track_company()
         self.assertEqual(self.go(), 0)  # the build writes only feature.txt
         self.assertEqual([l.split()[2] for l in self.lines()][-2:], ["VALIDATE", "SCALE"])
         self.assertTrue(any(c.startswith("pr create") for c in self.calls()))
-        # The control: a fresh issue whose build changes the tracked record is blocked, naming it.
-        self.tearDown()
-        self.setUp()
+
+    def test_a_company_record_the_base_already_tracks_is_blocked_when_a_round_changes_it(self):
         self.track_company()
         self.build_writes("company/COMPANY.md")
         self.go()
         self.assert_blocked_on_company("company/COMPANY.md")
 
+    def test_a_company_record_the_base_changes_after_the_branch_is_cut_doesnt_block_the_branch(self):
+        self.track_company()
+        self.cfg["test_command"] = "false"
+        self.go()  # blocked on its tests, its round left on loop/issue-12
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        cut = git(self.work, "merge-base", "loop/issue-12", "origin/main").stdout.strip()
+        (self.work / "company" / "COMPANY.md").write_text("theirs")
+        git(self.work, "commit", "-q", "-am", "the record moves on")
+        git(self.work, "push", "-q", "origin", "main")
+        # The base's record now differs from the branch's, which still has the one it was cut with.
+        self.assertNotEqual(git(self.work, "rev-parse", "origin/main").stdout.strip(), cut)
+        self.cfg["test_command"] = "test -f feature.txt"
+        self.assertEqual(self.go(), 0)  # the build writes only feature.txt again
+        self.assertEqual(self.lines()[-1].split()[2], "SCALE")
+        self.assertTrue(any(c.startswith("pr create") for c in self.calls()))
+        self.assertIn("refs/heads/loop/issue-12", git(self.work, "ls-remote", "origin", "loop/issue-12").stdout)
+
+    def test_a_company_record_a_build_commits_then_removes_is_held_before_the_push(self):
+        self.ignore_company()
+        self.build_writes("+company/COMPANY.md", "!git commit -q -m record",
+                          "!git rm -q company/COMPANY.md", "!git commit -q -m 'record gone'")
+        self.go()
+        self.assert_held_before_the_push("company/COMPANY.md")
+
+    def test_a_company_record_the_test_command_commits_is_held_before_the_push(self):
+        self.ignore_company()
+        # After the round's check of the index: only the check of the branch's commits sees it.
+        self.cfg["test_command"] = ("test -f feature.txt && mkdir -p company && echo x > company/x.md && "
+                                    "git add -f company/x.md && (git commit -q -m tests || true)")
+        self.go()
+        self.assert_held_before_the_push("company/x.md")
+
+    def test_a_company_record_a_build_stopped_over_the_budget_staged_is_never_committed(self):
+        self.cfg["max_issue_tokens"] = 1_000_000
+        self.ignore_company()
+        self.build_writes("+company/COMPANY.md")
+        base = git(self.work, "rev-parse", "main").stdout.strip()
+        with mock.patch.object(loop.Loop, "agent", stopped_at("build", 1, worked=True)):
+            self.go()
+        self.assertEqual(git(self.work, "rev-parse", "loop/issue-12").stdout.strip(), base)
+        self.assertNotIn("stopped over max_issue_tokens", git(self.work, "log", "--all", "--format=%B").stdout)
+        lines = self.lines()
+        self.assertIn("BUDGET", [l.split()[2] for l in lines])
+        self.assertEqual(lines[-1].split()[2], "BLOCKED")
+        self.assertIn("company/COMPANY.md", lines[-1])
+        comment = self.comments()[0]
+        self.assertIn("company/COMPANY.md", comment)
+        self.assertIn("nothing was committed", comment)
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+        self.assertEqual(git(self.work, "ls-remote", "origin", "loop/issue-12").stdout, "")
+
+    def test_a_round_that_deletes_a_company_record_the_base_tracks_still_reaches_a_pull_request(self):
+        self.track_company()
+        self.build_writes("-company/COMPANY.md")
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.lines()[-1].split()[2], "SCALE")
+        self.assertTrue(any(c.startswith("pr create") for c in self.calls()))
+        self.assertIn("company/COMPANY.md", git(self.work, "diff", "--name-only", "main", "loop/issue-12").stdout)
+
+    def test_a_company_block_quotes_none_of_the_build_agents_reply(self):
+        self.ignore_company()
+        self.build_writes("+company/COMPANY.md")
+        self.go()
+        comment = self.comments()[0]
+        self.assertIn("company/COMPANY.md", comment)
+        self.assertNotIn("The build agent's last reply", comment)
+        self.assertNotIn("Added feature.txt.", comment)
+
     def test_a_company_check_git_cant_run_blocks_the_round_before_any_commit(self):
         real = loop.Loop.git
 
         def failing_company_diff(this, *args, **kw):
-            if "--diff-filter=d" in args:  # company_paths' diff, and no other git call's
+            if "--diff-filter=d" in args and "--cached" in args:  # company_paths' diff, and no other git call's
                 return 128, ""
             return real(this, *args, **kw)
 
@@ -5050,6 +5140,21 @@ class TestAPass(unittest.TestCase):
         with mock.patch.object(loop.Loop, "git", failing_company_diff):
             self.go()
         self.assert_blocked_on_company("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 128)", said)
+
+    def test_a_company_check_of_the_branch_git_cant_run_blocks_before_the_push(self):
+        real = loop.Loop.git
+
+        def failing_company_log(this, *args, **kw):
+            if args[:1] == ("log",) and "--diff-filter=d" in args:  # company_history's log, and no other git call's
+                return 128, ""
+            return real(this, *args, **kw)
+
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        with mock.patch.object(loop.Loop, "git", failing_company_log):
+            self.go()
+        self.assert_held_before_the_push("company/")
         for said in (self.lines()[-1], self.comments()[0]):
             self.assertIn("couldn't run (git exit 128)", said)
 
@@ -12914,7 +13019,8 @@ class TestProject(unittest.TestCase):
         self.assertEqual(git(self.harness, "branch", "--list", "loop/*").stdout.strip(), "")
 
     def test_a_projects_own_company_record_is_committed_as_before(self):
-        (self.state / "build-writes").write_text("+company/COMPANY.md")
+        # One record in a commit the build makes itself, one staged for the round's commit: both pushed as before.
+        (self.state / "build-writes").write_text("+company/early.md\n!git commit -q -m early\n+company/COMPANY.md")
         self.assertEqual(self.go(), 0)
         log = (self.harness / ".loop" / "projects" / "app" / "loop.log").read_text().splitlines()
         steps = [l.split()[2] for l in log]
@@ -12924,9 +13030,14 @@ class TestProject(unittest.TestCase):
         self.assertTrue(any(c.startswith("pr create --base develop --head loop/issue-12") for c in calls))
         tree = self.trees / "app" / "issue-12"
         self.assertIn("company/COMPANY.md", git(tree, "diff", "--name-only", "origin/develop...HEAD").stdout)
-        # The control: the check would name it here, so only the factory's own issues skip a project's record.
+        pushed = git(self.project, "log", "--name-only", "--format=", "origin/develop..origin/loop/issue-12").stdout
+        self.assertIn("company/early.md", pushed)
+        self.assertIn("company/COMPANY.md", pushed)
+        # The control: the checks would name them here, so only the factory's own issues skip a project's records.
         runner = loop.Loop(self.harness, project=self.project)
-        self.assertEqual(runner.company_paths(tree, "develop"), ["company/COMPANY.md"])
+        both = ["company/COMPANY.md", "company/early.md"]
+        self.assertEqual(runner.company_history("loop/issue-12", "develop"), both)
+        self.assertEqual(sorted(runner.company_paths(tree, "develop")), both)
 
     def test_a_block_github_didnt_get_is_kept_and_retried_in_the_project(self):
         (self.state / "edit-fails").write_text("")

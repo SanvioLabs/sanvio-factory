@@ -42,9 +42,9 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-15: The loop won't commit a company record
+## 2026-12-15: The loop won't commit or push a company record
 
-The loop commits a round with git hooks off, so [`.githooks/pre-commit`](.githooks/pre-commit)'s refusal of `company/` never ran there, and a build that forced `company/COMPANY.md` into the index with `git add -f` had it committed, pushed and put in a pull request. Now [`scripts/loop.py`](scripts/loop.py) refuses to commit a factory issue's round that adds or changes a path under `company/`, in any letter case, against the base, even in a private copy whose hook would allow it, and blocks the issue with a log line and a comment naming the path. Nothing is committed, pushed or opened for that round. A record the base already tracks and the round leaves alone still passes, and a project's own `company/` folder isn't checked.
+The loop commits a round with git hooks off, so [`.githooks/pre-commit`](.githooks/pre-commit)'s refusal of `company/` never ran there, and a build that forced `company/COMPANY.md` into the index with `git add -f` had it committed, pushed and put in a pull request. Now, for a factory issue, [`scripts/loop.py`](scripts/loop.py) won't commit or push a path under `company/`, in any letter case, even in a private copy whose hook would allow it. Before it commits a round, or what a build or tester stopped over its token budget had made, it checks the index against the commit the branch was cut from. Before it pushes, it checks every commit on the branch, so a record the build, the test command or a person committed is caught too, even one a later commit took away again. The issue blocks with a log line and a comment naming the path, and nothing is pushed or opened for that round. A record the base already tracks and the branch leaves alone still passes, even after the base changes it, a deletion passes, and a project's own `company/` folder isn't checked.
 
 **Controls:** AC-5
 

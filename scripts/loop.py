@@ -714,7 +714,8 @@ UPDATE_FAILED = "could not update the pull request: "
 
 
 class CompanyCheckFailed(Exception):
-    """company_paths() couldn't read the worktree's index against the base: git exited with code."""
+    """company_paths() or company_history() couldn't read the index or the branch against the base: git exited
+    with code."""
 
     def __init__(self, code):
         self.code = code
@@ -8557,18 +8558,49 @@ class Loop:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None
 
+    def company_base(self, rev, base, cwd=None):
+        """The commit rev was cut from on origin/<base>, in cwd (the clone by default), for the company checks
+        (#1022): not origin/<base>'s tip, which a change on the base after the cut would make look like the branch's
+        own. Raises CompanyCheckFailed when git can't say, as a shallow clone with no merge base can't."""
+        # No stderr: a warning git prints would land in the commit id.
+        code, out = self.sh(["git", "merge-base", rev, "origin/{}".format(base)], cwd=cwd or self.repo, stderr=False)
+        if code != 0 or not out.strip():
+            raise CompanyCheckFailed(code)
+        return out.strip()
+
     def company_paths(self, tree, base):
-        """The paths under company/, in any case, that tree's index adds or changes against origin/<base> (#1022).
-        The factory's repo keeps company/ gitignored and pre-commit refuses it, but a build can force a record into
-        the index and the loop commits with hooks off. Against the base, so a record the base already tracks and
-        the round leaves alone passes, and one an earlier round committed is still caught. A deletion publishes
-        nothing, so it isn't one. Raises CompanyCheckFailed when git can't say."""
+        """The paths under company/, in any case, that tree's index adds or changes against the commit its branch
+        was cut from on origin/<base> (#1022). The factory's repo keeps company/ gitignored and pre-commit refuses
+        it, but a build can force a record into the index and the loop commits with hooks off. Against the merge
+        base, so a record the base already tracks and the round leaves alone passes, even after the base changes
+        it, and one an earlier round committed is still caught. A deletion publishes nothing, so it isn't one.
+        Raises CompanyCheckFailed when git can't say."""
+        cut = self.company_base("HEAD", base, cwd=tree)
         # -z keeps a path with spaces whole; --no-renames makes a rename into company/ an addition there.
         code, out = self.git("diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
-                             "origin/{}".format(base), cwd=tree)
+                             cut, "--", cwd=tree)
         if code != 0:
             raise CompanyCheckFailed(code)
         return [p for p in out.split("\0") if p and COMPANY_PATH.match(p)]
+
+    def company_history(self, branch, base):
+        """The paths under company/, in any case, that any commit on branch since it was cut from origin/<base>
+        adds or changes, or that the branch's tip has against that cut, in the clone (#1022): what a push of branch
+        would send. Every commit, not only the loop's, so one the build, the test command or a person made counts,
+        and one that a later commit takes away again is still in what's pushed. Merge commits are left out of the
+        log, so the base's own changes they bring in don't count, and the tip's diff covers what they leave. A
+        deletion publishes nothing, so it isn't one. Raises CompanyCheckFailed when git can't say."""
+        cut = self.company_base(branch, base)
+        code, logged = self.git("log", "--no-merges", "--no-renames", "--diff-filter=d", "--name-only", "-z",
+                                "--format=", "{}..{}".format(cut, branch), "--")
+        if code != 0:
+            raise CompanyCheckFailed(code)
+        code, tip = self.git("diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", cut, branch, "--")
+        if code != 0:
+            raise CompanyCheckFailed(code)
+        # A newline log may print between one commit's paths and the next isn't part of a path.
+        paths = (p.strip("\n") for p in (logged + "\0" + tip).split("\0"))
+        return sorted({p for p in paths if p and COMPANY_PATH.match(p)})
 
     def pick_hosts(self):
         """Make this loop's tracker and code host on first use (SPEC-011 FS-003, SPEC-013): Azure DevOps' two where a
@@ -11255,13 +11287,14 @@ class Loop:
                     held = self.company_paths(tree, self.cfg["base"])
                 except CompanyCheckFailed as failed:
                     return self.block(number, "the check for company/ on loop/issue-{} couldn't run (git exit {}), "
-                                      "so nothing was committed".format(number, failed.code), said=said)
+                                      "so nothing was committed".format(number, failed.code))
                 if held:
+                    # No build reply: what the agent said about the record would only post it again.
                     return self.block(number, (
                         "the round on loop/issue-{} adds or changes {}, the company's own record under company/, "
                         "which would go into a pull request, so nothing was committed or pushed. Take it out of "
                         "the worktree's index and reset the branch to origin/{}, then put the issue back"
-                    ).format(number, path_list(held), self.cfg["base"]), said=said)
+                    ).format(number, path_list(held), self.cfg["base"]))
             # -z keeps a path with spaces whole; --no-renames makes a renamed lockfile a deletion too.
             changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                            cwd=tree)[1].split("\0") if p]
@@ -11610,9 +11643,20 @@ class Loop:
         tester's "round 0 (tests)." lookup, so a stopped tester's commit isn't taken for a finished one.
         A relabel won't build over a stopped tester's commit (tests_first) or reset away an unpushed stop
         commit under an open pull request (from_remote): both block for a person instead.
+        For a factory issue, nothing is committed when the index adds or changes a path under company/ (#1022).
         """
         who = "tester" if step == "test" else "build"
         refused = self.add_all(tree)
+        if not refused and self.project is None:
+            # The factory's own issues: this commit runs with hooks off too, so pre-commit can't refuse company/.
+            try:
+                held = self.company_paths(tree, self.cfg["base"])
+            except CompanyCheckFailed as failed:
+                held, refused = [], ("the check for company/ couldn't run (git exit {}), so nothing was "
+                                     "committed".format(failed.code))
+            if held:
+                refused = ("it had staged {}, the company's own record under company/, so nothing was committed. "
+                           "Take it out of the worktree's index, then put the issue back").format(path_list(held))
         staged = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                       cwd=tree)[1].split("\0") if p] if not refused else []
         ccode = 0
@@ -11675,6 +11719,23 @@ class Loop:
             self.reopened.pop(number, None)
             return self.block(number, "the round changed nothing on pull request #{}, so it pushed nothing".format(
                 reopened["number"]))
+        if self.project is None:
+            # The factory's own issues: every commit the push sends, not only the round's index, which the test
+            # command or a person can commit after, and where a record one commit adds and a later one takes away
+            # would still be sent (#1022).
+            try:
+                held = self.company_history(branch, self.cfg["base"])
+            except CompanyCheckFailed as failed:
+                self.reopened.pop(number, None)
+                return self.block(number, "the check for company/ in loop/issue-{}'s commits couldn't run (git exit "
+                                          "{}), so nothing was pushed".format(number, failed.code))
+            if held:
+                self.reopened.pop(number, None)
+                return self.block(number, (
+                    "a commit on loop/issue-{} adds or changes {}, the company's own record under company/, which "
+                    "would go into a pull request, so nothing was pushed. Reset the branch to origin/{}, which takes "
+                    "it out of the branch's history, then put the issue back"
+                ).format(number, path_list(held), self.cfg["base"]))
         if reopened:
             # Off before the push, not after: GitHub's push event carries the labels the pull request has then,
             # and an agent that skips by label would skip the finished change (#967).
