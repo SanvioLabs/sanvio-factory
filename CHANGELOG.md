@@ -42,6 +42,17 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-14: Narrow test_command before a first loop run
+
+*Make it yours* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) now says to narrow
+`test_command` before a first loop run, since the default runs the whole suite
+every round. The `test_command` row and the README's
+[`scripts/loop.py`](scripts/loop.py) row point to it.
+
+Files: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`README.md`](README.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-14: A High-risk issue can go on the loop with a yes for that issue
 
 [`steering/tickets.md`](steering/tickets.md) and the [`loop-control`](skills/loop-control/SKILL.md) skill said only a Low or Medium risk issue goes on the loop. Now a High-risk one may, when the person who owns the work says yes to that issue by number, knowing it's High, and its pull request gets their own review before it merges. Critical never does, nor an issue with a Human Approval section. The loop itself is unchanged: it never read the risk.
