@@ -42,15 +42,15 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-14: company/ can be committed in a private copy
+## 2026-12-14: A private copy can share its company record, and the hook checks where it goes
 
-`company/` is no longer gitignored, so a team can commit its company record in a private copy and every developer gets it with the clone. [`.githooks/pre-commit`](.githooks/pre-commit) now refuses a commit that holds `company/` unless GitHub says `origin` is private or internal, and refuses `company/` staged as a repo of its own. Where `gh` can't reach a private repo, `git config sanvio.private true` says so; a repo `gh` reports public is refused whatever that says. `python3 scripts/check_setup.py` warns when `company/COMPANY.md` is written, not excluded, and the copy pushes to a public repo.
+`company/` stays gitignored, so `git add -A` never stages it. A private copy shares the record with its team by adding it once with `git add -f company/`, and the README's *Where things live* says how, and how to stop. With the hooks on, [`.githooks/pre-commit`](.githooks/pre-commit) refuses a commit holding `company/`, in any case, unless GitHub says every URL `origin` pushes to, `pushurl` and `pushInsteadOf` included, is private or internal. For a private repo `gh` can't reach, a person who has checked it vouches with `git config --local sanvio.private <that push URL>`, which holds only while origin pushes there and is never read from global config. A `company/` staged as a repo of its own is refused anywhere. [`scripts/check_setup.py`](scripts/check_setup.py) fails when a committed record's origin pushes to a public repo, passes when every push URL is private, and warns when the record isn't gitignored and the copy isn't confirmed private, `gh` missing included. In the factory's own loop worktrees, `test_command`, `setup_command` and `generate_command` can't read `company/` or the factory's other private folders, as under its root. A build agent's own tools aren't that sandbox: the guard refuses `company/` to a `claude` build, but a `codex`, `gemini` or local build can read a committed record, and [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says so.
 
-**Controls:** AC-5, AT-2, SA-9
+**Controls:** AC-5, SA-9
 
-Files: [`.gitignore`](.gitignore), [`.ignore`](.ignore), [`.githooks/pre-commit`](.githooks/pre-commit), [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/link_files.py`](scripts/link_files.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`steering/incidents.md`](steering/incidents.md), [`docs/workshop/onboarding-cards.html`](docs/workshop/onboarding-cards.html), [`tests/test_pre_commit.py`](tests/test_pre_commit.py), [`tests/test_check_setup.py`](tests/test_check_setup.py)
+Files: [`.githooks/pre-commit`](.githooks/pre-commit), [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/loop.py`](scripts/loop.py), [`README.md`](README.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`AGENTS.md`](AGENTS.md), [`steering/incidents.md`](steering/incidents.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_pre_commit.py`](tests/test_pre_commit.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
 
-**Do:** if your copy pushes to a public repo and you have a `company/` folder, run `echo company/ >> .git/info/exclude` before you pull this, so `git add -A` can't stage it. Check the hooks are on: `git config core.hooksPath` prints [`.githooks`](.githooks). To share the record in a private copy, `git add company` and commit.
+**Do:** nothing. To share your company record with your team in a private copy, follow the README's *Where things live*.
 
 ## 2026-12-14: Daily trends as tables, by agent, with a detailed version
 

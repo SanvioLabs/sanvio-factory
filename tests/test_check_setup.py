@@ -267,33 +267,47 @@ class SetupCheck(unittest.TestCase):
         self.assertIn("committed in this repo", line)
         self.assertIn("gh repo view --json visibility", fix)
 
-    def test_the_company_record_isnt_gitignored_so_a_private_copy_can_share_it(self):
-        self.assertNotRegex((ROOT / ".gitignore").read_text(), r"(?m)^/?company/?$")
+    def test_the_company_record_never_gets_committed_by_default(self):
+        def ignored(path):
+            return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path],
+                                  env=ISOLATED).returncode == 0
+        self.assertTrue(ignored("company/README.md"))
+        self.assertTrue(ignored("company/COMPANY.md"))
+        self.assertTrue(ignored("company/x/y"))
 
     def written_record(self, origin):
+        """A record in a copy whose .gitignore no longer holds company/: these test repos have none."""
         (self.root / "company").mkdir()
         (self.root / "company" / "COMPANY.md").write_text("# Company\n")
         self.git("remote", "add", "origin", origin)
 
-    def test_a_record_in_a_copy_of_the_public_starter_warns_until_excluded(self):
+    def test_a_record_not_ignored_in_a_copy_of_the_public_starter_warns_until_ignored(self):
         self.written_record("https://github.com/SanvioLabs/sanvio-factory.git")
         status, line, fix = check_setup.check_company(self.root)
         self.assertEqual(status, "WARN")
         self.assertIn("public Sanvio Factory", line)
-        self.assertIn("echo company/ >> .git/info/exclude", fix)
-        with open(self.root / ".git" / "info" / "exclude", "a") as out:
-            out.write("company/\n")
+        self.assertIn("Put company/ back in .gitignore", fix)
+        (self.root / ".gitignore").write_text("company/\n")
         self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
 
-    def test_a_record_in_a_copy_that_pushes_to_a_public_repo_warns(self):
+    def test_a_record_not_ignored_in_a_copy_that_pushes_to_a_public_repo_warns(self):
         self.written_record("git@github.com:acme/factory.git")
-        self.fake_gh("echo PUBLIC")
+        self.fake_gh('case "$*" in *acme/public*) echo PUBLIC ;; *) echo PRIVATE ;; esac')
+        self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
+        self.git("config", "remote.origin.pushurl", "https://github.com/acme/public.git")
         status, line, _ = check_setup.check_company(self.root)
         self.assertEqual(status, "WARN")
-        self.assertIn("https://github.com/acme/factory", line)
+        self.assertIn("https://github.com/acme/public", line)
 
-    def test_a_record_in_a_private_copy_passes(self):
-        for said in ("PRIVATE", "INTERNAL", "exit 1"):
+    def test_a_record_not_ignored_where_gh_cant_say_warns(self):
+        self.written_record("https://github.com/acme/factory.git")
+        self.fake_gh("exit 1")
+        status, line, _ = check_setup.check_company(self.root)
+        self.assertEqual(status, "WARN")
+        self.assertIn("couldn't confirm", line)
+
+    def test_a_record_not_ignored_in_a_private_copy_passes(self):
+        for said in ("PRIVATE", "INTERNAL"):
             with self.subTest(said=said):
                 shutil.rmtree(self.root / "company", ignore_errors=True)
                 subprocess.run(["git", "-C", str(self.root), "remote", "remove", "origin"],
@@ -301,8 +315,21 @@ class SetupCheck(unittest.TestCase):
                 self.written_record("https://github.com/acme/factory.git")
                 shutil.rmtree(self.root / "bin", ignore_errors=True)
                 os.environ["PATH"] = self.env.get("PATH", "")
-                self.fake_gh(said if said.startswith("exit") else "echo " + said)
+                self.fake_gh("echo " + said)
                 self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
+
+    def test_a_committed_record_is_checked_against_every_push_url(self):
+        self.written_record("git@github.com:acme/factory.git")
+        self.git("add", "-f", "company/COMPANY.md")
+        self.fake_gh('case "$*" in *acme/public*) echo PUBLIC ;; *) echo PRIVATE ;; esac')
+        status, line, _ = check_setup.check_company(self.root)
+        self.assertEqual(status, "PASS")
+        self.assertIn("pushes only to private repos", line)
+        self.git("config", "remote.origin.pushurl", "https://github.com/acme/public.git")
+        status, line, fix = check_setup.check_company(self.root)
+        self.assertEqual(status, "FAIL")
+        self.assertIn("https://github.com/acme/public", line)
+        self.assertIn("git rm -r --cached company", fix)
 
     def write_skill(self, folder, name):
         path = Path(folder) / name / "SKILL.md"

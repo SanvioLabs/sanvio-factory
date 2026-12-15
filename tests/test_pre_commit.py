@@ -61,23 +61,55 @@ class PreCommitHook(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder, True)
         return {"PATH": str(folder) + os.pathsep + os.environ["PATH"]}, folder / "gh.log"
 
+    def test_the_starter_gitignore_keeps_the_company_record_out_of_add_all(self):
+        shutil.copy2(ROOT / ".gitignore", self.root / ".gitignore")
+        (self.root / "company").mkdir()
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        self.assertEqual(self.git("add", "-A").returncode, 0)
+        self.assertNotIn("company/", self.git("diff", "--cached", "--name-only").stdout)
+        self.assertEqual(self.git("add", "-f", "company/").returncode, 0)  # the opt-in a private copy makes
+        self.assertIn("company/COMPANY.md", self.git("diff", "--cached", "--name-only").stdout)
+
     def test_the_company_record_is_refused_in_a_public_repo(self):
         env, _ = self.fake_gh("PUBLIC")
         self.stage("company/COMPANY.md", "# Company\n")
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
-        self.assertIn("BLOCKED: company/ is staged, and this repo is public", out)
-        self.git("config", "sanvio.private", "true")  # gh saying public wins over the setting
-        self.assertNotEqual(self.commit(env)[0], 0)
+        self.assertIn("origin pushes to https://github.com/acme/factory, which is public", out)
+        self.git("config", "--local", "sanvio.private", "git@github.com:acme/factory.git")
+        self.assertNotEqual(self.commit(env)[0], 0)  # gh saying public wins over the setting
 
-    def test_the_company_record_is_refused_when_gh_cant_say(self):
+    def test_the_company_record_is_refused_when_gh_cant_say_until_a_person_vouches(self):
         env, _ = self.fake_gh("", code=1)
         self.stage("company/DATA.md", "# Data\n")
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
-        self.assertIn("gh couldn't confirm this repo is private", out)
-        self.git("config", "sanvio.private", "true")
+        self.assertIn("gh couldn't confirm https://github.com/acme/factory is private", out)
+        self.assertIn("git config --local sanvio.private git@github.com:acme/factory.git", out)
+        self.git("config", "--local", "sanvio.private", "true")  # a bare yes vouches for nothing
+        self.assertNotEqual(self.commit(env)[0], 0)
+        self.git("config", "--local", "sanvio.private", "git@github.com:acme/factory.git")
         self.assertEqual(self.commit(env)[0], 0)
+
+    def test_a_vouch_stops_holding_once_origin_pushes_somewhere_else(self):
+        env, _ = self.fake_gh("", code=1)
+        self.git("config", "--local", "sanvio.private", "git@github.com:acme/factory.git")
+        self.git("remote", "set-url", "origin", "git@github.com:acme/other.git")
+        self.stage("company/COMPANY.md", "# Company\n")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("gh couldn't confirm https://github.com/acme/other is private", out)
+
+    def test_a_vouch_in_global_config_counts_for_nothing(self):
+        env, _ = self.fake_gh("", code=1)
+        folder = self.root.parent / (self.root.name + "-home")
+        folder.mkdir()
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "gitconfig").write_text("[sanvio]\n\tprivate = git@github.com:acme/factory.git\n")
+        self.stage("company/COMPANY.md", "# Company\n")
+        code, out = self.commit(dict(env, GIT_CONFIG_GLOBAL=str(folder / "gitconfig")))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("gh couldn't confirm", out)
 
     def test_the_company_record_is_committed_in_a_private_repo(self):
         for said in ("PRIVATE", "INTERNAL"):
@@ -86,6 +118,24 @@ class PreCommitHook(unittest.TestCase):
                 self.stage("company/COMPANY.md", "# Company, " + said + "\n")
                 code, out = self.commit(env)
                 self.assertEqual(code, 0, out)
+
+    def test_every_push_url_of_origin_is_asked_about(self):
+        env, log = self.fake_gh("PRIVATE", public="acme/public")
+        self.git("config", "remote.origin.pushurl", "https://github.com/acme/public.git")
+        self.stage("company/COMPANY.md", "# Company\n")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)  # fetched from a private repo, pushed to a public one
+        self.assertIn("origin pushes to https://github.com/acme/public, which is public", out)
+        self.git("config", "--unset", "remote.origin.pushurl")
+        self.git("config", "--add", "remote.origin.pushurl", "git@github.com:acme/factory.git")
+        self.git("config", "--add", "remote.origin.pushurl", "git@github.com:acme/public.git")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)  # one public push URL among private ones
+        self.git("config", "--unset-all", "remote.origin.pushurl")
+        self.git("config", "url.git@github.com:acme/public.git.pushInsteadOf", "git@github.com:acme/factory.git")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)  # a rewrite that sends pushes to a public repo
+        self.assertIn("which is public", out)
 
     def test_github_is_asked_about_origin_not_another_remote(self):
         env, log = self.fake_gh("PRIVATE", public="acme/starter")
@@ -99,31 +149,57 @@ class PreCommitHook(unittest.TestCase):
         self.stage("company/COMPANY.md", "# Company, again\n")
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
-        self.assertIn("this repo is public", out)
+        self.assertIn("which is public", out)
         self.assertIn("repo view https://github.com/acme/starter --json", log.read_text())
 
-    def test_a_company_folder_with_no_origin_is_refused_unless_vouched_for(self):
+    def test_each_form_of_a_github_remote_is_asked_about_as_its_https_address(self):
+        for remote in ("git@github.com:acme/factory.git", "ssh://git@github.com/acme/factory.git",
+                       "ssh://github.com/acme/factory.git", "ssh://git@github.com:22/acme/factory.git",
+                       "https://someone@github.com/acme/factory.git", "https://github.com/acme/factory/"):
+            with self.subTest(remote=remote):
+                env, log = self.fake_gh("PRIVATE")
+                self.git("remote", "set-url", "origin", remote)
+                if log.exists():
+                    log.unlink()
+                self.stage("company/COMPANY.md", "# Company, " + remote + "\n")
+                code, out = self.commit(env)
+                self.assertEqual(code, 0, out)
+                self.assertIn("repo view https://github.com/acme/factory --json", log.read_text())
+
+    def test_the_company_record_in_another_case_is_held_to_the_same_rule(self):
+        env, log = self.fake_gh("PUBLIC")
+        self.stage("Company/COMPANY.md", "# Company\n")
+        code, out = self.commit(env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("which is public", out)
+
+    def test_a_company_folder_with_no_origin_is_refused(self):
         env, log = self.fake_gh("PRIVATE")
         self.git("remote", "remove", "origin")
+        self.git("config", "--local", "sanvio.private", "true")
         self.stage("company/COMPANY.md", "# Company\n")
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
-        self.assertIn("gh couldn't confirm", out)
+        self.assertIn("has no origin to check", out)
         self.assertFalse(log.exists())
 
     def test_a_company_clone_staged_inside_the_repo_is_refused(self):
-        env, _ = self.fake_gh("PRIVATE")
-        company = self.root / "company"
-        company.mkdir()
-        subprocess.run(["git", "-C", str(company), "init", "-q"], check=True, env=ISOLATED)
-        (company / "COMPANY.md").write_text("# Company\n")
-        subprocess.run(["git", "-C", str(company), "add", "."], check=True, env=ISOLATED)
-        subprocess.run(["git", "-C", str(company), "-c", "user.name=t", "-c", "user.email=t@example.com",
-                        "commit", "-qm", "x"], check=True, env=ISOLATED)
-        self.git("add", "company")
-        code, out = self.commit(env)
-        self.assertNotEqual(code, 0, out)
-        self.assertIn("company/ is a repo of its own", out)
+        for name in ("company", "Company"):
+            with self.subTest(name=name):
+                env, _ = self.fake_gh("PRIVATE")
+                company = self.root / name
+                company.mkdir()
+                subprocess.run(["git", "-C", str(company), "init", "-q"], check=True, env=ISOLATED)
+                (company / "COMPANY.md").write_text("# Company\n")
+                subprocess.run(["git", "-C", str(company), "add", "."], check=True, env=ISOLATED)
+                subprocess.run(["git", "-C", str(company), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                "commit", "-qm", "x"], check=True, env=ISOLATED)
+                self.git("add", name)
+                code, out = self.commit(env)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("company/ is a repo of its own", out)
+                self.git("rm", "-q", "--cached", name)
+                shutil.rmtree(company)  # on macOS, Company/ and company/ are one folder
 
     def test_a_commit_without_the_company_record_never_asks_github(self):
         env, log = self.fake_gh("PUBLIC")

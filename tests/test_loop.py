@@ -9426,6 +9426,32 @@ class TestSandbox(unittest.TestCase):
         for path in (".claude/hooks", ".mcp.json", "moved"):
             self.assertFalse((tree / path).exists(), path)
 
+    def test_on_a_real_mac_a_command_cant_read_the_company_record_a_factory_worktree_holds(self):
+        """#927, run live: a private copy that commits company/ with git add -f puts the record in every
+        worktree of the factory, where a test command reads it no more than under the factory's root. Strict
+        or not. A project's worktree keeps its own company/ folder."""
+        self.real_sandbox()
+        home, root, tree = self.root / "home", self.root / "home" / "factory", self.root / "trees" / "issue-1"
+        root.mkdir(parents=True)
+        (tree / "company").mkdir(parents=True)
+        (tree / "company" / "COMPANY.md").write_text("# Company\n")
+        (tree / "notes.md").write_text("notes\n")
+        for strict in (False, True):
+            lp = loop.Loop(root, dict(loop.DEFAULTS, sandbox_strict=strict))
+            with self.at_home(home):
+                for command in ("cat company/COMPANY.md", "ls company", "echo x > company/x.md"):
+                    with self.subTest(command=command, strict=strict):
+                        code, out = lp.own_command(command, tree)
+                        self.assertNotEqual(code, 0, out)
+                        self.assertIn("Operation not permitted", out)
+                with self.subTest(command="cat notes.md", strict=strict):
+                    code, out = lp.own_command("cat notes.md", tree)
+                    self.assertEqual(code, 0, out)
+        self.assertFalse((tree / "company" / "x.md").exists())
+        lp = loop.Loop(root, dict(loop.DEFAULTS))
+        lp.repo = self.root / "projects-clone"  # a project's loop: its worktrees aren't the factory's
+        self.assertEqual(lp.tree_root_denied(tree), [])
+
     def test_a_worktrees_own_git_files_are_held_and_a_clones_own_git_folder_isnt(self):
         """#811: in the default sandbox, tree's .git file and STRICT_GIT_HELD in its git folder can't be written,
         and every folder down to each can't be renamed, from / for a worktree outside home and the factory."""
