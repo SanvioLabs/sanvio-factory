@@ -5158,6 +5158,85 @@ class TestAPass(unittest.TestCase):
         for said in (self.lines()[-1], self.comments()[0]):
             self.assertIn("couldn't run (git exit 128)", said)
 
+    def test_a_company_check_of_the_branchs_tip_git_cant_run_blocks_before_the_push(self):
+        real = loop.Loop.git
+
+        def failing_company_tip(this, *args, **kw):
+            # company_history's diff of the tip against the cut, and no other git call's: the round's has --cached.
+            if args[:1] == ("diff",) and "--diff-filter=d" in args and "--cached" not in args:
+                return 128, ""
+            return real(this, *args, **kw)
+
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        with mock.patch.object(loop.Loop, "git", failing_company_tip):
+            self.go()
+        self.assert_held_before_the_push("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 128)", said)
+
+    def failing_company_base(self, rev, answer):
+        """A Loop.sh whose git merge-base for rev, company_base()'s and no other call's, answers answer: "HEAD" is
+        the round's index check, "loop/issue-12" the check of the branch before the push."""
+        real = loop.Loop.sh
+
+        def sh(this, cmd, *args, **kw):
+            if list(cmd[:2]) == ["git", "merge-base"] and cmd[2] == rev:
+                return answer
+            return real(this, cmd, *args, **kw)
+        return mock.patch.object(loop.Loop, "sh", sh)
+
+    def test_a_company_check_with_no_merge_base_blocks_the_round_before_any_commit(self):
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        # 1, git merge-base's answer when there's no common commit, as in a shallow clone: not the 128 the diff
+        # would give an empty cut, so this only passes while company_base() itself refuses.
+        with self.failing_company_base("HEAD", (1, "")):
+            self.go()
+        self.assert_blocked_on_company("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 1)", said)
+
+    def test_a_company_check_of_the_branch_with_no_merge_base_blocks_before_the_push(self):
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        with self.failing_company_base("loop/issue-12", (1, "")):  # no common commit, as in a shallow clone
+            self.go()
+        self.assert_held_before_the_push("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 1)", said)
+
+    def test_a_company_check_of_the_branch_whose_merge_base_comes_back_empty_blocks_before_the_push(self):
+        # An empty cut would make the log read ..loop/issue-12, HEAD..branch, which can list nothing and pass.
+        self.ignore_company()
+        with self.failing_company_base("loop/issue-12", (0, "\n")):
+            self.go()
+        self.assert_held_before_the_push("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 0)", said)
+
+    def test_a_company_check_git_cant_run_for_a_build_stopped_over_the_budget_commits_nothing(self):
+        real = loop.Loop.git
+
+        def failing_company_diff(this, *args, **kw):
+            if "--diff-filter=d" in args and "--cached" in args:  # company_paths' diff, and no other git call's
+                return 128, ""
+            return real(this, *args, **kw)
+
+        self.cfg["max_issue_tokens"] = 1_000_000
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        base = git(self.work, "rev-parse", "main").stdout.strip()
+        with mock.patch.object(loop.Loop, "agent", stopped_at("build", 1, worked=True)), \
+                mock.patch.object(loop.Loop, "git", failing_company_diff):
+            self.go()
+        self.assertEqual(git(self.work, "rev-parse", "loop/issue-12").stdout.strip(), base)
+        self.assertNotIn("stopped over max_issue_tokens", git(self.work, "log", "--all", "--format=%B").stdout)
+        lines = self.lines()
+        self.assertIn("BUDGET", [l.split()[2] for l in lines])
+        self.assertEqual(lines[-1].split()[2], "BLOCKED")
+        for said in (lines[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 128)", said)
+            self.assertIn("nothing was committed", said)
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+        self.assertEqual(git(self.work, "ls-remote", "origin", "loop/issue-12").stdout, "")
+
     def commit_lockfile(self):
         (self.work / "package-lock.json").write_text("{}" * 50)
         git(self.work, "add", "-A")
