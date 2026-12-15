@@ -98,7 +98,13 @@ skill checks them and asks before it labels.
 - Nothing outside the repo: no deploy, no message, no credentials, nothing the
   guard would refuse.
 - Risk is Low or Medium, and there's no Human Approval section. The loop runs
-  with nobody watching, so nothing in a ticket can make it stop and ask.
+  with nobody watching, so nothing in a ticket can make it stop and ask. A
+  High-risk issue may go on when the person who owns the work says yes to that
+  issue by number, knowing it's High; its pull request then gets their own
+  review before it merges. Critical never does, nor anything with a Human
+  Approval section.
+  Ruled 2026-12-14: High-risk issues were already going on the loop by hand,
+  and the rule said they couldn't.
 - Its dependencies can be left to the loop. It waits until each `Depends on
   #N` line's issues, and each issue GitHub lists as blocking it, are closed
   as completed, and each pull request the line names is merged into `base`, so

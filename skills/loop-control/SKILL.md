@@ -32,7 +32,11 @@ it gets read before it's labelled.
    - **One change**, small enough for one pull request.
    - **Acceptance criteria** a check can prove, at least one of them by a
      test that fails now and passes after. "Make it better" isn't one.
-   - **Risk Low or Medium,** and no Human Approval section. Open
+   - **Risk Low or Medium,** and no Human Approval section. A High-risk
+     issue goes on only when the person says yes to that issue by number,
+     after you've named its risk and why: say it's High, and that its pull
+     request needs their own review before it merges. Never Critical, and
+     never an issue with a Human Approval section. Open
      dependencies needn't stop you labelling it: the loop waits for them.
      `WAITING` lines in `.loop/loop.log`, and `waiting_on` on the issue's
      entry in the queue in `.loop/status.json`, show what it waits on.
