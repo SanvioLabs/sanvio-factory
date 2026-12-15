@@ -547,7 +547,7 @@ NO_REPLACE = ("-c", "core.useReplaceRefs=false")
 # names isn't covered here: hashing that config around each of the caller's commands and agents is
 # (git_state()). Nor are the drivers your own git config names, which a caller's .gitattributes can pick:
 # caller_git_env() turns those off.
-CALLER_GIT_SAFE = NO_HOOKS + ("-c", "core.fsmonitor=false", "-c", "core.useReplaceRefs=false",
+CALLER_GIT_SAFE = NO_HOOKS + ("-c", "core.fsmonitor=false") + NO_REPLACE + (
                               "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
                               "-c", "push.recurseSubmodules=no", "-c", "diff.ignoreSubmodules=all",
                               "-c", "status.submoduleSummary=false")

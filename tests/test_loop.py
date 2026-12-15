@@ -5288,11 +5288,13 @@ class TestAPass(unittest.TestCase):
 
     def test_a_company_record_a_replace_ref_hides_is_held_before_the_push(self):
         # git replace swaps the commit that adds the record for one with its parent's tree, so a git that honours
-        # replace refs reads no record anywhere; the push still sends the real commit.
+        # replace refs reads no record anywhere; the push still sends the real commit. The replace comes last, once
+        # the record is committed and taken away again: before it, git rm and git commit would read the clean HEAD,
+        # refuse the staged record and find nothing to commit.
         self.ignore_company()
         self.build_writes("+company/COMPANY.md", "!git commit -q -m record",
-                          "!git replace HEAD $(git commit-tree -p HEAD~1 -m clean HEAD~1^{tree})",
-                          "!git rm -q company/COMPANY.md", "!git commit -q -m 'record gone'")
+                          "!git rm -q company/COMPANY.md", "!git commit -q -m 'record gone'",
+                          "!git replace HEAD~1 $(git commit-tree -p HEAD~2 -m clean HEAD~2^{tree})")
         self.go()
         self.assertTrue(git(self.work, "replace", "-l").stdout.strip())
         self.assert_held_before_the_push("company/COMPANY.md")
@@ -5342,6 +5344,65 @@ class TestAPass(unittest.TestCase):
         self.assertNotEqual(moved, checked[0])
         pushed = git(self.work, "ls-remote", "origin", "refs/heads/loop/issue-12").stdout.split()
         self.assertEqual(pushed[:1], [checked[0]])
+
+    def test_a_company_check_whose_branch_commit_cant_be_read_pushes_nothing(self):
+        # The push sends the commit by its id: one git can't give, or gives as something that isn't a commit id, is
+        # never pushed, as an empty one would make the push a delete of the branch on origin.
+        for answer in ((128, ""), (0, "not a commit id\n")):
+            with self.subTest(answer=answer):
+                self.tearDown()  # a fresh clone and state for each answer; the last is torn down by the runner
+                self.setUp()
+                self.ignore_company()  # the build writes only feature.txt: no record, so only the read can block
+                real = loop.Loop.sh
+
+                def sh(this, cmd, *args, **kw):
+                    # scale()'s read of the branch's commit, the only rev-parse of it that turns stderr off.
+                    if list(cmd) == ["git", "rev-parse", "--verify", "-q", "loop/issue-12"] and \
+                            kw.get("stderr") is False:
+                        return answer
+                    return real(this, cmd, *args, **kw)
+
+                with mock.patch.object(loop.Loop, "sh", sh):
+                    self.go()
+                self.assert_held_before_the_push(
+                    "loop/issue-12's commit couldn't be read (git exit {})".format(answer[0]))
+
+    def test_a_company_check_whose_base_origin_cant_name_blocks_the_round_before_any_commit(self):
+        # ls-remote failing, naming nothing, or naming something that isn't a commit id: no base to read from.
+        for answer in ((128, ""), (0, ""), (0, "not-a-commit\trefs/heads/main\n")):
+            with self.subTest(answer=answer):
+                self.tearDown()
+                self.setUp()
+                self.ignore_company()  # the build writes only feature.txt: no record, so only the failure can block
+                real = loop.Loop.sh
+
+                def sh(this, cmd, *args, **kw):
+                    if list(cmd[:4]) == ["git", *loop.NO_REPLACE, "ls-remote"]:  # company_base_tip()'s only
+                        return answer
+                    return real(this, cmd, *args, **kw)
+
+                with mock.patch.object(loop.Loop, "sh", sh):
+                    self.go()
+                self.assert_blocked_on_company("company/")
+                for said in (self.lines()[-1], self.comments()[0]):
+                    self.assertIn("couldn't run (git exit {})".format(answer[0]), said)
+
+    def test_a_company_check_whose_fetched_base_isnt_the_one_origin_named_blocks_the_round_before_any_commit(self):
+        real = loop.Loop.git
+
+        def fetch_lands_elsewhere(this, *args, **kw):
+            code, out = real(this, *args, **kw)
+            if args[:3] == (*loop.NO_REPLACE, "fetch"):  # company_base_tip()'s fetch, and no other
+                # As when the base moves between the ls-remote and the fetch: the ref isn't the commit origin named.
+                git(self.work, "update-ref", "refs/remotes/origin/main", "refs/remotes/origin/main~1")
+            return code, out
+
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the mismatch can block
+        with mock.patch.object(loop.Loop, "git", fetch_lands_elsewhere):
+            self.go()
+        self.assert_blocked_on_company("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 0)", said)
 
     def commit_lockfile(self):
         (self.work / "package-lock.json").write_text("{}" * 50)
