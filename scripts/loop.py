@@ -353,6 +353,9 @@ LOCKFILES = {
     "composer.lock",
 }  # a round that changes one of these, at any depth, blocks the issue unless loop.json allows it
 REQUIREMENTS = re.compile(r"^requirements.*\.txt$")
+# The company's own record, in any letter case: .githooks/pre-commit's block 3,
+# which the loop's hooks-off commit skips (#1022).
+COMPANY_PATH = re.compile(r"(?i)company(/|$)")
 
 VERDICT = re.compile(r"^\s*VERDICT:\s*(PASS|FIX)\s*$", re.I | re.M)
 REASONS = re.compile(r"^\s*REASONS:(.*)$", re.I | re.M)
@@ -708,6 +711,14 @@ class GitTampered(Exception):
                 "until a person looks at the clone and its worktrees, puts them back and deletes {} in its state "
                 "folder").format(self.step, ", ".join(self.changed[:DIRTY_CAP]), GIT_TAMPERED)
 UPDATE_FAILED = "could not update the pull request: "
+
+
+class CompanyCheckFailed(Exception):
+    """company_paths() couldn't read the worktree's index against the base: git exited with code."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
 
 
 class Interrupted(BaseException):
@@ -8546,6 +8557,19 @@ class Loop:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None
 
+    def company_paths(self, tree, base):
+        """The paths under company/, in any case, that tree's index adds or changes against origin/<base> (#1022).
+        The factory's repo keeps company/ gitignored and pre-commit refuses it, but a build can force a record into
+        the index and the loop commits with hooks off. Against the base, so a record the base already tracks and
+        the round leaves alone passes, and one an earlier round committed is still caught. A deletion publishes
+        nothing, so it isn't one. Raises CompanyCheckFailed when git can't say."""
+        # -z keeps a path with spaces whole; --no-renames makes a rename into company/ an addition there.
+        code, out = self.git("diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
+                             "origin/{}".format(base), cwd=tree)
+        if code != 0:
+            raise CompanyCheckFailed(code)
+        return [p for p in out.split("\0") if p and COMPANY_PATH.match(p)]
+
     def pick_hosts(self):
         """Make this loop's tracker and code host on first use (SPEC-011 FS-003, SPEC-013): Azure DevOps' two where a
         project's origin is in Azure Repos, over one client, else GitHub's two. Two objects, never one, so a step
@@ -11225,6 +11249,19 @@ class Loop:
             why = self.add_all(tree)
             if why:
                 return self.block(number, why, said=said)
+            if self.project is None:
+                # The factory's own issues: pre-commit refuses company/, and the commit below runs with hooks off.
+                try:
+                    held = self.company_paths(tree, self.cfg["base"])
+                except CompanyCheckFailed as failed:
+                    return self.block(number, "the check for company/ on loop/issue-{} couldn't run (git exit {}), "
+                                      "so nothing was committed".format(number, failed.code), said=said)
+                if held:
+                    return self.block(number, (
+                        "the round on loop/issue-{} adds or changes {}, the company's own record under company/, "
+                        "which would go into a pull request, so nothing was committed or pushed. Take it out of "
+                        "the worktree's index and reset the branch to origin/{}, then put the issue back"
+                    ).format(number, path_list(held), self.cfg["base"]), said=said)
             # -z keeps a path with spaces whole; --no-renames makes a renamed lockfile a deletion too.
             changed = [p for p in self.git("diff", "--cached", "--name-only", "--no-renames", "-z",
                                            cwd=tree)[1].split("\0") if p]

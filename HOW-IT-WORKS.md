@@ -1362,7 +1362,9 @@ build checkout with read tools only, so they can't read the rest of your clone
 (`company/`, [`projects/`](projects/)) into a plan that ends up in a pull request. A private copy that
 commits `company/` puts it in the build checkout too, so that holds only where it's left uncommitted.
 The build agent gets the ticket's exact wording where the planner copies it into the plan, so it's steered by the issue too.
-The loop commits with git hooks off, so a hook the agent writes doesn't run. It runs your
+The loop commits with git hooks off, so a hook the agent writes doesn't run.
+Because pre-commit doesn't run there, the loop itself blocks a factory issue's round that would add or
+change anything under `company/` (in any letter case) against the base, naming the path, before it commits. It runs your
 test command without anything named like a secret in its environment (tokens,
 keys, passwords, `AWS_*`, the SSH agent), and every agent it starts the same way,
 keeping only the agent's own sign-in (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,

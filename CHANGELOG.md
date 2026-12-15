@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-15: The loop won't commit a company record
+
+The loop commits a round with git hooks off, so [`.githooks/pre-commit`](.githooks/pre-commit)'s refusal of `company/` never ran there, and a build that forced `company/COMPANY.md` into the index with `git add -f` had it committed, pushed and put in a pull request. Now [`scripts/loop.py`](scripts/loop.py) refuses to commit a factory issue's round that adds or changes a path under `company/`, in any letter case, against the base, even in a private copy whose hook would allow it, and blocks the issue with a log line and a comment naming the path. Nothing is committed, pushed or opened for that round. A record the base already tracks and the round leaves alone still passes, and a project's own `company/` folder isn't checked.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If an issue blocks on this, take the record out of its worktree's index, reset `loop/issue-N` to the base, then put the issue back.
+
 ## 2026-12-14: Narrow test_command before a first loop run
 
 *Make it yours* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) now says to narrow

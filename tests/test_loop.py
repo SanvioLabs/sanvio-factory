@@ -1552,11 +1552,16 @@ elif os.path.exists(os.path.join(state, "build-noop")):
     print("REPLY-START " + "x" * 3000 + " ping @someone. NOTHING-TO-DO-MARKER")
 elif os.path.exists(os.path.join(state, "build-writes")):
     # Writes feature.txt, then each path in build-writes: one per line, a leading - deletes it,
-    # and "old>new" renames it.
+    # a leading + writes it and stages it with git add -f, past a .gitignore (#1022), and "old>new" renames it.
     open("feature.txt", "a").write("done")
     for line in open(os.path.join(state, "build-writes")).read().splitlines():
         if line.startswith("-"):
             os.remove(line[1:])
+        elif line.startswith("+"):
+            import subprocess
+            os.makedirs(os.path.dirname(line[1:]) or ".", exist_ok=True)
+            open(line[1:], "a").write("x")
+            subprocess.run(["git", "add", "-f", "--", line[1:]], check=True)
         elif ">" in line:
             os.rename(*line.split(">"))
         else:
@@ -4978,6 +4983,60 @@ class TestAPass(unittest.TestCase):
                 comment = self.comments()[0]
                 self.assertIn(path, comment)
                 self.assertIn("allow_lockfile_changes", comment)
+
+    def ignore_company(self):
+        """company/ gitignored on main, as the factory's own repo has it, so a build has to force a record in."""
+        (self.work / ".gitignore").write_text("company/\n")
+        git(self.work, "add", ".gitignore")
+        git(self.work, "commit", "-q", "-m", "ignore company")
+        git(self.work, "push", "-q", "origin", "main")
+
+    def track_company(self):
+        """A private copy's main that already tracks company/COMPANY.md, added past the .gitignore."""
+        self.ignore_company()
+        (self.work / "company").mkdir()
+        (self.work / "company" / "COMPANY.md").write_text("ours")
+        git(self.work, "add", "-f", "company/COMPANY.md")
+        git(self.work, "commit", "-q", "-m", "record")
+        git(self.work, "push", "-q", "origin", "main")
+
+    def assert_blocked_on_company(self, path):
+        """Blocked before any commit, the log line and the comment naming path, nothing pushed and no PR (#1022)."""
+        lines = self.lines()
+        self.assertEqual([l.split()[2] for l in lines], ["DISCOVER", "SHAPE", "BLOCKED"])
+        self.assertIn(path, lines[-1])
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertFalse(any(c.startswith("pr create") for c in calls))
+        self.assertIn(path, self.comments()[0])
+        self.assertNotIn("Loop: issue #12", git(self.work, "log", "--all", "--format=%B").stdout)
+        self.assertEqual(git(self.work, "ls-remote", "origin", "loop/issue-12").stdout, "")
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_round_that_forces_company_COMPANY_md_into_the_index_is_blocked_before_any_commit(self):
+        self.ignore_company()
+        self.build_writes("+company/COMPANY.md")
+        self.go()
+        self.assert_blocked_on_company("company/COMPANY.md")
+
+    def test_a_company_record_forced_in_as_Company_COMPANY_md_is_blocked_too(self):
+        self.ignore_company()
+        self.build_writes("+Company/COMPANY.md")
+        self.go()
+        self.assert_blocked_on_company("Company/COMPANY.md")
+
+    def test_a_company_record_the_base_already_tracks_passes_until_a_round_changes_it(self):
+        self.track_company()
+        self.assertEqual(self.go(), 0)  # the build writes only feature.txt
+        self.assertEqual([l.split()[2] for l in self.lines()][-2:], ["VALIDATE", "SCALE"])
+        self.assertTrue(any(c.startswith("pr create") for c in self.calls()))
+        # The control: a fresh issue whose build changes the tracked record is blocked, naming it.
+        self.tearDown()
+        self.setUp()
+        self.track_company()
+        self.build_writes("company/COMPANY.md")
+        self.go()
+        self.assert_blocked_on_company("company/COMPANY.md")
 
     def commit_lockfile(self):
         (self.work / "package-lock.json").write_text("{}" * 50)
@@ -12838,6 +12897,21 @@ class TestProject(unittest.TestCase):
         self.assertTrue(any(c.startswith("pr create --base develop --head loop/issue-12") for c in calls))
         self.assertIn("refs/heads/loop/issue-12", git(self.project, "ls-remote", "origin", "loop/issue-12").stdout)
         self.assertEqual(git(self.harness, "branch", "--list", "loop/*").stdout.strip(), "")
+
+    def test_a_projects_own_company_record_is_committed_as_before(self):
+        (self.state / "build-writes").write_text("+company/COMPANY.md")
+        self.assertEqual(self.go(), 0)
+        log = (self.harness / ".loop" / "projects" / "app" / "loop.log").read_text().splitlines()
+        steps = [l.split()[2] for l in log]
+        self.assertNotIn("BLOCKED", steps)
+        self.assertIn("SCALE", steps)
+        calls = (self.state / "gh-calls").read_text().splitlines()
+        self.assertTrue(any(c.startswith("pr create --base develop --head loop/issue-12") for c in calls))
+        tree = self.trees / "app" / "issue-12"
+        self.assertIn("company/COMPANY.md", git(tree, "diff", "--name-only", "origin/develop...HEAD").stdout)
+        # The control: the check would name it here, so only the factory's own issues skip a project's record.
+        runner = loop.Loop(self.harness, project=self.project)
+        self.assertEqual(runner.company_paths(tree, "develop"), ["company/COMPANY.md"])
 
     def test_a_block_github_didnt_get_is_kept_and_retried_in_the_project(self):
         (self.state / "edit-fails").write_text("")
