@@ -1365,7 +1365,7 @@ The build agent gets the ticket's exact wording where the planner copies it into
 The loop commits with git hooks off, so a hook the agent writes doesn't run.
 Because pre-commit doesn't run there, the loop itself blocks a factory issue that would add or change anything under
 `company/` (in any letter case), naming the path: in the round's index against the merge base, before it commits, and
-in every commit on the branch, before it pushes.
+in every commit the push sends, merges included, from the merge base with origin's base, before it pushes.
 It runs your test command without anything named like a secret in its environment (tokens,
 keys, passwords, `AWS_*`, the SSH agent), and every agent it starts the same way,
 keeping only the agent's own sign-in (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,

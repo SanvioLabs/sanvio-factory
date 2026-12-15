@@ -538,6 +538,9 @@ GITHUB_REMOTE = re.compile(r"^(https://([^@/]+@)?github\.com/|git@github\.com:|s
 STEERING = re.compile(r"(?m)^@(steering/[\w.-]+\.md)\s*$")  # the steering files AGENTS.md loads every session
 NEVER_LOOSENS = "The project's own AGENTS.md or CLAUDE.md adds to these rules and never loosens them."
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null")  # for a git command that could run a hook the branch carries
+# For each git the company checks run (#1022): no refs/replace entry swaps a commit that adds a company/ record for
+# one that doesn't, in what they read. The push sends the real objects whatever replace refs say.
+NO_REPLACE = ("-c", "core.useReplaceRefs=false")
 # In a caller project, every git call the loop makes carries these (#640): no hook and no fsmonitor command
 # runs, no refs/replace entry swaps one commit for another in what the review reads, and no command goes into a
 # submodule, whatever the clone holds. A filter, a credential helper or a signing program the clone's config
@@ -8558,44 +8561,71 @@ class Loop:
                 self.git("update-index", "--cacheinfo", "160000,{},{}".format(head, path), cwd=tree)
         return None
 
-    def company_base(self, rev, base, cwd=None):
-        """The commit rev was cut from on origin/<base>, in cwd (the clone by default), for the company checks
-        (#1022): not origin/<base>'s tip, which a change on the base after the cut would make look like the branch's
-        own. Raises CompanyCheckFailed when git can't say, as a shallow clone with no merge base can't."""
+    def company_base_tip(self, base):
+        """origin's <base> as a commit id, in the clone, for the company checks (#1022). Asked of origin itself with
+        ls-remote, fetched into refs/remotes/origin/<base> and confirmed there by its full name, so no local ref
+        can shrink what the checks read: not a remote-tracking ref moved to the branch's tip, and not a
+        refs/tags/origin/<base> that the short name origin/<base> would find first. Raises CompanyCheckFailed when
+        any step fails, or when the fetched ref isn't the commit origin named, as when the base moves in between."""
+        ref = "refs/heads/{}".format(base)
         # No stderr: a warning git prints would land in the commit id.
-        code, out = self.sh(["git", "merge-base", rev, "origin/{}".format(base)], cwd=cwd or self.repo, stderr=False)
+        code, out = self.sh(["git", *NO_REPLACE, "ls-remote", "origin", ref], cwd=self.repo, stderr=False)
+        tips = [line.split("\t")[0] for line in out.splitlines() if line.split("\t")[1:] == [ref]]
+        if code != 0 or len(tips) != 1 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tips[0]):
+            raise CompanyCheckFailed(code)
+        with self.git_lock:  # the fetch writes refs/remotes/origin/<base>, which other issues' threads read too
+            code, _ = self.git(*NO_REPLACE, "fetch", "-q", "origin", "+{}:refs/remotes/origin/{}".format(ref, base))
+            if code != 0:
+                raise CompanyCheckFailed(code)
+            code, out = self.sh(["git", *NO_REPLACE, "rev-parse", "--verify", "-q",
+                                 "refs/remotes/origin/{}^{{commit}}".format(base)], cwd=self.repo, stderr=False)
+        if code != 0 or out.strip() != tips[0]:
+            raise CompanyCheckFailed(code)
+        return tips[0]
+
+    def company_base(self, rev, base_sha, cwd=None):
+        """The commit rev was cut from on origin's base, whose tip is base_sha (company_base_tip()), in cwd (the
+        clone by default), for the company checks (#1022): not the base's tip, which a change on the base after the
+        cut would make look like the branch's own. By commit id, not a name a local ref could stand in for. Raises
+        CompanyCheckFailed when git can't say, as a shallow clone with no merge base can't."""
+        # No stderr: a warning git prints would land in the commit id.
+        code, out = self.sh(["git", *NO_REPLACE, "merge-base", rev, base_sha], cwd=cwd or self.repo, stderr=False)
         if code != 0 or not out.strip():
             raise CompanyCheckFailed(code)
         return out.strip()
 
     def company_paths(self, tree, base):
         """The paths under company/, in any case, that tree's index adds or changes against the commit its branch
-        was cut from on origin/<base> (#1022). The factory's repo keeps company/ gitignored and pre-commit refuses
+        was cut from on origin's <base> (#1022). The factory's repo keeps company/ gitignored and pre-commit refuses
         it, but a build can force a record into the index and the loop commits with hooks off. Against the merge
         base, so a record the base already tracks and the round leaves alone passes, even after the base changes
         it, and one an earlier round committed is still caught. A deletion publishes nothing, so it isn't one.
         Raises CompanyCheckFailed when git can't say."""
-        cut = self.company_base("HEAD", base, cwd=tree)
+        cut = self.company_base("HEAD", self.company_base_tip(base), cwd=tree)
         # -z keeps a path with spaces whole; --no-renames makes a rename into company/ an addition there.
-        code, out = self.git("diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
+        code, out = self.git(*NO_REPLACE, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
                              cut, "--", cwd=tree)
         if code != 0:
             raise CompanyCheckFailed(code)
         return [p for p in out.split("\0") if p and COMPANY_PATH.match(p)]
 
-    def company_history(self, branch, base):
-        """The paths under company/, in any case, that any commit on branch since it was cut from origin/<base>
-        adds or changes, or that the branch's tip has against that cut, in the clone (#1022): what a push of branch
-        would send. Every commit, not only the loop's, so one the build, the test command or a person made counts,
-        and one that a later commit takes away again is still in what's pushed. Merge commits are left out of the
-        log, so the base's own changes they bring in don't count, and the tip's diff covers what they leave. A
-        deletion publishes nothing, so it isn't one. Raises CompanyCheckFailed when git can't say."""
-        cut = self.company_base(branch, base)
-        code, logged = self.git("log", "--no-merges", "--no-renames", "--diff-filter=d", "--name-only", "-z",
-                                "--format=", "{}..{}".format(cut, branch), "--")
+    def company_history(self, sha, base):
+        """The paths under company/, in any case, that any commit a push of sha would send adds or changes, or that
+        sha has against the commit it was cut from on origin's <base>, in the clone (#1022). Every commit from
+        origin's <base> to sha, merges included: one the build, the test command or a person made counts, and one
+        that a later commit takes away again is still in what's pushed. A merge is read by its dense combined diff
+        (--cc), which lists a path only where the merge's result differs from every parent, so a record the merge
+        itself adds counts, and a base's own change it brings in doesn't, as the base's commits are outside the
+        range. A deletion publishes nothing, so it isn't one. sha is a commit id, so the check reads what the push
+        sends even if the branch moves in between. Raises CompanyCheckFailed when git can't say."""
+        base_sha = self.company_base_tip(base)
+        cut = self.company_base(sha, base_sha)
+        code, logged = self.git(*NO_REPLACE, "log", "--cc", "--name-only", "--no-renames", "--diff-filter=d", "-z",
+                                "--format=", "{}..{}".format(base_sha, sha), "--")
         if code != 0:
             raise CompanyCheckFailed(code)
-        code, tip = self.git("diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", cut, branch, "--")
+        code, tip = self.git(*NO_REPLACE, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", cut, sha,
+                             "--")
         if code != 0:
             raise CompanyCheckFailed(code)
         # A newline log may print between one commit's paths and the next isn't part of a path.
@@ -10436,7 +10466,7 @@ class Loop:
     def fork_remote(self, fork):
         """Point the clone's fork remote at fork, adding it when it isn't there: '' once it does, else why not."""
         url = fork_url(self.git("config", "--get", "remote.origin.url")[1].strip(), fork)
-        with self.git_lock:  # it writes the clone's one config file, which a push's -u writes too
+        with self.git_lock:  # it writes the clone's one config file
             code, now = self.git("config", "--get", "remote.fork.url")
             if code == 0 and now.strip() == url:
                 return ""
@@ -11710,21 +11740,28 @@ class Loop:
                 return self.block(number, "pull request #{} was {} during the round, so the round pushed nothing; "
                                           "a person decides what comes next".format(
                                               reopened["number"], state.strip().lower() or "closed"))
-        sha_code, sha = self.git("rev-parse", "--verify", "-q", branch)
-        if reviewed is not None and (sha_code != 0 or sha.strip() != reviewed):
+        # No stderr: a warning git prints would land in the commit id.
+        sha_code, sha = self.sh(["git", "rev-parse", "--verify", "-q", branch], cwd=self.repo, stderr=False)
+        sha = sha.strip() if sha_code == 0 else ""
+        if reviewed is not None and sha != reviewed:
             self.reopened.pop(number, None)
             return self.block(number, "loop/issue-{} isn't the commit the review read, so nothing was pushed".format(
                 number))
-        if reopened and sha_code == 0 and sha.strip() == reopened.get("headRefOid"):
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+            # The push sends this commit by its id, not the branch by name, so what's checked below is what goes.
+            self.reopened.pop(number, None)
+            return self.block(number, "loop/issue-{}'s commit couldn't be read (git exit {}), so nothing was "
+                                      "pushed".format(number, sha_code))
+        if reopened and sha == reopened.get("headRefOid"):
             self.reopened.pop(number, None)
             return self.block(number, "the round changed nothing on pull request #{}, so it pushed nothing".format(
                 reopened["number"]))
         if self.project is None:
-            # The factory's own issues: every commit the push sends, not only the round's index, which the test
-            # command or a person can commit after, and where a record one commit adds and a later one takes away
-            # would still be sent (#1022).
+            # The factory's own issues: every commit the push sends, merges included, not only the round's index,
+            # which the test command or a person can commit after, and where a record one commit adds and a later
+            # one takes away would still be sent (#1022).
             try:
-                held = self.company_history(branch, self.cfg["base"])
+                held = self.company_history(sha, self.cfg["base"])
             except CompanyCheckFailed as failed:
                 self.reopened.pop(number, None)
                 return self.block(number, "the check for company/ in loop/issue-{}'s commits couldn't run (git exit "
@@ -11740,14 +11777,15 @@ class Loop:
             # Off before the push, not after: GitHub's push event carries the labels the pull request has then,
             # and an agent that skips by label would skip the finished change (#967).
             self.hold_pr(reopened["url"], number, False)
-        with self.git_lock:  # -u writes the clone's one config file, which two pushes can't both lock
-            code, out = self.git("push", "-q", "-u", self.remote(), branch)
+        with self.git_lock:  # the push updates the clone's remote-tracking refs, which other issues' threads share
+            # The commit read above by its id, as merge_changelog() pushes: a branch moved since then isn't what
+            # goes. No -u: git sets no upstream for a commit id, and the loop reads none.
+            code, out = self.git("push", "-q", self.remote(), "{}:refs/heads/{}".format(sha, branch))
         if code != 0:
             if reopened:
                 self.hold_pr(reopened["url"], number, True)  # not ready: the issue blocks
             return self.block(number, "push failed: " + out.strip()[:200])
-        if sha_code == 0 and sha.strip():
-            self.mark(number, pushed=sha.strip())  # tidy() needs it if the pull request is rebased
+        self.mark(number, pushed=sha)  # tidy() needs it if the pull request is rebased
         if self.cfg.get("fork") is not None:
             self.mark(number, pushed_to="fork")  # the merge pass pushes only to a pull request that came from it
         reopened = self.reopened.pop(number, None)
