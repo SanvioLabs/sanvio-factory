@@ -5038,6 +5038,21 @@ class TestAPass(unittest.TestCase):
         self.go()
         self.assert_blocked_on_company("company/COMPANY.md")
 
+    def test_a_company_check_git_cant_run_blocks_the_round_before_any_commit(self):
+        real = loop.Loop.git
+
+        def failing_company_diff(this, *args, **kw):
+            if "--diff-filter=d" in args:  # company_paths' diff, and no other git call's
+                return 128, ""
+            return real(this, *args, **kw)
+
+        self.ignore_company()  # the build writes only feature.txt: no record, so only the failed check can block
+        with mock.patch.object(loop.Loop, "git", failing_company_diff):
+            self.go()
+        self.assert_blocked_on_company("company/")
+        for said in (self.lines()[-1], self.comments()[0]):
+            self.assertIn("couldn't run (git exit 128)", said)
+
     def commit_lockfile(self):
         (self.work / "package-lock.json").write_text("{}" * 50)
         git(self.work, "add", "-A")
