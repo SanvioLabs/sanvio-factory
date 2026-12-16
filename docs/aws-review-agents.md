@@ -87,6 +87,43 @@ lists it and it stays in effect, in every file these commands write, until a
 pull request changes or removes it. Run `aws-security` again after filing one,
 and merge the new `filtering.md` to the project's main branch.
 
+## When their findings come back
+
+The [`respond-to-review`](../skills/respond-to-review/SKILL.md) skill judges each finding on your pull request
+before anything changes, so not every correct finding becomes a fix. The
+triage below covers an outside review agent's findings; a person's comment
+is judged as before, with its verdict and no severity. It works in this
+order:
+
+1. **The verdict.** `Valid`, `Partly valid`, `Not valid` or `Question`, with
+   its evidence. Only a `Valid` finding goes on to the rest. The others keep
+   their actions whatever the severity.
+2. **`Ask`.** A finding the skill can't place with confidence is left for
+   you, with the question it needs answered. This comes before every other
+   rule.
+3. **`Valid, not worth it`.** A medium or low finding that is correct but
+   whose fix costs more than the risk it removes gets a reply with the
+   reason, never a code change. A critical or high finding is never this:
+   the skill marks it `Ask` instead.
+4. **The threshold.** A `Valid` finding at or above it is proposed as a fix.
+   One below it gets a reply naming its severity and saying it's accepted as
+   is.
+
+Set the threshold per project as `review_severity_threshold` under
+`workspace:` in the project's `.studio-project.yaml`, to `critical`, `high`,
+`medium` or `low`. With no file or no key it's `medium`: critical, high and
+medium findings get fixed, low ones pass. Any other value counts as `medium`,
+and the skill says so under its table.
+
+The DevOps agent gives no severity you can use, so the skill assigns one to
+each of its findings and puts the reason in the Evidence column. It does the
+same for any finding that states no severity, or one outside those four. A
+finding you defer is filed as an exception, as above. That quiets the
+Security Agent once the new `filtering.md` is on the main branch. When the
+finding belongs to a single project, the rule gets a `projects` list naming
+it, so the other projects' clones don't ignore it too. The DevOps agent
+doesn't read `ignore` rules, so it may raise the finding again.
+
 ## The triggers we recommend
 
 You set these on the Security Agent's side, per repository. They're yours to
