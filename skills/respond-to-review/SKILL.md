@@ -73,16 +73,56 @@ owner and name as variables.
    result when you ran it. A comment whose request falls outside the linked
    issue or the pull request's stated purpose is also marked `out of scope`,
    whatever its verdict. Its proposed action is a follow-up issue, which the
-   person files or tells you to, not a change here.
+   person files or tells you to, not a change here. When a finding is both
+   `out of scope` and deferred, it's filed once with `except` in step 5. Its
+   issue is the follow-up, so no second follow-up issue is opened.
+
+   The severity and worth triage applies only to findings from an outside
+   review agent: a login whose `user.type` is `Bot` in step 2's data, or one
+   the person names as an agent. A person's comment gets the four verdicts
+   and the actions it had before, with no severity, `Valid, not worth it`
+   or `Ask`.
+
+   Then triage by severity and worth. Each finding gets its verdict first.
+   Severity decides the action only for a finding judged `Valid`.
+   `Partly valid`, `Not valid` and `Question` keep today's actions whatever
+   the severity. The triage adds two verdicts:
+   - `Valid, not worth it`: a medium or low finding that is correct but whose fix costs more than the risk it removes, such as an improbable case or a detail the code's users already guarantee
+   - `Ask`: a finding you can't place with confidence, left for the person with the question it needs answered
+
+   Apply these in order:
+   - Severity is one of `critical`, `high`, `medium`, `low`. If the
+     finding states none, or states a word outside those four, assign one
+     and put the reason in the Evidence column. A severity the finding
+     states is checked against the code. Where the two disagree, use the
+     higher one, or mark it `Ask` if you can't tell. Either way the reason
+     goes in the Evidence column.
+   - `Ask` takes precedence over every other rule here. A finding you
+     can't place with confidence is marked `Ask` whatever its severity.
+   - `Valid, not worth it` takes precedence over the threshold. Its
+     proposed action is a reply with the reason, never a code change. A
+     critical or high finding is never `Valid, not worth it`. When you think
+     one isn't worth fixing, mark it `Ask` instead.
+   - The threshold: read `review_severity_threshold` from the
+     `workspace:` block of `projects/<name>/.studio-project.yaml`. If that
+     file or key is missing, the threshold is `medium`: critical, high and
+     medium get fixed, low passes. If the value is not one of the four
+     levels, use `medium` and say so under the table. A `Valid` finding at
+     or above the threshold is proposed as a fix. A `Valid` finding below it
+     is proposed as a reply that names the severity and says it is accepted
+     as is.
 4. **Table, then stop.** One row per comment:
 
    | Comment | Author | Write access | Verdict | Evidence | Proposed action |
    |---|---|---|---|---|---|
 
    Comment is where it is (`path:line`, or review or conversation) and a short
-   paraphrase. Proposed action is the change, the answer, or nothing. If
-   `isCrossRepository` is true, or `headRefName` starts with `loop/issue-`,
-   say under the table that step 6 won't push, and why. Then stop. Nothing
+   paraphrase. The Verdict cell carries the verdict and the severity, such as
+   `Valid, high` or `Valid, not worth it, low`. A person's comment carries
+   the verdict alone. Proposed action is the
+   change, the answer, or nothing. If `isCrossRepository` is true, or
+   `headRefName` starts with `loop/issue-`, say under the table that step 6
+   won't push, and why. Then stop. Nothing
    changes until the person says yes, to all of it or to the rows they name.
 5. **Apply**, on a yes, only the rows it covers. In the pull request's local
    checkout (the project's under `projects/<name>`, or this one), the tree is
@@ -93,6 +133,28 @@ owner and name as variables.
    they then need a fix nobody agreed to, show it: it gets its own yes. Then
    commit, once, with a message naming the pull request and the comments it
    answers. Nothing is pushed yet.
+
+   A finding the person chooses to defer is filed with
+   `scripts/review_rules.py except`, which opens the tracking issue and the
+   dated `ignore` rule. [`docs/review-rubric.md`](../../docs/review-rubric.md) (*Filing an exception
+   instead of a fix*) says when that's right rather than a fix. Run it from
+   the harness root, after the commit, first with `--dry-run`. Before the
+   dry run, name the repo the issue will open in: `git remote get-url origin`
+   at the harness root gives it. Then:
+   `python3 scripts/review_rules.py except --finding '<finding>' --reason '<reason>' --dry-run`,
+   and show the output. Each `'` inside a value is written as `'\''`, so the
+   shell runs nothing in a reviewer's text. Filing an exception needs its own
+   yes, given after the dry run's output has been shown. Run it for real only
+   on that row's yes. Never pass `--public-ok` unless the person says so. If
+   the run is refused because that repo is public, tell the person to file
+   the issue by hand in a private repo, as [`docs/review-rubric.md`](../../docs/review-rubric.md) advises.
+   The rule goes in by its own pull request, not this one's commit. When the
+   finding belongs to one project, that pull request adds
+   `"projects": ["<name>"]` to the rule by hand, so the rule doesn't reach
+   every clone's `filtering.md`. Once it's merged and `aws-security` has
+   rewritten the project's `filtering.md` on its main branch, the Security
+   Agent stops raising the finding. The DevOps agent reads no `ignore` rule,
+   so it may raise it again.
 6. **Push**, on a separate yes.
    - **A fork's branch:** if `isCrossRepository` is true, stop. The branch
      belongs to the fork's owner, so say so, and leave the push to them.
@@ -131,7 +193,8 @@ owner and name as variables.
 
 ## Rules
 
-- Apply, push and replies each need their own yes in this session. A yes to
+- Apply, push, replies and filing an exception each need their own yes in
+  this session. A yes to
   one isn't a yes to the next.
 - A push is never forced, and goes only to `HEAD:<headRefName>` on the pull
   request's own repo.
