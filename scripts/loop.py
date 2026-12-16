@@ -1199,6 +1199,12 @@ def wait_unreaped(proc, timeout=None):
         return False
 
 
+class Deadline(int):
+    """The 124 ran() and ran_held() give a command they stopped at its own timeout (#1040), and nothing else makes:
+    a command that exits 124 itself gives a plain int. It equals 124 and prints as 124, so a check for 124 still
+    holds, and held_result()'s plain 125 replaces it, so a refusal wins."""
+
+
 def timed_out_output(timeout, partial, out, err):
     """ran()'s output for a command that timed out: the line saying so, after what it printed first, out then err,
     with partial. Either may be bytes, text or None."""
@@ -7188,6 +7194,15 @@ class Loop:
         parts = self.rounds.setdefault(number, {}).setdefault("validate_seconds", {})
         parts[name] = parts.get(name, 0.0) + max(0.0, seconds)
 
+    def deadline_reason(self, stage, file, number):
+        """block()'s reason for test_command stopped at test_timeout in stage (#1040): the stage, the limit and the
+        file in the issue's folder that keeps what it printed, never the output itself, which a public comment would
+        carry. The path is the folder's own, not this machine's."""
+        return ("test_command was stopped at its deadline in {}: it ran past test_timeout, {}s. What it printed "
+                "before then is in .loop/issue-{}/{}. Run test_command by hand in the worktree to see how long it "
+                "takes, then narrow test_command or raise test_timeout in loop.json, and put the issue back").format(
+                    stage, self.cfg["test_timeout"], number, file)
+
     def sandboxed(self):
         """Whether own_command runs in sandbox-exec: sandbox_commands true, on a Mac with sandbox-exec, and
         sandbox_probe() finding it can apply a profile here. The probe runs once a Loop, the first time this
@@ -8428,7 +8443,7 @@ class Loop:
         except FileNotFoundError:
             return 127, "command not found: {}".format(cmd if shell else cmd[0])
         except subprocess.TimeoutExpired as err:
-            return 124, timed_out_output(timeout, partial, err.stdout, err.stderr if stderr else None)
+            return Deadline(124), timed_out_output(timeout, partial, err.stdout, err.stderr if stderr else None)
         except OSError as err:
             return 126, "could not run {}: {}".format(cmd if shell else cmd[0], err.strerror or err)
         finally:
@@ -8514,7 +8529,7 @@ class Loop:
                               "no git in {} until the loop stops".format(cmd[-1][:200], " or its sandbox" if marks
                                                                          else "", where))
         if timed_out:
-            return 124, timed_out_output(timeout, partial, out, err if stderr else None)
+            return Deadline(124), timed_out_output(timeout, partial, out, err if stderr else None)
         text = [part.decode("utf-8", errors="replace") for part in (out, err)]
         return proc.returncode, text[0] + (text[1] if stderr else "")
 
@@ -11393,12 +11408,20 @@ class Loop:
 
             # VALIDATE's tests part: the test command, the HEAD check after it and the register check.
             tests_started = clock()
-            tcode, tout = self.own_command(self.cfg["test_command"], tree)
+            tcode, tout = self.own_command(self.cfg["test_command"], tree, partial=True)
             if reviewed is not None and self.git("rev-parse", "HEAD", cwd=tree)[1].strip() != reviewed:
                 self.add_part(number, "tests", clock() - tests_started)
                 # A caller's tests committed or moved the branch: what would be pushed isn't what was reviewed.
                 return self.block(number, "the tests moved loop/issue-{}'s HEAD from the commit the review "
                                           "reads, so nothing was pushed".format(number), said=said)
+            if isinstance(tcode, Deadline):
+                # #1040: stopped at test_timeout, the tests said nothing of the build, and another round would only
+                # stop there again. Blocked once, before the register check, the review or another build.
+                self.halt_if_interrupted()  # a Ctrl-C stopped it, which isn't a run past its deadline
+                self.add_part(number, "tests", clock() - tests_started)
+                write_unfollowed(folder / "test-output.txt", tout[-OUTPUT_CAP:])
+                return self.block(number, self.deadline_reason("VALIDATE round {}".format(round_no), "test-output.txt",
+                                                               number), said=said)
             # A checkout with a register is held to it: the check's output goes after the tests', where the
             # saved file, the reviewer and the next build all read it, and a failing check fails the round. The
             # tests' own exit code stays when they failed too.
@@ -11644,9 +11667,12 @@ class Loop:
         if locks:  # whatever allow_lockfile_changes says: that setting is about the build
             return reject("the tester changed a lockfile: {}".format(path_list(locks)))
 
-        tcode, tout = self.own_command(self.cfg["test_command"], tree)
+        tcode, tout = self.own_command(self.cfg["test_command"], tree, partial=True)
         self.halt_if_interrupted()  # a killed test command exits non-zero, which isn't a test that failed
         (folder / "tester-output.txt").write_text(tout[-OUTPUT_CAP:], encoding="utf-8")
+        if isinstance(tcode, Deadline):
+            # #1040: a run stopped at test_timeout proves nothing about the tests, so they aren't committed.
+            return reject(self.deadline_reason("the tester's check (TEST)", "tester-output.txt", number))
         if tcode == 0:
             return reject("the tester's tests pass under test_command, so the tests don't fail without the change. "
                           "Output is in tester-output.txt")

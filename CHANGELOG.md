@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-16: A test run stopped at test_timeout blocks the issue
+
+When [`scripts/loop.py`](scripts/loop.py) stopped `test_command` at `test_timeout`, it counted that the same as tests that failed. After the tester's run it committed the tests and started a build, and in VALIDATE it sent the round to the reviewer and then to another build. The saved output was only the line `timed out after 1800s`. Now a run the loop stops at its deadline blocks the issue once. After the tester's run, its tests are dropped through the usual rejection, and in VALIDATE the block comes before the review. The reason names the step, the limit in seconds and the file in `.loop/issue-N/` that keeps what the run printed before the deadline. The output itself stays off the issue. A command that exits 124 by itself still counts as failed tests, and a held command whose session couldn't be confirmed empty still fails with its own 125.
+
+**Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-29: A held command fails when its session can't be confirmed empty
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
+
 ## 2026-12-16: respond-to-review triages findings by severity and worth
 
 The [`respond-to-review`](skills/respond-to-review/SKILL.md) skill no longer proposes a fix for every
