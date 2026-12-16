@@ -630,6 +630,107 @@ class RespondToReview(unittest.TestCase):
                       "say it needs rotating", "stop: no changes, no push, no replies"):
             self.assertIn(words, step)
 
+    def test_judge_triages_by_severity_and_worth(self):
+        step = self.step(3)
+        for words in ("`Valid, not worth it`", "`Ask`", "review_severity_threshold", "`medium`",
+                      "`critical`, `high`, `medium`, `low`",
+                      "`workspace:` block of `projects/<name>/.studio-project.yaml`",
+                      "If that file or key is missing, the threshold is `medium`: critical, high and medium get "
+                      "fixed, low passes.",
+                      "If the value is not one of the four levels, use `medium` and say so under the table.",
+                      "If the finding states none, or states a word outside those four, assign one and put the "
+                      "reason in the Evidence column."):
+            self.assertIn(words, step)
+
+    def test_the_verdict_comes_first_and_only_valid_findings_meet_severity(self):
+        self.assertInOrder(self.step(3), (
+            "`Valid`: the code does what the comment says",
+            "Each finding gets its verdict first.",
+            "Severity decides the action only for a finding judged `Valid`.",
+            "`Partly valid`, `Not valid` and `Question` keep today's actions whatever the severity.",
+            "Apply these in order:"))
+
+    def test_ask_outranks_everything_and_not_worth_it_outranks_the_threshold(self):
+        step = self.step(3)
+        self.assertIn("`Ask` takes precedence over every other rule here.", step)
+        self.assertIn("is marked `Ask` whatever its severity", step)
+        self.assertInOrder(step, (
+            "Severity is one of",
+            "`Ask` takes precedence over every other rule here.",
+            "`Valid, not worth it` takes precedence over the threshold.",
+            "read `review_severity_threshold`"))
+
+    def test_not_worth_it_is_never_a_code_change_and_never_critical_or_high(self):
+        step = self.step(3)
+        self.assertIn("Its proposed action is a reply with the reason, never a code change.", step)
+        self.assertIn("A critical or high finding is never `Valid, not worth it`.", step)
+        self.assertIn("When you think one isn't worth fixing, mark it `Ask` instead.", step)
+
+    def test_the_threshold_splits_valid_findings_into_fixes_and_replies(self):
+        step = self.step(3)
+        self.assertIn("A `Valid` finding at or above the threshold is proposed as a fix.", step)
+        self.assertIn("A `Valid` finding below it is proposed as a reply that names the severity and says it is "
+                      "accepted as is.", step)
+
+    def test_the_verdict_cell_carries_the_severity_and_the_table_keeps_six_columns(self):
+        step = self.step(4)
+        self.assertIn("The Verdict cell carries the verdict and the severity", step)
+        self.assertIn("`Valid, high`", step)
+        self.assertEqual(self.raw().count("| Comment | Author | Write access | Verdict | Evidence | Proposed action |"), 1)
+
+    def test_a_deferred_finding_is_dry_run_first_then_filed_on_its_own_yes(self):
+        self.assertInOrder(self.step(5), (
+            "on a yes, only the rows it covers",
+            "Nothing is pushed yet.",
+            "`scripts/review_rules.py except`",
+            "Run it from the harness root, after the commit, first with `--dry-run`",
+            "--finding '<finding>' --reason '<reason>' --dry-run",
+            "--dry-run`, and show the output.",
+            "Each `'` inside a value is written as `'\\''`, so the shell runs nothing in a reviewer's text.",
+            "Run it for real only on that row's yes.",
+            "Never pass `--public-ok` unless the person says so."))
+
+    def test_a_persons_comment_is_never_triaged(self):
+        step = self.step(3)
+        self.assertInOrder(step, (
+            "The severity and worth triage applies only to findings from an outside review agent: a login whose "
+            "`user.type` is `Bot` in step 2's data, or one the person names as an agent.",
+            "A person's comment gets the four verdicts and the actions it had before, with no severity, "
+            "`Valid, not worth it` or `Ask`.",
+            "Then triage by severity and worth."))
+
+    def test_the_deferral_stays_in_its_lane(self):
+        step = self.step(5)
+        self.assertInOrder(step, (
+            "Before the dry run, name the repo the issue will open in: `git remote get-url origin` at the harness "
+            "root gives it.",
+            "--dry-run`, and show the output."))
+        self.assertIn("If the run is refused because that repo is public, tell the person to file the issue by hand "
+                      "in a private repo", step)
+        self.assertIn("`\"projects\": [\"<name>\"]` to the rule by hand", step)
+        self.assertNotIn("\"<finding>\"", step)
+        self.assertIn("When a finding is both `out of scope` and deferred, it's filed once with `except` in step 5.",
+                      self.step(3))
+
+    def test_filing_an_exception_has_its_own_yes_and_a_stated_severity_is_checked(self):
+        rules = self.body().split("## Rules", 1)[1]
+        self.assertIn("Apply, push, replies and filing an exception each need their own yes", rules)
+        self.assertIn("Filing an exception needs its own yes, given after the dry run's output has been shown.",
+                      self.step(5))
+        self.assertIn("A severity the finding states is checked against the code. Where the two disagree, use the "
+                      "higher one, or mark it `Ask` if you can't tell.", self.step(3))
+
+    def test_public_ok_appears_only_beside_unless_the_person_says_so(self):
+        body = self.body()
+        self.assertEqual(body.count("--public-ok"), 1)
+        self.assertIn("Never pass `--public-ok` unless the person says so.", body)
+
+    def test_the_deferral_adds_no_reply_or_push_path(self):
+        body = self.body()
+        self.assertEqual(body.count("gh api -X POST"), 1)
+        self.assertEqual(len(re.findall(r"\bgit push\b", body)), 1)
+        self.assertNotIn("gh issue create", body)
+
 
 class FactoryUpdatesRename(unittest.TestCase):
     """The skill's new name, and the only places its two old ones may still appear."""
