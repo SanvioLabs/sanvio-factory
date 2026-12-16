@@ -57,7 +57,7 @@ yourself*) has the detail.
 
 **Needs:** 2026-12-16: respond-to-review triages findings by severity and worth
 
-**Controls:** AC-5
+**Controls:** AC-5, CM-3
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/aws-review-agents.md`](docs/aws-review-agents.md), `CHANGELOG.md`.
 

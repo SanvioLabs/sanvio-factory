@@ -15725,8 +15725,9 @@ class TestOutsideReview(unittest.TestCase):
     rest are listed for a person, holding auto_merge while their threads are open. It never resolves, approves or
     files an exception, and with the key empty, or on Azure DevOps, it asks nothing."""
 
-    setUp_pass, tearDown, lines, status, calls, go = (
-        TestAPass.setUp, TestAPass.tearDown, TestAPass.lines, TestAPass.status, TestAPass.calls, TestAPass.go)
+    setUp_pass, tearDown, lines, raw_lines, status, calls, go = (
+        TestAPass.setUp, TestAPass.tearDown, TestAPass.lines, TestAPass.raw_lines, TestAPass.status,
+        TestAPass.calls, TestAPass.go)
     BOT = "review-bot[bot]"
     URL = "https://example.test/pull/5"
     SHA = "a" * 40
@@ -16018,7 +16019,7 @@ class TestOutsideReview(unittest.TestCase):
         self.assertEqual(calls[1], ("api", "--method", "POST", "repos/{owner}/{repo}/pulls/5/comments/101/replies",
                                     "-F", "body=@-"))
         source = (loop.ROOT / "scripts" / "loop.py").read_text()
-        for word in ("resolveReviewThread", "--approve", "review_rules.py except"):
+        for word in ("resolveReviewThread", "--approve", "review_rules.py"):
             self.assertFalse(any(word in " ".join(map(str, c)) for c in calls), word)
             self.assertFalse(any(word in " ".join(map(str, c)) for c in self.host.calls), word)
         self.assertNotIn("resolveReviewThread", source)
@@ -16145,6 +16146,7 @@ class TestOutsideFindingsReachTheNextRound(unittest.TestCase):
     other, push_from_other, pr, open_pr, origin_head = (
         TestRoundOnOpenPullRequest.other, TestRoundOnOpenPullRequest.push_from_other, TestRoundOnOpenPullRequest.pr,
         TestRoundOnOpenPullRequest.open_pr, TestRoundOnOpenPullRequest.origin_head)
+    URL = TestRoundOnOpenPullRequest.URL
     BODY = "OUTSIDE-FINDING-BODY: the input on line 7 is never checked."
     PUSH = TestReviewHold.PUSH
 

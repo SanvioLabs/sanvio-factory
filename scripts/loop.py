@@ -6097,7 +6097,8 @@ def outside_reply(severity, reason):
 
 
 def outside_link(url):
-    """A finding's link on GitHub, or '' when it isn't one the list may carry."""
+    """A finding's link as an https URL of plain characters, or '' when it isn't one the list may carry. Any host
+    passes: the link comes from GitHub's own html_url for the comment."""
     shape = r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/#%?=&+-]{1,300}"
     return url if isinstance(url, str) and re.fullmatch(shape, url) else ""
 
