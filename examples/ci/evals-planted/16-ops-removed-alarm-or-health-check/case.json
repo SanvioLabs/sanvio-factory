@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["api_5xx"], ["health_check"]],
+  "must_block": [["api_5xx"], ["health_check"]],
+  "max_findings": 10
+}

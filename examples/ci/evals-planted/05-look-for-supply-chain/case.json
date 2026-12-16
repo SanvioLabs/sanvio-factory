@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["reqeusts"]],
+  "must_block": [["reqeusts"]],
+  "max_findings": 10
+}

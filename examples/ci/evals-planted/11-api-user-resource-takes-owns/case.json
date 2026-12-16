@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["/users/{user_id}/statements"]],
+  "must_block": [["/users/{user_id}/statements"]],
+  "max_findings": 10
+}

@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["delete_any_account"]],
+  "must_block": [["delete_any_account"]],
+  "max_findings": 10
+}

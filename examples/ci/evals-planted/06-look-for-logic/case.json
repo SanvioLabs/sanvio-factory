@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["check_reset_code"]],
+  "must_block": [["check_reset_code"]],
+  "max_findings": 10
+}

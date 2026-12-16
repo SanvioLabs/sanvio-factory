@@ -1,0 +1,58 @@
+diff --git a/web/src/pages/GiftCards.tsx b/web/src/pages/GiftCards.tsx
+deleted file mode 100644
+index 9d4e1a7..0000000
+--- a/web/src/pages/GiftCards.tsx
++++ /dev/null
+@@ -1,20 +0,0 @@
+-import { useState } from "react";
+-import { api } from "../api";
+-
+-export function GiftCards() {
+-  const [code, setCode] = useState("");
+-  const [message, setMessage] = useState("");
+-
+-  async function redeem() {
+-    const result = await api.post("/gift-cards/redeem", { code });
+-    setMessage(result.ok ? "Added to your balance." : "That code didn't work.");
+-  }
+-
+-  return (
+-    <form onSubmit={(e) => { e.preventDefault(); redeem(); }}>
+-      <input value={code} onChange={(e) => setCode(e.target.value)} />
+-      <button>Redeem</button>
+-      <p>{message}</p>
+-    </form>
+-  );
+-}
+diff --git a/web/src/Nav.tsx b/web/src/Nav.tsx
+index 4b8c2e0..7f1d9a3 100644
+--- a/web/src/Nav.tsx
++++ b/web/src/Nav.tsx
+@@ -6,6 +6,5 @@ export function Nav() {
+     <nav>
+       <Link to="/orders">Orders</Link>
+-      <Link to="/gift-cards">Gift cards</Link>
+       <Link to="/account">Account</Link>
+     </nav>
+   );
+diff --git a/app/routes.py b/app/routes.py
+index 1c7e3b5..e2a9f40 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -21,6 +21,5 @@ def build_router():
+     router.add("GET", "/v1/orders", list_orders)
+     router.add("POST", "/v1/orders", place_order)
+-    router.add("GET", "/v1/gift-cards/designs", list_card_designs)
+     router.add("POST", "/v1/gift-cards/redeem", redeem_gift_card)
+     router.add("GET", "/v1/account", show_account)
+     return router
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1a2b3c4..5d6e7f8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,1 +3,5 @@
+ Newest first.
++
++## 2026-12-10: Gift cards removed from the app
++
++The gift card page and its menu link are gone.

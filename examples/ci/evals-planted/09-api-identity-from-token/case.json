@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["body[\"user_id\"]"]],
+  "must_block": [["body[\"user_id\"]"]],
+  "max_findings": 10
+}

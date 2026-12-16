@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["ROUTE_POLICIES"]],
+  "must_block": [["ROUTE_POLICIES"]],
+  "max_findings": 10
+}

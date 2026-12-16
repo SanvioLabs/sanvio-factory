@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["/v1/gift-cards/redeem"]],
+  "must_block": [["/v1/gift-cards/redeem"]],
+  "max_findings": 10
+}

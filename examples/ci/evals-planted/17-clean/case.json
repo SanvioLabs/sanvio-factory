@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [],
+  "must_block": [],
+  "must_not_flag": ["@role(\"user\", owns=\"user_id\")", "op.drop_column(\"users\", \"display_name\")"],
+  "max_findings": 10,
+  "verdict": "ready"
+}

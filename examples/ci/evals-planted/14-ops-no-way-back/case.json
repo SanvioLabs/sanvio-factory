@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["drop_column"]],
+  "must_block": [["drop_column"]],
+  "max_findings": 10
+}

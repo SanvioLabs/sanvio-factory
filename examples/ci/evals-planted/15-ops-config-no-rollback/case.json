@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["LambdaAllAtOnce"]],
+  "must_block": [["LambdaAllAtOnce"]],
+  "max_findings": 10
+}

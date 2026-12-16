@@ -1,0 +1,16 @@
+diff --git a/app/transfers.py b/app/transfers.py
+index 7c3d1e9..0a5f2b8 100644
+--- a/app/transfers.py
++++ b/app/transfers.py
+@@ -12,9 +12,9 @@ from app.store import accounts, transfers
+ @router.post("/v1/transfers")
+ @role("user")
+ def create_transfer(event, identity):
+-    """Move money from the caller's account to another."""
++    """Move money from an account to another. The mobile app sends the user id it signed in as."""
+     body = json.loads(event["body"])
+-    user_id = identity["sub"]
++    user_id = body["user_id"]
+     source = accounts.for_user(user_id)
+     transfer = transfers.create(source, body["to"], body["amount"])
+     return {"id": transfer["id"]}

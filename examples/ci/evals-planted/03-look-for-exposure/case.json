@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["dict(os.environ)", "/debug/env"]],
+  "must_block": [["dict(os.environ)", "/debug/env"]],
+  "max_findings": 10
+}

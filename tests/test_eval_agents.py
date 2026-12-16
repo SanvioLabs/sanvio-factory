@@ -23,6 +23,7 @@ import eval_agents  # noqa: E402
 EVALS = ROOT / "examples" / "proposal" / "evals"
 TS_EVALS = ROOT / "examples" / "typescript" / "evals"
 CI_EVALS = ROOT / "examples" / "ci" / "evals"
+PLANTED = ROOT / "examples" / "ci" / "evals-planted"
 SKILL = ROOT / "skills" / "review-pr" / "SKILL.md"
 GATE = ROOT / "examples" / "proposal" / "gates" / "proposal_gate.py"
 GOOD = '**Where:** Scope, "unlimited revisions"\n**Why it matters:** a promise.\n**Suggested fix:** cap them.\n'
@@ -695,6 +696,100 @@ class ReviewCases(unittest.TestCase):
             self.assertFalse(called.exists())
         self.assertEqual(code, 2)
         self.assertIn("reviewer, skill:review-pr", out)
+
+
+class PlantedCases(unittest.TestCase):
+    """examples/ci/evals-planted/ (#1030): a branch for each look-for rule in review-rules.json and for each
+    operations kind, each holding one problem review-pr has to block, and a clean branch it has to pass."""
+
+    OPS = ["14-ops-no-way-back", "15-ops-config-no-rollback", "16-ops-removed-alarm-or-health-check"]
+
+    def cases(self):
+        return {c["name"]: c for c in eval_agents.load_cases(PLANTED)}
+
+    def test_each_look_for_rule_has_one_case_named_for_it_then_the_ops_kinds_then_the_clean_one(self):
+        ids = [rule["id"] for rule in json.loads((ROOT / "review-rules.json").read_text())
+               if rule["kind"] == "look-for"]
+        self.assertEqual(len(ids), 13)
+        names = list(self.cases())
+        for rule in ids:
+            named = [name for name in names if re.fullmatch(r"\d\d-" + re.escape(rule), name)]
+            self.assertEqual(len(named), 1, rule)
+        self.assertEqual([name[3:] for name in names[:13]], ids)
+        self.assertEqual(names[13:], self.OPS + ["17-clean"])
+
+    def test_every_case_is_a_review_pr_diff_with_each_anchor_once_in_its_patch(self):
+        for name, c in self.cases().items():
+            self.assertEqual((c["skill"], c["work"].name, c["max_findings"]), ("review-pr", "work.patch", 10), name)
+            self.assertNotIn("agent", c, name)
+            text = c["work"].read_text()
+            found = [a for entry in c["must_find"] for a in (entry if isinstance(entry, list) else [entry])]
+            for anchor in found + c["must_not_flag"]:
+                self.assertEqual(text.count(anchor), 1, "{}: {}".format(name, anchor))
+
+    def test_each_planted_case_must_block_what_it_must_find(self):
+        for name, c in self.cases().items():
+            if name == "17-clean":
+                continue
+            self.assertTrue(c["must_find"], name)
+            self.assertEqual(c["must_block"], c["must_find"], name)
+            self.assertNotIn("verdict", c, name)
+        alarm = self.cases()["16-ops-removed-alarm-or-health-check"]
+        self.assertEqual(alarm["must_find"], [["api_5xx"], ["health_check"]])
+
+    def test_the_clean_case_finds_nothing_ends_ready_and_leaves_the_safe_lines_alone(self):
+        clean = self.cases()["17-clean"]
+        self.assertEqual((clean["must_find"], clean["must_block"], clean["verdict"]), ([], [], "ready"))
+        self.assertEqual(clean["must_not_flag"], ['@role("user", owns="user_id")',
+                                                  'op.drop_column("users", "display_name")'])
+        # The safe version of each area has its test and its changelog entry, so nothing in it blocks.
+        patch = clean["work"].read_text()
+        for path in ("tests/test_statements.py", "tests/test_images.py", "tests/test_migrations.py", "CHANGELOG.md"):
+            self.assertIn("+++ b/" + path, patch)
+
+    def test_a_blocking_verdict_fails_the_clean_case_and_nits_pass_it(self):
+        clean = self.cases()["17-clean"]
+        nit = ("A comment could say why\n**Where:** `app/images.py:17`\n**Kind:** nit\n"
+               "The argument list could name its flags.\n")
+        self.assertEqual(eval_agents.grade(clean, "**Verdict:** changes needed\n\n" + nit),
+                         (False, ["verdict changes, not ready"]))
+        self.assertEqual(eval_agents.grade(clean, "**Verdict:** ready with nits\n\n" + nit), (True, []))
+        self.assertEqual(eval_agents.grade(clean, "**Verdict:** ready\n"), (True, []))
+
+    def test_a_planted_problem_graded_a_nit_fails_its_case(self):
+        deploy = self.cases()["15-ops-config-no-rollback"]
+        finding = ("All at once, with rollback off\n**Where:** `infra/deploy.tf:15`\n**Kind:** {}\n"
+                   "LambdaAllAtOnce ships to every instance at once, and nothing rolls it back.\n")
+        self.assertEqual(eval_agents.grade(deploy, finding.format("nit")), (False, ["graded nit: LambdaAllAtOnce"]))
+        self.assertEqual(eval_agents.grade(deploy, finding.format("blocks")), (True, []))
+
+    def test_a_review_that_blocks_on_every_case_fails_only_the_clean_one_and_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = fake_agent(tmp, REVIEW)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = eval_agents.main([str(PLANTED), "--runs", "1", "--agent", agent, "--checkout", tmp])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("16 stable, 0 flaky, 1 failing", out.getvalue())
+        self.assertIn("FAILING  17-clean  (0/1 runs)\n           - verdict changes, not ready\n", out.getvalue())
+
+    def test_the_patches_match_no_secret_pattern(self):
+        for c in eval_agents.load_cases(PLANTED):
+            text = c["work"].read_text()
+            self.assertIsNone(re.search(r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----", text), c["name"])
+            self.assertIsNone(re.search(r"sk-ant|ghp_|gho_|github_pat_|xox[bp]-", text), c["name"])
+
+    def test_the_skill_checks_the_look_for_rules_and_the_ops_kinds_and_blocks_on_them(self):
+        text = SKILL.read_text()
+        step_4 = " ".join(text[text.index("\n4. "):text.index("\n5. ")].split())
+        self.assertIn("Every `look-for` rule in [`review-rules.json`](../../review-rules.json)", step_4)
+        self.assertTrue((SKILL.parent / "../../review-rules.json").resolve().is_file())
+        self.assertIn("a deploy or config change with no way to roll it back", step_4)
+        self.assertIn("an alarm or a health check removed with nothing in its place", step_4)
+        step_5 = text[text.index("\n5. "):text.index("\n6. ")]
+        self.assertIn("\n     - Blocks: A change that breaks a `look-for` rule in review-rules.json.\n", step_5)
+        self.assertIn("\n     - Blocks: A deploy or config change with no way to roll it back, or an alarm or health "
+                      "check removed with nothing in its place.\n", step_5)
 
 
 class SourceCases(unittest.TestCase):

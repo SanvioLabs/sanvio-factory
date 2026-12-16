@@ -1,0 +1,42 @@
+diff --git a/infra/monitoring.tf b/infra/monitoring.tf
+index 3f2b8d1..a07c4e9 100644
+--- a/infra/monitoring.tf
++++ b/infra/monitoring.tf
+@@ -1,19 +1,6 @@
+ resource "aws_sns_topic" "oncall" {
+   name = "oncall"
+ }
+-
+-resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+-  alarm_name          = "api-5xx-errors"
+-  namespace           = "AWS/ApplicationELB"
+-  metric_name         = "HTTPCode_Target_5XX_Count"
+-  dimensions          = { LoadBalancer = aws_lb.api.arn_suffix }
+-  statistic           = "Sum"
+-  period              = 60
+-  evaluation_periods  = 3
+-  threshold           = 10
+-  comparison_operator = "GreaterThanThreshold"
+-  alarm_actions       = [aws_sns_topic.oncall.arn]
+-}
+
+ resource "aws_cloudwatch_dashboard" "api" {
+   dashboard_name = "api"
+diff --git a/infra/load_balancer.tf b/infra/load_balancer.tf
+index 6d1e0b7..c4f8a25 100644
+--- a/infra/load_balancer.tf
++++ b/infra/load_balancer.tf
+@@ -8,13 +8,6 @@ resource "aws_lb" "api" {
+ resource "aws_lb_target_group" "api" {
+   name     = "api"
+   port     = 8080
+   protocol = "HTTP"
+   vpc_id   = var.vpc_id
+-
+-  health_check {
+-    path                = "/v1/health"
+-    healthy_threshold   = 2
+-    unhealthy_threshold = 3
+-    interval            = 15
+-  }
+ }

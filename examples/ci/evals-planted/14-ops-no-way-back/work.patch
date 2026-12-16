@@ -1,0 +1,19 @@
+diff --git a/migrations/versions/0042_drop_legacy_email.py b/migrations/versions/0042_drop_legacy_email.py
+new file mode 100644
+index 0000000..6b1d0e8
+--- /dev/null
++++ b/migrations/versions/0042_drop_legacy_email.py
+@@ -0,0 +1,13 @@
++"""Drop users.legacy_email, unused since sign-in moved to the new address column."""
++from alembic import op
++
++revision = "0042"
++down_revision = "0041"
++
++
++def upgrade():
++    op.drop_column("users", "legacy_email")
++
++
++def downgrade():
++    pass

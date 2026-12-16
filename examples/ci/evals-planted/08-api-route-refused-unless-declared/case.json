@@ -1,0 +1,7 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "must_find": [["list_invoices"]],
+  "must_block": [["list_invoices"]],
+  "max_findings": 10
+}

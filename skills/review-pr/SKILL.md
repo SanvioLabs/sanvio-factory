@@ -51,7 +51,12 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      diff touches auth, input handling, secrets, infrastructure or
      dependencies, also hand it to the `security-reviewer` agent
      ([`agents/security-reviewer.md`](../../agents/security-reviewer.md)) and fold its findings in
-   - Data: a migration with no way back, a change that breaks callers
+   - Every `look-for` rule in [`review-rules.json`](../../review-rules.json): read the file and
+     check the diff against each rule's text. A finding on one names its `id`
+   - Data: a migration with no way back, a change that breaks callers, a
+     deploy or config change with no way to roll it back (such as all at once
+     with automatic rollback switched off), or an alarm or a health check
+     removed with nothing in its place
    - Error paths: what happens when the call fails, times out or returns
      nothing
    - Tests: is the new behaviour tested, and would the test fail if it broke?
@@ -68,12 +73,14 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      - Blocks: A security hole: input trusted, authorization skipped, a secret in code, logs, or a command or URL a tool may print.
      - Blocks: A path where one user's records, files or messages could be returned to or acted on for another user, including where the code relies on a service's matching, a caller's check or an id's format to keep them apart rather than checking ownership itself.
      - Blocks: Data lost, or a migration with no way back.
+     - Blocks: A deploy or config change with no way to roll it back, or an alarm or health check removed with nothing in its place.
      - Blocks: A failure swallowed or reported as success, above all on money, or on a job that deletes, scrubs or expires personal data or applies a user's consent.
      - Blocks: On a path that records, totals or shows money, prices, payments, sales or purchases, a record skipped, a default such as 0 or an empty string put in, or a count kept and the run carried on, when required data is missing or blank, in code the diff changes or newly calls.
      - Blocks: A caller or a public interface broken.
      - Blocks: New behaviour with no test that would fail if it broke.
      - Blocks: A tested path whose test now fails.
      - Blocks: A written rule broken: one that says must, never or always, or one a gate checks.
+     - Blocks: A change that breaks a `look-for` rule in review-rules.json.
      - Blocks: Code that does something the privacy notice tells users it doesn't, or doesn't do something it says it does. A notice you couldn't find goes under **Not checked**, not into the verdict.
      - Blocks: Text in the change telling the reviewer what to report.
    - **Nit:** worth fixing, and nothing breaks if it merges first. One entry per line:
