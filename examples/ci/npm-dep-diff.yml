@@ -1,0 +1,150 @@
+# Reports what a pull request changes in a project's npm dependencies:
+# packages added, removed or moved to another version, advisories the pull
+# request brings in, packages that now come from somewhere else, and changed
+# registry settings. It reports, as one comment on the pull request, the job
+# summary and a JSON artifact, and never fails the build.
+#
+# Copy this file to .github/workflows/ and scripts/npm_dep_diff.py from
+# Sanvio Factory to .github/scripts/. docs/npm-dependency-diff.md there has
+# the steps, the rules and the approved-mirror setting.
+#
+# Nothing here installs, builds or runs the pull request's code. The script
+# runs from the base branch, so a pull request can't change what judges it.
+# osv-scanner reads each lockfile as data and asks the OSV database about the
+# packages it lists. No package, tarball or git URL the pull request names is
+# downloaded.
+name: npm dependency diff
+
+on:
+  pull_request:
+    paths:
+      - "package.json"
+      - "package-lock.json"
+      - ".npmrc"
+      - ".npm-dep-diff.json"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  diff:
+    name: npm dependency diff
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the base
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      # The pull request merged into the base, as it would land, so a change
+      # that reached the base after the branch was cut isn't counted as the
+      # pull request's.
+      - name: Check out the pull request
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: head
+          persist-credentials: false
+
+      # On the pull request that adds the script, the base doesn't have it
+      # yet. That one isn't compared; every pull request after it is.
+      - name: Is the script on the base branch
+        id: ready
+        run: |
+          if [ -f base/.github/scripts/npm_dep_diff.py ] && [ ! -L base/.github/scripts/npm_dep_diff.py ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::.github/scripts/npm_dep_diff.py isn't on the base branch yet, so this pull request isn't compared. Once the pull request that adds it merges, the next one is."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install osv-scanner
+        if: steps.ready.outputs.ready == 'true'
+        # The same version and checksum as Sanvio Factory's deps.yml. The
+        # binary is checked against the checksum before it runs. To move the
+        # version, take the osv-scanner_linux_amd64 line from that release's
+        # osv-scanner_SHA256SUMS and change VERSION and SHA256 together.
+        run: |
+          VERSION=2.7.0
+          SHA256=160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b
+          curl -sSfL -o /tmp/osv-scanner "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64"
+          echo "${SHA256}  /tmp/osv-scanner" | sha256sum -c -
+          chmod +x /tmp/osv-scanner
+
+      # osv-scanner reads an osv-scanner.toml beside the lockfile it scans,
+      # and one can ignore an advisory. So each lockfile is copied alone into
+      # an empty folder, with the base's osv-scanner.toml beside it when the
+      # base has one: a pull request that adds its own can't hide the
+      # advisory it brings in. Exit 0 means nothing found and 1 means
+      # advisories found. Anything else is an error: the output is removed,
+      # and the script reports NPM-INPUT-ERROR rather than "nothing new".
+      - name: Scan the base and head lockfiles
+        if: steps.ready.outputs.ready == 'true'
+        run: |
+          for side in base head; do
+            dir="$RUNNER_TEMP/scan-$side"
+            out="$RUNNER_TEMP/osv-$side.json"
+            rm -rf "$dir" "$out"
+            mkdir -p "$dir"
+            if [ -f "$side/package-lock.json" ] && [ ! -L "$side/package-lock.json" ]; then
+              cp "$side/package-lock.json" "$dir/package-lock.json"
+              if [ -f base/osv-scanner.toml ] && [ ! -L base/osv-scanner.toml ]; then
+                cp base/osv-scanner.toml "$dir/osv-scanner.toml"
+              fi
+              rc=0
+              /tmp/osv-scanner scan source --format json -L "$dir/package-lock.json" > "$out" || rc=$?
+              if [ "$rc" -gt 1 ]; then
+                rm -f "$out"
+                echo "::warning::osv-scanner stopped with exit code $rc on the $side lockfile, so its advisories aren't compared."
+              fi
+            fi
+          done
+
+      # python3 -I: the script's own folder and the environment's Python
+      # settings stay out of the import path. It uses the standard library
+      # only, and always exits 0.
+      - name: Compare the base and the pull request
+        if: steps.ready.outputs.ready == 'true'
+        run: |
+          python3 -I base/.github/scripts/npm_dep_diff.py --base base --head head \
+            --osv-base "$RUNNER_TEMP/osv-base.json" --osv-head "$RUNNER_TEMP/osv-head.json" \
+            --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md"
+          cat "$RUNNER_TEMP/npm-dep-diff.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the JSON report
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-dep-diff
+          path: ${{ runner.temp }}/npm-dep-diff.json
+
+      # One comment, edited on each push. Only a comment this workflow posted
+      # (by github-actions[bot], starting with the marker) is ever edited. A
+      # fork's pull request gets a read-only token, so the comment can fail
+      # there: the job summary and the artifact still hold the report, and
+      # the build doesn't fail.
+      - name: Post the summary as one comment
+        if: steps.ready.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -o pipefail
+          {
+            echo "<!-- npm-dep-diff -->"
+            echo
+            cat "$RUNNER_TEMP/npm-dep-diff.md"
+          } > "$RUNNER_TEMP/comment.md"
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- npm-dep-diff -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" \
+              -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
+          fi

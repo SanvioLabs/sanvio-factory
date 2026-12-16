@@ -42,6 +42,27 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-16: A CI check that reports a pull request's npm dependency changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) and [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) compare a pull
+request's `package.json`, `package-lock.json` and `.npmrc` with the base's. The
+check lists each package added, removed or bumped, with the direct dependency
+behind each indirect one. It also lists OSV advisories the pull request
+introduced (`MAL-` ones included), packages whose source, registry or
+integrity hash changed, git and tarball dependencies, registry setting
+changes, and `package.json` and lockfile changes that don't match. Each
+finding carries a fixed rule ID in a versioned JSON report, kept as an
+artifact, and a summary goes on the pull request as one comment. It runs
+nothing from the pull request, fetches nothing it names, and never fails the
+build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the setup, approved
+mirrors, and a table for the replay against recent pull requests.
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/README.md`](examples/ci/README.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/fixtures/npm_dep_diff/`](tests/fixtures/npm_dep_diff/), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To use it in a project, copy the script into the project's `.github/scripts/` and the workflow into the project's `.github/workflows/`, as the docs page says.
+
 ## 2026-12-16: respond-to-review triages findings by severity and worth
 
 The [`respond-to-review`](skills/respond-to-review/SKILL.md) skill no longer proposes a fix for every

@@ -7,6 +7,7 @@ Workflows to copy into a repo's [`.github/workflows/`](../../.github/workflows/)
 - [`examples/ci/project-checks.yml`](project-checks.yml) is CI for a code repo in [`projects/`](../../projects/): each job skips with a notice until the file it needs exists.
 - [`examples/ci/review-pr.yml`](review-pr.yml) reviews every pull request with the review-pr skill, in a repo that carries this factory's [`skills/`](../../skills/) folder.
 - [`examples/ci/aws-review-drift.yml`](aws-review-drift.yml) checks a product repo's AWS review-agent files against the factory's rules, and holds a switched-off job that applies the requirement pack with your own AWS credentials. [`docs/aws-review-agents.md`](../../docs/aws-review-agents.md) has the rest.
+- [`examples/ci/npm-dep-diff.yml`](npm-dep-diff.yml) reports what a pull request changes in a project's npm dependencies: packages added, removed or bumped, new advisories, changed sources and registry settings. It posts one comment and never fails the build. [`docs/npm-dependency-diff.md`](../../docs/npm-dependency-diff.md) has the rules and the setup.
 - [`examples/ci/evals/`](evals/) holds changes with planted problems, to check the review-pr skill still finds them. [Testing the review](#testing-the-review) says how to run them.
 
 None of them merges. The factory never merges unless you turn on `auto_merge`
