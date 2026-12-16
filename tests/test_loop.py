@@ -4953,6 +4953,59 @@ class TestAPass(unittest.TestCase):
         self.assertIn("used 600 tokens this run, over max_issue_tokens 500", self.comments()[-1])
         self.assertEqual(self.status()["issues"][0]["state"], "blocked")
 
+    def test_a_reviewer_retry_stopped_over_the_budget_is_a_budget_stop(self):
+        self.cfg["max_issue_tokens"] = 1_000_000
+        (self.state / "review-exit-codes").write_text("3\n")
+        with mock.patch.object(loop.Loop, "agent", stopped_at("review", 2)):  # the retry, stopped part way
+            self.go()
+        self.assertEqual(len(self.review_prompts()), 1)  # the stopped retry never reached the reviewer
+        self.assertEqual(len(self.retry_lines()), 1)
+        lines = self.lines()
+        self.assertTrue(any(l.split()[2] == "BUDGET" and "review round 1 stopped at" in l for l in lines), lines)
+        comment = self.comments()[-1]
+        self.assertIn("max_issue_tokens", comment)
+        self.assertNotIn(self.NO_VERDICT.format(loop.OVER_BUDGET), comment)
+        self.assertNotIn("didn't run in round", comment)
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(self.prs_opened(), [])
+        self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+        self.assertEqual(self.history()[0]["verdicts"], [])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_doesnt_run_when_git_cant_read_the_branch(self):
+        real_git, real_review = loop.Loop.git, loop.Loop.review_once
+        for failing in ("rev-parse", "status"):
+            with self.subTest(failing=failing):
+                self.tearDown()
+                self.setUp()
+                (self.state / "review-exit-codes").write_text("3\n")
+                armed = []
+
+                def review_once(this, *args, **kwargs):
+                    found = real_review(this, *args, **kwargs)
+                    armed.append("reviewed")
+                    return found
+
+                def git(this, *args, **kwargs):
+                    code, out = real_git(this, *args, **kwargs)
+                    # Only the first such call after the first review: the retry's own check of the branch.
+                    if armed == ["reviewed"] and args and args[0] == failing:
+                        armed.append("failed")
+                        return 128, out  # what it printed stays, so only its exit code says it failed
+                    return code, out
+
+                with mock.patch.object(loop.Loop, "git", git), \
+                        mock.patch.object(loop.Loop, "review_once", review_once):
+                    self.go()
+                self.assertEqual(armed, ["reviewed", "failed"])
+                self.assertEqual(len(self.review_prompts()), 1)
+                self.assertEqual(self.retry_lines(), [])
+                self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't "
+                              "run again", self.comments()[-1])
+                self.assertEqual(self.prs_opened(), [])
+                self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+                self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
     def test_a_fix_from_a_reviewer_that_ran_gets_no_reviewer_retry(self):
         (self.state / "fix-once").write_text("")  # round 1 FIX, with exit 0; round 2 PASS
         self.go()
