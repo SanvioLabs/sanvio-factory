@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-15: The loop won't commit or push a path under `company/`
+
+The loop commits a round with git hooks off, so [`.githooks/pre-commit`](.githooks/pre-commit)'s refusal of `company/` never ran there, and a build that forced `company/COMPANY.md` into the index with `git add -f` had it committed, pushed and put in a pull request. Now, for a factory issue, [`scripts/loop.py`](scripts/loop.py) won't commit or push a path under `company/`, in any letter case, even in a private copy whose hook would allow it. Before it commits a round, or what a build or tester stopped over its token budget had made, it checks the index against the commit the branch was cut from. Before it pushes, it checks every commit the push sends, merges included, from the merge base with origin's base, so a record the build, the test command or a person committed is caught too, even one a later commit took away again, and it pushes the commit it checked. The merge it makes to keep both `CHANGELOG.md` entries gets the same check before its push, and is kept unpushed with an `ERROR` line if it fails. The issue blocks with a log line and a comment naming the path, and nothing is pushed or opened for that round. A record the base already tracks and the branch leaves alone still passes, even after the base changes it, a deletion passes, and a project's own `company/` folder isn't checked.
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If an issue blocks on this, take the record out of its worktree's index, reset `loop/issue-N` to the base, then put the issue back.
+
 ## 2026-12-14: Narrow test_command before a first loop run
 
 *Make it yours* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) now says to narrow
