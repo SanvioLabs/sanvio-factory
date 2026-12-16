@@ -420,6 +420,9 @@ REFUSED = 125
 # step-back, tester, build, reviewer, evaluator or retro) because the issue went over max_issue_tokens.
 # Past 255, so no exit status an agent gives itself is taken for it.
 OVER_BUDGET = 1000
+# A reviewer's exit codes that get no retry on green tests (#1047): it timed out (124), was refused (125, REFUSED),
+# couldn't be run (126) or wasn't found (127). Running it again would end the same way.
+NO_REVIEW_RETRY = (124, REFUSED, 126, 127)
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
 STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # How a block note begins when this run went over max_issue_tokens or max_issue_cost_usd: over_budget()'s
@@ -11418,25 +11421,49 @@ class Loop:
             why = self.over_budget(number)
             if why:
                 return self.block(number, why)
-            # After the budget check, so a block there records the picked reviewer, never a stepped-up one.
-            review_rule = self.step_up(tree, number)
-            # Read tools only: the worktree's settings and hooks are the build agent's to write.
-            review_started = clock()
             # This run's review of the round before, never review.md, which an earlier run may have left (#893). Round
             # 1, and the round after a bug's replan, have none.
             previous = reviews.get(round_no - 1, "")
-            try:
-                rcode, review = self.agent(self.reviewer(),
-                                           review_prompt(plan, diff, tout or "(no output)", tcode, self.rules,
-                                                         generate, fixed, reached, step_back=noted + round_noted,
-                                                         previous=previous, context=self.context_text(number)),
-                                           tree, confine=True, number=number, step="review", round_no=round_no)
-            finally:
-                self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
-            self.add_part(number, "review", clock() - review_started)
-            self.discard_edits(tree, "REVIEW", "reviewer", number)
+            # Built once, so a retry sends the same prompt (#1047).
+            asked = review_prompt(plan, diff, tout or "(no output)", tcode, self.rules, generate, fixed, reached,
+                                  step_back=noted + round_noted, previous=previous, context=self.context_text(number))
+            # The commit this review reads, for a retry to find again (#1047). Not reviewed, which is a caller's alone.
+            hcode, head = self.git("rev-parse", "HEAD", cwd=tree)
+            # After the budget check, so a block there records the picked reviewer, never a stepped-up one.
+            review_rule = self.step_up(tree, number)
+            stepped = self.picked.step_up  # for a retry, which steps up as this review does (#1047)
+            rcode, review = self.review_once(tree, number, round_no, asked, stepped)
             if rcode == OVER_BUDGET:  # stopped part way (#871): no verdict, no review.md for a later build to read
                 return self.budget_stop(number, "review", round_no)
+            # A reviewer that didn't run on green tests gave no verdict, and a FIX for it would cost a rebuild (#1047).
+            # It runs once more, on the same commit with nothing left over. An exit that says it timed out, was
+            # refused or couldn't start, or a second failure, goes to a person. Red tests keep their FIX: the next
+            # build has their output to work from. Before review.md and the round's lists, so nothing records a
+            # verdict it never gave.
+            if tcode == 0 and rcode != 0:
+                if rcode not in NO_REVIEW_RETRY:
+                    ncode, now = self.git("rev-parse", "HEAD", cwd=tree)
+                    scode, left = self.git("status", "--porcelain", cwd=tree)
+                    if (hcode != 0 or ncode != 0 or not head.strip() or now.strip() != head.strip()
+                            or scode != 0 or left.strip()):
+                        return self.block(number, "the reviewer failed in round {}, and loop/issue-{} changed under "
+                                                  "it, so it wasn't run again".format(round_no, number))
+                    if self.stopped():
+                        self.mark(number, state="stopped",
+                                  note="stopped before the review's retry in round {}".format(round_no))
+                        return self.log("STOPPED", "before the review's retry in round {}".format(round_no), number)
+                    self.halt_if_interrupted()
+                    why = self.over_budget(number)
+                    if why:
+                        return self.block(number, why)
+                    self.log("REVIEW", "round {} reviewer exit {}, run once more".format(round_no, rcode), number)
+                    rcode, review = self.review_once(tree, number, round_no, asked, stepped)
+                    if rcode == OVER_BUDGET:
+                        return self.budget_stop(number, "review", round_no)
+                if rcode != 0:
+                    # Its output stays out: only the exit code and the round are safe to post.
+                    return self.block(number, "the reviewer didn't run in round {} (exit {}), so it gave no verdict "
+                                              "and no build followed".format(round_no, rcode))
             (folder / "review.md").write_text(review, encoding="utf-8")
             reviews[round_no] = review
             verdict = parse_verdict(review) if rcode == 0 else "FIX"
@@ -11710,6 +11737,22 @@ class Loop:
                                           why, who, ccode))
         return self.block(number, "{}; the {} was stopped part way, and what it had made is committed on "
                                   "loop/issue-{}, not pushed".format(why, who, number))
+
+    def review_once(self, tree, number, round_no, prompt, stepped):
+        """Run the round's reviewer once on prompt and return (exit code, what it said): the review, and its one
+        retry (#1047). stepped is the step-up the round picked (#826), for this run alone. Its time goes to VALIDATE's
+        review part, and whatever it changed in the worktree is thrown away."""
+        started = clock()
+        self.picked.step_up = stepped
+        try:
+            # Read tools only: the worktree's settings and hooks are the build agent's to write.
+            found = self.agent(self.reviewer(), prompt, tree, confine=True, number=number, step="review",
+                               round_no=round_no)
+        finally:
+            self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
+        self.add_part(number, "review", clock() - started)
+        self.discard_edits(tree, "REVIEW", "reviewer", number)
+        return found
 
     def discard_edits(self, tree, step, who, number):
         """Throw away whatever a reader changed in the worktree. It was told not to edit, and only

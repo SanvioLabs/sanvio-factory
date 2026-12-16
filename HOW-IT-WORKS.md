@@ -128,6 +128,26 @@ marked `(loop lists)`: behaviour the plan didn't ask for. The loop lists that
 one, and every Nit, for the person who merges, in its table on the pull
 request, and they cost no round.
 
+**A reviewer that fails to run on green tests runs once more, then blocks.**
+When the tests pass and the reviewer exits non-zero, it gave no verdict, so the
+loop doesn't count that as FIX or spend a build on it. It runs the same
+reviewer once more, a stepped-up one included, with the same prompt, provided
+the branch is still on the commit the first review read and the worktree has
+nothing left over. A retry that exits 0 is the round's review: only it goes in
+`review.md`, and the round goes on as its verdict says. Both runs are in
+`usage.json` under `review`, and `loop.log` has a line such as
+`REVIEW round 1 reviewer exit 3, run once more`. A second failure blocks the
+issue, and so does a first one that timed out (124), was refused (125),
+couldn't start (126) or wasn't found (127), since running it again would end
+the same way. The comment gives the round and the exit code, never what the
+reviewer said, and the round writes no `review.md` and adds nothing to the
+history line's lists. A branch that moved under the failed review, or changes
+it left behind, block too, without a retry. A stop file found before the retry
+stops the run as one found before a round does, and a run over its budget
+blocks as it would before any agent. When the tests failed, a review that
+didn't run still counts as FIX: the next build has the tests' output to work
+from.
+
 **A review that reverses the last one goes to a person.** From round 2, the
 reviewer gets its own review of the round before, from this run only, quoted
 as evidence and cut to its last 20,000 characters. Just above its `REASONS:`
