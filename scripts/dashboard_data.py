@@ -3,6 +3,7 @@
 
     python3 scripts/dashboard_data.py --json                    # the last 14 days
     python3 scripts/dashboard_data.py --json --since 2026-10-01
+    python3 scripts/dashboard_data.py --json --local-timings --history-project app --since 2026-11-01 --until 2026-11-30
 
 --json is the only output, and the script refuses to run without it. It prints one object:
 
@@ -220,6 +221,26 @@
                      usage_report.py --review writes: date, YYYY-MM-DD, and days_since, the days from
                      it to today. Why values: "no review yet" when there's no file, and "unreadable"
                      when it can't be read or doesn't hold a date
+
+--local-timings prints a different object instead, with no gh call, transcript read or cache write: schema,
+generated, since, until (--until, the last day counted, today by default), project (--history-project, or null)
+and local_timings. local_timings reads one history.jsonl: the factory's own .loop/history.jsonl with no
+--history-project, else the one history_paths() finds for that folder under .loop/projects/. The name only picks
+among the files found there, so it never becomes part of a path. A run counts when the date of its `started` is
+from --since to --until, both included. runs is how many did. stages has SHAPE, BUILD, VALIDATE and SCALE from
+step_seconds, and validate_parts tests, app, evaluate and review from validate_seconds, each with runs (how many
+had a whole number of seconds for it), sum_minutes, median_minutes and p90_minutes, to 1 decimal and null when
+runs is 0. A part is never added into VALIDATE: VALIDATE is the step's own time. repeats counts the rounds after
+the first: a run of N rounds, N its `rounds`, repeats max(N-1, 0) times, and each repeat goes under one of
+by_cause's tests_failed, review_fix and unknown, read from the round before it, at the same place in its tests,
+verdicts and fix_reasons. Tests "failed" is tests_failed, whatever the verdict. Tests "passed" with a FIX and its
+reasons listed is review_fix, once however many reasons. Anything else is unknown: tests passed with a PASS (a
+replan or a conflict), a list that's missing, isn't a list or isn't as long as the other two (as in a line from
+before the loop kept fix_reasons), or a round past their end. The last round is never a cause. repeats' runs counts
+the runs whose rounds is a whole number of 0 or more; the others add no repeat. skipped_lines counts the lines of
+that file left out, as loop_history's are. Why values: "no run history" when the file isn't there (an unknown
+project included), "unreadable" when it can't be read, and "no runs in window" when none started in it.
+--until and --history-project are refused without --local-timings, and --project with it.
 
 A section whose source is missing or can't be read is {"value": null, "why": ...}, and the why names
 the kind of problem, never a path or an error's text. The script still exits 0. status.json keeps
@@ -986,24 +1007,31 @@ def stage_lines(root, since):
     return counted
 
 
+def line_minutes(lines, field, name):
+    """The minutes in the lines' `field` seconds for name, one for each line that has them. Only a whole number in
+    a dict `field` counts."""
+    minutes = []
+    for line in lines:
+        spent = line.get(field)
+        seconds = spent.get(name) if isinstance(spent, dict) else None
+        if not isinstance(seconds, int) or isinstance(seconds, bool):
+            continue
+        try:
+            value = float(seconds) / 60
+        except OverflowError:  # a whole number too big for a float
+            continue
+        # json.loads() takes NaN, which json.dumps() would print as invalid JSON.
+        if math.isfinite(value):
+            minutes.append(value)
+    return minutes
+
+
 def minute_medians(lines, field, names):
     """For each of names, the median minutes of the lines' `field` seconds for it, and how many lines that is. Only
     a whole number in a dict `field` counts."""
     out = {}
     for name in names:
-        minutes = []
-        for line in lines:
-            spent = line.get(field)
-            seconds = spent.get(name) if isinstance(spent, dict) else None
-            if not isinstance(seconds, int) or isinstance(seconds, bool):
-                continue
-            try:
-                value = float(seconds) / 60
-            except OverflowError:  # a whole number too big for a float
-                continue
-            # json.loads() takes NaN, which json.dumps() would print as invalid JSON.
-            if math.isfinite(value):
-                minutes.append(value)
+        minutes = line_minutes(lines, field, name)
         out[name] = {"median_minutes": rounded(median(minutes)), "issues": len(minutes)}
     return out
 
@@ -1194,6 +1222,77 @@ def loop_history(root, since, today):
                    more_than_one_round=sum(1 for run in on.get(d, []) if (run["rounds"] or 0) > 1))
               for d in days(since, today)]
     return {"runs": runs, "by_day": by_day, "by_outcome": outcome_counts(runs), "skipped_lines": skipped}
+
+
+def timing_stats(lines, field, names):
+    """For each of names, how many of the lines have whole seconds for it in `field`, and their minutes' sum,
+    median and 90th percentile to 1 decimal, each null when none has."""
+    out = {}
+    for name in names:
+        minutes = line_minutes(lines, field, name)
+        out[name] = {"runs": len(minutes), "sum_minutes": rounded(sum(minutes)) if minutes else None,
+                     "median_minutes": rounded(median(minutes)), "p90_minutes": rounded(percentile_90(minutes))}
+    return out
+
+
+def repeat_cause(tests, verdicts, reasons, at):
+    """Why the round after round `at` (0-based) ran: the tests failed, which comes first; the tests passed and the
+    review said FIX with its reasons listed, however many; or unknown, for anything else, a replan's tests passed
+    with a PASS among them."""
+    if tests[at] == "failed":
+        return "tests_failed"
+    if tests[at] == "passed" and verdicts[at] == "FIX" and isinstance(reasons[at], list) and reasons[at]:
+        return "review_fix"
+    return "unknown"
+
+
+def repeat_rounds(lines):
+    """The rounds the lines' runs repeated, by cause. A run of N rounds repeats max(N-1, 0) times, each counted once
+    by the round before it, read from the same place in its tests, verdicts and fix_reasons. The last round is never
+    read. A round those lists don't reach, or all three when one isn't a list or their lengths differ, is unknown.
+    A run whose rounds isn't a whole number of 0 or more adds nothing, and isn't in runs."""
+    causes = {"tests_failed": 0, "review_fix": 0, "unknown": 0}
+    runs = 0
+    for line in lines:
+        rounds = line.get("rounds")
+        if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
+            continue
+        runs += 1
+        repeats = max(rounds - 1, 0)
+        tests, verdicts, reasons = line.get("tests"), line.get("verdicts"), line.get("fix_reasons")
+        aligned = (all(isinstance(found, list) for found in (tests, verdicts, reasons))
+                   and len(tests) == len(verdicts) == len(reasons))
+        known = min(repeats, len(tests)) if aligned else 0  # never a loop of `rounds` steps, which could be huge
+        for at in range(known):
+            causes[repeat_cause(tests, verdicts, reasons, at)] += 1
+        causes["unknown"] += repeats - known
+    return {"runs": runs, "repeats": sum(causes.values()), "by_cause": causes}
+
+
+def local_timings(root, since, until, project=None):
+    """Stage and VALIDATE-part times, and repeated rounds by cause, from one history.jsonl alone: the factory's
+    with no project, else that project's, chosen from history_paths() by its prefix, so project never becomes part
+    of a path. A run counts when its `started` date is from since to until, both included. No gh call, no cache."""
+    want = "" if project is None else project + "/"
+    paths = [path for prefix, path in history_paths(root) if prefix == want]
+    if not paths:
+        return missing("no run history")
+    try:
+        text = paths[0].read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return missing("unreadable")
+    selected, skipped = [], 0
+    for raw in text.splitlines():
+        line = history_line(raw)
+        if line is None:
+            skipped += 1
+        elif isinstance(line.get("started"), str) and since <= line["started"][:10] <= until:
+            selected.append(line)
+    if not selected:
+        return missing("no runs in window")
+    return {"runs": len(selected), "stages": timing_stats(selected, "step_seconds", STAGE_STEPS),
+            "validate_parts": timing_stats(selected, "validate_seconds", VALIDATE_PARTS),
+            "repeats": repeat_rounds(selected), "skipped_lines": skipped}
 
 
 def loop_rules(root, since, prs):
@@ -1529,7 +1628,25 @@ def main(argv=None, root=ROOT, projects_dir=TRANSCRIPTS):
     parser.add_argument("--since", type=since_date, default=(today - datetime.timedelta(days=14)).isoformat(),
                         help="the first day to count, as YYYY-MM-DD (default: 14 days ago)")
     parser.add_argument("--project", help="print only waits, for this project's issues, by its folder under projects/")
+    parser.add_argument("--local-timings", action="store_true",
+                        help="print only stage times and repeated rounds, from local run history alone")
+    parser.add_argument("--until", type=since_date,
+                        help="with --local-timings, the last day to count, as YYYY-MM-DD (default: today)")
+    parser.add_argument("--history-project",
+                        help="with --local-timings, that project's history alone, by its folder under projects/")
     args = parser.parse_args(argv)
+    if not args.local_timings:
+        for flag, value in (("--until", args.until), ("--history-project", args.history_project)):
+            if value is not None:
+                parser.error("{} needs --local-timings".format(flag))
+    elif args.project is not None:
+        parser.error("--project and --local-timings don't go together: use --history-project")
+    if args.local_timings:
+        until = args.until or today.isoformat()
+        print(json.dumps({"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": args.since,
+                          "until": until, "project": args.history_project,
+                          "local_timings": local_timings(root, args.since, until, args.history_project)}, indent=2))
+        return 0
     if args.project:
         print(json.dumps({"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": args.since,
                           "project": args.project, "waits": waits(root, args.since, args.project)}, indent=2))
