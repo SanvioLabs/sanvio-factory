@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-16: The whole suite runs on Windows in CI
+
+CI has a new job, `suite on windows (python 3.13)`, that runs every test on `windows-latest` on each pull request and push to `main`. It doesn't block a merge yet: when tests fail the job still passes, and its run summary lists the failing tests grouped by module, with the full output kept as an artifact for 30 days. It measures what #1052 fixes, so the starter passes on Windows itself and a copy there no longer needs its own skip list. The existing `loop on windows` job is unchanged.
+
+Files: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), `CHANGELOG.md`.
+
+**Do:** nothing. If your copy runs on Windows and skips starter tests with a list of its own, keep it until #1052 lands, then delete it.
+
 ## 2026-12-16: respond-to-review triages findings by severity and worth
 
 The [`respond-to-review`](skills/respond-to-review/SKILL.md) skill no longer proposes a fix for every

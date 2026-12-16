@@ -64,8 +64,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 scripts/check_mod_versions.py "origin/${{ github.base_ref }}"
 
-  # The loop's lock, signals and agent stops on a real Windows (#480). The rest of
-  # the suite doesn't run there yet.
+  # The loop's lock, signals and agent stops on a real Windows (#480). The whole
+  # suite runs there too, in windows-suite below, without blocking a merge yet.
   windows:
     name: loop on windows (python 3.13)
     runs-on: windows-latest
@@ -78,6 +78,64 @@ jobs:
           python-version: "3.13"
       - name: The loop's Windows tests
         run: python -m unittest tests.test_loop_windows
+
+  # The whole suite on Windows (#1051), to list what fails there before #1052 fixes it by cause. It never
+  # blocks a merge: the test step carries on when tests fail, so the job stays green and the loop's grade
+  # and a merge that waits for green checks aren't held, and the failures go to the run's summary instead.
+  # Not a required check. #1052 drops the carry-on and makes it required once the suite passes.
+  windows-suite:
+    name: suite on windows (python 3.13)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The whole suite
+        id: suite
+        continue-on-error: true
+        # Short of the job's 60, so a test that hangs still leaves the output for the summary.
+        timeout-minutes: 50
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s tests -v > windows-suite.txt 2>&1
+      - name: Failures by module
+        if: always()
+        shell: bash
+        run: |
+          python - windows-suite.txt >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import collections, re, sys
+          text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          failed = re.findall(r"^(FAIL|ERROR): (\S+) \(([^)]*)\)", text, re.M)
+          groups = collections.defaultdict(list)
+          for kind, name, where in failed:
+              # A module that didn't import shows as unittest.loader._FailedTest.<module>.
+              module = "import failed: " + name if where.startswith("unittest.loader") else ".".join(where.split(".")[:2])
+              groups[module].append("{} {} ({})".format(kind, name, where))
+          ran = re.findall(r"^Ran \d+ tests? in .*$", text, re.M)
+          outcome = re.findall(r"^(?:OK|FAILED)\b.*$", text, re.M)
+          print("## The whole suite on Windows (#1051)\n")
+          print(ran[-1] if ran else "No `Ran` line: the run was cut off. Its last lines:\n\n```\n"
+                + "\n".join(text.splitlines()[-15:]) + "\n```")
+          print("\n" + (outcome[-1] if outcome else "") + "\n")
+          print("{} failing or erroring tests in {} modules.\n".format(len(failed), len(groups)))
+          for module, tests in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
+              print("<details><summary>{} ({})</summary>\n\n```".format(module, len(tests)))
+              print("\n".join(tests))
+              print("```\n</details>\n")
+          PY
+      - name: The full output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-suite-output
+          path: windows-suite.txt
+          retention-days: 30
 
   # The TypeScript example on the lowest Node it supports. The last step runs its
   # Python test here, where Node is new enough that the test can't skip.
