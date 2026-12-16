@@ -1538,6 +1538,11 @@ elif "You are the reviewer" in prompt:
     if os.path.exists(os.path.join(state, "reviewer-commits")):
         import subprocess
         subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "reviewer"], check=True)
+    # reviewer-stages has it stage a new file, which the loop's discard of a reader's edits leaves in the index (#1047).
+    if os.path.exists(os.path.join(state, "reviewer-stages")):
+        import subprocess
+        open("staged.txt", "w").write("x")
+        subprocess.run(["git", "add", "staged.txt"], check=True)
     # review-exit-codes holds an exit code a line, and each review takes the first: it prints its text, then exits
     # with that code, where 0, or no line left, is a normal exit (#1047). review-exit-codes-issue-N is for the
     # worktree of issue N alone.
@@ -4852,8 +4857,8 @@ class TestAPass(unittest.TestCase):
                          ("blocked", [], [], []))
         self.assertEqual(self.status()["issues"][0]["state"], "blocked")
 
-    def test_a_reviewer_retry_never_follows_a_timeout_or_a_refusal(self):
-        for code in (124, 125):
+    def test_a_reviewer_retry_never_follows_a_timeout_a_refusal_or_a_reviewer_that_cant_start(self):
+        for code in (124, 125, 126):
             with self.subTest(code=code):
                 self.tearDown()
                 self.setUp()
@@ -4904,6 +4909,38 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(self.retry_lines(), [])
         self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
                       self.comments()[-1])
+        self.assertEqual(self.prs_opened(), [])
+
+    def test_a_reviewer_retry_doesnt_run_when_the_reviewer_left_a_change_staged(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "reviewer-stages").write_text("")  # the head stays put: only the index differs
+        self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.review_rounds(), [1])
+        self.assertEqual(self.retry_lines(), [])
+        self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
+                      self.comments()[-1])
+        self.assertEqual(self.prs_opened(), [])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_doesnt_run_after_a_ctrl_c(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        original = loop.Loop.agent
+
+        def agent(this, which, *args, **kwargs):
+            found = original(this, which, *args, **kwargs)
+            if kwargs.get("step") == "review":
+                this.interrupted.set()  # after the first review's own check, as a Ctrl-C between the two would be
+            return found
+
+        with mock.patch.object(loop.Loop, "agent", agent):
+            self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.review_rounds(), [1])
+        # Logged only past the check: without it, the retry would get as far as its own agent's.
+        self.assertEqual(self.retry_lines(), [])
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertFalse(any("BLOCKED" in l for l in self.lines()), self.lines())
         self.assertEqual(self.prs_opened(), [])
 
     def test_a_reviewer_retry_doesnt_run_over_the_budget(self):
