@@ -5299,6 +5299,21 @@ class TestAPass(unittest.TestCase):
         self.assertTrue(git(self.work, "replace", "-l").stdout.strip())
         self.assert_held_before_the_push("company/COMPANY.md")
 
+    def test_a_company_record_in_a_parentless_commit_is_held_under_log_showroot_false(self):
+        # A commit with no parent that adds the record, merged in keeping the branch's own tree: --cc leaves the merge
+        # out, the tip has no record, and with log.showRoot false git log prints no paths for a root commit unless
+        # it's given --root. The push still sends the root commit.
+        self.ignore_company()
+        self.build_writes(
+            "!git config log.showRoot false",
+            "!b=$(echo x | git hash-object -w --stdin) && t=$(printf '100644 blob %s\\tCOMPANY.md\\n' $b | git mktree)"
+            " && r=$(printf '040000 tree %s\\tcompany\\n' $t | git mktree) && c=$(git commit-tree -m root $r)"
+            " && git merge -q --allow-unrelated-histories -s ours --no-edit $c")
+        self.go()
+        self.assert_held_before_the_push("company/COMPANY.md")
+        roots = git(self.work, "rev-list", "--max-parents=0", "main..loop/issue-12").stdout.split()
+        self.assertEqual(len(roots), 1)
+
     def test_a_company_record_behind_a_moved_origin_ref_is_blocked_before_any_commit(self):
         # The base's remote-tracking ref moved to the record's commit, and a tag the short name origin/main finds
         # first put there too: a cut read from either is the record's own commit, against which the index shows
@@ -6854,6 +6869,38 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(row["pushed"], sha)
         self.assertNotIn("update_tried", row)
         self.assertEqual(self.pr_comments(), [])
+
+    def test_a_changelog_merge_that_a_replace_ref_gives_a_company_record_is_not_pushed(self):
+        # A replace ref in the clone swaps the pushed commit for one whose tree also holds a record, so the merge's
+        # checkout reads it and the merge commit carries it, though neither real parent has it (#1022).
+        tree, before = self.changelog_conflict()
+        run = lambda *args, **kw: subprocess.run(["git", *args], cwd=self.work, capture_output=True, text=True,
+                                                 check=True, **kw).stdout.strip()
+        blob = run("hash-object", "-w", "--stdin", input="a record\n")
+        inner = run("mktree", input="100644 blob {}\tx.md\n".format(blob))
+        entries = run("ls-tree", before + "^{tree}") + "\n040000 tree {}\tcompany\n".format(inner)
+        swapped = run("commit-tree", "-p", before + "^", "-m", "swapped", run("mktree", input=entries))
+        run("replace", before, swapped)
+        (tree / "company").mkdir()
+        (tree / "company" / "x.md").write_text("a record\n")  # as the swapped commit has it, so the worktree is clean
+        git(tree, "reset", "-q")  # and the index, read through the replace ref as the loop's own git reads it
+        self.go()
+        self.assertEqual(git(self.origin, "rev-parse", "loop/issue-12").stdout.strip(), before)
+        self.assertEqual(self.status()["issues"][0]["pushed"], before)
+        errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
+        self.assertTrue(any("company/x.md" in l and "nothing was pushed" in l for l in errors), self.lines())
+
+    def test_a_changelog_merge_reads_the_base_by_its_full_name_not_a_tag_that_shadows_it(self):
+        # With core.warnAmbiguousRefs off, the short name origin/main finds a tag of that name first and says
+        # nothing, so the merge would take the tag's commit for the base's.
+        tree, before = self.changelog_conflict()
+        base = git(self.origin, "rev-parse", "main").stdout.strip()
+        git(self.work, "config", "core.warnAmbiguousRefs", "false")
+        git(self.work, "tag", "origin/main", base + "~1")
+        self.assertEqual(self.go(), 0)
+        merged = git(self.origin, "rev-parse", "loop/issue-12").stdout.strip()
+        self.assertNotEqual(merged, before)
+        self.assertEqual(git(self.origin, "log", "-1", "--format=%P", merged).stdout.split(), [before, base])
 
     def test_a_changelog_only_conflict_is_merged_and_pushed_with_the_branchs_entry_on_top(self):
         tree, before = self.changelog_conflict()
@@ -11983,6 +12030,15 @@ class TestRoundOnOpenPullRequest(unittest.TestCase):
         self.go()
         self.assertNotIn("NEWEST-REVIEW-PHRASE", (self.state / "plan-prompt").read_text())
         self.assertFalse(any("fork/pull/9" in l for l in self.lines()), self.lines())
+
+    def test_a_failed_push_is_logged_on_one_line(self):
+        # git's message runs over several lines, some as short as "hint:", and loop.log keeps one entry a line.
+        self.push_from_other()
+        self.open_pr(self.pr(number=9, url="https://example.test/fork/pull/9", isCrossRepository=True))
+        self.go()
+        raw = self.raw_lines()
+        self.assertTrue(any("push failed" in l for l in raw), raw)
+        self.assertTrue(all(re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d \S+ [A-Z]+ ", l) for l in raw), raw)
 
     def test_a_pull_request_whose_head_isn_t_origin_s_branch_blocks_and_pushes_nothing(self):
         before = self.push_from_other()

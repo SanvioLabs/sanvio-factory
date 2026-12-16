@@ -8620,8 +8620,11 @@ class Loop:
         sends even if the branch moves in between. Raises CompanyCheckFailed when git can't say."""
         base_sha = self.company_base_tip(base)
         cut = self.company_base(sha, base_sha)
-        code, logged = self.git(*NO_REPLACE, "log", "--cc", "--name-only", "--no-renames", "--diff-filter=d", "-z",
-                                "--format=", "{}..{}".format(base_sha, sha), "--")
+        # --root and --no-show-signature over the user's log.showRoot and log.showSignature: a parentless commit's
+        # paths are listed whatever the config says, and no signature text lands among the paths.
+        code, logged = self.git(*NO_REPLACE, "log", "--root", "--no-show-signature", "--cc", "--name-only",
+                                "--no-renames", "--diff-filter=d", "-z", "--format=", "{}..{}".format(base_sha, sha),
+                                "--")
         if code != 0:
             raise CompanyCheckFailed(code)
         code, tip = self.git(*NO_REPLACE, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", cut, sha,
@@ -11784,7 +11787,7 @@ class Loop:
         if code != 0:
             if reopened:
                 self.hold_pr(reopened["url"], number, True)  # not ready: the issue blocks
-            return self.block(number, "push failed: " + out.strip()[:200])
+            return self.block(number, "push failed: " + " ".join(out.split())[:200])  # one line in loop.log
         self.mark(number, pushed=sha)  # tidy() needs it if the pull request is rebased
         if self.cfg.get("fork") is not None:
             self.mark(number, pushed_to="fork")  # the merge pass pushes only to a pull request that came from it
@@ -12101,7 +12104,8 @@ class Loop:
     def update_pr(self, row, tree):
         """Look at one pull request, and merge only when every check says the merge is the loop's to make."""
         number, base = row["number"], self.cfg["base"]
-        branch, remote = "loop/issue-{}".format(number), "origin/" + base
+        # By its full name: a tag or branch called origin/<base> would win the short name (#1022).
+        branch, remote = "loop/issue-{}".format(number), "refs/remotes/origin/" + base
         nested = self.nested_git(tree) if self.caller() else []
         if nested:
             raise GitTampered("an earlier run", nested)
@@ -12219,10 +12223,21 @@ class Loop:
                                                "but the tests failed, so it pushed nothing.\n\n{}".format(base, shown))
             if self.git("rev-parse", "HEAD", cwd=tree)[1].strip() != merge:
                 return self.log("ERROR", UPDATE_FAILED + "the test command moved HEAD", number)
+            if self.project is None:
+                # The factory's own issues: the merge is checked as scale() checks a round's commit, since a
+                # replace ref in the clone can make the merge's tree carry what neither real parent has (#1022).
+                try:
+                    held = self.company_history(merge, base)
+                except CompanyCheckFailed as failed:
+                    return self.log("ERROR", UPDATE_FAILED + "the check for company/ couldn't run (git exit {}), so "
+                                    "nothing was pushed".format(failed.code), number)
+                if held:
+                    return self.log("ERROR", UPDATE_FAILED + "the merge adds or changes {} under company/, so "
+                                    "nothing was pushed".format(path_list(held)), number)
             code, out = self.git(*NO_HOOKS, "push", "-q", self.remote(), "{}:refs/heads/{}".format(merge, branch),
                                  cwd=tree)
             if code != 0:
-                return self.log("ERROR", UPDATE_FAILED + out.strip()[:200], number)
+                return self.log("ERROR", UPDATE_FAILED + " ".join(out.split())[:200], number)
             self.mark(number, pushed=merge)
             # The push happened whatever this does, so the line and the comment below still go out.
             code, out = self.git(*NO_HOOKS, "branch", "-f", branch, merge)
