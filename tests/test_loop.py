@@ -74,6 +74,9 @@ EM_DASH = chr(0x2014)  # a code point, so this file passes its own check
 STALE = ("- STALE scripts/loop.py changed since this run started; "
          "run python3 scripts/loop.py stop, then start it again to use it")
 RETRO_LOG = Path(__file__).resolve().parent / "fixtures" / "retro_session.jsonl"  # a made-up session log
+# The Python stand-ins read and write their files as UTF-8, as on a Mac: Windows' default would refuse a pull
+# request body's → (#1052).
+os.environ.setdefault("PYTHONUTF8", "1")
 PLANNER_ON_THE_TESTER = ("A separate agent writes the tests for the acceptance criteria after this plan, in new files "
                          "of its own. Don't plan those tests. Name the functions, their signatures and the files "
                          "those tests will need to import.")

@@ -767,7 +767,7 @@ class TokenCommandOnWindows(unittest.TestCase):
 
 
 class LogLine(unittest.TestCase):
-    """A log line carries no \\r, so what a Windows tool said can't split one event across two lines (#1052)."""
+    """One event, one log line: a failure's output, or a Windows tool's \\r\\n, never splits it (#1052)."""
 
     def test_a_crlf_in_the_text_leaves_no_cr_in_the_log(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -778,6 +778,6 @@ class LogLine(unittest.TestCase):
             data = (Path(tmp) / "loop.log").read_bytes()
         self.assertNotIn(b"\r\n" if os.name != "nt" else b"\r\r", data)
         lines = data.decode("utf-8").splitlines()
-        self.assertEqual(len(lines), 2, lines)
-        self.assertTrue(lines[0].split()[1:3] == ["#12", "WARN"], lines)
-        self.assertEqual(lines[1], "retry later")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(lines[0].split()[1:3], ["#12", "WARN"])
+        self.assertTrue(lines[0].endswith("gh said: HTTP 502  retry later "), lines)

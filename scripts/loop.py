@@ -7000,9 +7000,9 @@ class Loop:
     def log(self, step, text, number=None):
         """One line per event: time, issue, step, detail. The whole monitor is tail -f."""
         who = "#{}".format(number) if number else "-"
-        # No \r: Windows tools end their lines with \r\n, and a reader that splits lines on \r, as Python's
-        # splitlines() does, would read the tail of one event as a line of its own (#1052).
-        text = str(text).replace("\r\n", "\n").replace("\r", "")
+        # One line: a failure's output, such as a traceback, would otherwise put the tail of one event on lines
+        # of their own, and Windows tools end theirs with \r\n, which splitlines() also splits at (#1052).
+        text = " ".join(str(text).replace("\r", "\n").split("\n"))
         line = "{} {} {} {}".format(datetime.now().isoformat(timespec="seconds"), who, step, text)
         with self.write_lock:
             with open(self.dir / "loop.log", "a", encoding="utf-8") as handle:
