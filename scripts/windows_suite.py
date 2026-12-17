@@ -13,6 +13,7 @@ grouped by the last line of their traceback (the cause, as near as a line says i
 piece. It exits 1 when anything failed or timed out, else 0.
 """
 import argparse
+import ast
 import collections
 import concurrent.futures
 import os
@@ -26,6 +27,9 @@ TESTS = ROOT / "tests"
 # A module with more test classes than this is split by class, SHARDS pieces at most.
 SPLIT_OVER = 20
 SHARDS = 8
+# A class with more tests than this, all its own, runs in pieces of its own, by test name: on Windows test_loop's
+# TestAPass alone runs past a piece's timeout (#1052).
+TESTS_PER_PIECE = 150
 
 # A result, on the test's own line or, where the test has a docstring, on the line after it.
 RESULT = re.compile(r"^(\S+) \(([\w.]+)\)(?: \.\.\. |\n[^\n]*? \.\.\. )"
@@ -42,21 +46,50 @@ BOOT = ("import faulthandler, sys, unittest\n"
         "unittest.main(module=None)\n")
 
 
+def big_classes(text):
+    """{class: [its test methods]} for each class in a module's text with more than TESTS_PER_PIECE tests, all
+    defined in its own body on a plain TestCase, so its names say every test it runs."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return {}
+    found = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        plain = all(ast.unparse(base) in ("unittest.TestCase", "TestCase") for base in node.bases)
+        names = [item.name for item in node.body
+                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test")]
+        if plain and len(names) > TESTS_PER_PIECE:
+            found[node.name] = names
+    return found
+
+
 def pieces(tests=TESTS):
-    """(name, [discover args]) for each piece of the suite: a module whole, or a large one by class."""
+    """(name, [discover args]) for each piece of the suite: a module whole, or a large one by class, with a class
+    of more than TESTS_PER_PIECE tests in pieces of its own by test name."""
     out = []
     for path in sorted(tests.glob("test_*.py")):
         module = path.stem
         args = ["-p", path.name]
-        classes = re.findall(r"^class (\w+)\(", path.read_text(encoding="utf-8", errors="replace"), re.M)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        classes = re.findall(r"^class (\w+)\(", text, re.M)
         if len(classes) <= SPLIT_OVER:
             out.append((module, args))
             continue
+        big = big_classes(text)
+        rest = [cls for cls in classes if cls not in big]
         for n in range(SHARDS):
-            chosen = classes[n::SHARDS]
+            chosen = rest[n::SHARDS]
             if chosen:
                 keys = [word for cls in chosen for word in ("-k", "{}.{}.".format(module, cls))]
                 out.append(("{}[{}]".format(module, n + 1), args + keys))
+        for cls, names in big.items():
+            count = -(-len(names) // TESTS_PER_PIECE)
+            for n in range(count):
+                # With a *, unittest matches the pattern against the whole test id, so each names one test.
+                keys = [word for name in names[n::count] for word in ("-k", "*.{}.{}".format(cls, name))]
+                out.append(("{}[{} {}/{}]".format(module, cls, n + 1, count), args + keys))
     return out
 
 

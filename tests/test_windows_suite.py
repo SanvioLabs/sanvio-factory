@@ -82,6 +82,32 @@ class Pieces(unittest.TestCase):
         self.assertEqual(dict(got)["test_small"], ["-p", "test_small.py"])
 
 
+    def test_a_class_past_tests_per_piece_runs_in_pieces_of_its_own_each_test_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            count = windows_suite.TESTS_PER_PIECE * 2 + 1
+            body = "".join("    def test_{}(self):\n        pass\n".format(n) for n in range(count))
+            small = "".join("class T{}(unittest.TestCase):\n    def test_x(self):\n        pass\n".format(n)
+                            for n in range(windows_suite.SPLIT_OVER))
+            mixin = "class Mixed(Base, unittest.TestCase):\n" + body
+            (tests / "test_big.py").write_text("import unittest\nclass Huge(unittest.TestCase):\n" + body + small
+                                               + mixin, encoding="utf-8")
+            got = dict(windows_suite.pieces(tests))
+        own = [name for name in got if name.startswith("test_big[Huge ")]
+        self.assertEqual(own, ["test_big[Huge 1/3]", "test_big[Huge 2/3]", "test_big[Huge 3/3]"])
+        keys = [arg for name in own for arg in got[name] if arg.startswith("*.")]
+        self.assertEqual(sorted(keys), sorted("*.Huge.test_{}".format(n) for n in range(count)))
+        sharded = [arg for name, args in got.items() if name not in own for arg in args]
+        self.assertNotIn("test_big.Huge.", sharded)
+        self.assertIn("test_big.Mixed.", sharded)  # a class that may inherit tests keeps running whole
+
+    def test_a_name_pattern_with_a_star_selects_that_test_alone(self):
+        loader = unittest.TestLoader()
+        loader.testNamePatterns = ["*.Case.test_a"]
+        case = type("Case", (unittest.TestCase,), {"test_a": lambda self: None, "test_a_b": lambda self: None,
+                                                    "__module__": "m"})
+        self.assertEqual(loader.getTestCaseNames(case), ["test_a"])
+
 class Summary(unittest.TestCase):
     def test_a_timeout_names_where_it_hung_and_causes_are_grouped_most_first(self):
         hung = windows_suite.read("test_h (test_y.T.test_h) ... ")
