@@ -1074,6 +1074,7 @@ class ARun(OnTheFake):
     WRITES = {"create_pull_request", "update_work_item", "add_comment", "create_thread"}
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # the loop starts its agent, claude, by name
         super().setUp()
         import test_loop  # noqa: E402 (its fixtures: the stand-in agent and the harness's rules)
         tmp = Path(self.tmp.name)

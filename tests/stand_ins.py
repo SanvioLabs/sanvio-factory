@@ -10,6 +10,10 @@ the path Windows does. A gh written for /bin/sh is run by a Python wrapper, thro
 PATH as well, for a shell line that starts gh by name, which Git's bash finds on Windows too. Any other stand-in
 on Windows is only a script: a test that starts one by name there skips, through skip_on_windows().
 
+So that a test whose stand-in Windows can't find never reaches the real program instead, importing this module
+on Windows takes off PATH each folder holding an agent the loop starts by name (REAL_AGENTS): such a test fails or
+skips rather than starting a real, signed-in agent session.
+
 bash() is the bash a test runs a skill's shell command with. On Windows, a bare "bash" starts WSL's
 System32\\bash.exe, which CreateProcess finds before PATH and whose errors come back in UTF-16, so it is Git's
 bash instead, or the test is skipped.
@@ -91,6 +95,24 @@ def command_line(*words, windows=None):
 
 
 GH_STANDIN = "SANVIO_GH_STANDIN"  # scripts/loop.py's GH_STANDIN (#1059): the file its gh_argv() runs for gh
+# The agents scripts/loop.py starts by name (its AGENT_NAMES, kiro as kiro-cli). On Windows a stand-in for one isn't
+# found by name, and a real one on PATH would run in its place, signed in, on the test's prompts.
+REAL_AGENTS = ("claude", "codex", "ollama", "kiro-cli", "opencode", "copilot", "goose")
+
+
+def without_real_agents(path_value, windows=None, which=shutil.which):
+    """path_value without each folder holding one of REAL_AGENTS, by any PATHEXT name, on Windows; unchanged
+    elsewhere, where a stand-in first on PATH is found before them."""
+    if not ((os.name == "nt") if windows is None else windows):
+        return path_value
+    parts = (path_value or "").split(";")  # Windows' PATH separator, whatever this OS's is
+    return ";".join(part for part in parts if not (part and any(which(name, path=part) for name in REAL_AGENTS)))
+
+
+if os.name == "nt":
+    os.environ["PATH"] = without_real_agents(os.environ.get("PATH", ""))
+
+
 # Programs that install on Windows as a .cmd, which the scripts find with shutil.which and run by the path it gives:
 # the Azure CLI is az.cmd. Their stand-in gets a .cmd beside it there, a line of text, so the same lookup finds it.
 CMD_STAND_INS = ("az",)

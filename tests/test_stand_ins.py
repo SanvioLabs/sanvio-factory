@@ -226,3 +226,23 @@ class CmdStandIn(unittest.TestCase):
         self.assertEqual(stand_ins.install(self.folder, "tmux", "#!/bin/sh\n", windows=True), self.folder / "tmux")
         self.assertFalse((self.folder / "az.cmd").exists())
         self.assertFalse((self.folder / "tmux.cmd").exists())
+
+
+class RealAgentsOffPath(unittest.TestCase):
+    """On Windows a folder holding a real agent comes off PATH, so a stand-in it can't find never gives way to it."""
+
+    def test_on_windows_a_folder_holding_an_agent_is_dropped_and_the_rest_kept_in_order(self):
+        held = {r"C:\Users\x\.local\bin": "claude", r"C:\npm": "codex"}
+        which = lambda name, path: path if held.get(path) == name else None  # noqa: E731
+        value = r"C:\Git\cmd;C:\Users\x\.local\bin;C:\Python;C:\npm"
+        self.assertEqual(stand_ins.without_real_agents(value, windows=True, which=which), r"C:\Git\cmd;C:\Python")
+
+    def test_elsewhere_path_is_left_alone(self):
+        value = os.pathsep.join(["/usr/local/bin", "/usr/bin"])
+        self.assertEqual(stand_ins.without_real_agents(value, windows=False, which=lambda name, path: path), value)
+
+    def test_every_agent_the_loop_starts_by_name_is_covered(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import loop
+        names = {"kiro-cli" if name == "kiro" else name for name in loop.AGENT_NAMES}
+        self.assertEqual(names, set(stand_ins.REAL_AGENTS))
