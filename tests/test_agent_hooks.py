@@ -1,4 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
+import contextlib
+import io
 import json
 import os
 import re
@@ -1201,6 +1203,260 @@ class HeadlessPrivate(unittest.TestCase):
         self.assertIn("*.git/", (ROOT / ".gitignore").read_text().splitlines())
 
 
+class LoopAgentPrivate(unittest.TestCase):
+    """A loop agent and the factory's own private folders (#1033): company/, local-data/, .inbox/ and factories/
+    stay out of its reach, from its worktree, which sits outside the factory's folder; the worktree's own files,
+    a project's company/ among them, and a person's session are as before."""
+
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="loop-private-")))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "factory"
+        for folder in guard.PRIVATE_FOLDERS:
+            (self.root / folder).mkdir(parents=True)
+            (self.root / folder / "x.md").write_text("private")
+        self.tree = self.tmp / "loop" / "issue-1"
+        (self.tree / "company").mkdir(parents=True)
+        (self.tree / "company" / "x.md").write_text("the project's own")
+        for patcher in (mock.patch.object(guard, "ROOT", str(self.root)),
+                        mock.patch.dict(os.environ, dict(interactive_env(), SANVIO_UNATTENDED="1"), clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def ask(self, tool, **tool_input):
+        return guard.decide({"tool_name": tool, "tool_input": tool_input, "cwd": str(self.tree)})
+
+    def private(self, folder):
+        return ("deny", guard.UNATTENDED_PRIVATE.format(folder))
+
+    def test_each_private_folder_is_refused_to_the_file_tools(self):
+        for folder in guard.PRIVATE_FOLDERS:
+            for tool in ("Read", "Edit", "Write"):
+                self.assertEqual(self.ask(tool, file_path=str(self.root / folder / "x.md")), self.private(folder),
+                                 (tool, folder))
+
+    def test_any_letter_case_and_a_link_are_refused(self):
+        self.assertEqual(self.ask("Read", file_path=str(self.root / "Company" / "x.md")), self.private("company"))
+        self.assertEqual(self.ask("Read", file_path=str(self.root / "LOCAL-DATA" / "x.md")),
+                         self.private("local-data"))
+        (self.tree / "notes.md").symlink_to(self.root / "company" / "x.md")
+        self.assertEqual(self.ask("Read", file_path="notes.md"), self.private("company"))
+
+    def test_a_shell_command_naming_a_private_folder_is_refused(self):
+        for command in ("cat {}/company/x.md".format(self.root), "cat ../../factory/company/x.md",
+                        "grep -r token {}/.inbox".format(self.root), "cp {}/factories/x.md .".format(self.root)):
+            self.assertEqual(self.ask("Bash", command=command)[0], "deny", command)
+            self.assertIn("doesn't read the factory's", self.ask("Bash", command=command)[1], command)
+
+    def test_a_search_in_or_above_the_factory_is_refused(self):
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.root / "company")), self.private("company"))
+        self.assertEqual(self.ask("Glob", pattern="{}/company/*".format(self.root)), self.private("company"))
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.root)), above)
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.tmp)), above)
+        self.assertEqual(self.ask("Glob", pattern="**/*.md", path=str(self.root)), above)
+        self.assertEqual(self.ask("Glob", pattern="{}/*".format(self.root)), above)
+        self.assertEqual(self.ask("Glob", pattern="../../*/company/*"), above)
+
+    def test_a_parent_folder_in_another_letter_case_is_still_the_factory(self):
+        # A case-insensitive disk opens the file whatever case names the folders above the factory, and realpath
+        # keeps the case it's given (#1033 review): the private folders and the root are matched by identity, and
+        # by case-folded name where the disk can't say.
+        upper = str(self.root).upper()
+        self.assertEqual(self.ask("Read", file_path=upper + "/company/x.md"), self.private("company"))
+        self.assertEqual(self.ask("Grep", pattern="x", path=upper), ("deny", guard.UNATTENDED_ABOVE))
+        self.assertEqual(self.ask("Bash", command="cat {}/COMPANY/x.md".format(upper))[0], "deny")
+        # A private folder that isn't there yet has no identity to match: its case-folded name still counts.
+        shutil.rmtree(self.root / "factories")
+        self.assertEqual(self.ask("Write", file_path=str(self.root / "FACTORIES" / "new.md")),
+                         self.private("factories"))
+        firmlink = "/System/Volumes/Data" + str(self.root)
+        if os.path.isdir(firmlink):  # macOS: the same folder by a second name realpath doesn't fold
+            self.assertEqual(self.ask("Read", file_path=firmlink + "/company/x.md"), self.private("company"))
+            self.assertEqual(self.ask("Grep", pattern="x", path=firmlink), ("deny", guard.UNATTENDED_ABOVE))
+
+    def test_a_shell_command_naming_the_home_folder_or_the_factory_itself_runs(self):
+        # #1033 review: ~ and $HOME are above the factory, and a build names them all the time, so only a path in
+        # a private folder is refused in a command. Claude Code's deny rules and sandbox hold the rest.
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            for command in ("echo $HOME", "ls ~", "cd ~ && ls", "HOME=$HOME npm test", "cp x.txt ~/Documents",
+                            "ls {}".format(self.root), "node -e '1 // 2'"):
+                self.assertIsNone(self.ask("Bash", command=command), command)
+            self.assertEqual(self.ask("Bash", command="cat $HOME/factory/company/x.md"), self.private("company"))
+            self.assertEqual(self.ask("Bash", command="cat ~/factory/.inbox/x.md"), self.private(".inbox"))
+
+    def test_a_glob_that_starts_at_the_top_with_a_wildcard_is_read_from_there(self):
+        # /*/... has nothing fixed but the / it starts at; read from the worktree it would pass (#1033 review).
+        self.assertEqual(self.ask("Glob", pattern="/*/x"), ("deny", guard.UNATTENDED_ABOVE))
+
+    def test_a_worktree_that_doesnt_lead_back_to_a_clone_refuses_the_call(self):
+        # The worktree's .git file is the agent's to write: one pointing at a git folder inside the worktree, or one
+        # with no commondir, can't name the clone, so the guard refuses rather than guard the worktree instead.
+        (self.tree / ".git").write_text("not a gitdir line\n")
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(guard.factory_root())
+        (self.tree / ".git").unlink()
+        fake = self.tree / "fake-git"
+        fake.mkdir()
+        (self.tree / ".git").write_text("gitdir: {}\n".format(fake))
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(guard.factory_root())
+            self.assertEqual(self.ask("Read", file_path="README.md"), ("deny", guard.UNATTENDED_NO_FACTORY))
+            (fake / "commondir").write_text("../.git\n")
+            (self.tree / ".git").unlink()
+            (self.tree / ".git").write_text("gitdir: {}\n".format(fake))
+            self.assertIsNone(guard.factory_root())
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(self.ask("Read", file_path="README.md"))  # a person's session is unchanged
+
+    def test_the_factory_named_on_the_command_line_wins_over_whatever_the_worktree_says(self):
+        # #1033 security review: the worktree's .git is the agent's to rewrite, as a folder or as a pointer to
+        # another clone, and SANVIO_UNATTENDED can be dropped. scripts/loop.py names the factory on the root guard's
+        # command line, so neither moves it, and the call is a loop agent's whatever the environment says.
+        (self.tree / ".git").mkdir()
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(guard, "ROOT", str(self.tree)):
+            event = {"tool_name": "Read", "tool_input": {"file_path": str(self.root / "company" / "x.md")},
+                     "cwd": str(self.tree)}
+            self.assertIsNone(guard.decide(event))  # what the flag closes: the worktree's guard sees nothing
+            self.assertEqual(guard.decide(event, None, str(self.root)), self.private("company"))
+            event = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": str(self.tmp)}, "cwd": str(self.tree)}
+            self.assertEqual(guard.decide(event, None, str(self.root)), ("deny", guard.UNATTENDED_ABOVE))
+            event = {"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(self.tree)}
+            self.assertIsNone(guard.decide(event, None, str(self.root)))
+
+    def test_the_hook_takes_one_factory_beside_any_confine_and_nothing_else(self):
+        real = os.path.realpath
+        self.assertEqual(guard.hook_args(["--factory", str(self.root)]), (None, real(str(self.root))))
+        self.assertEqual(guard.hook_args(["--confine", str(self.tree), "--factory", str(self.root)]),
+                         ([real(str(self.tree))], real(str(self.root))))
+        self.assertEqual(guard.hook_args([]), (None, None))
+        for args in (["--factory"], ["--factory", " "], ["--factory", "a", "--factory", "b"], ["--root", "a"]):
+            with self.assertRaises(ValueError, msg=args):
+                guard.hook_args(args)
+
+    def test_a_bad_hook_command_line_refuses_a_loop_agents_call(self):
+        out = io.StringIO()
+        event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(self.tree)})
+        with mock.patch.object(sys, "argv", ["guard.py", "--factory"]), \
+                mock.patch.object(sys, "stdin", io.StringIO(event)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            guard.main()
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+        # With --factory, a call it can't read is a loop agent's even with SANVIO_UNATTENDED dropped.
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(sys, "argv", ["guard.py", "--factory", str(self.root)]), \
+                mock.patch.object(sys, "stdin", io.StringIO("not json")), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            guard.main()
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_data_volumes_own_root_is_above_the_factory(self):
+        # On a Mac, /System/Volumes/Data is the data volume's root: /Users there is /Users by identity, but the root
+        # itself is another inode from /, so it's read as / (#1033 security review).
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("Grep", pattern="x", path="/System/Volumes/Data"), above)
+        self.assertEqual(self.ask("Grep", pattern="x", path="/system/volumes/data/"), above)
+        self.assertEqual(self.ask("Glob", pattern="/System/Volumes/Data/**/company/*"), above)
+
+    def test_each_branch_of_the_search_checks(self):
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("NotebookEdit", notebook_path=str(self.root / "company" / "n.ipynb")),
+                         self.private("company"))
+        many = "".join("{a,b}" for _ in range(7)) + "*"  # 128 alternatives, past what the guard checks
+        self.assertEqual(self.ask("Glob", pattern=many), above)
+        self.assertEqual(self.ask("Glob", pattern="*/../../../x"), above)  # a .. after a wildcard
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.assertEqual(self.ask("Glob", pattern="~*/x"), above)  # starts at ~, a wildcard in its first part
+            self.assertIsNone(self.ask("Glob", pattern="src/*.py"))
+
+    def clone_like(self, common, gitdir):
+        """A worktree .git pointing at gitdir, whose commondir names common: what an agent could write."""
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text(os.path.relpath(str(common), str(gitdir)) + "\n")
+        (self.tree / ".git").write_text("gitdir: {}\n".format(gitdir))
+
+    def test_each_check_on_a_worktrees_clone_refuses_alone(self):
+        # Each layout fails exactly one check, so each check has a test of its own (#1033 review).
+        elsewhere = self.tmp / "elsewhere"
+        layouts = {
+            "the clone isn't a .git": (elsewhere / "notgit", elsewhere / "notgit" / "worktrees" / "w"),
+            "the clone is in the worktree": (self.tree / "fake" / ".git", self.tree / "fake" / ".git" / "worktrees" / "w"),
+            "the git folder isn't in its worktrees/": (elsewhere / "c" / ".git", elsewhere / "other" / "w"),
+        }
+        (elsewhere / "c" / ".git").mkdir(parents=True)
+        for name, (common, gitdir) in layouts.items():
+            with self.subTest(name):
+                self.clone_like(common, gitdir)
+                with mock.patch.object(guard, "ROOT", str(self.tree)):
+                    self.assertIsNone(guard.factory_root())
+                (self.tree / ".git").unlink()
+        self.clone_like(elsewhere / "good" / ".git", elsewhere / "good" / ".git" / "worktrees" / "w")
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertEqual(guard.factory_root(), str(elsewhere / "good"))
+
+    def test_a_glob_from_the_top_is_now_refused_headless_and_held_too(self):
+        # glob_prefixes reads /* and ~* from where they start, which tightens the headless and --confine checks too.
+        with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
+            event = {"tool_name": "Glob", "tool_input": {"pattern": "/*"}, "cwd": str(self.root)}
+            with mock.patch.object(guard, "ROOT", str(self.root)):
+                self.assertEqual(guard.decide(event), ("deny", guard.HEADLESS_OUTSIDE))
+        event = {"tool_name": "Glob", "tool_input": {"pattern": "/*"}, "cwd": str(self.tree)}
+        self.assertEqual(guard.decide(event, [str(self.tree)]), ("deny", guard.CONFINED_OUTSIDE))
+
+    def test_the_security_reviewer_gets_no_allow_in_a_loop_agents_session(self):
+        # #1033 review: a build steered by an issue could start this subagent, and its allow would be a shell the
+        # build's -p session otherwise refuses. Its refusals stand; its allow is left to Claude Code's own check.
+        event = {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}, "cwd": str(self.tree),
+                 "agent_type": "security-reviewer"}
+        self.assertIsNone(guard.decide(event))
+        self.assertIsNone(guard.decide(event, None, str(self.root)))
+        with mock.patch.dict(os.environ, interactive_env(), clear=True):
+            self.assertIsNone(guard.decide(event, None, str(self.root)))
+            self.assertEqual(guard.decide(event)[0], "allow")  # a person's session, as before
+            refused = dict(event, tool_input={"command": "npm install left-pad"})
+            self.assertEqual(guard.decide(refused, None, str(self.root))[0], "deny")
+
+    def test_the_worktree_is_read_as_before(self):
+        self.assertIsNone(self.ask("Read", file_path=str(self.tree / "company" / "x.md")))
+        self.assertIsNone(self.ask("Read", file_path="company/x.md"))
+        self.assertIsNone(self.ask("Grep", pattern="x", path=str(self.tree)))
+        self.assertIsNone(self.ask("Grep", pattern="x"))
+        self.assertIsNone(self.ask("Glob", pattern="**/*.md"))
+        self.assertIsNone(self.ask("Bash", command="cat company/x.md"))
+        self.assertIsNone(self.ask("Bash", command="cat {}/company/x.md".format(self.tree)))
+
+    def test_a_persons_session_reads_the_factorys_company_folder_as_before(self):
+        with mock.patch.dict(os.environ, interactive_env(), clear=True):
+            self.assertIsNone(self.ask("Read", file_path=str(self.root / "company" / "x.md")))
+            self.assertIsNone(self.ask("Grep", pattern="x", path=str(self.root)))
+            self.assertIsNone(self.ask("Bash", command="cat {}/company/x.md".format(self.root)))
+
+    def test_a_factory_issues_worktree_finds_the_clone_it_came_from(self):
+        # A factory issue's agent loads the worktree's own copy of the guard, so ROOT is the worktree, and the
+        # company/ that matters is in the clone whose .git holds the worktree's.
+        clone, tree = self.tmp / "clone", self.tmp / "worktrees" / "issue-2"
+        clone.mkdir()
+        quiet = {"capture_output": True, "check": True, "cwd": clone}
+        subprocess.run(["git", "init", "-q", "-b", "main"], **quiet)
+        (clone / "README.md").write_text("x")
+        subprocess.run(["git", "add", "README.md"], **quiet)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "x"],
+                       **quiet)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "loop/issue-2", str(tree)], **quiet)
+        (clone / "company").mkdir()
+        (clone / "company" / "COMPANY.md").write_text("the record")
+        with mock.patch.object(guard, "ROOT", str(tree)):
+            self.assertEqual(guard.factory_root(), str(clone))
+            event = {"tool_name": "Read", "tool_input": {"file_path": str(clone / "company" / "COMPANY.md")},
+                     "cwd": str(tree)}
+            self.assertEqual(guard.decide(event), self.private("company"))
+            event["tool_input"] = {"file_path": str(tree / "README.md")}
+            self.assertIsNone(guard.decide(event))
+
+
 class Confined(unittest.TestCase):
     """A caller project's build agent (guard.py --confine naming its worktree and its clone's .git): no file
     tool or shell path outside them, the sibling project's clone and the factory's loop.json above all (SPEC-003
@@ -1368,7 +1624,8 @@ class Confined(unittest.TestCase):
         for value in ("/", str(self.tree), ""):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"SANVIO_CONFINE": value}):
                 self.assertIsNone(self.call("Read", held=False, file_path=str(self.sibling / "notes.txt")))
-                self.assertIsNone(self.call("Glob", held=False, pattern="*", path=str(self.factory)))
+                # The sibling, not the factory's folder: a loop agent's search there is refused on its own (#1033).
+                self.assertIsNone(self.call("Glob", held=False, pattern="*", path=str(self.sibling)))
                 self.assertIsNone(self.call("Bash", held=False, command="cat {}".format(self.sibling / "notes.txt")))
                 self.assertIsNone(self.call("Bash", held=False, command="cat ~/.zshrc"))
 
