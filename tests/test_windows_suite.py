@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest tests.test_windows_suite"""
+import io
 import sys
 import tempfile
 import unittest
@@ -101,6 +102,17 @@ class Summary(unittest.TestCase):
         text, bad = windows_suite.summary([("test_x", 0, windows_suite.read("t (m.C.t) ... ok\n\nRan 1 test in 0s\n"))])
         self.assertFalse(bad)
         self.assertIn("| test_x | passed |", text)
+
+
+class Emit(unittest.TestCase):
+    def test_the_summary_is_written_as_utf8_on_a_console_that_cant_encode_it(self):
+        # Windows' console is cp1252, which has no arrow: on 2026-12-17 printing a cause with one raised
+        # UnicodeEncodeError after every piece had run, and the run's summary came out empty.
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp1252")
+        console.write("before ")
+        windows_suite.emit("cause: a \u2192 b", console)
+        self.assertEqual(raw.getvalue().decode("utf-8"), "before cause: a \u2192 b\n")
 
 
 if __name__ == "__main__":

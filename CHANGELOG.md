@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-17: The Windows suite's summary shows on Windows
+
+The `suite on windows` job's run summary was empty: every piece ran, then [`scripts/windows_suite.py`](scripts/windows_suite.py) raised `UnicodeEncodeError` printing it, because a Windows console's encoding can't encode some characters tests print, and the step's `continue-on-error` kept the job green. It now writes the summary as UTF-8. The first full run's results are on #1052.
+
+**Needs:** 2026-12-16: The whole suite runs on Windows in CI
+
+Files: [`scripts/windows_suite.py`](scripts/windows_suite.py), [`tests/test_windows_suite.py`](tests/test_windows_suite.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
 
 A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.
