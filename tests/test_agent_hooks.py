@@ -67,6 +67,30 @@ class Guard(unittest.TestCase):
         # A file tool checks the path once resolved too, so a one-character name is refused there.
         self.assertDenied(call("Read", file_path="a.key"))
 
+    def test_on_windows_a_backslashed_path_to_a_credential_is_refused(self):
+        with mock.patch.object(guard, "on_windows", return_value=True):
+            self.assertDenied(call("Bash", command=r"type C:\Users\me\repo\.env"))
+            self.assertDenied(call("Bash", command=r"cat repo\a.key"))
+            self.assertTrue(guard.path_names_credential(r"C:\Users\me\.ssh\id_ed25519", NO_REPO))
+            self.assertIsNone(call("Bash", command=r"type C:\Users\me\repo\notes.txt"))
+        # Elsewhere a backslash stays what it is, an escape or part of a name.
+        self.assertEqual(guard.slashed(r"a\b", windows=False), r"a\b")
+
+    def test_on_windows_a_command_s_drive_paths_and_git_bash_s_are_read_as_windows_opens_them(self):
+        words = guard.shell_words(r"cat C:\Users\x\b.txt && ls D:/f && cd ..\up && cat /c/Users/x", windows=True)
+        for word in (r"C:\Users\x\b.txt", "D:/f", r"..\up", "/c/Users/x"):
+            self.assertIn(word, words)
+        self.assertNotIn("D:/f", guard.shell_words("ls D:/f", windows=False))
+        self.assertEqual(guard.native("/c/Users/x", windows=True), "C:/Users/x")
+        self.assertEqual(guard.native("/cc/x", windows=True), "/cc/x")
+        self.assertEqual(guard.native("/c/Users/x", windows=False), "/c/Users/x")
+
+    def test_on_windows_a_glob_s_backslashes_are_folders_not_escapes(self):
+        with mock.patch.object(guard, "on_windows", return_value=True):
+            self.assertEqual(guard.glob_prefixes(r"C:\work\other/**", ""), [("C:/work/other", ["**"])])
+        # Elsewhere a backslash stays an escape, never the end of a folder.
+        self.assertEqual(guard.glob_prefixes(r"a\*b/*", ""), [("", ["a*b", "*"])])
+
     def test_checking_a_credential_exists_is_allowed(self):
         for command in ("test -e .env && echo yes", "test -f .env.local", "[ -e .env ] && echo yes",
                         "[[ -s .env ]] || echo missing"):

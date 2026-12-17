@@ -658,7 +658,7 @@ def path_names_credential(path, cwd):
     counts. Case is ignored, as the Mac's disk ignores it: .ENV opens .env.
     """
     plain = os.path.expanduser(path)
-    forms = (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))
+    forms = [slashed(form) for form in (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))]
     return any(CREDENTIAL.search(" " + form.lower()) or CREDENTIAL_DIR.search(form.lower()) for form in forms)
 
 
@@ -777,7 +777,7 @@ def glob_prefixes(pattern, base):
         return None
     found = []
     for one in spelled:
-        parts = ESCAPE.sub(r"\1", one).split("/")
+        parts = ESCAPE.sub(r"\1", slashed(one)).split("/")  # on Windows \\ is a folder's end, not an escape
         fixed = []
         for part in parts:
             if GLOB_MAGIC.search(part):
@@ -860,6 +860,10 @@ HOME_TOOL_PATHS = (".nvm", ".pyenv", ".rbenv", ".rustup", ".volta", ".cargo/bin"
 # one, or one that climbs with ... A : ends one too, so PATH=/a:/b gives both.
 SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>:;|&(,]))(~[^\s'\";|&<>(),:]*|/[^\s'\";|&<>(),:]+"
                         r"|\.\.(?:/[^\s'\";|&<>(),:]*)?)")
+# On Windows, a path a command names can also be a drive's, C:\x or C:/x, or climb with ..\, and Git Bash's /c/x
+# is C:/x. SHELL_PATH reads none of the three as Windows opens them.
+WIN_SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>;|&(,]))([A-Za-z]:[\\/][^\s'\";|&<>(),]*|\.\.\\[^\s'\";|&<>(),]*)")
+MSYS_DRIVE = re.compile(r"\A/([A-Za-z])(?=/|\Z)")
 URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]*")
 HOME_VAR = re.compile(r"\$\{?HOME\}?(?![A-Za-z0-9_])")
 
@@ -942,9 +946,8 @@ def shell_held_git(command, cwd, folders):
     """The first path a held build's shell command names on held_git_part(), or None: absolute, ~ or .. paths, as
     shell_outside() reads them. git config with no path names none, so the loop hashes the files as well."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
-        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
+    for word in shell_words(text):
+        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(native(word))))
         if held_git_part(full, folders):
             return word
     return None
@@ -993,6 +996,31 @@ def tool_paths():
     return found
 
 
+def on_windows():
+    """Whether paths here are Windows paths. A test can answer it."""
+    return os.name == "nt"
+
+
+def shell_words(text, windows=None):
+    """The path words a command's text names, as SHELL_PATH finds them, and on Windows WIN_SHELL_PATH's too."""
+    windows = on_windows() if windows is None else windows
+    words = [found.group(1) for found in SHELL_PATH.finditer(text)]
+    return words + ([found.group(1) for found in WIN_SHELL_PATH.finditer(text)] if windows else [])
+
+
+def native(word, windows=None):
+    """A path word as this system opens it: on Windows, Git Bash's /c/x is C:/x."""
+    windows = on_windows() if windows is None else windows
+    return MSYS_DRIVE.sub(lambda found: found.group(1).upper() + ":", word) if windows else word
+
+
+def slashed(path, windows=None):
+    """A path with Windows' \\ as /, on Windows, so a pattern written with / reads it. Elsewhere \\ is part of a name,
+    or an escape, and stays."""
+    windows = on_windows() if windows is None else windows
+    return path.replace("\\", "/") if windows else path
+
+
 def shell_outside(command, cwd, folders):
     """The first path a held build's shell command names outside its folders and tool_paths(), or None. A path
     in the factory's root, or one that climbs out with .., always counts, even with the root kept under temp.
@@ -1004,15 +1032,15 @@ def shell_outside(command, cwd, folders):
     Claude Code's sandbox denyRead is what holds the shell."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
     tools = None
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
+    for word in shell_words(text):
         climbs = word.startswith("..")
         if climbs:
             full = os.path.realpath(os.path.join(cwd, word))
         else:
-            plain = os.path.normpath(os.path.expanduser(word))
-            top = plain.lstrip(os.sep).split(os.sep)[0]
-            if not os.path.isabs(plain) or not top or not os.path.lexists(os.sep + top):
+            plain = os.path.normpath(os.path.expanduser(native(word)))
+            drive, rest = os.path.splitdrive(plain)  # no drive but on Windows
+            top = rest.lstrip(os.sep).split(os.sep)[0]
+            if not os.path.isabs(plain) or not top or not os.path.lexists(drive + os.sep + top):
                 continue  # ~someone with no such user, the root alone, or a first folder that isn't there
             full = os.path.realpath(plain)
         if within(full, folders):
@@ -1140,7 +1168,8 @@ def decide(event, held=None):
     if tool == "Bash":
         command = data.get("command", "")
         named = EXISTENCE_CHECK.sub(" ", command)
-        if CREDENTIAL.search(" " + named.lower()) or SECRET_COMMANDS.search(command):
+        if (any(CREDENTIAL.search(" " + form.lower()) for form in {named, slashed(named)})
+                or SECRET_COMMANDS.search(command)):
             return ("deny", "That command reads a credential or prints secrets. Agents never do "
                     "that. Check the secret exists without showing its value, or ask a human.")
         written = log_write(command)
