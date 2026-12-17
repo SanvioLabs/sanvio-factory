@@ -54,6 +54,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing. An issue blocked this way needs its reviewer looked at, then put it back.
 
+## 2026-12-16: Loop agents can't read the factory's private folders
+
+A claude build or tester [`scripts/loop.py`](scripts/loop.py) starts no longer reads the factory's own `company/`, `local-data/`, `.inbox/` or [`factories/`](factories/). For a factory issue's and a project's, the loop now passes Claude Code deny rules on those folders and adds them to the sandbox's `denyRead` where `network_allow` turns it on. For a factory issue's, it also runs the factory clone's own [`.claude/hooks/guard.py`](.claude/hooks/guard.py) beside the worktree's, with a new `--factory` flag naming the factory's folder, so nothing the agent writes in its worktree changes where the guard looks. The guard refuses a Read, Edit, Write, Grep, Glob or shell command that names a path in them, in any letter case and through a link, and a Grep or Glob searching the factory's folder or one above it, a Mac's `/System/Volumes/Data` included. A Glob starting at `/` or `~` with a wildcard in its first part is now read from there, which also refuses it in a headless run or a held caller build. The worktree's own files, a project's `company/` among them, and a person's own session read as before. Without the sandbox nothing holds the agent's shell: the guard's check of a command is a backstop, and a search from `~` or `/`, a path a command builds at run time, reaches by `cd` and then a relative path, splits with quotes or escapes, or names with wildcards, isn't seen. The `security-reviewer` subagent's shell gets no pass in a loop agent's session, so a build can't use it to run commands its own session refuses. The test, generate and setup commands' sandbox now denies [`factories/`](factories/) too. A `codex` agent loads no guard, so none of this holds for it, and a Claude Code reached through a command not named `claude` gets only the worktree's guard.
+
+**Needs:** 2026-11-16: A caller's build is held to its worktree
+
+**Controls:** AC-5, AU-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. An agent that needs something from `company/` gets it in the issue's text. If your loop's `agent` is `codex`, know that it isn't held out of these folders.
+
 ## 2026-12-16: respond-to-review triages findings by severity and worth
 
 The [`respond-to-review`](skills/respond-to-review/SKILL.md) skill no longer proposes a fix for every
