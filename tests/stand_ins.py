@@ -3,8 +3,9 @@
 A stand-in is a short Python script put first on PATH. macOS and Linux run it by its #! line. Windows doesn't:
 a process is started from a .exe, so a call to gh there found the real gh.exe instead, or nothing. install()
 writes the script, and on Windows a <name>.exe beside it that runs it with this Python, built by the same
-launcher pip uses for a package's console scripts. A stand-in written for /bin/sh can't run there at all, so a
-test installing one on Windows is skipped, saying so.
+launcher pip uses for a package's console scripts. A stand-in written for /bin/sh runs there through Git's
+bash, from a Python script that launcher can make a .exe of, and a test installing one where there's no such
+bash is skipped, saying so.
 
 bash() is the bash a test runs a skill's shell command with. On Windows, a bare "bash" starts WSL's
 System32\\bash.exe, which CreateProcess finds before PATH and whose errors come back in UTF-16, so it is Git's
@@ -31,7 +32,19 @@ def install(folder, name, source):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     if os.name != "nt":
         return path
+    if not source.startswith(PYTHON_SHEBANGS):
+        source = shell_wrapper(path, source, bash())
+        path.write_text(source, encoding="utf-8")
     return launcher(path, source)
+
+
+def shell_wrapper(path, source, shell):
+    """For a shell stand-in on Windows: source goes to path.sh, and what comes back is a Python script that runs
+    it with shell, passing its arguments, stdin and exit code through, which launcher() can make a .exe of."""
+    script = Path(str(path) + ".sh")
+    script.write_bytes(source.encode("utf-8"))  # bytes, so no \r reaches bash
+    return ("#!/usr/bin/env python3\nimport subprocess\nimport sys\n"
+            "sys.exit(subprocess.call([{!r}, {!r}] + sys.argv[1:]))\n").format(str(shell), str(script))
 
 
 def launcher(path, source=None):

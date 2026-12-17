@@ -29,15 +29,22 @@ class StandIns(unittest.TestCase):
             done = subprocess.run([str(path), "x"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.stdout.strip(), "stood in x")
 
-    def test_a_shell_stand_in_is_skipped_on_windows_and_runs_elsewhere(self):
+    def test_a_shell_stand_in_runs_with_its_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
-            if os.name == "nt":
-                with self.assertRaises(unittest.SkipTest):
-                    stand_ins.install(tmp, "sh-cmd", "#!/bin/sh\necho hi\n")
-            else:
-                path = stand_ins.install(tmp, "sh-cmd", "#!/bin/sh\necho hi\n")
-                self.assertEqual(subprocess.run([str(path)], capture_output=True, text=True,
-                                                encoding="utf-8").stdout.strip(), "hi")
+            path = stand_ins.install(tmp, "sh-cmd", "#!/bin/sh\necho \"hi $*\"\nexit 3\n")
+            done = subprocess.run([str(path), "a", "b"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((done.returncode, done.stdout.strip()), (3, "hi a b"))
+
+    def test_the_windows_wrapper_runs_the_shell_script_with_its_arguments_stdin_and_exit_code(self):
+        shell = stand_ins.bash()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sh-cmd"
+            wrapper = stand_ins.shell_wrapper(path, "#!/bin/sh\nread line\necho \"$line $1\"\nexit 4\n", shell)
+            self.assertTrue(wrapper.startswith(stand_ins.PYTHON_SHEBANGS))
+            path.write_text(wrapper, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(path), "arg"], input="from stdin\n", capture_output=True,
+                                  text=True, encoding="utf-8")
+        self.assertEqual((done.returncode, done.stdout.strip()), (4, "from stdin arg"))
 
 
 class WindowsBash(unittest.TestCase):

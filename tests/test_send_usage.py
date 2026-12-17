@@ -309,14 +309,13 @@ class ClaudeLogin(unittest.TestCase):
         folder = self.folder()
         exe = folder / "claude"
         (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
-        stand_ins.install(exe.parent, exe.name, "#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json", code))
-        return str(exe)
+        return str(stand_ins.install(exe.parent, exe.name, "#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json",
+                                                                                                    code)))
 
     def login(self, status):
         with mock.patch.object(send_usage.shutil, "which", lambda name: self.fake_claude(status)):
             return REAL_CLAUDE_LOGIN()
 
-    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
     def test_only_the_method_plan_and_tier_leave_the_machine(self):
         got = self.login({"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.com",
                           "orgId": "8941d022-0000", "orgName": "someone@example.com's Organization",
@@ -329,7 +328,6 @@ class ClaudeLogin(unittest.TestCase):
         self.assertEqual(self.login({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "team",
                                      "planTier": "other"})["plan"], "team")
 
-    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
     def test_no_login_or_an_odd_answer_sends_nothing_of_it(self):
         self.assertIsNone(self.login({"loggedIn": False, "authMethod": "claude.ai", "subscriptionType": "max"}))
         self.assertIsNone(self.login({"loggedIn": True}))
