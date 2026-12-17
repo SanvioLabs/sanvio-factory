@@ -24,6 +24,14 @@ def pre(tool, **tool_input):
     return usage_log.entry("PreToolUse", {"tool_name": tool, "tool_input": tool_input})
 
 
+class LogPath(unittest.TestCase):
+    def test_a_login_that_cant_be_read_logs_as_unknown_rather_than_failing(self):
+        for error in (OSError("No username set in the environment"), KeyError("getpwuid(): uid not found")):
+            with mock.patch.object(usage_log.getpass, "getuser", side_effect=error):
+                self.assertEqual(usage_log.log_path(Path("/factory")).name, "unknown.jsonl", error)
+        self.assertEqual(usage_log.log_path(Path("/factory"), user="pat").name, "pat.jsonl")
+
+
 class Entries(unittest.TestCase):
     def test_a_skill_is_logged_by_name(self):
         self.assertEqual(pre("Skill", skill="review-pr"), {"event": "skill", "name": "review-pr"})
