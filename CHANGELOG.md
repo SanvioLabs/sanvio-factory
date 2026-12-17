@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN
+
+Every `gh` call the scripts in [`scripts/`](scripts/) make now gets its program from one place, `gh_argv()` in [`scripts/loop.py`](scripts/loop.py). Set `SANVIO_GH_STANDIN` to a Python file and each call runs that file on the same Python, with the arguments, environment, working folder, stdin and timeout it always had, so a stand-in for `gh` can work on Windows, where a script named `gh` on `PATH` isn't found. With it unset or empty they run `gh` as before. A file that isn't there fails the call and never falls back to the real `gh`, and [`scripts/check_setup.py`](scripts/check_setup.py) counts `gh` as installed when the file exists. It's for tests and carries the same trust as `PATH`: whoever sets it picks what runs as you. A test now fails if a script starts `gh` any other way. The tests' own stand-ins don't use it yet.
+
+**Needs:** 2026-12-14: A private copy can share its company record, and the hook checks where it goes; 2026-12-13: The review rules write the AWS requirement pack and the DevOps agent's files; 2026-12-12: An exception isn't filed as a public issue unless you say so; 2026-12-12: The loop can run on a GitHub token from a command; 2026-12-11: Exceptions with a reason, a date and an issue; 2026-12-05: Standup asks for your yes on a drafted workflow change, and only your command proposes or opens it; 2026-11-28: Where an issue's time went, ready to merged; 2026-11-20: A review thread per blocking finding
+
+**Controls:** AC-5, CM-3, SA-9
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`scripts/eval_factory.py`](scripts/eval_factory.py), [`scripts/forge.py`](scripts/forge.py), [`scripts/review_grade.py`](scripts/review_grade.py), [`scripts/review_rules.py`](scripts/review_rules.py), [`scripts/review_threads.py`](scripts/review_threads.py), [`scripts/wait_times.py`](scripts/wait_times.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_gh_launcher.py`](tests/test_gh_launcher.py), [`tests/test_review_rules.py`](tests/test_review_rules.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If your copy has a script of its own that starts `gh`, use `loop.gh_argv([...])` there and add its call to `call_sites()` in [`tests/test_gh_launcher.py`](tests/test_gh_launcher.py), or that test fails and names it.
+
 ## 2026-12-16: The whole suite runs on Windows in CI
 
 CI has a new job, `suite on windows (python 3.13)`, that runs every test on `windows-latest` on each pull request and push to `main`. [`scripts/windows_suite.py`](scripts/windows_suite.py) runs it in pieces, each module, and a large one by class, as a process of its own with 25 minutes each, four at a time, so a test that hangs costs only its own piece, and a minute before its limit a piece writes every thread's stack to its output, so the hang says where it is. The job doesn't block a merge yet: when tests fail it still passes, and its run summary lists each piece's result, where a piece that timed out stopped, and the failures grouped by the last line of their traceback, with each piece's output kept as an artifact for 30 days. It measures what #1052 fixes, so the starter passes on Windows itself and a copy there no longer needs its own skip list. The existing `loop on windows` job is unchanged.

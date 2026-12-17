@@ -6,6 +6,7 @@ a rule's heading or words drift from the prose it was copied from. An ignore rul
 a finding the team accepted, not prose, so only its heading is held.
 scripts/review_rules.py holds the shape, files an exception and lists the due ones.
 """
+import ast
 import contextlib
 import copy
 import datetime
@@ -909,21 +910,62 @@ class NoAws(unittest.TestCase):
     """SPEC-012 REQ-009: review_rules.py runs gh and nothing else, imports no network library, and names no AWS
     endpoint."""
 
-    def test_the_only_command_it_runs_is_gh(self):
-        import ast
-        tree = ast.parse(SCRIPT.read_text())
-        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+    # All the script may use of each module that can start a program, by that module's own name.
+    USES = {"loop": ("gh_argv",), "subprocess": ("run", "DEVNULL", "TimeoutExpired")}
+
+    def other_starts(self, source):
+        """What in source could start a program other than gh: anything but one subprocess.run(loop.gh_argv(...)),
+        loop.py's launcher for gh (#1059)."""
+        nodes = list(ast.walk(ast.parse(source)))
+        calls = [node for node in nodes if isinstance(node, ast.Call)
                  and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)]
-        starts = [node.func.attr for node in calls if node.func.value.id == "os"
-                  and node.func.attr.startswith(("system", "popen", "spawn", "exec", "fork", "posix_spawn"))]
-        self.assertEqual(starts, [])
+        found = ["os." + node.func.attr for node in calls if node.func.value.id == "os"
+                 and node.func.attr.startswith(("system", "popen", "spawn", "exec", "fork", "posix_spawn"))]
         runs = [node for node in calls if node.func.value.id == "subprocess"]
-        self.assertTrue(runs)
+        if len(runs) != 1:
+            found.append("{} subprocess calls, not one".format(len(runs)))
         for node in runs:
-            self.assertEqual(node.func.attr, "run", ast.dump(node))
-            first = node.args[0]
-            self.assertIsInstance(first, ast.BinOp, ast.dump(node))
-            self.assertEqual(first.left.elts[0].value, "gh")
+            first = node.args[0] if node.args else None
+            launched = isinstance(first, ast.Call) and ast.unparse(first.func) == "loop.gh_argv"
+            if node.func.attr != "run" or not launched:
+                found.append("not subprocess.run(loop.gh_argv(...)): " + ast.dump(node))
+            # executable= and shell= change what runs whatever the first argument says, and ** could hold either.
+            found += ["given {}=".format(word.arg) for word in node.keywords
+                      if word.arg in (None, "executable", "shell", "args")]
+        called = {id(node.func) for node in calls}  # run and gh_argv may be called, never handed on under a new name
+        allowed = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)
+                   and isinstance(node.value, ast.Name) and node.attr in self.USES.get(node.value.id, ())
+                   and (id(node) in called or node.attr not in ("run", "gh_argv"))}
+        found += ["another use of {}, line {}".format(node.id, node.lineno) for node in nodes
+                  if isinstance(node, ast.Name) and node.id in self.USES and id(node) not in allowed]
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in self.USES:
+                found.append("from {} import".format(node.module))
+            elif isinstance(node, ast.Import):
+                found += ["{} as {}".format(alias.name, alias.asname) for alias in node.names
+                          if alias.name.split(".")[0] in self.USES and alias.asname]
+        return found
+
+    def test_another_program_is_caught(self):
+        gh = "import loop\nimport subprocess\nsubprocess.run(loop.gh_argv(args), stdin=subprocess.DEVNULL, timeout=5)\n"
+        self.assertEqual(self.other_starts(gh), [])
+        for planted in ('subprocess.run(["aws", "s3", "ls"])', 'subprocess.run(["gh"] + args)',
+                        'subprocess.run(loop.gh_argv(args))', 'subprocess.Popen(loop.gh_argv(args))',
+                        'start = subprocess.run', 'os.system("aws s3 ls")', 'loop.Loop(root).sh(["aws"])',
+                        'loop.subprocess.run(["aws"])', 'launcher = loop', 'import loop as launcher',
+                        'import subprocess as sub', 'from loop import Loop', 'from subprocess import run'):
+            with self.subTest(planted=planted):
+                self.assertTrue(self.other_starts(gh + planted + "\n"))
+        for changed in (gh.replace("loop.gh_argv(args)", '["aws"]'),
+                        gh.replace("loop.gh_argv(args)", '["aws"] + loop.gh_argv(args)'),
+                        gh.replace("timeout=5", 'executable="aws"'), gh.replace("timeout=5", "shell=True"),
+                        gh.replace("timeout=5", "**options"), gh.replace("subprocess.run(", "subprocess.call(")):
+            with self.subTest(changed=changed):
+                self.assertTrue(self.other_starts(changed))
+
+    def test_the_only_command_it_runs_is_gh(self):
+        self.assertEqual(self.other_starts(SCRIPT.read_text()), [])
+        tree = ast.parse(SCRIPT.read_text())
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

@@ -100,9 +100,10 @@ def read_checks(repo, sha, run_id, own_check_run, passing):
     change it; the runs as (status, conclusion, name), or None when they couldn't be read), the way loop.py's
     pr_runs() and pr_checks() read them, without the review's own job. A failed read is pending, as it is in
     the loop. A refused one is final, since reading again gets the same refusal."""
+    import loop  # beside this file: grade() has put this folder on the path and loaded it by now
     try:
-        done = subprocess.run(["gh", "api", "--paginate", "repos/{}/commits/{}/check-runs".format(repo, sha),
-                               "--jq", RUNS_JQ], capture_output=True, text=True, timeout=120)
+        done = subprocess.run(loop.gh_argv(["api", "--paginate", "repos/{}/commits/{}/check-runs".format(repo, sha),
+                                            "--jq", RUNS_JQ]), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as error:
         return "pending", "gh couldn't be run ({})".format(error), False, None
     if done.returncode != 0:

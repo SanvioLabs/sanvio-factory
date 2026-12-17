@@ -287,7 +287,7 @@ def validate_suite(suite):
 
 def gh(*args, stdin=None):
     """(exit code, stdout, stderr) for one gh call. It uses the person's own login, and never reads it."""
-    done = subprocess.run(["gh"] + list(args), capture_output=True, text=True, input=stdin)
+    done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, input=stdin)
     return done.returncode, done.stdout.strip(), done.stderr.strip()
 
 
