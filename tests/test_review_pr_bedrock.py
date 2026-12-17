@@ -300,7 +300,7 @@ class TheReviewJob(unittest.TestCase):
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
+                [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
                 env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
                      "GITHUB_WORKSPACE": tmp, "FAKE_REPORT": report, **env},
                 capture_output=True, text=True, encoding="utf-8")
@@ -348,7 +348,7 @@ class WhatTheAgentCanReach(unittest.TestCase):
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
+                [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
                 env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
                      "GITHUB_WORKSPACE": tmp, **token}, capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

@@ -5,9 +5,16 @@ a process is started from a .exe, so a call to gh there found the real gh.exe in
 writes the script, and on Windows a <name>.exe beside it that runs it with this Python, built by the same
 launcher pip uses for a package's console scripts. A stand-in written for /bin/sh can't run there at all, so a
 test installing one on Windows is skipped, saying so.
+
+bash() is the bash a test runs a skill's shell command with. On Windows, a bare "bash" starts WSL's
+System32\\bash.exe, which CreateProcess finds before PATH and whose errors come back in UTF-16, so it is Git's
+bash instead, or the test is skipped.
 """
+import functools
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -49,3 +56,43 @@ def launcher(path, source=None):
     if not exe:
         raise unittest.SkipTest("pip's script launcher made no .exe for {}".format(path.name))
     return exe[0]
+
+
+def windows_bash(path_value, system_root, git_exec_path):
+    """The bash.exe to use on Windows: the first on path_value that isn't under system_root or a WindowsApps
+    folder (both are WSL's), else the one Git for Windows ships beside git_exec_path, else None."""
+    def outside(folder):
+        here = os.path.normcase(os.path.normpath(folder))
+        root = os.path.normcase(os.path.normpath(system_root)) if system_root else None
+        return not (root and (here == root or here.startswith(root + os.sep))) and "windowsapps" not in here.lower()
+    for folder in filter(None, path_value.split(os.pathsep)):
+        candidate = Path(folder) / "bash.exe"
+        if outside(folder) and candidate.is_file():
+            return str(candidate)
+    if git_exec_path:
+        top = Path(git_exec_path).parents[2]
+        for candidate in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def _found_bash():
+    if os.name != "nt":
+        return shutil.which("bash")
+    try:
+        exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8",
+                                   timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        exec_path = ""
+    return windows_bash(os.environ.get("PATH", ""), os.environ.get("SystemRoot", r"C:\Windows"), exec_path)
+
+
+def bash():
+    """The bash to run a shell command with: bash itself, or on Windows Git's bash. Raises unittest.SkipTest
+    where there's none."""
+    found = _found_bash()
+    if not found:
+        raise unittest.SkipTest("no bash to run the command with" + (", other than WSL's" if os.name == "nt" else ""))
+    return found

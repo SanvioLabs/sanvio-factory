@@ -94,7 +94,7 @@ def reusable_step(name):
 def run_script(step, cwd, **env):
     """Run a step's script from `cwd`, as Actions would from the workspace."""
     script = step.split("run: |\n", 1)[1]
-    return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
+    return subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
                           cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
 
 
@@ -161,7 +161,7 @@ class ReviewPrWorkflow(unittest.TestCase):
             output.touch()
             added.touch()
             result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
+                [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
                 env={"PATH": os.environ["PATH"], "HEAD_REPO": "o/r", "THIS_REPO": "o/r", "REVIEWER": "claude",
                      "REVIEW_MODEL": "", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "",
                      "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(added), **env},
@@ -605,7 +605,7 @@ class SkipPaths(unittest.TestCase):
             added = Path(tmp) / "env"
             added.touch()
             script = self.step(SKIP).split("run: |\n", 1)[1]
-            result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
+            result = subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
                                     cwd=tmp, env={**env, "SKIP_PATHS": patterns, "BASE_SHA": base,
                                                   "GITHUB_ENV": str(added)},
                                     capture_output=True, text=True, encoding="utf-8")

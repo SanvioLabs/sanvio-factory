@@ -253,6 +253,25 @@ class Source(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)["source"], manifest["source"])
 
 
+class FromRoot(unittest.TestCase):
+    """A manifest path is written relative to the factory, or in full where there's no relative path."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import workflows
+        self.workflows = workflows
+
+    def test_a_path_inside_the_factory_is_relative(self):
+        self.assertEqual(self.workflows.from_root(ROOT / "workflows" / "x", "../../docs/"), "docs/")
+
+    def test_a_path_on_another_drive_is_written_in_full(self):
+        from unittest import mock
+        with mock.patch.object(self.workflows.os.path, "relpath", side_effect=ValueError("path is on mount 'C:'")):
+            got = self.workflows.from_root(Path("/elsewhere/x"), "brief.md")
+        self.assertEqual(got, Path(os.path.normpath("/elsewhere/x/brief.md")).as_posix())
+
+
 class TheSkill(unittest.TestCase):
     def test_it_runs_the_script_first_and_never_sends(self):
         text = " ".join(SKILL.read_text(encoding="utf-8").split())

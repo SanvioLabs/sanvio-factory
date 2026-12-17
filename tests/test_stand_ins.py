@@ -40,5 +40,36 @@ class StandIns(unittest.TestCase):
                                                 encoding="utf-8").stdout.strip(), "hi")
 
 
+class WindowsBash(unittest.TestCase):
+    def layout(self, tmp, *names):
+        for name in names:
+            (Path(tmp) / name).mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / name / "bash.exe").write_text("", encoding="utf-8")
+
+    def test_wsl_bash_under_the_system_root_is_passed_over_for_the_next_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.layout(tmp, "Windows/System32", "Git/bin")
+            path = os.pathsep.join([str(Path(tmp, "Windows", "System32")), str(Path(tmp, "Git", "bin"))])
+            got = stand_ins.windows_bash(path, str(Path(tmp, "Windows")), "")
+        self.assertEqual(got, str(Path(tmp, "Git", "bin", "bash.exe")))
+
+    def test_the_windowsapps_alias_is_passed_over_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.layout(tmp, "Microsoft/WindowsApps")
+            got = stand_ins.windows_bash(str(Path(tmp, "Microsoft", "WindowsApps")), str(Path(tmp, "Windows")), "")
+        self.assertIsNone(got)
+
+    def test_with_none_on_path_it_is_found_beside_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.layout(tmp, "Git/bin")
+            got = stand_ins.windows_bash("", "", str(Path(tmp, "Git", "mingw64", "libexec", "git-core")))
+        self.assertEqual(got, str(Path(tmp, "Git", "bin", "bash.exe")))
+
+    def test_with_no_bash_anywhere_a_test_asking_for_one_is_skipped(self):
+        with mock.patch.object(stand_ins, "_found_bash", return_value=None):
+            with self.assertRaises(unittest.SkipTest):
+                stand_ins.bash()
+
+
 if __name__ == "__main__":
     unittest.main()

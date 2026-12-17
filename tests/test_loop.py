@@ -18634,6 +18634,7 @@ class TestAgentEscapes(unittest.TestCase):
         after["sandbox"]["filesystem"]["denyRead"].pop()
         self.assertEqual(after, before)
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_only_a_callers_claude_build_or_tester_with_a_sandbox_gets_marks(self):
         made = []
 
@@ -18656,6 +18657,7 @@ class TestAgentEscapes(unittest.TestCase):
                 got = made[0][1] if made else None
                 self.assertEqual(isinstance(got, loop.Marks), expected, made)
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_the_session_its_settings_and_the_sweep_all_get_the_same_marks_and_they_go_after(self):
         lp, seen = self.loop(), {}
 
@@ -18781,6 +18783,7 @@ class TestAgentEscapes(unittest.TestCase):
                       number=3, step="build", marks=marks, looked=looked)
         self.assertGreaterEqual(looked["unseen"], 0.5)
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_agent_marks_are_refused_where_claude_codes_sandbox_lets_the_shell_write(self):
         lp = self.loop()
         claude_tmp = "/private/tmp/claude-{}".format(os.getuid())
@@ -20332,6 +20335,7 @@ class TestCallerConfinement(unittest.TestCase):
         return (json.loads((self.state / (step + "-argv")).read_text(encoding="utf-8")),
                 json.loads((self.state / (step + "-environ")).read_text(encoding="utf-8")))
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_the_build_and_tester_agents_run_with_it_and_a_reader_without(self):
         tree = self.layout()
         held = [os.path.realpath(str(tree)), os.path.realpath(str(self.project / ".git"))]

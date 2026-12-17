@@ -1491,13 +1491,15 @@ class EvalCases(unittest.TestCase):
         self.copy = self.tmp / "copy"
         self.copy.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_", "GIT_"))}
-        (self.tmp / "gitconfig").write_text("", encoding="utf-8")
+        for empty in ("gitconfig", "excludes", "attributes"):
+            # Empty files, not os.devnull: git on Windows refuses nul as an exclude or attributes file.
+            (self.tmp / empty).write_text("", encoding="utf-8")
         self.env.update(GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
                         GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_COUNT="4",
                         GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0="/dev/null",
                         GIT_CONFIG_KEY_1="commit.gpgsign", GIT_CONFIG_VALUE_1="false",
-                        GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=os.devnull,
-                        GIT_CONFIG_KEY_3="core.attributesFile", GIT_CONFIG_VALUE_3=os.devnull,
+                        GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=str(self.tmp / "excludes"),
+                        GIT_CONFIG_KEY_3="core.attributesFile", GIT_CONFIG_VALUE_3=str(self.tmp / "attributes"),
                         # An empty global config of its own, so git never opens ~/.gitconfig, which the loop's
                         # sandbox denies, and the user's own config can't reach these tests either.
                         GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"), PYTHONDONTWRITEBYTECODE="1")

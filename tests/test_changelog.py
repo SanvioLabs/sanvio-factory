@@ -12,6 +12,8 @@ sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 sys.path.insert(0, str(ROOT / "scripts"))
 # The monthly review lists **Controls:** lines with these, so this test reads the log the same way.
 from usage_report import CHANGELOG_CONTROLS as CONTROLS, CHANGELOG_HEADING as HEADING  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 NEEDS = re.compile(r"^\*\*Needs:\*\* (.+)$", re.M)
 
 # zsh ties these lowercase names to special variables: `path=x` empties PATH, so the next git isn't found.
@@ -173,7 +175,7 @@ class WhatsNewCommands(unittest.TestCase):
 
     def run_in(self, folder, cmd, env=None):
         import subprocess
-        done = subprocess.run(["bash", "-c", cmd], cwd=folder, capture_output=True, text=True, env=env, encoding="utf-8")
+        done = subprocess.run([stand_ins.bash(), "-c", cmd], cwd=folder, capture_output=True, text=True, env=env, encoding="utf-8")
         return [line for line in done.stdout.splitlines() if line]
 
     def test_since_a_date_lists_every_entry_on_or_after_it(self):

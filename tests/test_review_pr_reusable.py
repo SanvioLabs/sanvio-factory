@@ -111,7 +111,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
     def run_in(self, name, cwd, **env):
         """Run a step's script from `cwd`, as Actions would from the workspace."""
         script = self.step(name).split("run: |\n", 1)[1]
-        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
+        return subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
                               cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
 
     def test_it_runs_only_when_another_workflow_calls_it(self):

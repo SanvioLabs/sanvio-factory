@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_setup  # noqa: E402 (the import needs scripts/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 
 def frontmatter(text):
@@ -965,7 +967,7 @@ class FactoryUpdatesApplies(unittest.TestCase):
         for url, said in (("https://github.com/sanviolabs/sanvio-factory/", "upstream"),
                           ("git@github.com:SanvioLabs/sanvio-factory.git", "upstream"),
                           ("https://github.com/acme/our-factory.git", "not upstream")):
-            done = subprocess.run(["bash", "-c", '{} "$1"'.format(command.group(1)), "bash", url], cwd=ROOT,
+            done = subprocess.run([stand_ins.bash(), "-c", '{} "$1"'.format(command.group(1)), "bash", url], cwd=ROOT,
                                   capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(done.stdout.strip(), said, (url, done.stderr))
 
@@ -1037,7 +1039,7 @@ class FactoryUpdatesMods(unittest.TestCase):
     def test_the_marketplace_name_command_prints_the_name(self):
         command = re.search(r"^\s*(python3 -c '[^']*marketplace\.json[^']*')\s*$", self.raw(), re.M)
         self.assertTrue(command, "step 11 gives no command that reads the marketplace's name")
-        done = subprocess.run(["bash", "-c", command.group(1)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        done = subprocess.run([stand_ins.bash(), "-c", command.group(1)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         name = check_setup.read_json(ROOT / ".claude-plugin" / "marketplace.json")["name"]
         self.assertEqual(done.stdout.strip(), name, done.stderr)
 
