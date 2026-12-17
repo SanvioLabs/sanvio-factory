@@ -131,3 +131,39 @@ class Append(unittest.TestCase):
             self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 240)
             self.assertEqual(verify(path), "intact")
 
+
+
+class LineEndings(unittest.TestCase):
+    """A log reads the same with \\n or \\r\\n line endings, as Windows can give it (#1052), and append writes \\n."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "me.jsonl"
+
+    def test_a_log_with_crlf_endings_is_intact_and_an_edit_still_shows(self):
+        lines = chained(ENTRIES)
+        self.path.write_bytes(b"".join(line.encode() + b"\r\n" for line in lines))
+        self.assertEqual(verify(self.path), "intact")
+        edited = json.loads(lines[2])
+        edited["name"] = "something-else"
+        lines[2] = json.dumps(edited)
+        self.path.write_bytes(b"".join(line.encode() + b"\r\n" for line in lines))
+        self.assertEqual(verify(self.path), 4)
+
+    def test_a_log_chained_with_the_r_in_its_hashes_is_intact(self):
+        raw, previous = [], None
+        for entry in ENTRIES:  # as Windows wrote it before #1052: each prev hashes the line with its \r
+            line = json.dumps(dict(entry, prev=hashlib.sha256(previous).hexdigest() if previous else "")).encode()
+            raw.append(line + b"\r\n")
+            previous = line + b"\r"
+        self.path.write_bytes(b"".join(raw))
+        self.assertEqual(verify(self.path), "intact")
+
+    def test_append_writes_lf_and_links_past_a_crlf_line(self):
+        self.path.write_bytes(json.dumps(ENTRIES[0]).encode() + b"\r\n")
+        log_chain.append(self.path, ENTRIES[1])
+        data = self.path.read_bytes()
+        self.assertTrue(data.endswith(b"}\n") and not data.endswith(b"\r\n"), data)
+        self.assertEqual(json.loads(data.split(b"\n")[1])["prev"], log_chain.digest(json.dumps(ENTRIES[0])))
+        self.assertEqual(verify(self.path), "intact")
