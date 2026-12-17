@@ -5678,8 +5678,19 @@ OUTSIDE_BODY_CAP = 4_000  # how much of a finding's text the triage reads and a 
 OUTSIDE_EVIDENCE_CAP = 40_000  # how much a round's plan gets of findings to fix: the rest wait for the next round
 OUTSIDE_REASON_CAP = 300  # a reason or question on GitHub, on one line
 OUTSIDE_GAP = timedelta(hours=1)  # the least time between two triages of one pull request's findings
-# The start of the loop's one reply in a finding's thread, which is how outside_open() knows it accepted it.
-OUTSIDE_ACCEPTED = re.compile(r"\ASeverity: (?:critical|high|medium|low)\. Accepted as is: ")
+# The loop's one reply in a finding's thread, which is how outside_open() knows it accepted it, and which text: it
+# ends with the hash of the finding's text it accepted, so a finding edited since holds the merge again.
+OUTSIDE_ACCEPTED = re.compile(r"\ASeverity: (?:critical|high|medium|low)\. Accepted as is: .* Finding text "
+                              r"([0-9a-f]{12})\.\Z", re.S)
+# The words a finding's own text can state its severity in, most severe first: a bot that writes blocker or P1 states
+# critical or high as surely as one that writes the word.
+OUTSIDE_STATED = (("critical", ("critical", "blocker", "p0", "sev0")),
+                  ("high", ("high", "major", "severe", "p1", "sev1")))
+# A file the worktree ignores whose name reads as a credential's: with one there, no reader triages, since what it
+# answers can go on GitHub. The names .claude/hooks/guard.py refuses, by the file's own name.
+OUTSIDE_SECRET_FILE = re.compile(r"\A(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|ed25519|ecdsa).*|"
+                                 r"\.netrc|\.npmrc|\.pypirc|\.htpasswd|credentials(?:\.json)?|"
+                                 r"service-account.*\.json)\Z", re.I)
 # Token shapes a reason is cut at before it goes on GitHub, so a finding that quotes one isn't the second place it
 # leaks. Not a secret scan: the shapes the providers the factory talks to give their keys.
 OUTSIDE_TOKEN = re.compile(r"(?:gh[pousr]_|github_pat_|xox[abprs]-|sk-|AKIA|ASIA)[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*KEY-----")
@@ -6127,11 +6138,17 @@ def outside_starts(out, logins):
 
 
 def stated_severity(body):
-    """The highest of critical and high a finding's own text names as a word, or None (#1029). The triage answers for
-    many findings at once, and one finding's text could steer what it says of another, so a finding that states
-    critical or high is never judged below it."""
-    words = set(re.findall(r"[a-z]+", (body or "").lower()))
-    return next((level for level in OUTSIDE_SEVERITIES[:2] if level in words), None)
+    """critical or high where a finding's own text states it, in any of OUTSIDE_STATED's words, or None (#1029). The
+    triage answers for many findings at once, and one finding's text could steer what it says of another, so a
+    finding that states critical or high is never judged below it, and never accepted as is."""
+    words = set(re.findall(r"[a-z0-9]+", (body or "").lower()))
+    return next((level for level, names in OUTSIDE_STATED if words.intersection(names)), None)
+
+
+def body_hash(body):
+    """The first 12 hex digits of the SHA-256 of a finding's text: how the loop tells the text it triaged, and the text
+    its reply accepted, from an edit since (#1029)."""
+    return hashlib.sha256((body or "").encode("utf-8")).hexdigest()[:12]
 
 
 def outside_reason(reason):
@@ -6143,9 +6160,16 @@ def outside_reason(reason):
     return safe_to_post("`{}`".format(text)) if text else ""
 
 
-def outside_reply(severity, reason):
-    """The loop's one reply in an outside review finding's thread, for one it accepts as it is."""
-    return "Severity: {}. Accepted as is: {}".format(severity, outside_reason(reason))
+def outside_reply(severity, reason, digest):
+    """The loop's one reply in an outside review finding's thread, for one it accepts as it is: it ends with digest,
+    body_hash() of the text it accepted, which outside_open() checks against the finding as it reads now."""
+    return "Severity: {}. Accepted as is: {} Finding text {}.".format(severity, outside_reason(reason), digest)
+
+
+def outside_logins_ok(logins):
+    """Whether outside_review_logins is a list of logins: a string would read as a list of its letters, which match no
+    one, and hold no merge."""
+    return isinstance(logins, list) and all(isinstance(login, str) and login.strip() for login in logins)
 
 
 def outside_link(url):
@@ -6162,13 +6186,17 @@ def outside_list(issue, entries):
              "The loop triaged the line comments outside review agents left here. It replied in the thread of each one "
              "it accepts as it is. These it didn't. It never resolves a thread: resolve each one here once it's "
              "settled. With `outside_review_logins` set, `loop.py review` doesn't merge while a thread an outside "
-             "review agent started is unresolved, unless the loop replied that it accepts it as is.", ""]
+             "review agent started is unresolved, unless the loop replied that it accepts it as is and the finding "
+             "hasn't been edited since.", ""]
     for cid, entry in entries:
         link = outside_link(entry.get("url"))
         name = "[Finding]({})".format(link) if link else "Finding"
         label = "Valid, " if entry.get("verdict") == "valid" else (entry.get("verdict") or "Unread").capitalize()
         severity = entry.get("severity") or "no severity"
-        reason = outside_reason(entry.get("reason") or "") or "the triage gave no reason"
+        # A reader's reason stays on the loop's machine: only a reply carries one, as the ticket asks. A finding no
+        # reader read shows the loop's own words for why.
+        reason = (outside_reason(entry.get("reason") or "") or "the triage gave no reason") if not entry.get(
+            "verdict") else "the reader's reason is in the loop's status.json, on its machine."
         if entry.get("action") == "fix":
             what = "{}{}, to fix: {} {}".format(label, severity, reason, (
                 "A round has taken it." if entry.get("sent") else
@@ -10905,7 +10933,7 @@ class Loop:
 
     def outside_sent(self, number):
         """After a round's push succeeded: mark sent the findings with_outside() gave its plan, so no round gets them
-        again."""
+        again, and drop their text, which nothing reads after that."""
         ids = self.rounds.get(number, {}).pop("outside_sent", None)
         if not ids:
             return
@@ -10914,6 +10942,7 @@ class Loop:
             for cid in ids if isinstance(outside, dict) else ():
                 if isinstance(outside.get(cid), dict):
                     outside[cid]["sent"] = True
+                    outside[cid].pop("body", None)
             self.save_status()
 
     def comment(self, number, text, quiet=False):
@@ -12443,9 +12472,13 @@ class Loop:
         logins = self.cfg.get("outside_review_logins") or []
         if not logins or isinstance(self.code_host, AzureCodeHost):
             return
-        if not isinstance(logins, list) or not all(isinstance(login, str) and login.strip() for login in logins):
+        if not outside_logins_ok(logins):
             return self.log_once("ERROR", "outside_review_logins in loop.json isn't a list of logins, so no outside "
-                                          "review finding is answered")
+                                          "review finding is answered, and loop.py review merges nothing")
+        for login in logins:
+            if not login.lower().endswith("[bot]"):
+                self.log_once("WARN", "outside_review_logins names {}, which has no [bot] at the end: only a bot "
+                                      "account's comments count, so it matches nothing".format(login))
         try:
             rules = outside_rules((self.root / OUTSIDE_SKILL).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
@@ -12485,10 +12518,20 @@ class Loop:
                 self.log_once("WARN", "couldn't read the line comments on {}, so its outside review findings wait: "
                                       "{}".format(row["pr"], one_line(out)), number)
                 return 0
-            new = [dict(f, id=str(f["id"])) for f in outside_starts(out, logins) if str(f["id"]) not in outside]
+            # Not triaged yet, or edited since: an edit is a new finding, whatever the triage made of the old text.
+            new = [dict(f, id=str(f["id"])) for f in outside_starts(out, logins)
+                   if not isinstance(outside.get(str(f["id"])), dict)
+                   or outside[str(f["id"])].get("hash") != body_hash(f["body"])]
             new = sorted(new, key=lambda f: int(f["id"]))[:left]
+            # A finding that quotes a credential goes to no reader and no file: a person rotates it (the skill's own
+            # rule, which its triage section doesn't carry).
+            quoting = [f for f in new if OUTSIDE_TOKEN.search(f["body"])]
+            if quoting:
+                triaged += self.triage_unread(row, quoting, "its text looks like it holds a credential, so no reader "
+                                                            "read it: rotate the credential if it's real")
+                new = [f for f in new if f not in quoting]
             if new and self.triage_due(row):
-                triaged = self.triage(row, tree, pr, rules, new)
+                triaged += self.triage(row, tree, pr, rules, new)
         self.post_replies(row, pr)
         self.post_outside_list(row, pr)
         return triaged
@@ -12513,7 +12556,8 @@ class Loop:
         with self.write_lock:
             for finding in findings:
                 row["outside"][finding["id"]] = {"action": "person", "verdict": None, "severity": None,
-                                                 "url": finding["url"], "reason": why, "at": now_stamp()}
+                                                 "url": finding["url"], "reason": why, "at": now_stamp(),
+                                                 "hash": body_hash(finding["body"])}
             self.save_status()
         self.log("OUTSIDE", "{}: {} outside review finding{} for a person, as {}".format(
             row["pr"], len(findings), "" if len(findings) == 1 else "s", why), row["number"])
@@ -12525,6 +12569,13 @@ class Loop:
         number, ids = row["number"], [f["id"] for f in findings]
         if self.git("status", "--porcelain", cwd=tree)[1].strip():
             return self.triage_unread(row, findings, "the worktree had changes, so no reader could triage it")
+        # status doesn't show an ignored file, and a setup_command or a test run can leave one holding a secret,
+        # which a reader could be steered into quoting in a reply.
+        code, ignored = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=tree)
+        if code != 0 or any(OUTSIDE_SECRET_FILE.match(name.rsplit("/", 1)[-1]) for name in ignored.split("\0")):
+            return self.triage_unread(row, findings, "the worktree holds an ignored file named like a credential's, so "
+                                                     "no reader could triage it" if code == 0 else
+                                      "the worktree's ignored files couldn't be listed, so no reader could triage it")
         why = self.over_budget(number)
         if why:
             return self.triage_unread(row, findings, "the triage didn't run: " + why)
@@ -12550,11 +12601,13 @@ class Loop:
                 if verdict and stated and OUTSIDE_SEVERITIES.index(stated) < OUTSIDE_SEVERITIES.index(severity):
                     severity = stated  # the skill's rule: where they disagree, the higher one
                 action = outside_action(verdict, severity, threshold) if verdict else "person"
-                if action == "reply" and not one_line(reason):
-                    action = "person"  # a reply names its reason, and there's none to name
+                if action == "reply" and (stated or not one_line(reason)):
+                    # One that states critical or high is never accepted on a reader's word, whatever the threshold;
+                    # and a reply names its reason, so with none to name it's a person's.
+                    action = "person"
                 entry = {"action": action, "verdict": verdict, "severity": severity, "url": finding["url"],
                          "reason": reason if verdict else "the triage gave no readable answer for it",
-                         "at": now_stamp()}
+                         "at": now_stamp(), "hash": body_hash(finding["body"])}
                 if action == "fix":
                     entry.update(body=finding["body"][:OUTSIDE_BODY_CAP], path=finding["path"], line=finding["line"],
                                  sent=False)
@@ -12581,7 +12634,8 @@ class Loop:
         for cid, entry in sorted(row["outside"].items()):
             if not isinstance(entry, dict) or entry.get("action") != "reply" or entry.get("replied") is not False:
                 continue
-            code, out = self.code_host.reply_in_thread(pr, cid, outside_reply(entry["severity"], entry["reason"]))
+            code, out = self.code_host.reply_in_thread(pr, cid, outside_reply(entry["severity"], entry["reason"],
+                                                                                entry.get("hash") or ""))
             if code != 0:
                 self.log_once("WARN", "couldn't reply to outside review finding {} on {}: {}".format(
                     cid, row["pr"], one_line(out)), row["number"])
@@ -12633,13 +12687,19 @@ class Loop:
         me = (self.whoami() or "").lower()
         if not me:  # with no login, the loop's own replies can't be told from anyone's
             return "the loop's login couldn't be read, so its answers to outside review findings can't be found"
-        logins = {login.lower() for login in self.cfg.get("outside_review_logins") or [] if isinstance(login, str)}
+        listed = self.cfg.get("outside_review_logins")
+        if not outside_logins_ok(listed):
+            return "outside_review_logins in loop.json isn't a list of logins"
+        logins = {login.lower() for login in listed}
         code, out = self.code_host.line_comments(number)
         if code != 0:
             return "its outside review findings couldn't be read (will retry)"
-        accepted = {str(f["reply_to"]) for f in line_rows(out)
-                    if f["login"].lower() == me and OUTSIDE_ACCEPTED.match(f["body"])}
-        ids = {str(f["id"]) for f in outside_starts(out, logins)} - accepted
+        accepted = set()  # (finding id, hash of the text the loop's reply accepted)
+        for f in line_rows(out):
+            found = OUTSIDE_ACCEPTED.match(f["body"]) if f["login"].lower() == me else None
+            if found:
+                accepted.add((str(f["reply_to"]), found.group(1)))
+        ids = {str(f["id"]) for f in outside_starts(out, logins) if (str(f["id"]), body_hash(f["body"])) not in accepted}
         if not ids:
             return None
         code, out = self.code_host.review_threads(number)

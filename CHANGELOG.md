@@ -50,10 +50,13 @@ pull request doesn't wait on a person for findings the team accepts. One reader 
 of a stranger's pull request is, applies the
 [`respond-to-review`](skills/respond-to-review/SKILL.md) skill's severity and worth rules, read from the factory's own
 copy, against the threshold on the base branch. A finding to fix goes to the next round's plan as quoted evidence,
-once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>`.
-A finding that states critical or high is never judged below it. The rest, and any finding no reader could judge,
-are listed on one comment from the loop for a person, and `loop.py review` won't auto-merge while any thread those
-agents started is unresolved, unless the loop accepted it. The loop never resolves a thread, approves or files an exception. Empty, which is
+once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>
+Finding text <hash>.`, and only a reply carries the reader's words onto GitHub. A finding that states critical or high,
+in those words or as a blocker, major, P0 or P1, is never judged below it and never accepted as is. The rest, and any
+finding no reader could judge, are listed on one comment from the loop for a person, and `loop.py review` won't
+auto-merge while any thread those agents started is unresolved, unless the loop accepted it and it hasn't been edited
+since. A finding that quotes a key's shape, or a worktree holding an ignored file named like a credential's, goes to a
+person with no reader. The loop never resolves a thread, approves or files an exception. Empty, which is
 the default, changes nothing and asks GitHub nothing more. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Answering a review
 yourself*) has the detail.
 

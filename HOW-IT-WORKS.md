@@ -951,21 +951,38 @@ section, nothing is triaged and the log says so once. Then:
 | Verdict | What the loop does |
 |---|---|
 | `Valid` at or above the threshold | Lists it on the pull request as one to fix. The next round's plan gets its text as quoted evidence after the review, once: it's marked sent when that round's push succeeds. The loop doesn't start that round; putting the issue back does |
-| `Valid` below the threshold, or `Valid, not worth it` on a medium or low finding | One reply in its thread: `Severity: <severity>. Accepted as is: <reason>`, the reason on one line and cut to 300 characters |
-| Anything else: `Ask`, `Partly valid`, `Not valid`, `Question`, a critical or high finding judged not worth it, or one the reader's answer doesn't cover | Lists it on the pull request for a person, with the reason or question, and replies nothing |
+| `Valid` below the threshold, or `Valid, not worth it` on a medium or low finding | One reply in its thread: `Severity: <severity>. Accepted as is: <reason> Finding text <hash>.`, the reason on one line and cut to 300 characters, the hash the first 12 hex digits of the SHA-256 of the finding's text |
+| Anything else: `Ask`, `Partly valid`, `Not valid`, `Question`, a critical or high finding judged not worth it, one whose own text states critical or high that would otherwise get a reply, or one the reader's answer doesn't cover | Lists it on the pull request for a person and replies nothing. The reader's reason or question stays in the loop's `status.json`, on its machine |
 
-A finding whose own text says `critical` or `high` is never judged below it:
-the higher of what it states and what the reader says decides, as the skill
-asks. A reason goes on GitHub as inline code, so a link, an image, a mention
-or a reference to another repository in it doesn't render, and a key's shape
-in it is cut out.
+A finding whose own text states `critical` or `high` is never judged below
+it: the higher of what it states and what the reader says decides, as the
+skill asks. It states critical with any of the words `critical`, `blocker`,
+`P0` or `sev0`, and high with `high`, `major`, `severe`, `P1` or `sev1`. One
+that states either is never accepted as is, whatever the threshold: where the
+rules would give it a reply, it goes to a person instead. A severity shown
+only as an icon or a colour states nothing.
+
+Only a reply carries the reader's words onto GitHub, as inline code, so a
+link, an image, a mention or a reference to another repository in it doesn't
+render, and a key's shape in it is cut out. A finding whose text has a key's
+shape goes to no reader and isn't kept: it's listed for a person, to rotate
+the key if it's real. No reader triages while the worktree holds an ignored
+file named like a credential's, such as a `.env` or a `.pem`, since
+`git status` doesn't show one and a setup or test run can leave one there:
+each finding is listed for a person instead.
 
 The list is one comment from the loop's login, starting
 `<!-- loop-outside-findings -->`, edited in place, with each entry's link,
-reason and comment id. With `outside_review_logins` set, `loop.py review`
-won't merge while a thread one of those agents started is unresolved, unless
-the loop's own reply in it accepts the finding as it is, and its `MERGE` line
-says `an outside review finding is still open`. That's read from GitHub, not
+verdict, severity and comment id, and the loop's own reason where no reader
+judged it. With `outside_review_logins` set, `loop.py review` won't merge
+while a thread one of those agents started is unresolved, unless the loop's
+own reply in it accepts the finding as it is and names the hash of its text
+as it reads now, and its `MERGE` line says `an outside review finding is
+still open`. A finding edited after the loop's reply holds the merge again,
+and the next triage reads it as new. `outside_review_logins` must be a list:
+anything else holds every merge and answers nothing, with an `ERROR` in the
+log, and a login with no `[bot]` at the end gets a `WARN`, since it can
+match no comment that counts. That's read from GitHub, not
 from the loop's records, so a finding not triaged yet holds the merge too.
 Line comments or threads it can't read hold it, and so does a loop login `gh`
 can't name. The loop never resolves a thread, approves, or files an exception:
@@ -977,12 +994,16 @@ commands from any commenter makes that anyone. The reader has read tools
 only, in the worktree. Only one fixed verdict and severity per finding count
 from its answer, and one reader answers for all of a pull request's new
 findings at once, so a planted instruction in one can steer what the reader
-says of another. The stated-severity rule above keeps a critical or high one
-from being accepted. One that states neither can be accepted as is, with one
-reply in its own thread, so a medium or low finding's acceptance is the
-reader's word. Beyond that, the most a planted instruction can do is put a
-finding's text before the next round's planner as evidence, in a round a
-person starts. It can't push, merge, resolve or label anything. A collaborator
+says of another. The stated-severity rule above keeps a finding that states
+critical or high from being accepted; one that marks its severity some other
+way, or not at all, can be accepted as is, with one reply in its own thread,
+so a medium or low finding's acceptance is the reader's word. A reply is the
+one place the reader's words reach GitHub, cut to 300 characters. A planted
+instruction can also get a finding marked to fix, and then its text goes
+before the planner of the next round anyone starts on the issue, for
+whatever reason, as quoted evidence; the build follows that plan and runs
+the tests on the loop's machine before anyone reviews the result. The
+reader itself can't push, merge, resolve or label anything. A collaborator
 who can edit a bot's comment before it's triaged writes it too. Unattended, it
 runs one reader per pull request with new findings, an hour apart at most, 20
 findings a poll at most, recorded in the issue's `usage.json`, and none once
