@@ -8569,7 +8569,7 @@ class TestAPass(unittest.TestCase):
     # -- a test run stopped at test_timeout (#1040) ---------------------------
 
     @contextlib.contextmanager
-    def tests_hit_the_deadline(self):
+    def deadline_on_tests(self):
         """test_command stopped at test_timeout after printing DEADLINE-BEFORE, as subprocess.run says of a run past
         its timeout, with no deadline waited for. Every other command runs as it would."""
         run = subprocess.run
@@ -8599,7 +8599,7 @@ class TestAPass(unittest.TestCase):
 
     def test_a_tester_check_stopped_at_its_deadline_blocks_with_nothing_committed_and_no_build(self):
         self.tests_go_first()
-        with self.tests_hit_the_deadline():
+        with self.deadline_on_tests():
             self.go()
         self.assertEqual(self.started_steps(), ["plan", "test"])
         self.assert_deadline_blocked("the tester's check (TEST)", "tester-output.txt")
@@ -8608,7 +8608,7 @@ class TestAPass(unittest.TestCase):
         self.assertFalse((self.folder() / "tests-first.json").exists())
 
     def test_a_validate_test_run_stopped_at_its_deadline_blocks_once_before_the_review(self):
-        with self.tests_hit_the_deadline():
+        with self.deadline_on_tests():
             self.go()
         self.assertEqual(self.started_steps(), ["plan", "build"])
         self.assert_deadline_blocked("VALIDATE round 1", "test-output.txt")

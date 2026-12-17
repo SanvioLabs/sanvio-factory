@@ -48,6 +48,8 @@ When [`scripts/loop.py`](scripts/loop.py) stopped `test_command` at `test_timeou
 
 **Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-29: A held command fails when its session can't be confirmed empty
 
+**Controls:** AC-5
+
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
