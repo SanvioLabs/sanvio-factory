@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -189,8 +191,7 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         record = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n", encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n")
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -274,8 +275,7 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n", encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
                               capture_output=True, text=True, env=env, encoding="utf-8")
@@ -412,8 +412,7 @@ class Commits(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n", encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
         env = dict(ISOLATED, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
                               capture_output=True, text=True, env=env, encoding="utf-8")
@@ -504,8 +503,7 @@ class FakeGh(unittest.TestCase):
         (self.home / "responses.json").write_text("[]", encoding="utf-8")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", FAKE_GH)
         env = mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
                                            "FAKE_GH_HOME": str(self.home)})
         env.start()
@@ -2554,9 +2552,8 @@ class Checks(Reviewing):
             with self.subTest(base=base):
                 log = bin_ / "log"
                 log.write_text("", encoding="utf-8")
-                (bin_ / "gh").write_text('#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
-                                         .format(base, log), encoding="utf-8")
-                (bin_ / "gh").chmod(0o755)
+                stand_ins.install(bin_, "gh", '#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
+                                         .format(base, log))
                 done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False,
                                       env=dict(os.environ, PATH=str(bin_) + ":" + os.environ["PATH"]), encoding="utf-8")
                 self.assertEqual(log.read_text(encoding="utf-8").split(), ["pr", "merge", "31", "-R", "o/r",

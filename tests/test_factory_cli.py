@@ -1,10 +1,13 @@
 """Run with: python3 -m unittest discover -s tests"""
+import sys
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "bin" / "factory"
@@ -39,8 +42,7 @@ class FactoryCli(unittest.TestCase):
         skill(self.root, "plain", "headless-tools: Read\n")
         fake = tmp / "fakebin"
         fake.mkdir()
-        (fake / "claude").write_text(FAKE_CLAUDE, encoding="utf-8")
-        (fake / "claude").chmod(0o755)
+        stand_ins.install(fake, "claude", FAKE_CLAUDE)
         self.elsewhere = tmp / "elsewhere"
         self.elsewhere.mkdir()
         self.record = tmp / "record"

@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflow_updates.py"
@@ -144,9 +146,8 @@ class Fixture(unittest.TestCase):
         bin_dir, log = self.tmp / "bin", self.tmp / "git-calls.log"
         bin_dir.mkdir()
         wrapper = bin_dir / "git"
-        wrapper.write_text("#!/bin/sh\nprintf '%s\\037' \"$@\" >> '{}'\nprintf '\\n' >> '{}'\nexec '{}' \"$@\"\n"
-                           .format(log, log, real), encoding="utf-8")
-        wrapper.chmod(0o755)
+        stand_ins.install(wrapper.parent, wrapper.name, "#!/bin/sh\nprintf '%s\\037' \"$@\" >> '{}'\nprintf '\\n' >> '{}'\nexec '{}' \"$@\"\n"
+                           .format(log, log, real))
         return str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), log
 
     def calls(self, log):

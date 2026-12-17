@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests"""
+import sys
 import json
 import os
 import re
@@ -8,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / "examples" / "ci" / "review-pr.yml"
@@ -116,8 +119,7 @@ def fake_gh(folder, comments=()):
     """A bin/ folder in `folder` holding the stand-in gh, with `comments` as the pull request's comments."""
     bin_dir = Path(folder) / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-    (bin_dir / "gh").chmod(0o755)
+    stand_ins.install(bin_dir, "gh", FAKE_GH)
     (Path(folder) / "comments.json").write_text(json.dumps(list(comments)), encoding="utf-8")
     return "{}:{}".format(bin_dir, os.environ["PATH"])
 

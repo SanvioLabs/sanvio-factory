@@ -6,6 +6,7 @@ a rule's heading or words drift from the prose it was copied from. An ignore rul
 a finding the team accepted, not prose, so only its heading is held.
 scripts/review_rules.py holds the shape, files an exception and lists the due ones.
 """
+import sys
 import contextlib
 import copy
 import datetime
@@ -18,6 +19,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 RULES = ROOT / "review-rules.json"
@@ -387,11 +390,10 @@ class Script(unittest.TestCase):
 
     def write_fake(self):
         gh = self.bin / "gh"
-        gh.write_text('#!/bin/sh\nif [ "$1" = repo ]; then\n'
+        stand_ins.install(gh.parent, gh.name, '#!/bin/sh\nif [ "$1" = repo ]; then\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\nexit $?\nfi\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
-                          self.visibility_log, self.visibility, self.log, self.script), encoding="utf-8")
-        gh.chmod(0o755)
+                          self.visibility_log, self.visibility, self.log, self.script))
 
     def run_script(self, *argv):
         out, err = io.StringIO(), io.StringIO()

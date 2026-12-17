@@ -3157,13 +3157,12 @@ class TestAPass(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         stand_in = tmp / "bin" / "kiro-cli"
-        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+        stand_ins.install(stand_in.parent, stand_in.name, AGENT.replace("prompt = sys.stdin.read()\n", (
             "if '--agent' in sys.argv:\n"
             "    import shutil\n"
             "    shutil.copy(os.path.join({!r}, sys.argv[sys.argv.index('--agent') + 1] + '.json'),\n"
             "                os.path.join(os.environ['LOOP_TEST_STATE'], 'kiro-agent.json'))\n"
-            "prompt = sys.stdin.read()\n").format(str(agents)), 1), encoding="utf-8")
-        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+            "prompt = sys.stdin.read()\n").format(str(agents)), 1))
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "kiro_guard.py").write_text("", encoding="utf-8")
@@ -3273,7 +3272,7 @@ class TestAPass(unittest.TestCase):
         runs as AGENT, and with --format json says what it would have said as opencode run's events (#960): a
         tool call, its text, and one step_finish, whose input tokens a test can set in input-<step>."""
         stand_in = Path(self.tmp.name) / "bin" / "opencode"
-        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+        stand_ins.install(stand_in.parent, stand_in.name, AGENT.replace("prompt = sys.stdin.read()\n", (
             "prompt = sys.stdin.read()\n"
             "if '--format' in sys.argv and sys.argv[sys.argv.index('--format') + 1:][:1] == ['json']:\n"
             "    import atexit, io\n"
@@ -3290,8 +3289,7 @@ class TestAPass(unittest.TestCase):
             "                      'reasoning': 10, 'cache': {'read': 20, 'write': 30}}}}]\n"
             "        real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
             "        real.flush()\n"
-            "    atexit.register(emit)\n"), 1), encoding="utf-8")
-        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+            "    atexit.register(emit)\n"), 1))
         hooks = self.work / ".claude" / "hooks"
         (hooks / "opencode_guard").mkdir(parents=True, exist_ok=True)
         (hooks / "opencode_guard" / "server.js").write_text("", encoding="utf-8")
@@ -3446,7 +3444,7 @@ class TestAPass(unittest.TestCase):
         one's response, its reply in pieces, and a complete event whose input tokens a test can set in input-<step>.
         It keeps the hook file its Goose home holds in <step>-goose-hook, since the home is gone once it ends."""
         stand_in = Path(self.tmp.name) / "bin" / "goose"
-        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+        stand_ins.install(stand_in.parent, stand_in.name, AGENT.replace("prompt = sys.stdin.read()\n", (
             "prompt = sys.stdin.read()\n"
             "if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format') + 1:][:1] == ['stream-json']:\n"
             "    import atexit, io\n"
@@ -3478,8 +3476,7 @@ class TestAPass(unittest.TestCase):
             "        _g_real.write('    __( O)>  goose is ready\\n')\n"
             "        _g_real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
             "        _g_real.flush()\n"
-            "    atexit.register(_g_emit)\n"), 1), encoding="utf-8")
-        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+            "    atexit.register(_g_emit)\n"), 1))
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "goose_guard.py").write_text("", encoding="utf-8")
@@ -3618,7 +3615,7 @@ class TestAPass(unittest.TestCase):
         --usage-output-file, with the input tokens a test can set in input-<step>, and keeps the hook file its
         Copilot home holds in <step>-copilot-hook, since the home is gone once the session ends."""
         stand_in = Path(self.tmp.name) / "bin" / "copilot"
-        stand_in.write_text(AGENT.replace("prompt = sys.stdin.read()\n", (
+        stand_ins.install(stand_in.parent, stand_in.name, AGENT.replace("prompt = sys.stdin.read()\n", (
             "prompt = next(a for a in sys.argv if a.startswith('--prompt='))[len('--prompt='):]\n"
             "if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format') + 1:][:1] == ['json']:\n"
             "    import atexit, io\n"
@@ -3645,8 +3642,7 @@ class TestAPass(unittest.TestCase):
             "            open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w').write(json.dumps({\n"
             "                'modelMetrics': {'m': {'usage': {'inputTokens': tokens + 20, 'outputTokens': 50,\n"
             "                                                 'cacheReadTokens': 20, 'cacheWriteTokens': 0}}}}))\n"
-            "    atexit.register(_cp_emit)\n"), 1), encoding="utf-8")
-        stand_in.chmod(stand_in.stat().st_mode | stat.S_IEXEC)
+            "    atexit.register(_cp_emit)\n"), 1))
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "copilot_guard.py").write_text("", encoding="utf-8")
@@ -9371,11 +9367,10 @@ class TestSubmoduleSafe(unittest.TestCase):
         bin_dir.mkdir(exist_ok=True)
         said = self.root / "said.json"
         claude = bin_dir / "claude"
-        claude.write_text("#!{}\nimport json, subprocess\n"
+        stand_ins.install(claude.parent, claude.name, "#!{}\nimport json, subprocess\n"
                           "done = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
                           "open({!r}, 'w').write(json.dumps([done.returncode, done.stdout]))\n"
-                          "print('done')\n".format(sys.executable, str(said)), encoding="utf-8")
-        claude.chmod(0o755)
+                          "print('done')\n".format(sys.executable, str(said)))
         self.lp.cfg[which] = "claude -p"
         return said
 
@@ -18753,11 +18748,10 @@ class TestAgentEscapes(unittest.TestCase):
                  {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}},
                  {"type": "result", "subtype": "success", "result": "done", "usage": {}}]
         path = bin_dir / "claude"
-        path.write_text("#!{}\nimport json, sys, time\nprint({!r}, flush=True)\ntime.sleep({})\n"
+        stand_ins.install(path.parent, path.name, "#!{}\nimport json, sys, time\nprint({!r}, flush=True)\ntime.sleep({})\n"
                         "print({!r}, flush=True)\nprint({!r}, flush=True)\n".format(
                             sys.executable, json.dumps(lines[0]), pause, json.dumps(lines[1]) if ends else "",
-                            json.dumps(lines[2])), encoding="utf-8")
-        path.chmod(0o755)
+                            json.dumps(lines[2])))
         return str(path)
 
     def test_while_a_bash_call_runs_the_session_looks_for_its_sandbox(self):
@@ -19446,9 +19440,8 @@ class TestCallerCommands(unittest.TestCase):
 
         def tool(name, code=0):
             path = bins / name
-            path.write_text('#!/bin/sh\ntouch "{}"\ncat "$1" 2>/dev/null || cat\nexit {}\n'.format(
-                self.state / ("driver-" + name), code), encoding="utf-8")
-            path.chmod(0o755)
+            stand_ins.install(path.parent, path.name, '#!/bin/sh\ntouch "{}"\ncat "$1" 2>/dev/null || cat\nexit {}\n'.format(
+                self.state / ("driver-" + name), code))
             return path
 
         config = bins / "gitconfig"

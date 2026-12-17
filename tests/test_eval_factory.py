@@ -13,6 +13,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -28,8 +30,7 @@ def write_suite(folder, **overrides):
     (folder / "issues").mkdir()
     (folder / "issues" / "01-first.md").write_text("Fix the app\n\nIt is wrong.\n", encoding="utf-8")
     (folder / "key").mkdir()
-    (folder / "key" / "score").write_text("#!/bin/sh\necho '{\"tests\": [], \"traps\": []}'\n", encoding="utf-8")
-    os.chmod(str(folder / "key" / "score"), 0o755)
+    stand_ins.install(folder / "key", "score", "#!/bin/sh\necho '{\"tests\": [], \"traps\": []}'\n")
     config = {"name": "tiny", "seed": "seed", "key": "key", "issues": ["issues/01-first.md"],
               "required_checks": ["checks"]}
     config.update(overrides)
@@ -353,8 +354,7 @@ class WithFakeGh(unittest.TestCase):
         (self.gh_home / "remotes").mkdir(parents=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-        os.chmod(str(bin_dir / "gh"), 0o755)
+        stand_ins.install(bin_dir, "gh", FAKE_GH)
         self.sealed = self.tmp / "sealed"
         env = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "FAKE_GH_HOME": str(self.gh_home),
                "SANVIO_EVALS_HOME": str(self.sealed)}
@@ -1414,8 +1414,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_prints_the_pdf(self):
         browser = self.tmp / "browser"
-        browser.write_text(FAKE_BROWSER, encoding="utf-8")
-        os.chmod(str(browser), 0o755)
+        stand_ins.install(browser.parent, browser.name, FAKE_BROWSER)
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1424,8 +1423,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_still_leaves_the_html_and_says_why(self):
         browser = self.tmp / "broken-browser"
-        browser.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        os.chmod(str(browser), 0o755)
+        stand_ins.install(browser.parent, browser.name, "#!/bin/sh\nexit 1\n")
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1671,8 +1669,7 @@ class LabelAndWaitAdapter(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        (self.home / "gh").write_text(FAKE_GH_FOR_WAIT, encoding="utf-8")
-        os.chmod(str(self.home / "gh"), 0o755)
+        stand_ins.install(self.home, "gh", FAKE_GH_FOR_WAIT)
 
     def run_adapter(self, **env):
         full = dict(os.environ, PATH=str(self.home) + os.pathsep + os.environ["PATH"], WAIT_GH_HOME=str(self.home),

@@ -236,8 +236,7 @@ class Sending(unittest.TestCase):
         record.mkdir()
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        (bin_dir / "aws").write_text(AWS_STAND_IN, encoding="utf-8")
-        (bin_dir / "aws").chmod(0o755)
+        stand_ins.install(bin_dir, "aws", AWS_STAND_IN)
         self.config(store={"kind": "s3", "bucket": "b", "prefix": "team", "profile": "usage-writer",
                            "region": "us-east-2", "detailed_key": "alias/usage-detailed"}, node="bench")
         path = self.bundle_file("detailed")
@@ -254,8 +253,7 @@ class Sending(unittest.TestCase):
     def test_a_refusing_store_is_reported_and_logged(self):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        (bin_dir / "aws").write_text("#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n", encoding="utf-8")
-        (bin_dir / "aws").chmod(0o755)
+        stand_ins.install(bin_dir, "aws", "#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n")
         self.config(store={"kind": "s3", "bucket": "b", "profile": "p"}, node="bench")
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}):
             with self.assertRaises(send_usage.Refused) as caught:

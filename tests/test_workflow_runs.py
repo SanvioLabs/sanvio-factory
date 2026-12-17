@@ -1072,8 +1072,7 @@ class Voted(Drafted):
                                                  "- Good: Going well\n- Hard: Going badly\n", encoding="utf-8")
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        (self.bin / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (self.bin / "gh").chmod(0o755)
+        stand_ins.install(self.bin, "gh", FAKE_GH)
         self.said({})
         self.env = {"SANVIO_PULSE_FOLDER": str(self.pulse), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
         self.tomorrow = (date.today() + timedelta(days=1)).isoformat()

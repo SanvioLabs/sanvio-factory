@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_review_pr_workflow as single  # noqa: E402 (the import needs tests/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -294,8 +296,7 @@ class TheReviewJob(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
-            (bin_dir / "claude").write_text("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n", encoding="utf-8")
-            (bin_dir / "claude").chmod(0o755)
+            stand_ins.install(bin_dir, "claude", "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n")
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
@@ -342,10 +343,8 @@ class WhatTheAgentCanReach(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
-            (bin_dir / "claude").write_text(
-                '#!/bin/sh\ncat > /dev/null\nprintf \'{"verdict": "PASS", "seen": "%s%s"}\\n\' '
-                '"${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"\n', encoding="utf-8")
-            (bin_dir / "claude").chmod(0o755)
+            stand_ins.install(bin_dir, "claude", '#!/bin/sh\ncat > /dev/null\nprintf \'{"verdict": "PASS", "seen": "%s%s"}\\n\' '
+                '"${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"\n')
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
