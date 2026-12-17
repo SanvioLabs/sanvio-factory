@@ -448,7 +448,10 @@ def fill(command, record, number):
     """The start command with this tool's own values in, quoted. Text from an issue never gets here."""
     clone, factory = Path(record["clone"]), Path(record["factory"])
     project = clone.relative_to(factory) if factory in clone.parents else clone
-    values = {"{issue}": str(number), "{repo}": record["repo"], "{clone}": str(clone), "{project}": str(project)}
+    # With /: the command runs in sh, where a Windows path's \\ would read as an escape to a command such as
+    # basename, and Windows takes C:/x as C:\\x (#1052). Elsewhere as_posix() is the path as it is.
+    values = {"{issue}": str(number), "{repo}": record["repo"], "{clone}": clone.as_posix(),
+              "{project}": project.as_posix()}
     for name, value in values.items():
         command = command.replace(name, shlex.quote(value))
     return command

@@ -77,7 +77,7 @@ def stamp(path, name):
             return 1
     if name == "gate":
         problems = check(path, json.loads((ROOT / "data" / "rates.json").read_text(encoding="utf-8")))
-        print("{} {}".format("FAIL" if problems else "PASS", path))
+        print("{} {}".format("FAIL" if problems else "PASS", Path(path).as_posix()))  # with /, on Windows too
         for problem in problems:
             print("  - " + problem)
         if problems:

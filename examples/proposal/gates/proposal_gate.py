@@ -101,7 +101,7 @@ def main(argv):
     failed = 0
     for path in paths:
         problems = check(path, rates)
-        print("{} {}".format("FAIL" if problems else "PASS", path))
+        print("{} {}".format("FAIL" if problems else "PASS", Path(path).as_posix()))  # with /, on Windows too
         for problem in problems:
             print("  - " + problem)
         failed += bool(problems)
