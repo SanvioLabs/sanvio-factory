@@ -1972,8 +1972,18 @@ say({"type": "result", "subtype": "success", "result": reply + "\\n", "total_cos
 """
 
 
+class GitFailed(subprocess.CalledProcessError):
+    """A git command a test ran failed: its message carries git's own stderr, which says why."""
+
+    def __str__(self):
+        return "{}\n{}".format(super().__str__(), (self.stderr or "").strip())
+
+
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, check=True, encoding="utf-8")
+    done = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, encoding="utf-8")
+    if done.returncode:
+        raise GitFailed(done.returncode, done.args, done.stdout, done.stderr)
+    return done
 
 
 class TestKeepingIssueFolders(unittest.TestCase):
