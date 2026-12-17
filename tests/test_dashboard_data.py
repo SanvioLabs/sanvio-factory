@@ -2656,6 +2656,336 @@ class LoopRules(Factory):
         self.assertIn("Projects' histories aren't read, because their pull requests are in other repos.", doc)
 
 
+UNTIL = "2026-10-25"
+
+
+def timed(issue, started, rounds=1, tests=("passed",), verdicts=("PASS",), fix_reasons=((),), steps=None,
+          parts=None, **more):
+    """One v 2 history.jsonl line as record_run() writes it, with its step_seconds and validate_seconds when given,
+    and more's set as given."""
+    line = {"v": 2, "run": "{}-{}".format(issue, started), "issue": issue, "started": started,
+            "ended": "2026-10-28T09:00:00", "outcome": "pr", "rounds": rounds, "tests": list(tests),
+            "verdicts": list(verdicts), "fix_reasons": [list(r) for r in fix_reasons], "tokens": 100, "cost_usd": 1.0}
+    if steps is not None:
+        line["step_seconds"] = steps
+    if parts is not None:
+        line["validate_seconds"] = parts
+    line.update(more)
+    return line
+
+
+NONE_TIMED = {"runs": 0, "sum_minutes": None, "median_minutes": None, "p90_minutes": None}
+
+
+class LocalTimings(Factory):
+    """--local-timings: stage times and repeated rounds from one local history.jsonl, never gh or a cache."""
+
+    def setUp(self):
+        super().setUp()
+        # gh and git go through subprocess.run, and every cache through save(): either one fails the test.
+        for patcher in (mock.patch.object(dashboard_data.subprocess, "run", side_effect=AssertionError("a gh call")),
+                        mock.patch.object(dashboard_data, "save", side_effect=AssertionError("a cache write"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def history(self, entries, project=None):
+        where = ".loop/history.jsonl" if project is None else ".loop/projects/{}/history.jsonl".format(project)
+        lines(self.root, where, entries)
+
+    def timings(self, since=SINCE, until=UNTIL, project=None):
+        return dashboard_data.local_timings(self.root, since, until, project)
+
+    def printed(self, *args):
+        code, out = self.main("--local-timings", *args)
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as raised, redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as err:
+            dashboard_data.main(["--json", *args], root=self.root, projects_dir=self.transcripts)
+        return raised.exception.code, err.getvalue()
+
+    def test_local_timing_each_stage_has_its_runs_sum_median_and_p90(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60, "BUILD": 600}),
+                      timed(2, "2026-10-18T09:00:00", steps={"SHAPE": 120, "BUILD": 1200}),
+                      timed(3, "2026-10-20T09:00:00", steps={"SHAPE": 300})])
+        found = self.timings()
+        self.assertEqual(found["runs"], 3)
+        self.assertEqual(list(found["stages"]), ["SHAPE", "BUILD", "VALIDATE", "SCALE"])
+        # 1, 2 and 5 minutes: the 90th percentile by nearest rank is the third.
+        self.assertEqual(found["stages"]["SHAPE"],
+                         {"runs": 3, "sum_minutes": 8.0, "median_minutes": 2.0, "p90_minutes": 5.0})
+        self.assertEqual(found["stages"]["BUILD"],
+                         {"runs": 2, "sum_minutes": 30.0, "median_minutes": 15.0, "p90_minutes": 20.0})
+        self.assertEqual(found["stages"]["SCALE"], NONE_TIMED)
+
+    def test_local_timing_a_validate_part_is_never_added_into_validate(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"VALIDATE": 600},
+                            parts={"tests": 300, "review": 240, "app": 30})])
+        found = self.timings()
+        self.assertEqual(found["stages"]["VALIDATE"]["sum_minutes"], 10.0)
+        self.assertEqual(found["validate_parts"]["tests"]["sum_minutes"], 5.0)
+        self.assertEqual(found["validate_parts"]["review"]["sum_minutes"], 4.0)
+        self.assertEqual(found["validate_parts"]["app"]["sum_minutes"], 0.5)
+        self.assertEqual(found["validate_parts"]["evaluate"], NONE_TIMED)
+
+    def test_local_timing_a_missing_step_or_part_is_left_out_of_that_metric_alone(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60, "SCALE": 120}, parts={"tests": 60}),
+                      timed(2, "2026-10-17T09:00:00", steps={"SHAPE": 180}),  # no SCALE, no validate_seconds
+                      timed(3, "2026-10-18T09:00:00", steps={"SHAPE": 240, "SCALE": "120"},  # not a whole number
+                            parts={"tests": True, "review": 60.0})])
+        found = self.timings()
+        self.assertEqual(found["runs"], 3)
+        self.assertEqual(found["stages"]["SHAPE"]["runs"], 3)
+        self.assertEqual(found["stages"]["SCALE"], {"runs": 1, "sum_minutes": 2.0, "median_minutes": 2.0,
+                                                    "p90_minutes": 2.0})
+        self.assertEqual(found["validate_parts"]["tests"]["runs"], 1)
+        self.assertEqual(found["validate_parts"]["review"], NONE_TIMED)
+
+    def test_local_timing_reads_the_factory_history_alone_with_no_project_named(self):
+        self.history([timed(5, "2026-10-16T09:00:00", steps={"SHAPE": 60})])
+        self.history([timed(5, "2026-10-16T09:00:00", steps={"SHAPE": 600})], project="app")
+        self.history([timed(5, "2026-10-16T09:00:00", steps={"SHAPE": 6000})], project="web")
+        self.assertEqual(self.timings()["stages"]["SHAPE"]["sum_minutes"], 1.0)
+        self.assertEqual(self.timings(project="app")["stages"]["SHAPE"]["sum_minutes"], 10.0)
+        self.assertEqual(self.timings(project="web")["stages"]["SHAPE"]["sum_minutes"], 100.0)
+
+    def test_local_timing_with_no_factory_history_a_project_is_not_read_in_its_place(self):
+        self.history([timed(5, "2026-10-16T09:00:00", steps={"SHAPE": 600})], project="app")
+        self.assertEqual(self.timings(), {"value": None, "why": "no run history"})
+
+    def test_local_timing_a_history_project_name_never_becomes_a_path(self):
+        self.history([timed(5, "2026-10-16T09:00:00", steps={"SHAPE": 600})], project="app")
+        # Where each name would lead if it were joined in under .loop/projects/ or .loop/.
+        lines(self.root, ".loop/x/history.jsonl", [timed(6, "2026-10-16T09:00:00", steps={"SHAPE": 60})])
+        lines(self.root, "x/history.jsonl", [timed(7, "2026-10-16T09:00:00", steps={"SHAPE": 60})])
+        read = Path.read_text
+        for name in ("../x", "../../x", "app/..", "app/", "nope", "", ".", "*"):
+            with self.subTest(name=name):
+                opened = []
+                with mock.patch.object(dashboard_data.Path, "read_text", autospec=True,
+                                       side_effect=lambda path, *a, **k: opened.append(path) or read(path, *a, **k)):
+                    found = self.printed("--history-project", name)
+                self.assertEqual(found["local_timings"], {"value": None, "why": "no run history"})
+                self.assertEqual(found["project"], name)
+                self.assertEqual(opened, [])
+
+    def test_local_timing_until_is_inclusive_and_both_bounds_go_by_started(self):
+        self.history([timed(1, SINCE + "T00:00:00", steps={"SHAPE": 60}),  # on since: counts
+                      timed(2, UNTIL + "T23:59:59", steps={"SHAPE": 120}),  # on until: counts
+                      timed(3, "2026-10-26T00:00:00", steps={"SHAPE": 6000}),  # the day after until
+                      # Started the day before since, ended inside the window: not counted.
+                      dict(timed(4, "2026-10-14T23:59:59", steps={"SHAPE": 6000}), ended="2026-10-20T09:00:00"),
+                      timed(5, None, steps={"SHAPE": 6000}),  # no start time
+                      timed(6, 20261020, steps={"SHAPE": 6000})])  # a start that isn't text
+        found = self.timings()
+        self.assertEqual(found["runs"], 2)
+        self.assertEqual(found["stages"]["SHAPE"]["sum_minutes"], 3.0)
+        self.assertEqual(self.timings(until="2026-10-26")["stages"]["SHAPE"]["sum_minutes"], 103.0)
+        self.assertEqual(self.timings(since="2026-10-16")["runs"], 1)
+
+    def test_local_timing_main_takes_until_and_since_keeps_its_14_day_default(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60})])
+        found = self.printed("--until", UNTIL)
+        self.assertEqual((found["since"], found["until"], found["project"]), (SINCE, UNTIL, None))
+        self.assertEqual(found["local_timings"]["runs"], 1)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dashboard_data.main(["--json", "--local-timings"], root=self.root, projects_dir=self.transcripts)
+        found = json.loads(out.getvalue())
+        today = datetime.datetime.fromisoformat(found["generated"]).date()
+        self.assertEqual(found["since"], (today - datetime.timedelta(days=14)).isoformat())
+        self.assertEqual(found["until"], today.isoformat())
+
+    def test_local_timing_prints_its_own_object_and_nothing_else(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60})], project="app")
+        found = self.printed("--until", UNTIL, "--history-project", "app")
+        self.assertEqual(list(found), ["schema", "generated", "since", "until", "project", "local_timings"])
+        self.assertEqual(found["schema"], dashboard_data.SCHEMA)
+        self.assertEqual(list(found["local_timings"]),
+                         ["runs", "stages", "validate_parts", "repeats", "skipped_lines"])
+
+    def test_local_timing_its_flags_are_refused_where_they_would_do_nothing_or_disagree(self):
+        for args in (["--until", UNTIL], ["--history-project", "app"], ["--history-project", ""],
+                     ["--local-timings", "--project", "app"], ["--local-timings", "--until", "2026-13-01"],
+                     # A window that ends before it starts is a typo, not an empty window.
+                     ["--local-timings", "--since", "2026-10-20", "--until", "2026-10-19"]):
+            with self.subTest(args=args):
+                code, _ = self.refused(*args)
+                self.assertEqual(code, 2)
+
+    def test_local_timing_old_records_count_their_repeats_as_unknown(self):
+        # finished() writes v 1 lines as the loop did before step_seconds and fix_reasons.
+        self.history([finished(1, "2026-10-28T09:00:00", tests=("failed", "passed"), verdicts=("FIX", "PASS"),
+                               started="2026-10-16T09:00:00"),
+                      finished(2, "2026-10-28T09:00:00", started="2026-10-17T09:00:00")])
+        found = self.timings()
+        self.assertEqual(found["runs"], 2)
+        self.assertEqual(found["stages"]["SHAPE"], NONE_TIMED)
+        self.assertEqual(found["validate_parts"]["tests"], NONE_TIMED)
+        self.assertEqual(found["repeats"], {"runs": 2, "repeats": 1,
+                                            "by_cause": {"tests_failed": 0, "review_fix": 0, "unknown": 1}})
+
+    def test_local_timing_a_three_round_run_counts_two_repeats_and_never_its_last_round(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=3, tests=("failed", "passed", "failed"),
+                            verdicts=("FIX", "FIX", "FIX"), fix_reasons=(("unstated",), ("tests", "scope"),
+                                                                         ("unstated",)))])
+        self.assertEqual(self.timings()["repeats"], {"runs": 1, "repeats": 2,
+                                                     "by_cause": {"tests_failed": 1, "review_fix": 1, "unknown": 0}})
+
+    def test_local_timing_failed_tests_come_before_a_review_fix(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=2, tests=("failed", "passed"), verdicts=("FIX", "PASS"),
+                            fix_reasons=(("tests", "scope"), ())),
+                      timed(2, "2026-10-17T09:00:00", rounds=2, tests=("failed", "passed"), verdicts=("PASS", "PASS"),
+                            fix_reasons=((), ()))])
+        self.assertEqual(self.timings()["repeats"]["by_cause"], {"tests_failed": 2, "review_fix": 0, "unknown": 0})
+
+    def test_local_timing_a_fix_with_several_reasons_counts_once(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=2, tests=("passed", "passed"), verdicts=("FIX", "PASS"),
+                            fix_reasons=(("tests", "scope", "docs", "security"), ()))])
+        self.assertEqual(self.timings()["repeats"], {"runs": 1, "repeats": 1,
+                                                     "by_cause": {"tests_failed": 0, "review_fix": 1, "unknown": 0}})
+
+    def test_local_timing_a_diagnosis_replan_after_round_1_s_build_shifts_its_lists_by_one_round(self):
+        # Round 1's build said the diagnosis didn't hold, so the loop planned again with no tests or review: the
+        # lists hold rounds 2 and 3, and round 3, the last, is never read.
+        replanned = [["SHAPE", "2026-10-16T09:00:00"], ["BUILD", "2026-10-16T09:05:00"],
+                     ["SHAPE", "2026-10-16T09:10:00"], ["BUILD", "2026-10-16T09:15:00"],
+                     ["VALIDATE", "2026-10-16T09:20:00"], ["BUILD", "2026-10-16T09:25:00"],
+                     ["VALIDATE", "2026-10-16T09:30:00"], ["SCALE", "2026-10-16T09:35:00"]]
+        for tests, cause in ((("passed", "passed"), "review_fix"), (("failed", "failed"), "tests_failed")):
+            with self.subTest(tests=tests):
+                self.history([dict(timed(1, "2026-10-16T09:00:00", rounds=3, tests=tests, verdicts=("FIX", "FIX"),
+                                         fix_reasons=(("tests",), ("scope",))), steps=replanned)])
+                expected = {"tests_failed": 0, "review_fix": 0, "unknown": 1}
+                expected[cause] = 1
+                self.assertEqual(self.timings()["repeats"]["by_cause"], expected)
+
+    def test_local_timing_a_step_back_after_validate_moves_no_round(self):
+        # A step-back's or a plan check's SHAPE comes after VALIDATE, and that round's results are in the lists.
+        stepped = [["SHAPE", "2026-10-16T09:00:00"], ["BUILD", "2026-10-16T09:05:00"],
+                   ["VALIDATE", "2026-10-16T09:10:00"], ["SHAPE", "2026-10-16T09:15:00"],
+                   ["BUILD", "2026-10-16T09:20:00"], ["VALIDATE", "2026-10-16T09:25:00"]]
+        self.history([dict(timed(1, "2026-10-16T09:00:00", rounds=2, tests=("failed", "passed"),
+                                 verdicts=("FIX", "PASS"), fix_reasons=(("tests",), ())), steps=stepped)])
+        self.assertEqual(self.timings()["repeats"]["by_cause"], {"tests_failed": 1, "review_fix": 0, "unknown": 0})
+
+    def test_local_timing_a_sum_too_big_for_a_float_is_null_not_infinity(self):
+        # Each is a finite number of minutes, about 1.7e306; 120 of them aren't, and JSON has no Infinity.
+        self.history([timed(n, "2026-10-16T09:00:00", steps={"SHAPE": 10 ** 308}) for n in range(120)])
+        shape = self.timings()["stages"]["SHAPE"]
+        self.assertEqual(shape["runs"], 120)
+        self.assertIsNone(shape["sum_minutes"])
+        self.assertNotIn("Infinity", json.dumps(self.printed("--since", SINCE, "--until", UNTIL)))
+
+    def test_local_timing_a_replan_counts_as_unknown(self):
+        # A step back or a conflict sends the run round again with tests passed and the review's PASS.
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=2, tests=("passed", "passed"), verdicts=("PASS", "PASS"),
+                            fix_reasons=((), ()))])
+        self.assertEqual(self.timings()["repeats"]["by_cause"], {"tests_failed": 0, "review_fix": 0, "unknown": 1})
+
+    def test_local_timing_missing_or_misaligned_results_count_as_unknown(self):
+        # Each would be tests_failed if its results were whole: the first round's tests failed.
+        two = {"rounds": 2, "tests": ("failed", "passed"), "verdicts": ("FIX", "PASS"),
+               "fix_reasons": (("tests",), ())}
+        cases = {
+            "no fix_reasons": dict(two, drop=("fix_reasons",)),
+            "no tests": dict(two, drop=("tests",)),
+            "no verdicts": dict(two, drop=("verdicts",)),
+            "fix_reasons null": dict(two, fix_reasons=None),
+            "tests not a list": dict(two, tests="failed"),
+            "a list one shorter": dict(two, verdicts=["FIX"]),
+            "a list one longer": dict(two, fix_reasons=[["tests"], [], []]),
+            "a test result that's null": dict(two, tests=[None, "passed"]),
+            # Tests passed and the review said FIX, but the reasons that go with it are missing.
+            "a FIX with no reasons listed": dict(two, tests=["passed", "passed"], fix_reasons=[[], []]),
+            "a FIX whose reasons are null": dict(two, tests=["passed", "passed"], fix_reasons=[None, []])}
+        for name, case in cases.items():
+            with self.subTest(case=name):
+                drop = case.pop("drop", ())
+                line = dict(timed(1, "2026-10-16T09:00:00"), **case)
+                for key in drop:
+                    line.pop(key)
+                self.history([line])
+                self.assertEqual(self.timings()["repeats"], {
+                    "runs": 1, "repeats": 1, "by_cause": {"tests_failed": 0, "review_fix": 0, "unknown": 1}})
+
+    def test_local_timing_a_round_past_the_lists_end_is_unknown(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=3, tests=("failed",), verdicts=("FIX",),
+                            fix_reasons=(("tests",),))])
+        self.assertEqual(self.timings()["repeats"], {"runs": 1, "repeats": 2,
+                                                     "by_cause": {"tests_failed": 1, "review_fix": 0, "unknown": 1}})
+
+    def test_local_timing_rounds_that_arent_a_whole_number_add_no_repeat_but_their_times_count(self):
+        odd = [timed(n, "2026-10-16T09:00:00", rounds=rounds, steps={"SHAPE": 60})
+               for n, rounds in enumerate(("2", True, -1, 2.0, None))]
+        self.history(odd + [timed(9, "2026-10-17T09:00:00", rounds=0, steps={"SHAPE": 60}),
+                            timed(10, "2026-10-17T09:00:00", rounds=1, steps={"SHAPE": 60})])
+        found = self.timings()
+        self.assertEqual(found["stages"]["SHAPE"]["runs"], 7)
+        self.assertEqual(found["repeats"], {"runs": 2, "repeats": 0,
+                                            "by_cause": {"tests_failed": 0, "review_fix": 0, "unknown": 0}})
+
+    def test_local_timing_a_huge_rounds_is_counted_not_looped_over(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=10 ** 12)])
+        self.assertEqual(self.timings()["repeats"]["by_cause"]["unknown"], 10 ** 12 - 1)
+
+    def test_local_timing_malformed_lines_are_skipped_and_counted(self):
+        good = timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60})
+        write(self.root, ".loop/history.jsonl", "\n".join([
+            "not json", "[1, 2]", "", json.dumps(dict(good, v=3)), json.dumps(dict(good, ended=None)),
+            '{"v": 2, "ended": "2026-10-28T09:00:00", "started": "2026-10-16", "rounds": NaN}',
+            json.dumps(good)]) + "\n")
+        found = self.timings()
+        self.assertEqual((found["runs"], found["skipped_lines"]), (1, 6))
+        self.assertEqual(found["stages"]["SHAPE"]["sum_minutes"], 1.0)
+
+    def test_local_timing_an_empty_selection_says_so_and_never_prints_zeros(self):
+        self.history([timed(1, "2026-10-16T09:00:00", steps={"SHAPE": 60})])
+        self.assertEqual(self.timings(since="2026-10-20"), {"value": None, "why": "no runs in window"})
+        self.assertEqual(self.timings(since=UNTIL, until=SINCE), {"value": None, "why": "no runs in window"})
+        write(self.root, ".loop/history.jsonl", "not json\n")
+        self.assertEqual(self.timings(), {"value": None, "why": "no runs in window"})
+        (self.root / ".loop" / "history.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
+        self.assertEqual(self.timings(), {"value": None, "why": "unreadable"})
+        shutil.rmtree(self.root / ".loop")
+        found = self.printed("--until", UNTIL)
+        self.assertEqual(found["local_timings"], {"value": None, "why": "no run history"})
+
+    def test_local_timing_carries_no_title_note_or_path(self):
+        self.history([timed(1, "2026-10-16T09:00:00", rounds=2, tests=("passed", "passed"), verdicts=("FIX", "PASS"),
+                            fix_reasons=((LEAK,), ()), steps={"SHAPE": 60}, title=LEAK, note=LEAK)])
+        code, out = self.main("--local-timings", "--until", UNTIL)
+        self.assertEqual(json.loads(out)["local_timings"]["repeats"]["by_cause"]["review_fix"], 1)
+        for leak in (LEAK, str(self.root.parent)):
+            self.assertNotIn(leak, out)
+
+    def test_local_timing_without_the_flag_main_still_prints_build_whole(self):
+        made = {"schema": dashboard_data.SCHEMA, "since": SINCE, "built": True}
+        with mock.patch.object(dashboard_data, "build", return_value=made) as built, \
+                mock.patch.object(dashboard_data, "local_timings", side_effect=AssertionError("not asked")):
+            code, out = self.main()
+        self.assertEqual((code, json.loads(out)), (0, made))
+        self.assertEqual(built.call_args[0][:2], (self.root, SINCE))
+
+    def test_local_timing_without_the_flag_project_still_prints_its_waits(self):
+        with mock.patch.object(dashboard_data, "waits", return_value={"issues": 0}) as asked, \
+                mock.patch.object(dashboard_data, "local_timings", side_effect=AssertionError("not asked")):
+            code, out = self.main("--project", "app")
+        found = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(found), ["schema", "generated", "since", "project", "waits"])
+        self.assertEqual((found["project"], found["waits"]), ("app", {"issues": 0}))
+        asked.assert_called_once_with(self.root, SINCE, "app")
+
+    def test_local_timing_how_it_works_shows_two_windows_to_compare(self):
+        doc = " ".join((ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8").split())
+        for window in ("--since 2026-11-01 --until 2026-11-30", "--since 2026-12-01 --until 2026-12-14"):
+            self.assertIn("python3 scripts/dashboard_data.py --json --local-timings --history-project NAME "
+                          + window, doc)
+
+
 class Privacy(Factory):
     def test_titles_and_notes_only_under_waiting_and_no_address_prompt_reason_or_path_anywhere(self):
         self.fill()

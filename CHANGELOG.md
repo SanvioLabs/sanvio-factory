@@ -42,6 +42,22 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-16: Local stage times for one project and window
+
+`python3 scripts/dashboard_data.py --json --local-timings` prints stage and
+VALIDATE-part times (runs, total, median and 90th percentile in minutes) and
+repeated rounds by cause (tests failed, review FIX, unknown) from local run
+history alone, with no GitHub call or cache write. `--history-project NAME`
+reads one project's history instead of the factory's, and `--until` closes the
+window, so two runs compare a before and an after. Without `--local-timings`
+the output is unchanged, and `--until` and `--history-project` are refused.
+
+**Needs:** 2026-11-29: VALIDATE's time is split into its parts; 2026-11-29: Stage times come from each run's history line; 2026-11-28: The dashboard shows where issues waited
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-16: The whole suite runs on Windows in CI
 
 CI has a new job, `suite on windows (python 3.13)`, that runs every test on `windows-latest` on each pull request and push to `main`. [`scripts/windows_suite.py`](scripts/windows_suite.py) runs it in pieces, each module, and a large one by class, as a process of its own with 25 minutes each, four at a time, so a test that hangs costs only its own piece, and a minute before its limit a piece writes every thread's stack to its output, so the hang says where it is. The job doesn't block a merge yet: when tests fail it still passes, and its run summary lists each piece's result, where a piece that timed out stopped, and the failures grouped by the last line of their traceback, with each piece's output kept as an artifact for 30 days. It measures what #1052 fixes, so the starter passes on Windows itself and a copy there no longer needs its own skip list. The existing `loop on windows` job is unchanged.
