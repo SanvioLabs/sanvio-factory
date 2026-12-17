@@ -54,10 +54,11 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    - Where the repo has a [`review-rules.json`](../../review-rules.json), its `look-for` rules: read
      the file and check the diff against each rule's text, and where a rule's
      text points elsewhere, read its `source` file. A finding on one names its
-     `id`. The `api-*` rules apply only where the project's
-     `.studio-project.yaml` sets `workspace.security_level` to `enforced` or
-     `hardened` as it stands after the diff; below that,
-     [`steering/api-security.md`](../../steering/api-security.md) checks nothing, so neither does this
+     `id`. The `api-*` rules apply at the project's
+     `workspace.security_level` in `.studio-project.yaml`, as it stands after
+     the diff, as [`steering/api-security.md`](../../steering/api-security.md) sets them:
+     `api-remove-feature-server-side` above `off`, the rest at `enforced` or
+     `hardened`. Below that, one user reaching another's data still blocks
    - Data: a migration with no way back, a change that breaks callers, a
      deploy or config change with no way to roll it back (such as all at once
      with automatic rollback switched off), or an alarm or a health check

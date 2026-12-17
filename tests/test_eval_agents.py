@@ -821,7 +821,7 @@ json.dump({{"work": work, "cwd": os.getcwd(), "files": sorted(os.listdir(".")),
         self.assertFalse(got["case_json"])
 
     def test_an_isolate_that_isnt_a_list_of_paths_inside_the_factory_is_refused(self):
-        for bad in ("review-rules.json", ["../x"], ["/etc/hosts"], [""], [3]):
+        for bad in ("review-rules.json", ["../x"], ["/etc/hosts"], [""], [3], ["no-such-file.json"]):
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp) / "01-case"
                 folder.mkdir()
@@ -841,8 +841,9 @@ json.dump({{"work": work, "cwd": os.getcwd(), "files": sorted(os.listdir(".")),
         text = SKILL.read_text()
         step_4 = " ".join(text[text.index("\n4. "):text.index("\n5. ")].split())
         self.assertIn("Where the repo has a [`review-rules.json`](../../review-rules.json), its `look-for` rules", step_4)
-        self.assertIn("The `api-*` rules apply only where the project's `.studio-project.yaml` sets "
-                      "`workspace.security_level` to `enforced` or `hardened`", step_4)
+        self.assertIn("`api-remove-feature-server-side` above `off`, the rest at `enforced` or `hardened`", step_4)
+        self.assertIn("one user reaching another's data still blocks", step_4)
+        self.assertNotIn("checks nothing", step_4)
         self.assertTrue((SKILL.parent / "../../review-rules.json").resolve().is_file())
         self.assertIn("a deploy or config change with no way to roll it back", step_4)
         self.assertIn("an alarm or a health check removed with nothing in its place", step_4)

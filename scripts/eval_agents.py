@@ -131,6 +131,10 @@ def load_cases(folder):
                                                   and ".." not in Path(one).parts for one in isolate)):
             raise ValueError("{}: case.json's isolate needs a list of paths inside the factory".format(
                 spec.parent.name))
+        missing = [one for one in isolate if not ROOT.joinpath(*PurePosixPath(one).parts).is_file()]
+        if missing:
+            raise ValueError("{}: case.json's isolate names {}, which isn't a file in the factory".format(
+                spec.parent.name, missing[0]))
         if "isolate" in case and "source" in case:
             raise ValueError("{}: case.json has both source and isolate; a source case is already isolated".format(
                 spec.parent.name))
