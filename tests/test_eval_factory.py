@@ -288,7 +288,8 @@ elif args[0] == "api":
     repos[name]["protection"] = json.loads(sys.stdin.read())
 elif args[:2] == ["issue", "create"]:
     issues = repos[value("-R")]["issues"]
-    issues.append({"title": value("--title"), "body": Path(value("--body-file")).read_text()})
+    issues.append({"title": value("--title"), "body": sys.stdin.read() if value("--body-file") == "-" else
+                   Path(value("--body-file")).read_text()})
     print("https://github.example/{}/issues/{}".format(value("-R"), len(issues)))
 elif args[:2] == ["pr", "create"]:
     prs = repos[value("-R")]["prs"]

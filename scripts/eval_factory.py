@@ -426,11 +426,9 @@ def create_run(suite, options):
                       base_sha=git("rev-parse", "HEAD", cwd=clone))
         for path in suite["issues"]:
             title, body = issue_title_and_body(path)
-            with tempfile.NamedTemporaryFile("w", suffix=".md") as body_file:
-                body_file.write(body)
-                body_file.flush()
-                url = gh_ok("couldn't file {}".format(Path(path).name), "issue", "create", "-R", repo,
-                            "--title", title, "--body-file", body_file.name)
+            # On stdin, not a temporary file: Windows won't let gh open a file this process still holds open.
+            url = gh_ok("couldn't file {}".format(Path(path).name), "issue", "create", "-R", repo,
+                        "--title", title, "--body-file", "-", stdin=body)
             record["issues"].append({"number": int(url.rstrip("/").rsplit("/", 1)[-1]), "title": title,
                                      "state": "pending", "pr": None, "seconds": 0})
     except (RunError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as err:
