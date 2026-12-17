@@ -1996,7 +1996,10 @@ class GitFailed(subprocess.CalledProcessError):
 
 
 def git(cwd, *args):
-    done = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, encoding="utf-8")
+    # No stdin and a deadline: a git that waits on something fails its test, rather than hanging the run until
+    # CI kills it, which on Windows took a whole shard's results with it (#1052).
+    done = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, timeout=300)
     if done.returncode:
         raise GitFailed(done.returncode, done.args, done.stdout, done.stderr)
     return done
@@ -14314,7 +14317,9 @@ class ReviewFixture:
         # The reader is named claude: review mode runs only a reader it can confine.
         for name, body in (("gh", REVIEW_GH), ("claude", REVIEW_AGENT)):
             path = self.bin / name
-            stand_ins.install(path.parent, path.name, body)
+            run = stand_ins.install(path.parent, path.name, body)
+            if name == "claude":
+                self.claude = str(run)  # what runs it: on Windows its .exe, which a path is never given
         origin = tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         self.work = tmp / "work"
@@ -14328,7 +14333,7 @@ class ReviewFixture:
         skill = self.work / "skills" / "review-pr" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text("The review procedure, version A.", encoding="utf-8")
-        self.cfg = dict(loop.DEFAULTS, reader_agent=str(self.bin / "claude") + " -p", poll_seconds=0,
+        self.cfg = dict(loop.DEFAULTS, reader_agent=self.claude + " -p", poll_seconds=0,
                         worktree_dir=str(tmp / "trees"), sandbox_commands=False)
         # And no sandbox-exec, so the loop doesn't log that the sandbox is off: tests that want it mock it.
         patcher = mock.patch.object(loop, "sandbox_available", return_value=False)
@@ -15119,7 +15124,7 @@ class TestReview(ReviewFixture, unittest.TestCase):
                          "-p --restricted --strict-mcp-config --tools Read,Grep,Glob --settings " + READER_PLUGINS)
 
     def test_a_reader_given_more_is_still_held_to_read_tools(self):
-        self.cfg["reader_agent"] = (str(self.bin / "claude") + " -p --restricted --tools Bash,Read "
+        self.cfg["reader_agent"] = (self.claude + " -p --restricted --tools Bash,Read "
                                     "--permission-mode bypassPermissions --dangerously-skip-permissions")
         sha = self.push(7, "thing.txt")
         self.list_prs(self.pr(7, sha))
