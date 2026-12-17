@@ -18,9 +18,18 @@ import stat
 import subprocess
 import sys
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 PYTHON_SHEBANGS = ("#!/usr/bin/env python3", "#!/usr/bin/env python", "#!/usr/bin/python3")
+
+
+def python_script(source):
+    """Whether source is a Python script by its first line: one of PYTHON_SHEBANGS, or a #! naming a Python
+    program by its path, such as sys.executable, written with / or \\."""
+    first = source.split("\n", 1)[0].strip()
+    if first.startswith(PYTHON_SHEBANGS):
+        return True
+    return first.startswith("#!") and PureWindowsPath(first[2:].strip()).name.lower().startswith("python")
 
 
 def install(folder, name, source):
@@ -32,8 +41,13 @@ def install(folder, name, source):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     if os.name != "nt":
         return path
-    if not source.startswith(PYTHON_SHEBANGS):
+    if not python_script(source):
         source = shell_wrapper(path, source, bash())
+        path.write_text(source, encoding="utf-8")
+    elif not source.startswith(PYTHON_SHEBANGS):
+        # A #! naming a Python by its path: pip's launcher knows a python only by the shebangs it expects, and
+        # runs sys.executable either way.
+        source = PYTHON_SHEBANGS[0] + "\n" + source.split("\n", 1)[1] if "\n" in source else PYTHON_SHEBANGS[0]
         path.write_text(source, encoding="utf-8")
     return launcher(path, source)
 
@@ -51,7 +65,7 @@ def launcher(path, source=None):
     """On Windows, path.exe, which runs the Python script at path with sys.executable. Raises unittest.SkipTest
     for a script that isn't Python, or where pip's launcher isn't there to build one."""
     source = path.read_text(encoding="utf-8") if source is None else source
-    if not source.startswith(PYTHON_SHEBANGS):
+    if not python_script(source):
         raise unittest.SkipTest("{} is a shell script, which Windows can't run as a command".format(path.name))
     try:
         from pip._vendor.distlib.scripts import ScriptMaker

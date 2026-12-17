@@ -80,3 +80,16 @@ class WindowsBash(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PythonScript(unittest.TestCase):
+    """A stand-in is Python by a usual shebang, or by one naming a Python program's path, as sys.executable."""
+
+    def test_python_by_its_shebang(self):
+        for first in ("#!/usr/bin/env python3", "#!/usr/bin/python3", "#!" + sys.executable,
+                      r"#!C:\hostedtoolcache\windows\Python\3.13.1\x64\python.exe", "#!/opt/py/bin/python3.13"):
+            self.assertTrue(stand_ins.python_script(first + "\nprint(1)\n"), first)
+
+    def test_a_shell_script_is_not(self):
+        for first in ("#!/bin/sh", "#!/usr/bin/env bash", "echo hi"):
+            self.assertFalse(stand_ins.python_script(first + "\n"), first)
