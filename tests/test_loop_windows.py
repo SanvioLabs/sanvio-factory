@@ -733,3 +733,21 @@ class RealWindows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitCommand(unittest.TestCase):
+    """A command line in loop.json keeps the \\ of a Windows path on Windows, and splits as POSIX does elsewhere."""
+
+    def test_a_windows_path_keeps_its_backslashes(self):
+        line = r"C:\hostedtoolcache\Python\python.exe D:\a\bin\agent --flag"
+        self.assertEqual(loop.split_command(line, windows=True),
+                         [r"C:\hostedtoolcache\Python\python.exe", r"D:\a\bin\agent", "--flag"])
+        self.assertEqual(loop.program(loop.split_command(r"C:\Users\me\bin\claude.exe -p", windows=True)[0])
+                         if os.name == "nt" else "claude", "claude")
+
+    def test_a_quoted_path_with_a_space_is_one_word(self):
+        self.assertEqual(loop.split_command(r'"C:\Program Files\x\claude.exe" -p', windows=True),
+                         [r"C:\Program Files\x\claude.exe", "-p"])
+
+    def test_elsewhere_it_splits_as_a_posix_shell_does(self):
+        self.assertEqual(loop.split_command(r"echo a\ b 'c d'", windows=False), ["echo", "a b", "c d"])

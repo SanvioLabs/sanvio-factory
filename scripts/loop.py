@@ -1949,6 +1949,14 @@ def program(word):
     return name.rsplit(".", 1)[0] if name.endswith((".exe", ".cmd", ".bat")) else name
 
 
+def split_command(text, windows=None):
+    """A command line from loop.json as its words, split as a POSIX shell splits it, except that on Windows a \\ is
+    part of the word, as it is in every Windows path, so C:\\tools\\claude.exe stays whole (#1052). Quote a word
+    with a space in it; on Windows, a \\ can't escape a quote."""
+    windows = on_windows() if windows is None else windows
+    return shlex.split(text.replace("\\", "\\\\") if windows else text)
+
+
 def confined(cmd, tools=None):
     """A claude command held to UNTRUSTED_CLAUDE, whatever tools or permissions it was given; None if
     the command isn't claude itself, since only claude's flags are known to confine it.
@@ -2202,7 +2210,7 @@ def command_name(value):
     name = named(value)[0]
     if name:
         return name
-    words = shlex.split(value or "")
+    words = split_command(value or "")
     while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words = words[1:]
     return os.path.basename(words[0]) if words else None
@@ -2217,7 +2225,7 @@ def command(cfg, which):
     """
     name, model = named(cfg[which])
     if name is None:
-        return shlex.split(cfg[which]), None
+        return split_command(cfg[which]), None
     build = which in ("agent", "tester_agent")
     if name == "claude":
         argv = ["claude", "-p"] + (["--permission-mode", "acceptEdits"] if build else [])
@@ -3931,10 +3939,10 @@ def sandbox_problem(cfg, platform=None, which=None):
         if missing:
             return "Claude Code's sandbox needs bwrap and socat on Linux, and {} isn't installed".format(
                 " and ".join(missing))
-    if named(cfg["agent"])[0] != "claude" and program(shlex.split(cfg["agent"])[0]) != "claude":
+    if named(cfg["agent"])[0] != "claude" and program(split_command(cfg["agent"])[0]) != "claude":
         return "only a claude build agent runs in Claude Code's sandbox"
     tester = cfg.get("tester_agent")
-    if tester and named(tester)[0] != "claude" and program(shlex.split(tester)[0]) != "claude":
+    if tester and named(tester)[0] != "claude" and program(split_command(tester)[0]) != "claude":
         return "only a claude tester agent runs in Claude Code's sandbox"
     return None
 
@@ -10619,7 +10627,7 @@ class Loop:
             reason = "claim refused: could not name the repo, so claim_command didn't run"
         else:
             try:
-                done = subprocess.run(shlex.split(command) + [repo, str(number)], cwd=str(self.root),
+                done = subprocess.run(split_command(command) + [repo, str(number)], cwd=str(self.root),
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
                                       env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
             except subprocess.TimeoutExpired:
