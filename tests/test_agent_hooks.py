@@ -100,6 +100,17 @@ class Guard(unittest.TestCase):
                          [os.path.join(here, "Git") + os.sep, here])
         self.assertEqual(guard.rooted_on_windows(here, git=""), [here])
 
+    def test_on_windows_git_s_tool_folders_are_tools_and_its_etc_isn_t(self):
+        top = os.path.join(os.path.abspath(os.sep), "Git") + os.sep
+        self.assertEqual(guard.git_root(os.path.join(top, "cmd", "git")), top)
+        self.assertIsNone(guard.git_root(os.path.join(os.path.abspath(os.sep), "tools", "git")))
+        with mock.patch.object(guard, "on_windows", return_value=True), \
+                mock.patch.object(guard, "git_root", return_value=top):
+            tools = guard.tool_paths()
+        for sub in ("usr", "bin", "mingw64"):
+            self.assertIn(os.path.realpath(os.path.join(top, sub)), tools)
+        self.assertNotIn(os.path.realpath(os.path.join(top, "etc")), tools)
+
     def test_a_bare_repo_is_named_with_slashes_as_a_glob_names_it(self):
         with mock.patch.object(guard, "listing", side_effect=lambda folder: (
                 ["backup.git"] if os.path.basename(folder) == "projects" else ["projects"]

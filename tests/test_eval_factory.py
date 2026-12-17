@@ -582,7 +582,7 @@ class StartCommand(WithStub):
         calls = self.stub_calls()
         record = self.only_run()
         self.assertEqual([c["issue"] for c in calls], ["1", "2"])
-        self.assertEqual(calls[0]["clone"], record["clone"])
+        self.assertEqual(Path(calls[0]["clone"]), Path(record["clone"]))  # filled with /, which Windows takes too
         self.assertEqual(calls[0]["repo"], record["repo"])
         self.assertEqual(calls[0]["cwd"], str(self.factory))
 
@@ -619,7 +619,7 @@ class FolderCases(WithStub):
         odd.mkdir()
         self.set_plan(i1={"prs": 0})
         self.run_suite("--clone-into", str(odd))
-        self.assertTrue(self.stub_calls()[0]["clone"].startswith(str(odd)))
+        self.assertTrue(self.stub_calls()[0]["clone"].startswith(Path(odd).as_posix()))
         self.assertFalse((self.factory / "pwned").exists())
 
     def test_a_factory_that_isnt_a_git_repo_is_refused_before_anything_is_created(self):
@@ -871,7 +871,8 @@ class Scoring(ScoredRun):
         self.assertIn("Stops", out)
 
     def test_score_output_that_doesnt_parse_reads_not_scored(self):
-        (self.suite / "key" / "score").write_text("#!/bin/sh\necho hello\n", encoding="utf-8")
+        # Python, which Windows runs a scorer with; a shell one there fails to start, a different not scored.
+        (self.suite / "key" / "score").write_text("#!/usr/bin/env python3\nprint('hello')\n", encoding="utf-8")
         code, out = self.run_suite("--merge-in-run-repo")
         self.assertEqual(code, 1)
         self.assertIn("printed something other", self.result()["not_scored"])

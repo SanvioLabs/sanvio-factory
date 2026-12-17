@@ -992,6 +992,9 @@ def tool_paths():
     found = [os.path.realpath(path) for path in SYSTEM_PATHS]
     found += [os.path.realpath(os.path.join(home, path)) for path in HOME_TOOL_PATHS]
     found.append(os.path.realpath(tempfile.gettempdir()))
+    top = git_root() if on_windows() else None
+    if top:  # Git bash's /usr/bin, /bin and /mingw64, the system tools there; never its /etc
+        found += [os.path.realpath(os.path.join(top, sub)) for sub in ("usr", "bin", "mingw64", "cmd")]
     for prefix in {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}:
         if not within(home, [prefix]) and not within(ROOT, [prefix]):
             found.append(prefix)
@@ -1023,23 +1026,27 @@ def slashed(path, windows=None):
     return path.replace("\\", "/") if windows else path
 
 
+def git_root(git=None):
+    """Git for Windows' own folder, which its bash takes as /, from where git is: git.exe sits in cmd\\, bin\\
+    or mingw64\\bin\\ under it. None when git isn't found there."""
+    found = git if git is not None else shutil.which("git")
+    if not found:
+        return None
+    parts = os.path.normpath(found).split(os.sep)
+    lowered = [part.lower() for part in parts]
+    for marker in ("mingw64", "cmd", "bin"):
+        if marker in lowered[:-1]:
+            return os.sep.join(parts[:lowered.index(marker)]) + os.sep
+    return None
+
+
 def rooted_on_windows(cwd, git=None):
     """Where a path written from / with no drive, as /etc/hosts, can land on Windows (#1052): Git for Windows'
     own folder, which its bash takes as /, then the root of cwd's drive, which cmd.exe takes as \\. Python
     3.13 doesn't call such a path absolute, so without this it wouldn't be checked at all."""
-    roots = []
-    found = git if git is not None else shutil.which("git")
-    if found:
-        # git.exe sits in cmd\\ or bin\\, or mingw64\\bin\\, under Git's own folder.
-        parts = os.path.normpath(found).split(os.sep)
-        lowered = [part.lower() for part in parts]
-        for marker in ("mingw64", "cmd", "bin"):
-            if marker in lowered[:-1]:
-                roots.append(os.sep.join(parts[:lowered.index(marker)]) + os.sep)
-                break
+    top = git_root(git)
     drive = os.path.splitdrive(os.path.abspath(cwd or os.sep))[0]
-    roots.append(drive + os.sep)
-    return roots
+    return ([top] if top else []) + [drive + os.sep]
 
 
 def shell_outside(command, cwd, folders):

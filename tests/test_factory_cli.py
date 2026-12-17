@@ -16,8 +16,9 @@ TOOLS = "Read, Grep, Bash(gh pr view:*)"
 PASSED = "Read,Grep,Bash(gh pr view:*)"  # the checked entries, as bin/factory passes them on
 
 # Stands in for claude: writes where it ran, $SANVIO_HEADLESS and its argv, one per line.
+# pwd -W where Git bash has it: its pwd -P says /c/x for what Windows calls C:/x.
 FAKE_CLAUDE = """#!/bin/sh
-{ pwd -P; printf '%s\\n' "$SANVIO_HEADLESS"; printf '%s\\n' "$@"; } > "$RECORD"
+{ pwd -W 2>/dev/null || pwd -P; printf '%s\\n' "$SANVIO_HEADLESS"; printf '%s\\n' "$@"; } > "$RECORD"
 """
 
 
@@ -71,7 +72,7 @@ class FactoryCli(unittest.TestCase):
         result = self.run_harness("x", "a", "b")
         self.assertEqual(result.returncode, 0, result.stderr)
         cwd, headless, *argv = self.recorded()
-        self.assertEqual(cwd, str(self.root))
+        self.assertEqual(Path(cwd), self.root)
         self.assertEqual(headless, "1")
         self.assertEqual(argv, ["-p", "/x a b", "--permission-mode", "default", "--strict-mcp-config", "--tools",
                                 "Read,Grep,Bash",
@@ -108,6 +109,7 @@ class FactoryCli(unittest.TestCase):
     def test_a_path_is_refused(self):
         self.assert_refused("../x")
 
+    @unittest.skipIf(os.name == "nt", "Windows passes an argument to Git bash split at its newline")
     def test_a_name_with_a_newline_is_refused(self):
         self.assert_refused("x\nx")
 

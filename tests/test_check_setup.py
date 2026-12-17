@@ -43,9 +43,9 @@ class SetupCheck(unittest.TestCase):
         (self.root / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
         (self.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
         (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "skills").symlink_to("../skills")
+        (self.root / ".claude" / "skills").symlink_to(Path("..", "skills"), target_is_directory=True)
         (self.root / ".kiro" / "steering").mkdir(parents=True)
-        (self.root / ".kiro" / "steering" / "project.md").symlink_to("../../AGENTS.md")
+        (self.root / ".kiro" / "steering" / "project.md").symlink_to(Path("..", "..", "AGENTS.md"))
 
     def test_no_old_name_passes(self):
         self.assertEqual(check_setup.check_old_names(self.root, environ={})[0], "PASS")
@@ -845,7 +845,7 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         status, line, fix = self.check()
         self.assertIn("signed in through the default az profile", line)
         status, line, fix = self.check({"AZURE_CONFIG_DIR": str(Path.home() / ".azure-loop")})
-        self.assertIn("signed in through the az profile in ~/.azure-loop", line)
+        self.assertIn("signed in through the az profile in ~{}.azure-loop".format(os.sep), line)
         self.fake_az("exit 1")
         status, line, fix = self.check({"AZURE_CONFIG_DIR": "/srv/loop-az"})
         self.assertIn("az isn't signed in in the az profile in /srv/loop-az", line)
