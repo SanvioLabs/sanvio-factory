@@ -461,7 +461,7 @@ def start_issue(record, number):
     with open(str(log_path), "w", encoding="utf-8") as log:
         process = subprocess.Popen(["sh", "-c", fill(record["start"], record, number)], cwd=record["factory"],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
+                                   **own_group())
         try:
             code = process.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -474,8 +474,21 @@ def start_issue(record, number):
     return "the start command exited {} on issue {}".format(code, number) if code else None
 
 
+def own_group():
+    """Popen's keywords that start the start command in a session of its own, so end_session() can end what it
+    started too: a new process group on Windows, which has no sessions (#1052)."""
+    if loop.on_windows():
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
+    return {"start_new_session": True}
+
+
 def end_session(process):
-    """End the start command and, since it has its own session, whatever it started."""
+    """End the start command and, since it has its own session, whatever it started. On Windows, where there's
+    no killpg, taskkill ends the tree at once (#1052)."""
+    if loop.on_windows():
+        loop.kill_tree(process)
+        process.wait()
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
         process.wait(timeout=10)

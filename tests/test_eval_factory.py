@@ -1743,3 +1743,21 @@ class OneSessionAdapter(unittest.TestCase):
     def test_it_needs_the_issue_the_clone_and_the_repo(self):
         with self.assertRaises(SystemExit):
             self.load().main(["7"])
+
+
+class EndSessionOnWindows(unittest.TestCase):
+    """Windows has no killpg: the start command gets a process group of its own, and taskkill ends its tree."""
+
+    def test_the_group_and_the_ending_on_windows(self):
+        with mock.patch.object(eval_factory.loop, "on_windows", return_value=True):
+            self.assertEqual(eval_factory.own_group(),
+                             {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)})
+            process = mock.Mock()
+            with mock.patch.object(eval_factory.loop, "kill_tree") as kill, \
+                    mock.patch.object(eval_factory.os, "killpg", create=True) as killpg:
+                eval_factory.end_session(process)
+            kill.assert_called_once_with(process)
+            killpg.assert_not_called()
+            process.wait.assert_called_once_with()
+        with mock.patch.object(eval_factory.loop, "on_windows", return_value=False):
+            self.assertEqual(eval_factory.own_group(), {"start_new_session": True})
