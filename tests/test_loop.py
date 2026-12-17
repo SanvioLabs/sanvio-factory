@@ -7858,12 +7858,14 @@ class TestAPass(unittest.TestCase):
 
     def every_own_command(self):
         """setup_command, generate_command and test_first on, so one run reaches four of the five places:
-        setup, the tester's test run, generate and the round's test run. Returns them in that order."""
+        setup, the tester's test run, generate and the round's test run. Returns them in that order, each with
+        whether it keeps what it printed before a timeout: both test runs do, so a run stopped at test_timeout
+        leaves its output in the issue's folder (#1040)."""
         self.setup_counts()
         self.cfg["generate_command"] = "echo made > generated.txt"
         self.tests_go_first()
         test = self.cfg["test_command"]
-        return [(self.cfg["setup_command"], True), (test, False), (self.cfg["generate_command"], False), (test, False)]
+        return [(self.cfg["setup_command"], True), (test, True), (self.cfg["generate_command"], False), (test, True)]
 
     def test_on_a_mac_setup_generate_and_both_test_runs_go_through_the_sandbox_and_nothing_else_does(self):
         expected = self.every_own_command()
@@ -8563,6 +8565,99 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(json.loads((self.folder() / "tests-first.json").read_text()),
                          {"commit": sha, "files": ["tests/sub dir/test_a.txt", "tests/test_b.txt"]})
         self.assertIn("TEST test command edited files; discarded", "\n".join(self.lines()))
+
+    # -- a test run stopped at test_timeout (#1040) ---------------------------
+
+    @contextlib.contextmanager
+    def deadline_on_tests(self):
+        """test_command stopped at test_timeout after printing DEADLINE-BEFORE, as subprocess.run says of a run past
+        its timeout, with no deadline waited for. Every other command runs as it would."""
+        run = subprocess.run
+
+        def stopped(cmd, *args, **kwargs):
+            if kwargs.get("shell") and cmd == self.cfg["test_command"]:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output="DEADLINE-BEFORE\n", stderr="")
+            return run(cmd, *args, **kwargs)
+
+        with mock.patch.object(loop.subprocess, "run", stopped):
+            yield
+
+    def assert_deadline_blocked(self, stage, file):
+        """Blocked once, the comment naming stage, test_timeout's 1800s and file, never the output, which file keeps
+        with what the run printed before its deadline. No pull request."""
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertEqual(self.calls().count("issue edit 12 --add-label loop:blocked"), 1)
+        comment = self.comments()[0]
+        for words in (stage, "test_timeout", "1800s", ".loop/issue-12/" + file, "stopped at its deadline",
+                      "narrow test_command or raise test_timeout in loop.json"):
+            self.assertIn(words, comment)
+        self.assertNotIn("DEADLINE-BEFORE", (self.state / "gh-calls").read_text())
+        saved = (self.folder() / file).read_text()
+        self.assertIn("DEADLINE-BEFORE", saved)
+        self.assertIn("timed out after 1800s", saved)
+        self.assertFalse(self.opened_pr())
+
+    def test_a_tester_check_stopped_at_its_deadline_blocks_with_nothing_committed_and_no_build(self):
+        self.tests_go_first()
+        with self.deadline_on_tests():
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan", "test"])
+        self.assert_deadline_blocked("the tester's check (TEST)", "tester-output.txt")
+        self.assertEqual(git(self.tree(), "status", "--porcelain").stdout, "")
+        self.assertEqual(git(self.tree(), "log", "--format=%s", "origin/main..HEAD").stdout, "")
+        self.assertFalse((self.folder() / "tests-first.json").exists())
+
+    def test_a_validate_test_run_stopped_at_its_deadline_blocks_once_before_the_review(self):
+        with self.deadline_on_tests():
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build"])
+        self.assert_deadline_blocked("VALIDATE round 1", "test-output.txt")
+
+    def test_validate_at_its_deadline_records_its_tests_part_and_runs_nothing_after(self):
+        timeout = self.cfg["test_timeout"]
+        stopped = (loop.Deadline(124), "DEADLINE-BEFORE\ntimed out after 1800s")
+        with mock.patch.object(loop.Loop, "own_command", return_value=stopped) as run, \
+                mock.patch.object(loop.Loop, "add_part", autospec=True, side_effect=loop.Loop.add_part) as part, \
+                mock.patch.object(loop.Loop, "scale") as scale:
+            self.go()
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual([c.args[1:3] for c in part.call_args_list], [(12, "tests")])
+        scale.assert_not_called()
+        self.assertEqual(self.started_steps(), ["plan", "build"])
+        self.assertEqual(self.calls().count("issue edit 12 --add-label loop:blocked"), 1)
+        self.assertEqual(self.cfg["test_timeout"], timeout)
+
+    def test_a_deadline_after_a_ctrl_c_stops_either_stage_without_blocking(self):
+        def interrupted(this, command, tree, partial=False, network=False):
+            this.interrupted.set()
+            return loop.Deadline(124), "DEADLINE-BEFORE\ntimed out after 1800s"
+
+        for test_first in (False, True):
+            with self.subTest(test_first=test_first):
+                self.tearDown()
+                self.setUp()
+                if test_first:
+                    self.tests_go_first()
+                with mock.patch.object(loop.Loop, "own_command", interrupted):
+                    self.go()
+                self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+                self.assertFalse((self.folder() / "tests-first.json").exists())
+
+    def test_a_plain_exit_124_or_a_timed_out_line_is_no_deadline_in_either_stage(self):
+        for test_first in (False, True):
+            for command in ("echo 'timed out after 1800s'; exit 124", "echo 'timed out after 1800s'; exit 1"):
+                with self.subTest(test_first=test_first, command=command):
+                    self.tearDown()
+                    self.setUp()
+                    if test_first:
+                        self.tests_go_first()
+                    self.cfg["test_command"] = command
+                    self.go()
+                    # The tester's failing tests are committed, and the round's failing tests go to the review.
+                    self.assertEqual(self.started_steps()[:4 if test_first else 3],
+                                     ["plan", "test", "build", "review"] if test_first else ["plan", "build", "review"])
+                    self.assertEqual((self.folder() / "tests-first.json").exists(), test_first)
+                    self.assertNotIn("stopped at its deadline", (self.state / "gh-calls").read_text())
 
     def test_the_build_and_review_prompts_name_the_testers_files(self):
         self.tests_go_first()
@@ -17856,6 +17951,50 @@ class TestHeldCommands(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)
         self.assertIn("quick", out)
         self.assertTrue(self.gone("bg.pid"))
+
+    # -- #1040: a run the runner stopped at its deadline is a Deadline; a child's own exit 124 isn't --------------
+
+    def test_a_run_stopped_at_its_deadline_is_a_deadline_that_keeps_what_it_printed(self):
+        timed_out = subprocess.TimeoutExpired("slow", 1800, output="before\n", stderr="")
+        with mock.patch.object(loop.subprocess, "run", side_effect=timed_out):
+            code, out = self.lp.sh("slow", cwd=self.root, shell=True, timeout=1800, partial=True)
+        self.assertIsInstance(code, loop.Deadline)
+        self.assertEqual(code, 124)
+        self.assertEqual(out, "before\ntimed out after 1800s")
+
+    def test_a_held_run_stopped_at_its_deadline_is_a_deadline_that_keeps_what_it_printed(self):
+        real, waits = loop.wait_unreaped, []
+
+        def first_wait_runs_out(proc, timeout=None):
+            """The run's own wait ends at its deadline once it has printed; every wait after it is the real one."""
+            waits.append(timeout)
+            if len(waits) > 1:
+                return real(proc, timeout)
+            printed, until = self.root / "printed", time.monotonic() + 10
+            while not printed.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            return False
+
+        with mock.patch.object(loop, "wait_unreaped", first_wait_runs_out), contextlib.redirect_stdout(io.StringIO()):
+            code, out = self.held("printf before; touch printed; sleep 30", timeout=1800)
+        self.assertIsInstance(code, loop.Deadline)
+        self.assertEqual(code, 124)
+        self.assertIn("before", out)
+        self.assertIn("timed out after 1800s", out)
+
+    def test_a_command_exiting_124_itself_is_no_deadline(self):
+        for held in (False, True):
+            with self.subTest(held=held), contextlib.redirect_stdout(io.StringIO()):
+                code, _ = self.lp.sh(["/bin/sh", "-c", "exit 124"], cwd=self.root, timeout=20, held=held, partial=True)
+                self.assertEqual(code, 124)
+                self.assertIs(type(code), int)
+
+    def test_a_held_deadline_where_the_session_couldnt_be_confirmed_empty_is_the_refusals_125(self):
+        self.lp.unconfirmed.add(os.path.realpath(str(self.root)))
+        code, out = self.lp.held_result(self.root, (loop.Deadline(124), "before\ntimed out after 1800s"))
+        self.assertEqual(code, 125)
+        self.assertIs(type(code), int)
+        self.assertIn("before", out)
 
     def test_outside_held_mode_sh_runs_as_it_did(self):
         with mock.patch.object(loop.subprocess, "run", wraps=subprocess.run) as run:
