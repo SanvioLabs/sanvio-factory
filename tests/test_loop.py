@@ -14628,7 +14628,7 @@ class ReviewFixture:
             path = self.bin / name
             run = stand_ins.install(path.parent, path.name, body, test=self)
             if name == "claude":
-                self.claude = str(run)  # what runs it: on Windows its .exe, which a path is never given
+                self.claude = str(run)
         origin = tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         self.work = tmp / "work"
@@ -14683,7 +14683,6 @@ class ReviewFixture:
         """A stand-in reader for one test, named claude in its own folder so the loop will run it."""
         path = self.bin / name / "claude"
         path.parent.mkdir()
-        # By the path install() returns: on Windows, only its .exe runs (#1052).
         self.cfg["reader_agent"] = str(stand_ins.install(path.parent, path.name, body, test=self)) + " -p"
 
     def list_prs(self, *rows):
@@ -14694,6 +14693,7 @@ class ReviewFixture:
         return {"number": number, "title": title, "headRefOid": sha, "baseRefName": "main", "isDraft": draft}
 
     def go(self):
+        stand_ins.skip_on_windows("claude")  # the reader is a stand-in claude, run by its path
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return loop.Loop(self.work, self.cfg).review(once=True)
 
@@ -15457,7 +15457,7 @@ class TestReview(ReviewFixture, unittest.TestCase):
         self.cfg["reader_agent"] = "codex exec"
         path = self.bin / "second" / "claude"
         path.parent.mkdir()
-        run = stand_ins.install(path.parent, path.name, REVIEW_AGENT, test=self)  # on Windows, its .exe (#1052)
+        run = stand_ins.install(path.parent, path.name, REVIEW_AGENT, test=self)
         self.cfg["review_agent"] = str(run) + " -p --model other --tools Bash,Read"
         sha = self.push(7, "thing.txt")
         self.list_prs(self.pr(7, sha))
@@ -17136,7 +17136,7 @@ exec "$@"
 def stand_in_sandbox(test, bin_dir):
     """Puts SANDBOX_STAND_IN in for sandbox-exec, and has the loop find it and find that it works."""
     path = Path(bin_dir) / "sandbox-exec"
-    path = stand_ins.install(path.parent, path.name, SANDBOX_STAND_IN)  # on Windows, its .exe
+    path = stand_ins.install(path.parent, path.name, SANDBOX_STAND_IN)
     # A caller's worktrees must be on APFS (#667), and off a Mac there's no diskutil to say so: TestCallerDisk
     # tests the check itself. The stand-in runs nothing in a sandbox, so there's no sandbox for end_sandbox() to
     # sweep or for the run's start to find (#805): TestEscapedProcesses tests both.
@@ -22426,6 +22426,7 @@ class TestModelRules(unittest.TestCase):
         return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "MODELS"]
 
     def test_the_matched_rules_roles_run_on_its_models_and_the_rest_keep_the_projects(self):
+        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [DOCS]
         self.assertEqual(self.go(), 0)
@@ -22441,6 +22442,7 @@ class TestModelRules(unittest.TestCase):
             self.assertIn(row, body)
 
     def test_the_first_rule_whose_labels_are_all_on_the_issue_wins(self):
+        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [
             {"name": "both", "labels": ["documentation", "security"], "agent": "codex:both-model"},
@@ -22460,6 +22462,7 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(self.models(), [("plan", None), ("build", None), ("review", None)])
 
     def test_a_relabel_after_pickup_changes_no_later_rounds_models(self):
+        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [{"name": "security", "labels": ["security"], "agent": "codex:security-model"}, DOCS]
         (self.state / "fix-once").write_text("", encoding="utf-8")  # round 1's review says FIX, so there's a round 2
@@ -22574,6 +22577,7 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(self.models_lines(), [])
 
     def test_the_history_line_names_the_rule_and_each_roles_model_and_a_v2_reader_still_reads_it(self):
+        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         import dashboard_data
         self.label(12, "documentation")
         self.cfg["model_rules"] = [DOCS]
@@ -22599,6 +22603,7 @@ class TestModelRules(unittest.TestCase):
                                           "review_agent": "project-model", "step_back_agent": None})
 
     def test_two_issues_at_once_keep_their_own_models(self):
+        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation")),
                                                             issue(13)]), encoding="utf-8")
         self.cfg["model_rules"] = [DOCS]
