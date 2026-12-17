@@ -90,6 +90,13 @@ class Summary(unittest.TestCase):
         self.assertIn("| test_x | failed | 1 | 1 | 1 | 1 |", text)
         self.assertIn("1 tests: <code>AttributeError: module 'os' has no attribute 'setsid'</code>", text)
 
+    def test_a_piece_faulthandler_ended_reads_as_timed_out_in_its_last_test(self):
+        dumped = windows_suite.read("test_h (test_y.T.test_h) ... Timeout (0:24:00)!\nThread 0x1 (most recent call "
+                                    "first):\n  File \"x.py\", line 4 in test_h\n")
+        text, bad = windows_suite.summary([("test_y", 1, dumped)])
+        self.assertTrue(bad)
+        self.assertIn("| test_y | timed out in test_h (test_y.T.test_h) |", text)
+
     def test_all_passing_is_not_bad(self):
         text, bad = windows_suite.summary([("test_x", 0, windows_suite.read("t (m.C.t) ... ok\n\nRan 1 test in 0s\n"))])
         self.assertFalse(bad)

@@ -34,6 +34,12 @@ RESULT = re.compile(r"^(\S+) \(([\w.]+)\)(?: \.\.\. |\n[^\n]*? \.\.\. )"
 BLOCK = re.compile(r"^(FAIL|ERROR): (\S+) \(([^)\n]*)\)[^\n]*\n(?:[^\n]*\n)??-{20,}\n(.*?)(?=^={20,}$|^-{20,}\nRan |\Z)",
                    re.M | re.S)
 RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
+# Runs unittest as `python -m unittest` would, after asking faulthandler to dump every thread's stack and exit
+# once the piece has run that many seconds.
+BOOT = ("import faulthandler, sys, unittest\n"
+        "faulthandler.dump_traceback_later(float(sys.argv.pop(1)), exit=True)\n"
+        "sys.argv[0] = 'python -m unittest'\n"
+        "unittest.main(module=None)\n")
 
 
 def pieces(tests=TESTS):
@@ -71,7 +77,7 @@ def read(text):
     failures = [(kind, "{} ({})".format(name, where), cause(body)) for kind, name, where, body in BLOCK.findall(text)]
     started = re.findall(r"^(\S+ \([\w.]+\)) \.\.\.", text, re.M)
     return {"counts": counts, "failures": failures, "finished": bool(RAN.search(text)),
-            "last": started[-1] if started else None}
+            "last": started[-1] if started else None, "dump": text if "Timeout (" in text else ""}
 
 
 def run(piece, out_dir, timeout):
@@ -81,7 +87,10 @@ def run(piece, out_dir, timeout):
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     with open(path, "w", encoding="utf-8") as handle:
         try:
-            done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"] + args,
+            # A minute before the timeout, faulthandler writes every thread's stack to the output and ends the
+            # piece, so a hang says where it hung.
+            done = subprocess.run([sys.executable, "-c", BOOT, str(max(timeout - 60, 1)), "discover", "-s", "tests",
+                                   "-v"] + args,
                                   cwd=str(ROOT), stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                   env=env, timeout=timeout)
             return name, path, done.returncode
@@ -100,7 +109,7 @@ def summary(results):
         total.update(seen["counts"])
         for kind, test, why in seen["failures"]:
             causes[why].append("{} {}: {}".format(kind, name, test))
-        if outcome == "timeout":
+        if outcome == "timeout" or (not seen["finished"] and "most recent call first" in seen.get("dump", "")):
             state = "timed out in {}".format(seen["last"] or "its first test")
         elif not seen["finished"]:
             state = "ended without a result, exit {}".format(outcome)
