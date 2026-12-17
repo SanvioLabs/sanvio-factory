@@ -91,6 +91,20 @@ class Guard(unittest.TestCase):
         # Elsewhere a backslash stays an escape, never the end of a folder.
         self.assertEqual(guard.glob_prefixes(r"a\*b/*", ""), [("", ["a*b", "*"])])
 
+    def test_on_windows_a_path_from_slash_with_no_drive_lands_in_git_s_folder_or_the_drive_root(self):
+        here = os.path.abspath(os.sep)
+        self.assertEqual(guard.rooted_on_windows(here, git=os.path.join(here, "Git", "cmd", "git")),
+                         [os.path.join(here, "Git") + os.sep, here])
+        self.assertEqual(guard.rooted_on_windows(here, git=os.path.join(here, "Git", "mingw64", "bin", "git")),
+                         [os.path.join(here, "Git") + os.sep, here])
+        self.assertEqual(guard.rooted_on_windows(here, git=""), [here])
+
+    def test_a_bare_repo_is_named_with_slashes_as_a_glob_names_it(self):
+        with mock.patch.object(guard, "listing", side_effect=lambda folder: (
+                ["backup.git"] if os.path.basename(folder) == "projects" else ["projects"]
+                if folder == guard.ROOT else [])), mock.patch.object(guard.os.path, "isdir", return_value=True):
+            self.assertEqual(guard.bare_repos(), ["projects/backup.git"])
+
     def test_checking_a_credential_exists_is_allowed(self):
         for command in ("test -e .env && echo yes", "test -f .env.local", "[ -e .env ] && echo yes",
                         "[[ -s .env ]] || echo missing"):

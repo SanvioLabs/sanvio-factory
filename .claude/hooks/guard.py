@@ -74,6 +74,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import tempfile
@@ -710,7 +711,8 @@ def bare_repos():
     for folder in [ROOT, projects] + sorted(os.path.join(projects, name) for name in listing(projects)):
         for name in listing(folder):
             if name.lower().endswith(".git") and name != ".git" and os.path.isdir(os.path.join(folder, name)):
-                found.append(os.path.relpath(os.path.join(folder, name), ROOT).lower())
+                # With /, as a glob writes it, on Windows too: projects\\backup.git would match no glob (#1052).
+                found.append(os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, "/").lower())
     return found
 
 
@@ -1021,6 +1023,25 @@ def slashed(path, windows=None):
     return path.replace("\\", "/") if windows else path
 
 
+def rooted_on_windows(cwd, git=None):
+    """Where a path written from / with no drive, as /etc/hosts, can land on Windows (#1052): Git for Windows'
+    own folder, which its bash takes as /, then the root of cwd's drive, which cmd.exe takes as \\. Python
+    3.13 doesn't call such a path absolute, so without this it wouldn't be checked at all."""
+    roots = []
+    found = git if git is not None else shutil.which("git")
+    if found:
+        # git.exe sits in cmd\\ or bin\\, or mingw64\\bin\\, under Git's own folder.
+        parts = os.path.normpath(found).split(os.sep)
+        lowered = [part.lower() for part in parts]
+        for marker in ("mingw64", "cmd", "bin"):
+            if marker in lowered[:-1]:
+                roots.append(os.sep.join(parts[:lowered.index(marker)]) + os.sep)
+                break
+    drive = os.path.splitdrive(os.path.abspath(cwd or os.sep))[0]
+    roots.append(drive + os.sep)
+    return roots
+
+
 def shell_outside(command, cwd, folders):
     """The first path a held build's shell command names outside its folders and tool_paths(), or None. A path
     in the factory's root, or one that climbs out with .., always counts, even with the root kept under temp.
@@ -1040,9 +1061,16 @@ def shell_outside(command, cwd, folders):
             plain = os.path.normpath(os.path.expanduser(native(word)))
             drive, rest = os.path.splitdrive(plain)  # no drive but on Windows
             top = rest.lstrip(os.sep).split(os.sep)[0]
-            if not os.path.isabs(plain) or not top or not os.path.lexists(drive + os.sep + top):
+            if os.path.isabs(plain):
+                roots = [drive + os.sep]
+            elif on_windows() and not drive and rest.startswith(os.sep):
+                roots = rooted_on_windows(cwd)  # /etc/hosts: Git bash's own /etc, or cmd.exe's drive
+            else:
+                roots = []
+            root = next((r for r in roots if top and os.path.lexists(os.path.join(r, top))), None)
+            if root is None:
                 continue  # ~someone with no such user, the root alone, or a first folder that isn't there
-            full = os.path.realpath(plain)
+            full = os.path.realpath(os.path.join(root, rest.lstrip(os.sep)))
         if within(full, folders):
             continue
         if tools is None:
