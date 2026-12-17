@@ -550,8 +550,9 @@ class AzureDevOpsFixture(unittest.TestCase):
         """An az that records its arguments in az.args and then runs script."""
         self.az = self.root / "bin" / "az"
         self.az.parent.mkdir(exist_ok=True)
-        stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
-        self.which = lambda name: (str(self.az) if name == "az" and self.az.exists()
+        run = stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
+        # What runs it: on Windows the .exe, since a path is never given one.
+        self.which = lambda name: (str(run) if name == "az" and self.az.exists()
                                    else "/usr/bin/npx" if name == "npx" else None)
 
     def write(self, args, name="azure-devops", source=".mcp.json", **extra):

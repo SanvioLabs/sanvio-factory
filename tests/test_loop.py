@@ -16813,7 +16813,7 @@ exec "$@"
 def stand_in_sandbox(test, bin_dir):
     """Puts SANDBOX_STAND_IN in for sandbox-exec, and has the loop find it and find that it works."""
     path = Path(bin_dir) / "sandbox-exec"
-    stand_ins.install(path.parent, path.name, SANDBOX_STAND_IN)
+    path = stand_ins.install(path.parent, path.name, SANDBOX_STAND_IN)  # on Windows, its .exe
     # A caller's worktrees must be on APFS (#667), and off a Mac there's no diskutil to say so: TestCallerDisk
     # tests the check itself. The stand-in runs nothing in a sandbox, so there's no sandbox for end_sandbox() to
     # sweep or for the run's start to find (#805): TestEscapedProcesses tests both.

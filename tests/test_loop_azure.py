@@ -1079,7 +1079,7 @@ class ARun(OnTheFake):
         tmp = Path(self.tmp.name)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        shutil.copy(tmp / "az", bin_dir / "az")
+        stand_ins.install(bin_dir, "az", FAKE_AZ)  # not a copy: on Windows the stand-in is its .exe too
         for name, body in (("claude", test_loop.AGENT),
                            ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
             path = bin_dir / name
