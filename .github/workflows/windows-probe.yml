@@ -20,7 +20,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 70
         shell: bash
-        run: python scripts/windows_suite.py --out windows-suite --timeout 1500 --jobs 4 >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          mkdir -p windows-suite
+          powershell -NoProfile -File .github/workflows/probe-processes.ps1 &
+          python scripts/windows_suite.py --out windows-suite --timeout 1500 --jobs 4 >> "$GITHUB_STEP_SUMMARY"
       - name: Each piece's output
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
