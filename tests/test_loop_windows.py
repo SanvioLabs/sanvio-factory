@@ -764,3 +764,20 @@ class TokenCommandOnWindows(unittest.TestCase):
         run.cfg = {"github_token_command": ""}
         with mock.patch.object(loop, "on_windows", return_value=True):
             self.assertIsNone(run.token_start_problem())
+
+
+class LogLine(unittest.TestCase):
+    """A log line carries no \\r, so what a Windows tool said can't split one event across two lines (#1052)."""
+
+    def test_a_crlf_in_the_text_leaves_no_cr_in_the_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = loop.Loop.__new__(loop.Loop)
+            run.dir, run.write_lock, run.only_pr = Path(tmp), loop.threading.Lock(), None
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.log("WARN", "gh said: HTTP 502\r\nretry later\r", 12)
+            data = (Path(tmp) / "loop.log").read_bytes()
+        self.assertNotIn(b"\r\n" if os.name != "nt" else b"\r\r", data)
+        lines = data.decode("utf-8").splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].split()[1:3] == ["#12", "WARN"], lines)
+        self.assertEqual(lines[1], "retry later")

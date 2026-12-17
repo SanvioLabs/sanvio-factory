@@ -2211,7 +2211,12 @@ class TestAPass(unittest.TestCase):
                 and not (l.split()[2] == "BUDGET" and "max_issue_cost_usd can't see its spend" in l)]
 
     def raw_lines(self):
-        return (self.work / ".loop" / "loop.log").read_text(encoding="utf-8").splitlines()
+        text = (self.work / ".loop" / "loop.log").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        short = [l for l in lines if len(l.split()) < 3]
+        if short:  # each line is time, issue, step, detail: a shorter one is part of an event split across lines
+            self.fail("loop.log has lines that aren't whole events, {!r}, in: {!r}".format(short[:3], text[-3000:]))
+        return lines
 
     def status(self):
         return json.loads((self.work / ".loop" / "status.json").read_text(encoding="utf-8"))
