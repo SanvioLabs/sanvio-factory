@@ -11809,7 +11809,12 @@ RULES = {"AGENTS.md": "RULE-FROM-AGENTS", "steering/operating.md": "RULE-FROM-OP
          "steering/response-style.md": "RULE-FROM-RESPONSE-STYLE",
          "steering/data-and-tools.md": "RULE-FROM-DATA-AND-TOOLS"}
 # The project's test command: where it ran and what it was given, then the check itself.
-PROJECT_TESTS = 'pwd > "$LOOP_TEST_STATE/test-cwd" && env > "$LOOP_TEST_STATE/test-env" && test -f feature.txt'
+# Writes where it ran and its environment to LOOP_TEST_STATE, then passes where feature.txt is. In Python, with no $,
+# % or double quote inside the code, so sh and cmd.exe (the loop's shell on Windows) both pass it as it is (#1052).
+PROJECT_TESTS = '"{}" -c "{}"'.format(sys.executable, "import os, pathlib, sys; s = pathlib.Path(os.environ['LOOP_TEST_STATE']); "
+                                      "(s / 'test-cwd').write_text(os.getcwd() + chr(10)); (s / 'test-env').write_text("
+                                      "''.join(k + '=' + v + chr(10) for k, v in os.environ.items())); "
+                                      "sys.exit(0 if os.path.isfile('feature.txt') else 1)")
 
 
 class TestRoundOnOpenPullRequest(unittest.TestCase):
@@ -18394,6 +18399,7 @@ class TestEscapedProcesses(unittest.TestCase):
         swept.assert_not_called()
 
 
+@unittest.skipIf(os.name == "nt", "a caller project runs only in sandbox-exec, so only on macOS: run refuses one with no sandbox-exec")
 class TestCallerIntake(unittest.TestCase):
     """caller true: an issue waits until a person here accepts it, is blocked if it changed since or hides an HTML
     comment, and needs a whole work order, all before any agent runs (SPEC-003 T007 to T010)."""
@@ -18815,6 +18821,7 @@ class TestAgentEscapes(unittest.TestCase):
                 else:
                     self.assertGreaterEqual(looked["unseen"], 0.5)
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_a_bash_call_still_running_when_the_session_ends_counts(self):
         lp, marks = self.loop(), self.marks()
         looked = {"seen": False, "unseen": 0.0}
@@ -19154,6 +19161,7 @@ class TestCallerKeys(unittest.TestCase):
                 self.assertIn("ready_label", err.getvalue())
 
 
+@unittest.skipIf(os.name == "nt", "a caller project runs only in sandbox-exec, so only on macOS: run refuses one with no sandbox-exec")
 class TestCallerCommands(unittest.TestCase):
     """A caller project's test_command, setup_command, generate_command and test_timeout come from the factory's
     loop.json, and run in sandbox-exec denied every other project and the factory's private files (#596)."""
@@ -20206,6 +20214,7 @@ class TestCallerConfinement(unittest.TestCase):
         hooks = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"]
         return shlex.split(hooks[0]["command"])
 
+    @unittest.skipIf(os.name == "nt", "a caller project runs only in sandbox-exec, so only on macOS: run refuses one with no sandbox-exec")
     def test_a_callers_build_and_tester_deny_the_sibling_the_factory_and_their_worktrees(self):
         tree = self.layout()
         (self.harness / ".git").mkdir(exist_ok=True)
@@ -22556,8 +22565,17 @@ class TestModelRulesIsAMachineKey(unittest.TestCase):
 
 
 # A test command that fails while the count in the state folder's tests-fail is above 0, taking one off each time.
-TESTS_FAIL = ('n=$(cat "{0}/tests-fail" 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then '
-              'echo $((n - 1)) > "{0}/tests-fail"; echo the tests broke; exit 1; fi; test -f feature.txt')
+# Fails while tests-fail beside it holds a number above 0, counting it down, then passes where feature.txt is. In
+# Python, since on Windows the loop's test_command runs in cmd.exe, which has no $( ) or [ ] (#1052).
+TESTS_FAIL = """import pathlib, sys
+left = pathlib.Path(sys.argv[0]).with_name("tests-fail")
+n = int(left.read_text(encoding="utf-8")) if left.exists() else 0
+if n > 0:
+    left.write_text(str(n - 1), encoding="utf-8")
+    print("the tests broke")
+    sys.exit(1)
+sys.exit(0 if pathlib.Path("feature.txt").is_file() else 1)
+"""
 
 # DOCS's builder and reviewer, moving the builder up to a stronger model after a failed round (#827).
 STEPS = dict(DOCS, on_fail={"agent": "codex:strong-model"})
@@ -22575,7 +22593,9 @@ class TestOnFail(unittest.TestCase):
     def fail_tests(self, rounds):
         """The test command fails the first `rounds` times it runs."""
         (self.state / "tests-fail").write_text(str(rounds), encoding="utf-8")
-        self.cfg["test_command"] = TESTS_FAIL.format(self.state)
+        script = self.state / "tests_fail.py"
+        script.write_text(TESTS_FAIL, encoding="utf-8")
+        self.cfg["test_command"] = '"{}" "{}"'.format(sys.executable, script)  # quoted for sh and for cmd.exe
 
     def builds(self, number=12):
         return [model for step, model in self.models(number) if step == "build"]
