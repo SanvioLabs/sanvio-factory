@@ -130,6 +130,15 @@ def summary(results):
     return "\n".join(lines), bad
 
 
+def emit(text, stream=None):
+    """Write the summary to stream as UTF-8, whatever its encoding: a Windows console's is cp1252, which can't
+    encode every character a test prints, and the run summary GitHub reads it into is UTF-8."""
+    stream = stream or sys.stdout
+    stream.flush()
+    stream.buffer.write((text + "\n").encode("utf-8"))
+    stream.buffer.flush()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True, help="the folder each piece's output goes in")
@@ -142,7 +151,7 @@ def main(argv=None):
     results = [(name, outcome, read(path.read_text(encoding="utf-8", errors="replace")))
                for name, path, outcome in done]
     text, bad = summary(results)
-    print(text)
+    emit(text)
     return 1 if bad else 0
 
 
