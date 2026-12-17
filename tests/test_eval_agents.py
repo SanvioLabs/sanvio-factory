@@ -820,6 +820,27 @@ json.dump({{"work": work, "cwd": os.getcwd(), "files": sorted(os.listdir(".")),
         self.assertEqual(got["files"], ["review-rules.json", "work.patch"])
         self.assertFalse(got["case_json"])
 
+    def test_an_isolate_file_has_to_be_tracked_and_not_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "kept.json").write_text("{}")
+            (root / "local.md").write_text("not in git")
+            (root / "link.json").symlink_to(root / "kept.json")
+            subprocess.run(["git", "-C", str(root), "add", "kept.json", "link.json"], check=True)
+            self.assertTrue(eval_agents.tracked_file("kept.json", root))
+            self.assertFalse(eval_agents.tracked_file("local.md", root), "an untracked file was let in")
+            self.assertFalse(eval_agents.tracked_file("link.json", root), "a link was let in")
+            self.assertFalse(eval_agents.tracked_file("gone.json", root))
+
+    def test_a_copy_that_fails_leaves_no_folder_and_fails_that_case_alone(self):
+        before = set(Path(tempfile.gettempdir()).glob("eval-isolated-*"))
+        case = {"name": "x", "work": Path("/nonexistent/work.patch"), "isolate": []}
+        result = eval_agents.run_case(case, "claude")
+        self.assertFalse(result["passed"])
+        self.assertIn("couldn't be copied", result["reasons"][0])
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("eval-isolated-*")), before)
+
     def test_an_isolate_that_isnt_a_list_of_paths_inside_the_factory_is_refused(self):
         for bad in ("review-rules.json", ["../x"], ["/etc/hosts"], [""], [3], ["no-such-file.json"]):
             with tempfile.TemporaryDirectory() as tmp:
@@ -840,7 +861,9 @@ json.dump({{"work": work, "cwd": os.getcwd(), "files": sorted(os.listdir(".")),
     def test_the_skill_checks_the_look_for_rules_at_their_level_and_the_ops_kinds(self):
         text = SKILL.read_text()
         step_4 = " ".join(text[text.index("\n4. "):text.index("\n5. ")].split())
-        self.assertIn("Where the repo has a [`review-rules.json`](../../review-rules.json), its `look-for` rules", step_4)
+        self.assertIn("Where this factory has a [`review-rules.json`](../../review-rules.json), its `look-for` rules",
+                      step_4)
+        self.assertIn("the higher of the level before and after the diff", step_4)
         self.assertIn("`api-remove-feature-server-side` above `off`, the rest at `enforced` or `hardened`", step_4)
         self.assertIn("one user reaching another's data still blocks", step_4)
         self.assertNotIn("checks nothing", step_4)

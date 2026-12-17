@@ -472,7 +472,8 @@ and `16`, which only have to be found, so a failing case names the rule or kind
 the skill missed. Each `api-*` case's patch sets its project to `enforced`,
 a level every `api-*` rule applies at. Each case lists `isolate`: its session
 starts in a fresh folder holding the patch as `work.patch` and the files named,
-so it can't read the case's name or its `case.json`. `17-clean` is the safe version of
+each one git tracks. A `claude` session is held to that folder, so it can't read
+the case's name or its `case.json`; another agent only starts there. `17-clean` is the safe version of
 the same areas, with its tests, and has to end on `**Verdict:** ready` or
 `ready with nits`. Both folders save as `skill:review-pr`, so give
 `--baseline` the file an earlier run of the same folder saved, not `latest`.

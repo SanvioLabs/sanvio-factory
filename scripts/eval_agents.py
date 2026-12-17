@@ -25,9 +25,11 @@ case.json that says what a good review of it looks like:
                     with that one reason, and the other cases still run. Real commits are customer or
                     company code: keep a suite of them in a private repository, with git given by a
                     variable such as ${EVAL_REPO}, never in this one
-    isolate         optional, for a case with a work file: paths from the harness root. Each run's session
-                    starts in a fresh temporary folder holding the work as work.patch and a copy of each
-                    path, removed after it, so it can't read the case's folder, name or case.json
+    isolate         optional, for a case with a work file: paths from the harness root, each a file git
+                    tracks and not a link. Each run's session starts in a fresh temporary folder holding the
+                    work as work.patch and a copy of each path, removed after it. A claude session is held to
+                    that folder, so it can't read the case's folder, name or case.json; any other agent only
+                    starts there
     brief           optional: the job's brief, a path from the harness root
     must_find       texts from the work file that at least one finding must quote. An entry can be a
                     list of alternatives, and any one of them in a finding is enough
@@ -131,10 +133,13 @@ def load_cases(folder):
                                                   and ".." not in Path(one).parts for one in isolate)):
             raise ValueError("{}: case.json's isolate needs a list of paths inside the factory".format(
                 spec.parent.name))
-        missing = [one for one in isolate if not ROOT.joinpath(*PurePosixPath(one).parts).is_file()]
+        missing = [one for one in isolate if not tracked_file(one)]
         if missing:
-            raise ValueError("{}: case.json's isolate names {}, which isn't a file in the factory".format(
-                spec.parent.name, missing[0]))
+            raise ValueError("{}: case.json's isolate names {}, which isn't a file git tracks in the factory, or "
+                             "is a link".format(spec.parent.name, missing[0]))
+        if any(PurePosixPath(one).parts == ("work.patch",) for one in isolate):
+            raise ValueError("{}: case.json's isolate names work.patch, the name the work is given".format(
+                spec.parent.name))
         if "isolate" in case and "source" in case:
             raise ValueError("{}: case.json has both source and isolate; a source case is already isolated".format(
                 spec.parent.name))
@@ -350,16 +355,31 @@ def status_of(checkout):
     return set(done.stdout.splitlines()) if done.returncode == 0 else set()
 
 
+def tracked_file(path, root=ROOT):
+    """Whether path, from root, is a file git tracks there and not a link: a gitignored local file, such as
+    company/DATA.md, never goes into an eval's folder."""
+    full = Path(root).joinpath(*PurePosixPath(path).parts)
+    if full.is_symlink() or not full.is_file():
+        return False
+    done = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", path],
+                          capture_output=True, text=True)
+    return done.returncode == 0
+
+
 def isolated(case, root=ROOT):
     """For a case with isolate: a fresh folder holding its work as work.patch, under a name that says nothing
     about the case, and a copy of each factory file isolate names. Its session starts there, so it can't read
     the case's folder, its name or its case.json. The caller removes the folder after the run."""
     folder = Path(tempfile.mkdtemp(prefix="eval-isolated-")).resolve()
-    shutil.copyfile(str(case["work"]), str(folder / "work.patch"))
-    for one in case["isolate"]:
-        target = folder.joinpath(*PurePosixPath(one).parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(str(Path(root).joinpath(*PurePosixPath(one).parts)), str(target))
+    try:
+        shutil.copyfile(str(case["work"]), str(folder / "work.patch"))
+        for one in case["isolate"]:
+            target = folder.joinpath(*PurePosixPath(one).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(str(Path(root).joinpath(*PurePosixPath(one).parts)), str(target))
+    except OSError:
+        shutil.rmtree(str(folder), ignore_errors=True)
+        raise
     return folder
 
 
@@ -381,7 +401,11 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
         # A copy, so the next run of the same case doesn't see this run's removed folder.
         case = dict(case, work=made / "work.patch", tree=made / "tree")
     elif "isolate" in case:
-        made = isolated(case, root)
+        try:
+            made = isolated(case, root)
+        except OSError as err:
+            return {"passed": False, "reasons": ["its isolate files couldn't be copied: {}".format(err)], "reply": "",
+                    "tokens": None, "seconds": 0.0}
         case = dict(case, work=made / "work.patch")
     try:
         before = status_of(checkout)

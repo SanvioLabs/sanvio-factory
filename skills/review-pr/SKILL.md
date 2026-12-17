@@ -51,12 +51,12 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      diff touches auth, input handling, secrets, infrastructure or
      dependencies, also hand it to the `security-reviewer` agent
      ([`agents/security-reviewer.md`](../../agents/security-reviewer.md)) and fold its findings in
-   - Where the repo has a [`review-rules.json`](../../review-rules.json), its `look-for` rules: read
+   - Where this factory has a [`review-rules.json`](../../review-rules.json), its `look-for` rules: read
      the file and check the diff against each rule's text, and where a rule's
      text points elsewhere, read its `source` file. A finding on one names its
      `id`. The `api-*` rules apply at the project's
-     `workspace.security_level` in `.studio-project.yaml`, as it stands after
-     the diff, as [`steering/api-security.md`](../../steering/api-security.md) sets them:
+     `workspace.security_level` in `.studio-project.yaml`, the higher of the
+     level before and after the diff, so a diff can't lower its own bar, as [`steering/api-security.md`](../../steering/api-security.md) sets them:
      `api-remove-feature-server-side` above `off`, the rest at `enforced` or
      `hardened`. Below that, one user reaching another's data still blocks
    - Data: a migration with no way back, a change that breaks callers, a

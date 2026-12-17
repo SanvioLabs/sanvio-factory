@@ -51,8 +51,8 @@ rollback switched off, an alarm and a health check removed), and a clean one.
 Each planted problem has to be found, and graded a block except for the
 rollback and the alarm, so a failing case names the rule or kind the skill
 missed. Each case's session runs in a fresh folder of its own, with a case's
-new `isolate` list naming the files it gets, so it can't read the case's name
-or its expected answers. The [`review-pr`](skills/review-pr/SKILL.md) skill now checks a diff against
+new `isolate` list naming the tracked files it gets, and a `claude` session is
+held there, so it can't read the case's name or its expected answers. The [`review-pr`](skills/review-pr/SKILL.md) skill now checks a diff against
 the `look-for` rules where the repo has [`review-rules.json`](review-rules.json), the `api-*` ones at the
 level [`steering/api-security.md`](steering/api-security.md) sets each (a removed feature's routes above `off`, the rest at `enforced` or
 `hardened`), and against

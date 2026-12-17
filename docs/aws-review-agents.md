@@ -149,8 +149,8 @@ set; the factory can't. What AWS's guide says:
 The AWS agents review a pull request once it's open. Run the
 [`review-pr`](../skills/review-pr/SKILL.md) skill on the branch before that: ask the agent to review
 the branch, and it reads `git diff <base>...<branch>` against the branch it
-merges into. The skill checks the diff against every `look-for` rule in
-[`review-rules.json`](../review-rules.json), the same rules `aws-pack` sends to the Security Agent
+merges into. Where the factory it runs from has a
+[`review-rules.json`](../review-rules.json), the skill checks the diff against every `look-for` rule in it, the same rules `aws-pack` sends to the Security Agent
 (the `api-*` ones at the project's `security_level`, as
 [`steering/api-security.md`](../steering/api-security.md) sets them: removing a feature's routes above `off`,
 the rest at `enforced` or `hardened`), and against three kinds of operations change: a migration with no way back, a
