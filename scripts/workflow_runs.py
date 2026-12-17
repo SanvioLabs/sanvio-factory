@@ -930,7 +930,8 @@ def github_repo(repo):
 
 def private(slug_):
     """Whether gh says the repo is private. Anything else, an error included, counts as not private."""
-    code, out, _ = tool(["gh", "repo", "view", slug_, "--json", "visibility", "-q", ".visibility"])
+    import loop
+    code, out, _ = tool(loop.gh_argv(["repo", "view", slug_, "--json", "visibility", "-q", ".visibility"]))
     return code == 0 and out.strip() == "PRIVATE"
 
 
@@ -972,8 +973,9 @@ def run_pr_body(args):
 
 def opened_already(slug_, branch):
     """The link of the open pull request from branch, if gh finds one."""
-    code, out, _ = tool(["gh", "pr", "list", "--repo", slug_, "--head", branch, "--state", "open", "--json",
-                         "url", "-q", ".[0].url"])
+    import loop
+    code, out, _ = tool(loop.gh_argv(["pr", "list", "--repo", slug_, "--head", branch, "--state", "open", "--json",
+                                      "url", "-q", ".[0].url"]))
     url = out.strip() if code == 0 else ""
     return url if PULL.match(url) else None
 
@@ -985,6 +987,7 @@ def run_open(args):
     changes anything judged() refuses. It never pushes anywhere but that branch, never forces, and never
     merges (FS-003)."""
     import tempfile
+    import loop
     manifest = manifest_of(args.dir, args.name)
     entry = held_change(args.records, args.name, args.tag, ("voting",))
     said, why = tally_vote(entry, args.name)
@@ -1010,9 +1013,9 @@ def run_open(args):
         with tempfile.TemporaryDirectory() as tmp:
             body = Path(tmp) / "body.md"
             body.write_text(pr_body(manifest, args.name, entry, args.records, private(slug_)), encoding="utf-8")
-            code, out, err = tool(["gh", "pr", "create", "--repo", slug_, "--base", MAIN, "--head", branch,
-                                   "--title", "Workflow {}: {}".format(args.name, args.tag), "--body-file",
-                                   str(body)], cwd=str(args.repo))
+            code, out, err = tool(loop.gh_argv(["pr", "create", "--repo", slug_, "--base", MAIN, "--head", branch,
+                                                "--title", "Workflow {}: {}".format(args.name, args.tag),
+                                                "--body-file", str(body)]), cwd=str(args.repo))
         last = out.strip().splitlines()[-1:] if code == 0 else []
         url = last[0] if last and PULL.match(last[0]) else opened_already(slug_, branch)
     if not url:
@@ -1028,6 +1031,7 @@ def run_settle(args):
     run with no pull request, or one still open, stays waiting; a link that isn't a GitHub pull request is never
     passed to gh (REQ-013, AC-009). With --run, only that run, and --changed and its fields say what the person
     changed in it (REQ-002), recorded only when its pull request merged."""
+    import loop
     manifest = manifest_of(args.dir, args.name)
     if args.changed and not args.run:
         raise Refused("--changed says what changed in one run's pull request, so it needs --run")
@@ -1039,7 +1043,7 @@ def run_settle(args):
         if not PULL.match(str(pr)):
             print("{}: not a pull request link, left waiting".format(entry.get("run")))
             continue
-        code, out, _ = tool(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"])
+        code, out, _ = tool(loop.gh_argv(["pr", "view", pr, "--json", "state", "-q", ".state"]))
         state = out.strip() if code == 0 else ""
         answer = {"MERGED": "yes", "CLOSED": "no"}.get(state)
         if not answer:

@@ -2749,6 +2749,29 @@ def env_for_tests(environ):
     return {k: v for k, v in environ.items() if not SECRET_ENV.search(k)}
 
 
+# Names a Python file that runs in place of gh for every gh call the scripts make, for tests (#1059). Whoever sets
+# it picks what runs as you, as whoever sets PATH does.
+GH_STANDIN = "SANVIO_GH_STANDIN"
+
+
+def gh_argv(args):
+    """The command line for a gh call with these arguments: gh, or where SANVIO_GH_STANDIN is set, that file on
+    this Python. Every gh call in scripts/ gets its program here and keeps its own options. It starts nothing.
+
+    A file that isn't there still goes to Python, which fails, so a mistyped path never reaches the real gh. The
+    path is made absolute because the calls run in different folders."""
+    standin = os.environ.get(GH_STANDIN)
+    if standin:
+        return [sys.executable, os.path.abspath(standin), *args]
+    return ["gh", *args]
+
+
+def gh_installed():
+    """Whether gh_argv()'s program is there to run: the stand-in's file where one is named, else gh on PATH."""
+    standin = os.environ.get(GH_STANDIN)
+    return os.path.isfile(standin) if standin else shutil.which("gh") is not None
+
+
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # macOS's log, whose stream reads the kernel's sandbox reports without root (#807): how a caller's command that
 # was refused something can say what. REFUSALS_SHOWN is how many distinct ones its output names at most.
@@ -8709,7 +8732,7 @@ class Loop:
                 return 1, "refused: gh's private folder for the token is gone"
             env = {k: v for k, v in os.environ.items() if k not in GH_TOKEN_UNSET + ("GH_HOST",)}
             env["GH_CONFIG_DIR"] = str(folder)
-        return self.sh(["gh"] + args, cwd=self.repo, stdin=stdin, timeout=timeout, env=env)
+        return self.sh(gh_argv(args), cwd=self.repo, stdin=stdin, timeout=timeout, env=env)
 
     def token_command(self):
         """github_token_command, or "" when it's unset or isn't a string (start_checks() refuses one that isn't)."""

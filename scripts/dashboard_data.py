@@ -254,7 +254,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import token_report  # noqa: E402 (needs scripts/ on the path first)
 from eval_agents import load_cases  # noqa: E402 (same reason)
 from log_chain import verify  # noqa: E402 (same reason)
-from loop import USAGE_TOKENS, usage_totals  # noqa: E402 (same reason)
+from loop import USAGE_TOKENS, gh_argv, usage_totals  # noqa: E402 (same reason)
 from token_report import group, loop_dirs, loop_runs, natural, read_file, tokens, usage_files  # noqa: E402 (same reason)
 from usage_report import count, log_path, read, since_date  # noqa: E402 (same reason)
 import names  # noqa: E402 (same reason)
@@ -581,7 +581,7 @@ def hours_since(opened, now):
 
 def pull_requests(root, now):
     try:
-        done = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS],
+        done = subprocess.run(gh_argv(["pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
                               cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT)
         found = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -873,7 +873,7 @@ def gh(root, *args, timeout=None):
     or prints anything else. A list with --paginate is printed a page at a time, one array after another.
     timeout is the seconds the whole call gets, GH_TIMEOUT when it's None."""
     try:
-        done = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True,
+        done = subprocess.run(gh_argv(args), cwd=root, capture_output=True, text=True,
                               timeout=GH_TIMEOUT if timeout is None else timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None

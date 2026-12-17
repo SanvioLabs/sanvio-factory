@@ -154,10 +154,11 @@ GH_TIMEOUT = 15
 
 def repo_visibility(ref):
     """PUBLIC, PRIVATE or INTERNAL as gh reports it for ref, or "" when gh can't say."""
-    if not shutil.which("gh"):
+    import loop  # noqa: E402 (beside this file; here because only a check that asks gh needs it)
+    if not loop.gh_installed():
         return ""
     try:
-        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
+        result = subprocess.run(loop.gh_argv(["repo", "view", ref, "--json", "visibility", "-q", ".visibility"]),
                                 capture_output=True, text=True, timeout=GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -177,7 +178,8 @@ def check_company_repo(company):
                 "wasn't checked".format(shown),
                 "Check by hand: gh repo view <company/'s origin URL> --json visibility -q .visibility")
     command = "gh repo view {} --json visibility -q .visibility".format(shlex.quote(ref))
-    if not shutil.which("gh"):
+    import loop  # noqa: E402 (as in repo_visibility)
+    if not loop.gh_installed():
         return ("WARN", "company: company/ is a clone of {}, and without gh its visibility can't be "
                 "checked".format(shown), "Install gh, or check by hand: " + command)
     visibility = repo_visibility(ref)

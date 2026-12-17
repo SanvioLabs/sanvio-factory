@@ -84,7 +84,11 @@ class GitHub:
 
     def call(self, endpoint, payload):
         try:
-            done = self.run(["gh", "api", "--method", "POST", endpoint, "--input", "-"],
+            import loop  # here, so a loop.py that won't load is a failed call: a warning, never the exit code
+        except Exception as error:  # noqa: BLE001 (whatever stops it loading)
+            raise GitHubError("loop.py didn't load: {}".format(error)) from None
+        try:
+            done = self.run(loop.gh_argv(["api", "--method", "POST", endpoint, "--input", "-"]),
                             input=json.dumps(payload), capture_output=True, text=True, check=False)
         except (OSError, subprocess.SubprocessError) as error:
             raise GitHubError(type(error).__name__) from None

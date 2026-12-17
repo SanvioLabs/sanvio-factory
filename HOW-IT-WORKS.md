@@ -1842,6 +1842,13 @@ sign-ins, your other projects. Before the loop takes real work, set these:
   customer data out of the login the loop runs as: run it as a separate user,
   or on a machine that has neither.
 
+`SANVIO_GH_STANDIN` is for tests, so leave it unset when the loop does real
+work. Set to a Python file, it makes every `gh` call the scripts in
+[`scripts/`](scripts/) make run that file instead, on the same Python and with the same
+arguments. Unset or empty, they run `gh`. If the file isn't there, the call
+fails and the real `gh` never runs. It carries the same trust as `PATH`: whoever
+can set either one where the loop starts picks a program that runs as you.
+
 #### In the dev container
 
 [`.devcontainer/README.md`](.devcontainer/README.md) sets up a Linux container that takes nothing from your

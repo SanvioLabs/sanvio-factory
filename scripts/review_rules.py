@@ -52,6 +52,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))  # so gh() finds loop.py when this file is loaded by its path
 RULES = ROOT / "review-rules.json"
 
 KINDS = ("look-for", "ignore", "boundary")
@@ -246,8 +247,9 @@ def gh_args(rule, finding, reason):
 
 def gh(args):
     """(exit code, stdout, stderr) for one gh call."""
+    import loop  # here, not at the top: examples/ci/aws-review-drift.yml checks this file out without loop.py
     try:
-        done = subprocess.run(["gh"] + args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
                               timeout=GH_TIMEOUT)
     except FileNotFoundError:
         return 127, "", "gh isn't installed or isn't on PATH"
@@ -304,10 +306,10 @@ def file_exception(args, path, today):
     if args.dry_run:
         shown = {key: value for key, value in rule.items() if key != "issue"}
         print(json.dumps(shown, indent=2, ensure_ascii=False))
-        print("Would check: " + " ".join(shlex.quote(part) for part in ["gh"] + VISIBILITY_CALL)
+        print("Would check: gh " + " ".join(shlex.quote(part) for part in VISIBILITY_CALL)
               + (" (and go ahead on a public repo, with --public-ok)" if args.public_ok else
                  " (and stop on a public repo)"))
-        print("Would run: " + " ".join(shlex.quote(part) for part in ["gh"] + call))
+        print("Would run: gh " + " ".join(shlex.quote(part) for part in call))
         print("Nothing written, no issue opened.")
         return 0
     refused = visibility_problem(args.public_ok)
