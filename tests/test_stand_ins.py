@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest tests.test_stand_ins"""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -200,3 +201,28 @@ class LongPaths(unittest.TestCase):
         with self.assertRaisesRegex(unittest.SkipTest, "LongPathsEnabled"):
             stand_ins.skip_without_long_paths(windows=True, read=lambda: 0)
         stand_ins.skip_without_long_paths(windows=True, read=lambda: 1)
+
+
+class CmdStandIn(unittest.TestCase):
+    """On Windows an az stand-in gets az.cmd beside it, which shutil.which finds as it finds the Azure CLI's own."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def test_on_windows_az_returns_its_cmd_which_runs_a_python_stand_in_with_this_python(self):
+        runs = stand_ins.install(self.folder, "az", "#!/usr/bin/env python3\nprint('hi')\n", windows=True)
+        self.assertEqual(runs, self.folder / "az.cmd")
+        self.assertTrue((self.folder / "az").is_file())
+        text = runs.read_bytes().decode("utf-8")
+        self.assertEqual(text, '@"{}" "{}" %*\r\n@exit /b %ERRORLEVEL%\r\n'.format(sys.executable, self.folder / "az"))
+
+    def test_a_shell_az_runs_through_bash(self):
+        runs = stand_ins.install(self.folder, "az", "#!/bin/sh\nexit 0\n", windows=True)
+        self.assertTrue(runs.read_text(encoding="utf-8").startswith('@"{}" '.format(stand_ins.bash())))
+
+    def test_elsewhere_and_for_other_names_it_returns_the_script(self):
+        self.assertEqual(stand_ins.install(self.folder, "az", "#!/bin/sh\n", windows=False), self.folder / "az")
+        self.assertEqual(stand_ins.install(self.folder, "tmux", "#!/bin/sh\n", windows=True), self.folder / "tmux")
+        self.assertFalse((self.folder / "az.cmd").exists())
+        self.assertFalse((self.folder / "tmux.cmd").exists())

@@ -65,7 +65,6 @@ class Example(unittest.TestCase):
         (self.root / ".mcp.json").write_text((EXAMPLE / "mcp-config.json").read_text(encoding="utf-8"), encoding="utf-8")
         (self.root / "company").mkdir()
         (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
-        stand_ins.skip_on_windows("az")  # check_setup runs the az it's given, which a script can't be there
         az = self.root / "az"
         run = stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n", test=self)
         status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(run))

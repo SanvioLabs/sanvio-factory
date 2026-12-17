@@ -539,7 +539,6 @@ class AzureDevOpsFixture(unittest.TestCase):
             "-d", "core", "work-items", "repositories", "wiki", "search"]
 
     def setUp(self):
-        stand_ins.skip_on_windows("az")  # check_setup runs the az shutil.which finds, which a script escapes there
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

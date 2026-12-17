@@ -91,10 +91,14 @@ def command_line(*words, windows=None):
 
 
 GH_STANDIN = "SANVIO_GH_STANDIN"  # scripts/loop.py's GH_STANDIN (#1059): the file its gh_argv() runs for gh
+# Programs that install on Windows as a .cmd, which the scripts find with shutil.which and run by the path it gives:
+# the Azure CLI is az.cmd. Their stand-in gets a .cmd beside it there, a line of text, so the same lookup finds it.
+CMD_STAND_INS = ("az",)
 
 
-def install(folder, name, source, test=None):
-    """Write the stand-in folder/name from source, make it runnable by its #! line, and return its path.
+def install(folder, name, source, test=None, windows=None):
+    """Write the stand-in folder/name from source, make it runnable by its #! line, and return what runs it: its
+    path, or on Windows, for a name in CMD_STAND_INS, the name.cmd written beside it by cmd_wrapper().
 
     For gh, test is the TestCase it stands in for: SANVIO_GH_STANDIN names it, or a Python wrapper that runs a
     shell one, until that test ends. A gh with no test is refused, so no test can forget the variable and reach
@@ -114,7 +118,19 @@ def install(folder, name, source, test=None):
         patcher = mock.patch.dict(os.environ, {GH_STANDIN: str(runs)})
         patcher.start()
         test.addCleanup(patcher.stop)
+    if name in CMD_STAND_INS and ((os.name == "nt") if windows is None else windows):
+        runs = path.parent / (name + ".cmd")
+        runs.write_bytes(cmd_wrapper(path, source).encode("utf-8"))
+        return runs
     return path
+
+
+def cmd_wrapper(path, source):
+    """A Windows batch file that runs the stand-in at path, a Python script with this Python and a shell one with
+    bash(), passing its arguments and exit code through. cmd.exe reads %* again, so an argument holding & | < > ^
+    or % without a space in it doesn't reach the stand-in as written: the scripts pass az fixed words."""
+    runner = sys.executable if python_script(source) else bash()
+    return '@"{}" "{}" %*\r\n@exit /b %ERRORLEVEL%\r\n'.format(runner, path)
 
 
 def is_gh(cmd):
