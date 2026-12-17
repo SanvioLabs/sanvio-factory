@@ -1534,6 +1534,26 @@ elif "You are the reviewer" in prompt:
     if os.path.exists(exits) and len(open(os.path.join(state, "review-prompts")).read().splitlines()) >= int(
             open(exits).read()):
         sys.exit(3)
+    # reviewer-commits has it make an empty commit in the worktree, as a reviewer that commits would (#1047).
+    if os.path.exists(os.path.join(state, "reviewer-commits")):
+        import subprocess
+        subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "reviewer"], check=True)
+    # reviewer-stages has it stage a new file, which the loop's discard of a reader's edits leaves in the index (#1047).
+    if os.path.exists(os.path.join(state, "reviewer-stages")):
+        import subprocess
+        open("staged.txt", "w").write("x")
+        subprocess.run(["git", "add", "staged.txt"], check=True)
+    # review-exit-codes holds an exit code a line, and each review takes the first: it prints its text, then exits
+    # with that code, where 0, or no line left, is a normal exit (#1047). review-exit-codes-issue-N is for the
+    # worktree of issue N alone.
+    codes = os.path.join(state, "review-exit-codes-" + own)
+    if not os.path.exists(codes):
+        codes = os.path.join(state, "review-exit-codes")
+    if os.path.exists(codes):
+        lines = open(codes).read().splitlines()
+        open(codes, "w").write("".join(l + "\\n" for l in lines[1:]))
+        if lines and lines[0].strip() and int(lines[0]):
+            sys.exit(int(lines[0]))
 elif step == "test":
     # Writes each path in tester-writes, one per line, where a leading - deletes it, and exits 3
     # when tester-fails is there.
@@ -4625,13 +4645,14 @@ class TestAPass(unittest.TestCase):
     def test_a_review_that_exits_non_zero_is_no_reversal(self):
         (self.state / "verdict").write_text("FIX")
         (self.state / "review-says").write_text(self.REVERSAL)
-        (self.state / "review-exits").write_text("2")  # round 1's review runs; round 2's exits 3
+        (self.state / "review-exits").write_text("2")  # round 1's review runs; round 2's exits 3, and its retry
         self.cfg["max_rounds"] = 3
         self.go()
         self.assertIn("## Your review of the last round", self.review_prompts()[1])  # round 2 was shown round 1's
-        self.assertEqual(len(self.builds()), 3)
+        self.assertEqual(len(self.builds()), 2)  # the tests passed, so round 2's failed review blocks (#1047)
         line = self.history()[0]
-        self.assertEqual((line["outcome"], line["reversed"]), ("blocked", [False, False, False]))
+        self.assertEqual(line["outcome"], "blocked")
+        self.assertFalse(any(line["reversed"]), line["reversed"])
         self.assertNotIn("Which holds?", self.comments()[-1])
 
     def test_a_reversal_on_one_issue_leaves_the_others_run_alone(self):
@@ -4813,10 +4834,247 @@ class TestAPass(unittest.TestCase):
         (self.state / "review-says").write_text(self.CONFLICT)
         (self.state / "review-exits").write_text("1")  # every review prints its text, then exits 3
         self.go()
-        self.assertEqual(len(self.builds()), 2)  # max_rounds is 2
+        self.assertEqual(len(self.builds()), 1)  # the tests passed, so round 1's failed review blocks (#1047)
         line = self.history()[0]
-        self.assertEqual((line["outcome"], line["conflict"]), ("blocked", [False, False]))
+        self.assertEqual(line["outcome"], "blocked")
+        self.assertFalse(any(line["conflict"]), line["conflict"])
         self.assertNotIn("Which holds?", self.comments()[-1])
+
+    # -- a reviewer that fails to run on green tests (#1047) -----------------
+
+    NO_VERDICT = "the reviewer didn't run in round 1 (exit {}), so it gave no verdict and no build followed"
+
+    def review_rounds(self, number=12):
+        """The round of each review run usage.json recorded for the issue, in order."""
+        entries = json.loads((self.work / ".loop" / "issue-{}".format(number) / "usage.json").read_text())
+        return [e["round"] for e in entries if e["step"] == "review"]
+
+    def retry_lines(self):
+        return [l for l in self.lines() if l.split()[2] == "REVIEW" and "run once more" in l]
+
+    def test_a_reviewer_retry_that_passes_opens_the_pull_request_on_the_first_build(self):
+        self.cfg["test_command"] = "echo x >> {}; test -f feature.txt".format(self.state / "test-runs")
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "review-says-once").write_text("FIRST-ATTEMPT-MARKER")  # the first review's alone
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(len((self.state / "test-runs").read_text().splitlines()), 1)
+        first, second = self.review_prompts()
+        self.assertEqual(first, second)  # the same prompt, on the same commit
+        self.assertEqual(self.prs_opened(), ["loop/issue-12"])
+        review = (self.work / ".loop" / "issue-12" / "review.md").read_text()
+        self.assertNotIn("FIRST-ATTEMPT-MARKER", review)
+        self.assertIn("VERDICT: PASS", review)
+        self.assertEqual(self.review_rounds(), [1, 1])
+        self.assertEqual(len(self.retry_lines()), 1)
+        self.assertTrue(self.retry_lines()[0].endswith("#12 REVIEW round 1 reviewer exit 3, run once more"),
+                        self.retry_lines())
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["tests"], line["verdicts"]), ("pr", ["passed"], ["PASS"]))
+
+    def test_a_reviewer_retry_that_fails_again_blocks_with_no_second_build(self):
+        (self.state / "review-exit-codes").write_text("3\n3\n")
+        self.go()
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(len(self.review_prompts()), 2)
+        self.assertEqual(self.review_rounds(), [1, 1])
+        self.assertIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertEqual(self.prs_opened(), [])
+        comment = self.comments()[-1]
+        self.assertIn(self.NO_VERDICT.format(3), comment)
+        self.assertNotIn("Added feature.txt.", comment)  # the build agent's reply stays off it
+        self.assertNotIn("Looks right.", comment)  # and so does what the reviewer said
+        self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["tests"], line["verdicts"], line["fix_reasons"]),
+                         ("blocked", [], [], []))
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_never_follows_a_timeout_a_refusal_or_a_reviewer_that_cant_start(self):
+        for code in (124, 125, 126):
+            with self.subTest(code=code):
+                self.tearDown()
+                self.setUp()
+                (self.state / "review-exit-codes").write_text("{}\n".format(code))
+                self.go()
+                self.assertEqual(len(self.review_prompts()), 1)
+                self.assertEqual(self.review_rounds(), [1])
+                self.assertEqual(len(self.builds()), 1)
+                self.assertEqual(self.retry_lines(), [])
+                self.assertIn(self.NO_VERDICT.format(code), self.comments()[-1])
+                self.assertEqual(self.prs_opened(), [])
+                self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+
+    def test_a_reviewer_retry_never_follows_a_reviewer_that_isnt_there(self):
+        self.cfg["review_agent"] = str(Path(self.tmp.name) / "no-such-reviewer")
+        self.go()
+        self.assertEqual(self.review_prompts(), [])  # it never started
+        self.assertEqual(self.review_rounds(), [1])
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(self.retry_lines(), [])
+        self.assertIn(self.NO_VERDICT.format(127), self.comments()[-1])
+        self.assertEqual(self.prs_opened(), [])
+
+    def test_a_reviewer_retry_doesnt_run_after_a_stop(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        original = loop.Loop.agent
+
+        def agent(this, which, *args, **kwargs):
+            found = original(this, which, *args, **kwargs)
+            if kwargs.get("step") == "review":
+                (this.dir / "STOP").write_text("")
+            return found
+
+        with mock.patch.object(loop.Loop, "agent", agent):
+            self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.retry_lines(), [])
+        self.assertEqual(self.status()["issues"][0]["state"], "stopped")
+        self.assertTrue(any(l.endswith("#12 STOPPED before the review's retry in round 1") for l in self.lines()))
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertEqual(self.prs_opened(), [])
+
+    def test_a_reviewer_retry_doesnt_run_when_the_reviewer_changed_the_branch(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "reviewer-commits").write_text("")
+        self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.retry_lines(), [])
+        self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
+                      self.comments()[-1])
+        self.assertEqual(self.prs_opened(), [])
+
+    def test_a_reviewer_retry_doesnt_run_when_the_reviewer_left_a_change_staged(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "reviewer-stages").write_text("")  # the head stays put: only the index differs
+        self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.review_rounds(), [1])
+        self.assertEqual(self.retry_lines(), [])
+        self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
+                      self.comments()[-1])
+        self.assertEqual(self.prs_opened(), [])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_doesnt_run_after_a_ctrl_c(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        original = loop.Loop.agent
+
+        def agent(this, which, *args, **kwargs):
+            found = original(this, which, *args, **kwargs)
+            if kwargs.get("step") == "review":
+                this.interrupted.set()  # after the first review's own check, as a Ctrl-C between the two would be
+            return found
+
+        with mock.patch.object(loop.Loop, "agent", agent):
+            self.go()
+        self.assertEqual(len(self.review_prompts()), 1)
+        self.assertEqual(self.review_rounds(), [1])
+        # Logged only past the check: without it, the retry would get as far as its own agent's.
+        self.assertEqual(self.retry_lines(), [])
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertFalse(any("BLOCKED" in l for l in self.lines()), self.lines())
+        self.assertEqual(self.prs_opened(), [])
+
+    def test_a_reviewer_retry_doesnt_run_over_the_budget(self):
+        self.report_usage()
+        self.cfg["max_issue_tokens"] = 500  # plan and build take 400; the first review takes it to 600
+        (self.state / "review-exit-codes").write_text("3\n")
+        self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertEqual(self.retry_lines(), [])
+        self.assertIn("used 600 tokens this run, over max_issue_tokens 500", self.comments()[-1])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_stopped_over_the_budget_is_a_budget_stop(self):
+        self.cfg["max_issue_tokens"] = 1_000_000
+        (self.state / "review-exit-codes").write_text("3\n")
+        with mock.patch.object(loop.Loop, "agent", stopped_at("review", 2)):  # the retry, stopped part way
+            self.go()
+        self.assertEqual(len(self.review_prompts()), 1)  # the stopped retry never reached the reviewer
+        self.assertEqual(len(self.retry_lines()), 1)
+        lines = self.lines()
+        self.assertTrue(any(l.split()[2] == "BUDGET" and "review round 1 stopped at" in l for l in lines), lines)
+        comment = self.comments()[-1]
+        self.assertIn("max_issue_tokens", comment)
+        self.assertNotIn(self.NO_VERDICT.format(loop.OVER_BUDGET), comment)
+        self.assertNotIn("didn't run in round", comment)
+        self.assertEqual(len(self.builds()), 1)
+        self.assertEqual(self.prs_opened(), [])
+        self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+        self.assertEqual(self.history()[0]["verdicts"], [])
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_reviewer_retry_doesnt_run_when_git_cant_read_the_branch(self):
+        real_git, real_review = loop.Loop.git, loop.Loop.review_once
+        for failing in ("rev-parse", "status"):
+            with self.subTest(failing=failing):
+                self.tearDown()
+                self.setUp()
+                (self.state / "review-exit-codes").write_text("3\n")
+                armed = []
+
+                def review_once(this, *args, **kwargs):
+                    found = real_review(this, *args, **kwargs)
+                    armed.append("reviewed")
+                    return found
+
+                def git(this, *args, **kwargs):
+                    code, out = real_git(this, *args, **kwargs)
+                    # Only the first such call after the first review: the retry's own check of the branch.
+                    if armed == ["reviewed"] and args and args[0] == failing:
+                        armed.append("failed")
+                        return 128, out  # what it printed stays, so only its exit code says it failed
+                    return code, out
+
+                with mock.patch.object(loop.Loop, "git", git), \
+                        mock.patch.object(loop.Loop, "review_once", review_once):
+                    self.go()
+                self.assertEqual(armed, ["reviewed", "failed"])
+                self.assertEqual(len(self.review_prompts()), 1)
+                self.assertEqual(self.retry_lines(), [])
+                self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't "
+                              "run again", self.comments()[-1])
+                self.assertEqual(self.prs_opened(), [])
+                self.assertFalse((self.work / ".loop" / "issue-12" / "review.md").exists())
+                self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+
+    def test_a_fix_from_a_reviewer_that_ran_gets_no_reviewer_retry(self):
+        (self.state / "fix-once").write_text("")  # round 1 FIX, with exit 0; round 2 PASS
+        self.go()
+        self.assertEqual(len(self.review_prompts()), 2)
+        self.assertEqual(len(self.builds()), 2)
+        self.assertEqual(self.retry_lines(), [])
+        self.assertEqual(self.prs_opened(), ["loop/issue-12"])
+        self.assertEqual(self.history()[0]["verdicts"], ["FIX", "PASS"])
+
+    def test_red_tests_get_no_reviewer_retry_and_a_failed_review_stays_a_fix(self):
+        self.cfg["test_command"] = "false"
+        (self.state / "review-exit-codes").write_text("3\n3\n")
+        (self.state / "review-says").write_text(self.REVERSAL + "\n" + self.CONFLICT)  # neither counts
+        self.go()
+        self.assertEqual(len(self.review_prompts()), 2)  # one a round
+        self.assertEqual(len(self.builds()), 2)
+        self.assertEqual(self.retry_lines(), [])
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["tests"], line["verdicts"]),
+                         ("blocked", ["failed", "failed"], ["FIX", "FIX"]))
+        self.assertFalse(any(line["reversed"]), line["reversed"])
+        self.assertFalse(any(line["conflict"]), line["conflict"])
+        self.assertNotIn(self.NO_VERDICT.format(3), self.comments()[-1])
+
+    def test_a_reviewer_retry_that_fails_on_one_issue_leaves_the_others_run_alone(self):
+        (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
+        (self.state / "review-exit-codes-issue-12").write_text("3\n3\n")
+        self.go_workers(workers=1)
+        found = {l["issue"]: l["outcome"] for l in self.history()}
+        self.assertEqual(found, {12: "blocked", 13: "pr"})
+        calls = self.calls()
+        self.assertIn("issue edit 12 --add-label loop:blocked", calls)
+        self.assertNotIn("issue edit 13 --add-label loop:blocked", calls)
+        self.assertEqual(self.prs_opened(), ["loop/issue-13"])
+        self.assertEqual(self.review_rounds(12), [1, 1])
+        self.assertEqual(self.review_rounds(13), [1])
 
     def test_a_conflict_on_one_issue_leaves_the_others_run_alone(self):
         (self.state / "issues.json").write_text(json.dumps([issue(12), issue(13)]))
@@ -22494,6 +22752,20 @@ class TestModelRulesStepUp(unittest.TestCase):
         line = self.history()[0]
         self.assertEqual((line["model_rule"], line["review_rules"]), (None, ["scripts"]))
         self.assertIsNone(line["models"]["review_agent"])
+
+    def test_a_reviewer_retry_runs_the_stepped_up_reviewer_again(self):
+        self.cfg["model_rules"] = [SCRIPTS]
+        (self.state / "build-writes").write_text("scripts/loop.py\n")
+        (self.state / "review-exit-codes").write_text("3\n")  # the first review fails; its retry passes (#1047)
+        self.assertEqual(self.go(), 0)
+        reviews = self.reviews()
+        self.assertEqual(len(reviews), 2, reviews)
+        for words in reviews:
+            self.assertTrue(words.endswith("-m scripts-review -"), reviews)
+        self.assertEqual([model for step, model in self.models() if step == "review"], ["scripts-review"] * 2)
+        self.assertEqual(len(self.step_up_lines()), 1)  # stepped up once, for the round
+        line = self.history()[0]
+        self.assertEqual((line["outcome"], line["review_rules"]), ("pr", ["scripts"]))
 
     def test_a_matching_rule_below_the_picked_one_doesnt_step_up(self):
         self.docs_issue()
