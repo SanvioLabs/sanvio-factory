@@ -150,8 +150,9 @@ The AWS agents review a pull request once it's open. Run the
 [`review-pr`](../skills/review-pr/SKILL.md) skill on the branch before that: ask the agent to review
 the branch, and it reads `git diff <base>...<branch>` against the branch it
 merges into. The skill checks the diff against every `look-for` rule in
-[`review-rules.json`](../review-rules.json), the same rules `aws-pack` sends to the Security Agent,
-and against three kinds of operations change: a migration with no way back, a
+[`review-rules.json`](../review-rules.json), the same rules `aws-pack` sends to the Security Agent
+(the `api-*` ones only where the project's `security_level` is `enforced` or
+`hardened`, as [`steering/api-security.md`](../steering/api-security.md) sets out), and against three kinds of operations change: a migration with no way back, a
 deploy or config change that can't be rolled back, and an alarm or health
 check removed. Problems get fixed while the code is being written, so by the
 time the pull request opens the AWS agents should rarely have anything to add.

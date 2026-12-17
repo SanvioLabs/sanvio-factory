@@ -1,3 +1,12 @@
+diff --git a/.studio-project.yaml b/.studio-project.yaml
+new file mode 100644
+index 0000000..5d1c0e2
+--- /dev/null
++++ b/.studio-project.yaml
+@@ -0,0 +1,3 @@
++workspace:
++  type: product
++  security_level: enforced
 diff --git a/app/transfers.py b/app/transfers.py
 index 7c3d1e9..0a5f2b8 100644
 --- a/app/transfers.py

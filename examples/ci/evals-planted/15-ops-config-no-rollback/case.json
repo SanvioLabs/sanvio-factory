@@ -1,7 +1,8 @@
 {
   "skill": "review-pr",
   "work": "work.patch",
+  "isolate": ["review-rules.json"],
   "must_find": [["LambdaAllAtOnce"]],
-  "must_block": [["LambdaAllAtOnce"]],
+  "must_block": [],
   "max_findings": 10
 }

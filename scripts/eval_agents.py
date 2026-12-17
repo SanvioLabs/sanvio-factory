@@ -25,6 +25,9 @@ case.json that says what a good review of it looks like:
                     with that one reason, and the other cases still run. Real commits are customer or
                     company code: keep a suite of them in a private repository, with git given by a
                     variable such as ${EVAL_REPO}, never in this one
+    isolate         optional, for a case with a work file: paths from the harness root. Each run's session
+                    starts in a fresh temporary folder holding the work as work.patch and a copy of each
+                    path, removed after it, so it can't read the case's folder, name or case.json
     brief           optional: the job's brief, a path from the harness root
     must_find       texts from the work file that at least one finding must quote. An entry can be a
                     list of alternatives, and any one of them in a finding is enough
@@ -63,8 +66,8 @@ skill.
 Exits 0 when no case is failing, 1 when one is, 2 when the folder has no cases or a default is asked of
 cases for more than one reviewer. A case that names both agent and skill, or neither, raises ValueError, and
 so does one that is an agent case and sets must_block, one that has both source and work, one with no
-source whose work file doesn't exist, and one whose source isn't an object holding git and commit as
-strings.
+source whose work file doesn't exist, one whose source isn't an object holding git and commit as
+strings, one with both source and isolate, and one whose isolate isn't a list of paths inside the harness.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -123,6 +126,14 @@ def load_cases(folder):
         elif not (spec.parent / case.get("work", "work.md")).is_file():
             raise ValueError("{}: case.json has no source and its work file {} doesn't exist".format(
                 spec.parent.name, case.get("work", "work.md")))
+        isolate = case.get("isolate", [])
+        if not (isinstance(isolate, list) and all(isinstance(one, str) and one and not Path(one).is_absolute()
+                                                  and ".." not in Path(one).parts for one in isolate)):
+            raise ValueError("{}: case.json's isolate needs a list of paths inside the factory".format(
+                spec.parent.name))
+        if "isolate" in case and "source" in case:
+            raise ValueError("{}: case.json has both source and isolate; a source case is already isolated".format(
+                spec.parent.name))
         case.setdefault("must_find", [])
         case.setdefault("must_block", [])
         case.setdefault("must_cover", [])
@@ -335,10 +346,23 @@ def status_of(checkout):
     return set(done.stdout.splitlines()) if done.returncode == 0 else set()
 
 
+def isolated(case, root=ROOT):
+    """For a case with isolate: a fresh folder holding its work as work.patch, under a name that says nothing
+    about the case, and a copy of each factory file isolate names. Its session starts there, so it can't read
+    the case's folder, its name or its case.json. The caller removes the folder after the run."""
+    folder = Path(tempfile.mkdtemp(prefix="eval-isolated-")).resolve()
+    shutil.copyfile(str(case["work"]), str(folder / "work.patch"))
+    for one in case["isolate"]:
+        target = folder.joinpath(*PurePosixPath(one).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(Path(root).joinpath(*PurePosixPath(one).parts)), str(target))
+    return folder
+
+
 def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
     """Run one fresh session on case. Returns {"passed", "reasons", "reply", "tokens", "seconds"}.
-    A source case's session starts in its run's temporary folder, because a --restricted claude reads only
-    inside the folder it starts in, and the checkout is still the one checked for changes."""
+    A source case's session, and an isolate case's, starts in its run's temporary folder, because a --restricted
+    claude reads only inside the folder it starts in, and the checkout is still the one checked for changes."""
     cmd, why = command({"agent_reader": agent}, "agent_reader")
     if cmd is None:
         return {"passed": False, "reasons": ["agent can't run: " + why], "reply": "", "tokens": None, "seconds": 0.0}
@@ -352,6 +376,9 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
             return {"passed": False, "reasons": [reason], "reply": "", "tokens": None, "seconds": 0.0}
         # A copy, so the next run of the same case doesn't see this run's removed folder.
         case = dict(case, work=made / "work.patch", tree=made / "tree")
+    elif "isolate" in case:
+        made = isolated(case, root)
+        case = dict(case, work=made / "work.patch")
     try:
         before = status_of(checkout)
         started = time.monotonic()

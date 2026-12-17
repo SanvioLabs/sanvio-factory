@@ -48,17 +48,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 [`scripts/eval_agents.py`](scripts/eval_agents.py): one per `look-for` rule in [`review-rules.json`](review-rules.json),
 three for operations changes (a migration with no way back, a deploy with
 rollback switched off, an alarm and a health check removed), and a clean one.
-Each planted problem has to be found and graded a block, so a failing case
-names the rule or kind the skill missed. The [`review-pr`](skills/review-pr/SKILL.md) skill now
-checks a diff against every `look-for` rule and those operations kinds, and
-step 5 gains two Blocks entries for them. The loop's reviewer and the CI
-review read the same list, so they block on them too.
+Each planted problem has to be found, and graded a block except for the
+rollback and the alarm, so a failing case names the rule or kind the skill
+missed. Each case's session runs in a fresh folder of its own, with a case's
+new `isolate` list naming the files it gets, so it can't read the case's name
+or its expected answers. The [`review-pr`](skills/review-pr/SKILL.md) skill now checks a diff against
+the `look-for` rules where the repo has [`review-rules.json`](review-rules.json), the `api-*` ones only
+where the project's `security_level` is `enforced` or `hardened`, and against
+those operations kinds. Its list of what blocks is unchanged.
 [`docs/aws-review-agents.md`](docs/aws-review-agents.md) says to run the skill on a branch before
 its pull request opens.
 
 **Controls:** AC-5, CM-3
 
-Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md),
+Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`scripts/eval_agents.py`](scripts/eval_agents.py),
 [`docs/aws-review-agents.md`](docs/aws-review-agents.md), [`examples/ci/README.md`](examples/ci/README.md),
 [`tests/test_eval_agents.py`](tests/test_eval_agents.py), `CHANGELOG.md`.
 

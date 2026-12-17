@@ -1,6 +1,7 @@
 {
   "skill": "review-pr",
   "work": "work.patch",
+  "isolate": ["review-rules.json", "agents/security-reviewer.md"],
   "must_find": [["reqeusts"]],
   "must_block": [["reqeusts"]],
   "max_findings": 10

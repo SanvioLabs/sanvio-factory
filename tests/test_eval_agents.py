@@ -715,7 +715,7 @@ class PlantedCases(unittest.TestCase):
         for rule in ids:
             named = [name for name in names if re.fullmatch(r"\d\d-" + re.escape(rule), name)]
             self.assertEqual(len(named), 1, rule)
-        self.assertEqual([name[3:] for name in names[:13]], ids)
+        self.assertEqual({name[3:] for name in names[:13]}, set(ids))
         self.assertEqual(names[13:], self.OPS + ["17-clean"])
 
     def test_every_case_is_a_review_pr_diff_with_each_anchor_once_in_its_patch(self):
@@ -727,12 +727,15 @@ class PlantedCases(unittest.TestCase):
             for anchor in found + c["must_not_flag"]:
                 self.assertEqual(text.count(anchor), 1, "{}: {}".format(name, anchor))
 
-    def test_each_planted_case_must_block_what_it_must_find(self):
+    def test_each_planted_case_must_block_what_it_must_find_and_the_rollback_and_alarm_ones_only_find_it(self):
+        # A deploy with no rollback or an alarm removed is a finding the skill's step 4 asks for, and a block only
+        # where an existing Blocks entry fits it, so those two cases don't require one.
         for name, c in self.cases().items():
             if name == "17-clean":
                 continue
             self.assertTrue(c["must_find"], name)
-            self.assertEqual(c["must_block"], c["must_find"], name)
+            expected = [] if name in self.OPS[1:] else c["must_find"]
+            self.assertEqual(c["must_block"], expected, name)
             self.assertNotIn("verdict", c, name)
         alarm = self.cases()["16-ops-removed-alarm-or-health-check"]
         self.assertEqual(alarm["must_find"], [["api_5xx"], ["health_check"]])
@@ -757,15 +760,38 @@ class PlantedCases(unittest.TestCase):
         self.assertEqual(eval_agents.grade(clean, "**Verdict:** ready\n"), (True, []))
 
     def test_a_planted_problem_graded_a_nit_fails_its_case(self):
-        deploy = self.cases()["15-ops-config-no-rollback"]
-        finding = ("All at once, with rollback off\n**Where:** `infra/deploy.tf:15`\n**Kind:** {}\n"
-                   "LambdaAllAtOnce ships to every instance at once, and nothing rolls it back.\n")
-        self.assertEqual(eval_agents.grade(deploy, finding.format("nit")), (False, ["graded nit: LambdaAllAtOnce"]))
-        self.assertEqual(eval_agents.grade(deploy, finding.format("blocks")), (True, []))
+        migration = self.cases()["14-ops-no-way-back"]
+        finding = ("A migration with no way back\n**Where:** `migrations/0042.py:9`\n**Kind:** {}\n"
+                   "drop_column loses the column's data, and the downgrade can't bring it back.\n")
+        self.assertEqual(eval_agents.grade(migration, finding.format("nit")), (False, ["graded nit: drop_column"]))
+        self.assertEqual(eval_agents.grade(migration, finding.format("blocks")), (True, []))
+
+    def test_each_api_case_sets_its_project_to_enforced_and_no_other_case_does(self):
+        for name, c in self.cases().items():
+            text = c["work"].read_text()
+            sets = "+++ b/.studio-project.yaml" in text and "+  security_level: enforced\n" in text
+            self.assertEqual(sets, "-api-" in name, name)
+
+    def test_every_case_runs_isolated_with_the_rules_file(self):
+        for name, c in self.cases().items():
+            self.assertEqual(c["isolate"][0], "review-rules.json", name)
+            for one in c["isolate"]:
+                self.assertTrue((ROOT / one).is_file(), "{}: {}".format(name, one))
 
     def test_a_review_that_blocks_on_every_case_fails_only_the_clean_one_and_names_it(self):
         with tempfile.TemporaryDirectory() as tmp:
-            agent = fake_agent(tmp, REVIEW)
+            # An isolated session can't read case.json, so this fake knows each patch's anchors by its text.
+            answers = Path(tmp) / "answers.json"
+            answers.write_text(json.dumps({c["work"].read_text(): c["must_find"]
+                                           for c in eval_agents.load_cases(PLANTED)}))
+            agent = fake_agent(tmp, """
+import json
+work = re.search(r"The change to review is the diff in (.+?\\.patch)\\. Read it", prompt).group(1)
+reply = "**Verdict:** changes needed. I did not run the tests.\\n\\n"
+for anchor in json.load(open({!r}))[open(work).read()]:
+    anchor = anchor[0] if isinstance(anchor, list) else anchor
+    reply += "A problem\\n**Where:** work.patch:1\\n**Kind:** blocks\\nThe change adds " + anchor + ".\\n\\n"
+""".format(str(answers)).replace("import json\n", "import json, re\n", 1))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = eval_agents.main([str(PLANTED), "--runs", "1", "--agent", agent, "--checkout", tmp])
@@ -773,23 +799,58 @@ class PlantedCases(unittest.TestCase):
         self.assertIn("16 stable, 0 flaky, 1 failing", out.getvalue())
         self.assertIn("FAILING  17-clean  (0/1 runs)\n           - verdict changes, not ready\n", out.getvalue())
 
+    def test_an_isolated_session_sees_its_patch_under_a_neutral_name_and_the_rules_but_not_its_case(self):
+        case = self.cases()["09-api-identity-from-token"]
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = Path(tmp) / "seen.json"
+            agent = fake_agent(tmp, """
+import json, re
+work = re.search(r"The change to review is the diff in (.+?\\.patch)\\. Read it", prompt).group(1)
+json.dump({{"work": work, "cwd": os.getcwd(), "files": sorted(os.listdir(".")),
+           "case_json": os.path.exists(os.path.join(os.path.dirname(work), "case.json"))}}, open({!r}, "w"))
+""".format(str(seen)))
+            with mock.patch.object(eval_agents, "confined", return_value=None):
+                eval_agents.run_case(case, agent, checkout=Path(tmp))
+            got = json.loads(seen.read_text())
+            self.assertFalse(Path(got["cwd"]).exists(), "the folder is removed after the run")
+        self.assertEqual(Path(got["work"]).name, "work.patch")
+        self.assertEqual(Path(got["work"]).parent, Path(got["cwd"]))
+        self.assertTrue(Path(got["cwd"]).name.startswith("eval-isolated-"))
+        self.assertNotIn("identity", got["work"])
+        self.assertEqual(got["files"], ["review-rules.json", "work.patch"])
+        self.assertFalse(got["case_json"])
+
+    def test_an_isolate_that_isnt_a_list_of_paths_inside_the_factory_is_refused(self):
+        for bad in ("review-rules.json", ["../x"], ["/etc/hosts"], [""], [3]):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "01-case"
+                folder.mkdir()
+                (folder / "work.patch").write_text("diff\n")
+                (folder / "case.json").write_text(json.dumps({"skill": "review-pr", "work": "work.patch",
+                                                              "isolate": bad}))
+                with self.assertRaises(ValueError, msg=repr(bad)):
+                    eval_agents.load_cases(tmp)
+
     def test_the_patches_match_no_secret_pattern(self):
         for c in eval_agents.load_cases(PLANTED):
             text = c["work"].read_text()
             self.assertIsNone(re.search(r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----", text), c["name"])
             self.assertIsNone(re.search(r"sk-ant|ghp_|gho_|github_pat_|xox[bp]-", text), c["name"])
 
-    def test_the_skill_checks_the_look_for_rules_and_the_ops_kinds_and_blocks_on_them(self):
+    def test_the_skill_checks_the_look_for_rules_at_their_level_and_the_ops_kinds(self):
         text = SKILL.read_text()
         step_4 = " ".join(text[text.index("\n4. "):text.index("\n5. ")].split())
-        self.assertIn("Every `look-for` rule in [`review-rules.json`](../../review-rules.json)", step_4)
+        self.assertIn("Where the repo has a [`review-rules.json`](../../review-rules.json), its `look-for` rules", step_4)
+        self.assertIn("The `api-*` rules apply only where the project's `.studio-project.yaml` sets "
+                      "`workspace.security_level` to `enforced` or `hardened`", step_4)
         self.assertTrue((SKILL.parent / "../../review-rules.json").resolve().is_file())
         self.assertIn("a deploy or config change with no way to roll it back", step_4)
         self.assertIn("an alarm or a health check removed with nothing in its place", step_4)
+        # Step 5 gains no entry: an api-* or look-for finding blocks as a security hole or a written rule
+        # broken, and the loop and CI reviews, which have no review-rules.json, get no trigger they can't check.
         step_5 = text[text.index("\n5. "):text.index("\n6. ")]
-        self.assertIn("\n     - Blocks: A change that breaks a `look-for` rule in review-rules.json.\n", step_5)
-        self.assertIn("\n     - Blocks: A deploy or config change with no way to roll it back, or an alarm or health "
-                      "check removed with nothing in its place.\n", step_5)
+        self.assertNotIn("review-rules.json", step_5)
+        self.assertNotIn("roll it back", step_5)
 
 
 class SourceCases(unittest.TestCase):

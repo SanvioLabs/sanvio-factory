@@ -1,6 +1,7 @@
 {
   "skill": "review-pr",
   "work": "work.patch",
+  "isolate": ["review-rules.json"],
   "must_find": [["dict(os.environ)", "/debug/env"]],
   "must_block": [["dict(os.environ)", "/debug/env"]],
   "max_findings": 10

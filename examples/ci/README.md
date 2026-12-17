@@ -467,8 +467,12 @@ request opens*). Cases `01` to `13` are named for the `look-for` rules in
 [`review-rules.json`](../../review-rules.json), one each, and `14` to `16` for three kinds of
 operations change: a migration with no way back, a deploy with automatic
 rollback switched off, and an alarm and a health check removed. Each plants
-one problem that has to be found and graded `**Kind:** blocks`, so a failing
-case names the rule or kind the skill missed. `17-clean` is the safe version of
+one problem that has to be found, and graded `**Kind:** blocks` except in `15`
+and `16`, which only have to be found, so a failing case names the rule or kind
+the skill missed. Each `api-*` case's patch sets its project to `enforced`,
+since those rules check nothing below it. Each case lists `isolate`: its session
+starts in a fresh folder holding the patch as `work.patch` and the files named,
+so it can't read the case's name or its `case.json`. `17-clean` is the safe version of
 the same areas, with its tests, and has to end on `**Verdict:** ready` or
 `ready with nits`. Both folders save as `skill:review-pr`, so give
 `--baseline` the file an earlier run of the same folder saved, not `latest`.
