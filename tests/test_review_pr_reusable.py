@@ -112,7 +112,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
         """Run a step's script from `cwd`, as Actions would from the workspace."""
         script = self.step(name).split("run: |\n", 1)[1]
         return subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
-                              cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
+                              cwd=cwd, env={**stand_ins.essentials(), "PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
 
     def test_it_runs_only_when_another_workflow_calls_it(self):
         self.assertEqual(children(self.code, "on"), ["workflow_call"])
@@ -673,7 +673,7 @@ class GradeTheReview(unittest.TestCase):
                 for name, text in reports.items():
                     (temp / "reports" / (name + ".md")).write_text(text, encoding="utf-8")
             summary = ws / "summary.md"
-            env = dict(PATH="{}:{}".format(bin_dir, os.environ["PATH"]), RUNNER_TEMP=str(temp),
+            env = dict(stand_ins.essentials(), PATH=os.pathsep.join([str(bin_dir), os.environ["PATH"]]), RUNNER_TEMP=str(temp),
                        GITHUB_STEP_SUMMARY=str(summary), GITHUB_RUN_ID=RUN_ID, REPO="o/r", HEAD_SHA="abc123",
                        GH_TOKEN="", GRADE_WAIT_MINUTES=wait, GRADE_POLL_SECONDS="0.05", FAKE=str(fake))
             if fail:

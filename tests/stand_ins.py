@@ -32,6 +32,20 @@ def python_script(source):
     return first.startswith("#!") and PureWindowsPath(first[2:].strip()).name.lower().startswith("python")
 
 
+# What a program on Windows needs from its environment to start at all: Python reads SYSTEMROOT for its sockets and
+# USERPROFILE for Path.home(), and a test that builds a bare environment passes these through.
+WINDOWS_ESSENTIALS = ("SYSTEMROOT", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "PATHEXT",
+                      "COMSPEC", "WINDIR", "APPDATA", "LOCALAPPDATA")
+
+
+def essentials(environ=None, windows=None):
+    """The part of environ a bare test environment keeps so its programs start: WINDOWS_ESSENTIALS on Windows,
+    nothing elsewhere."""
+    environ = os.environ if environ is None else environ
+    windows = os.name == "nt" if windows is None else windows
+    return {key: environ[key] for key in WINDOWS_ESSENTIALS if key in environ} if windows else {}
+
+
 def install(folder, name, source):
     """Write the stand-in folder/name from source and make it runnable. The path to run it by: the script itself,
     or on Windows the .exe beside it. A name on PATH finds either."""
