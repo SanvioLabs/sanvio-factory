@@ -19,13 +19,13 @@ CLEAN_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
 
 def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          env=CLEAN_ENV, check=check)
+                          env=CLEAN_ENV, check=check, encoding="utf-8")
 
 
 def keypair(where, name):
     key = Path(where) / name
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)], check=True)
-    return key, (Path(str(key) + ".pub")).read_text().strip()
+    return key, (Path(str(key) + ".pub")).read_text(encoding="utf-8").strip()
 
 
 class Repo:
@@ -47,11 +47,11 @@ class Repo:
     def write(self, rel, text):
         p = self.dir / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text(text, encoding="utf-8")
 
     def append(self, rel, text):
         p = self.dir / rel
-        p.write_text(p.read_text() + text)
+        p.write_text(p.read_text(encoding="utf-8") + text, encoding="utf-8")
 
     def commit(self, msg, key=None):
         git(self.dir, "add", "-A")
@@ -68,7 +68,7 @@ class Repo:
         args += ["--author", author] if author is not None else []
         args += ["--sender", sender] if sender is not None else []
         args += ["--action", action] if action is not None else []
-        return subprocess.run(args, capture_output=True, text=True, env=CLEAN_ENV)
+        return subprocess.run(args, capture_output=True, text=True, env=CLEAN_ENV, encoding="utf-8")
 
     def cleanup(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -532,7 +532,7 @@ class ApprovalTests(unittest.TestCase):
     def test_an_unknown_ref_is_an_error_not_a_pass(self):
         res = subprocess.run([sys.executable, str(VERIFY), "--repo", str(self.r.dir),
                               "--base", "0" * 40, "--head", self.r.head()],
-                             capture_output=True, text=True, env=CLEAN_ENV)
+                             capture_output=True, text=True, env=CLEAN_ENV, encoding="utf-8")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
 
 

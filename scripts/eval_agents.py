@@ -74,6 +74,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -106,7 +107,7 @@ def load_cases(folder):
     no work until it runs: materialise() makes it then."""
     cases = []
     for spec in sorted(Path(folder).glob("*/case.json")):
-        case = json.loads(spec.read_text())
+        case = json.loads(spec.read_text(encoding="utf-8"))
         if ("agent" in case) == ("skill" in case):
             raise ValueError("{}: case.json names {} of agent and skill; it needs exactly one".format(
                 spec.parent.name, "both" if "agent" in case else "neither"))
@@ -134,6 +135,22 @@ def load_cases(folder):
             case["work"] = spec.parent / case.get("work", "work.md")
         cases.append(case)
     return cases
+
+
+def remove_tree(path, quiet=False):
+    """Remove a folder and everything in it. Git makes its object files read-only, and Windows won't delete a
+    read-only file, so each one is made writable and tried again (#1052): otherwise a URL case's clone could
+    never be removed, and a run's copy of the code would stay in the temporary folder. quiet: what still
+    can't be removed is left, not raised."""
+    def writable(func, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+    handler = {"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}
+    try:
+        shutil.rmtree(str(path), **handler)
+    except OSError:
+        if not quiet:
+            raise
 
 
 def unpack(data, into):
@@ -181,14 +198,14 @@ def materialise(case):
             # Stop git at this folder, so a folder that isn't a repository doesn't find one it sits inside.
             env["GIT_CEILING_DIRECTORIES"] = str(repo.parent)
             if git(repo, "rev-parse", "--git-dir").returncode != 0:
-                shutil.rmtree(folder, ignore_errors=True)
+                remove_tree(folder, quiet=True)
                 return None, unreadable
         else:
             repo = folder / "clone.git"
             done = subprocess.run(["git", "clone", "--bare", "--quiet", "--", location, str(repo)],
                                   capture_output=True, env=env, timeout=TIMEOUT)
             if done.returncode != 0:
-                shutil.rmtree(folder, ignore_errors=True)
+                remove_tree(folder, quiet=True)
                 return None, unreadable
             env["GIT_CEILING_DIRECTORIES"] = str(folder)
         verify = None if commit.startswith("-") else git(repo, "rev-parse", "--verify", "--quiet",
@@ -198,15 +215,15 @@ def materialise(case):
         diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", sha + "^", sha) if sha else None
         archive = git(repo, "archive", "--format=tar", sha) if diff is not None and diff.returncode == 0 else None
         if archive is None or archive.returncode != 0:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder, quiet=True)
             return None, missing
         (folder / "work.patch").write_bytes(diff.stdout)
         unpack(archive.stdout, folder / "tree")
         # The agent starts in folder: the clone's history must be gone before it does, or the run fails.
         if repo == folder / "clone.git":
-            shutil.rmtree(repo)
+            remove_tree(repo)
     except (OSError, subprocess.TimeoutExpired, tarfile.TarError):
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, quiet=True)
         return None, unreadable
     return folder, None
 
@@ -219,9 +236,9 @@ def prompt(case, root=ROOT):
         instructions = Path(root) / "skills" / case["skill"] / "SKILL.md"
     else:
         instructions = Path(root) / "agents" / (case["agent"] + ".md")
-    parts = [instructions.read_text().strip()]
+    parts = [instructions.read_text(encoding="utf-8").strip()]
     if case.get("brief"):
-        parts.append("The job's brief:\n\n" + (Path(root) / case["brief"]).read_text().strip())
+        parts.append("The job's brief:\n\n" + (Path(root) / case["brief"]).read_text(encoding="utf-8").strip())
     work = Path(case["work"]).resolve()
     if case.get("source"):
         parts.append("The change to review is the diff in {work}. Read it from that file. The code as it stood "
@@ -331,7 +348,7 @@ def grade(case, reply, changed=()):
 
 def status_of(checkout):
     """The checkout's `git status --porcelain` lines; empty when it isn't a git repo."""
-    done = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True, encoding="utf-8")
     return set(done.stdout.splitlines()) if done.returncode == 0 else set()
 
 
@@ -357,7 +374,7 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
         started = time.monotonic()
         try:
             done = subprocess.run(cmd, cwd=str(made or checkout), input=prompt(case, root), capture_output=True,
-                                  text=True, timeout=TIMEOUT)
+                                  text=True, timeout=TIMEOUT, encoding="utf-8")
             reply, tokens = done.stdout, None
             for line in done.stdout.splitlines():
                 found = result_line(line)
@@ -372,7 +389,7 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
         return {"passed": passed, "reasons": reasons, "reply": reply, "tokens": tokens, "seconds": seconds}
     finally:
         if made is not None:
-            shutil.rmtree(made, ignore_errors=True)
+            remove_tree(made, quiet=True)
 
 
 def status(passes, runs):
@@ -416,7 +433,7 @@ def latest(reviewer):
     *-reviewer.json also matches security-reviewer's files."""
     for path in sorted(SAVED.glob("*.json"), reverse=True):
         try:
-            if json.loads(path.read_text()).get("reviewer") == reviewer:
+            if json.loads(path.read_text(encoding="utf-8")).get("reviewer") == reviewer:
                 return path
         except (OSError, ValueError, AttributeError):
             continue
@@ -473,11 +490,11 @@ def main(argv):
         if not args.save:
             path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"agent": args.agent, "reviewer": reviewer, "folder": shown(args.folder),
-                                    "saved": now.isoformat(timespec="seconds"), "cases": results}, indent=2) + "\n")
+                                    "saved": now.isoformat(timespec="seconds"), "cases": results}, indent=2) + "\n", encoding="utf-8")
     if args.baseline == "latest" and baseline is None:
         print("no saved run for {} in {}/".format(reviewer, shown(SAVED)))
     elif baseline:
-        old = json.loads(Path(baseline).read_text())["cases"]
+        old = json.loads(Path(baseline).read_text(encoding="utf-8"))["cases"]
         diff = changed_since(old, results)
         shown_as = shown(baseline) if args.baseline == "latest" else baseline
         print("against {}: {}".format(shown_as, "no case changed" if not diff else ""))

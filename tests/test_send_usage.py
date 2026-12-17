@@ -12,6 +12,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
@@ -99,7 +101,7 @@ class Sending(unittest.TestCase):
         cfg.setdefault("send", True)
         path = self.root / ".sanvio" / "export.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cfg))
+        path.write_text(json.dumps(cfg), encoding="utf-8")
 
     def folder(self, **extra):
         self.config(store={"kind": "folder", "path": str(self.store)}, node="bench", **extra)
@@ -110,7 +112,7 @@ class Sending(unittest.TestCase):
             found = dict(found, mode="detailed", commands=[COMMAND])
         found.update(changes)
         path = self.root / "export.json"
-        path.write_text(json.dumps(found, indent=2) + "\n")
+        path.write_text(json.dumps(found, indent=2) + "\n", encoding="utf-8")
         return path
 
     def sent(self):
@@ -118,17 +120,17 @@ class Sending(unittest.TestCase):
 
     def log_events(self):
         path = usage_log.log_path(self.root)
-        return [json.loads(l)["event"] for l in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(l)["event"] for l in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def test_a_folder_store_gets_the_files_exact_bytes_under_incoming(self):
         self.folder()
         path = self.bundle_file()
         keys = send_usage.send_file(self.root, path)
-        bundle = json.loads(path.read_text())
+        bundle = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(keys, ["incoming/bench/{}/general/{}.json".format(bundle["user"], bundle["bundle_id"])])
         self.assertEqual((self.store / keys[0]).read_bytes(), path.read_bytes())
         self.assertEqual(self.log_events(), ["export_sent"])
-        self.assertEqual(json.loads((self.root / ".sanvio" / "usage" / "last-send").read_text())["mode"], "general")
+        self.assertEqual(json.loads((self.root / ".sanvio" / "usage" / "last-send").read_text(encoding="utf-8"))["mode"], "general")
 
     def test_a_bundle_with_a_runs_steps_lands_byte_for_byte_and_one_without_is_sent_too(self):
         self.folder()
@@ -140,9 +142,9 @@ class Sending(unittest.TestCase):
         history.parent.mkdir(parents=True, exist_ok=True)
         for lines, has_steps in (([dict(run, steps=steps)], True), ([run], False)):
             with self.subTest(has_steps=has_steps):
-                history.write_text("".join(json.dumps(l) + "\n" for l in lines))
+                history.write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
                 path = self.bundle_file()
-                self.assertEqual("steps" in json.loads(path.read_text())["loop"][0], has_steps)
+                self.assertEqual("steps" in json.loads(path.read_text(encoding="utf-8"))["loop"][0], has_steps)
                 keys = send_usage.send_file(self.root, path)
                 self.assertEqual((self.store / keys[0]).read_bytes(), path.read_bytes())
 
@@ -158,9 +160,9 @@ class Sending(unittest.TestCase):
         self.folder()
         token = "gh" + "p_" + "a1B2c3D4e5" * 4
         path = self.bundle_file("detailed")
-        bundle = json.loads(path.read_text())
+        bundle = json.loads(path.read_text(encoding="utf-8"))
         bundle["commands"][0]["text"] = "git push " + token
-        path.write_text(json.dumps(bundle))
+        path.write_text(json.dumps(bundle), encoding="utf-8")
         with self.assertRaises(send_usage.Refused) as caught:
             send_usage.send_file(self.root, path)
         self.assertNotIn(token, str(caught.exception))
@@ -189,7 +191,7 @@ class Sending(unittest.TestCase):
                 path = self.root / ".sanvio" / "export.json"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(dict({"store": {"kind": "s3", "bucket": "b", "profile": "p"},
-                                                 "node": "bench", "auto": True}, **flag)))
+                                                 "node": "bench", "auto": True}, **flag)), encoding="utf-8")
                 bundle = self.bundle_file()
                 def refuse(*args, **kwargs):
                     raise AssertionError("opened a connection or a process")
@@ -219,7 +221,7 @@ class Sending(unittest.TestCase):
         self.folder(auto=True)
         keys = send_usage.send_auto(self.root, datetime.date(2026, 11, 21))
         self.assertEqual(len(keys), 2)
-        days = sorted(json.loads((self.store / k).read_text())["period"]["first"] for k in keys)
+        days = sorted(json.loads((self.store / k).read_text(encoding="utf-8"))["period"]["first"] for k in keys)
         self.assertEqual(days, ["2026-11-20", "2026-11-21"])
         self.assertTrue(all("/general/" in k for k in keys))
 
@@ -234,15 +236,14 @@ class Sending(unittest.TestCase):
         record.mkdir()
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        (bin_dir / "aws").write_text(AWS_STAND_IN)
-        (bin_dir / "aws").chmod(0o755)
+        stand_ins.install(bin_dir, "aws", AWS_STAND_IN)
         self.config(store={"kind": "s3", "bucket": "b", "prefix": "team", "profile": "usage-writer",
                            "region": "us-east-2", "detailed_key": "alias/usage-detailed"}, node="bench")
         path = self.bundle_file("detailed")
         env = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "RECORD": str(record)}
         with mock.patch.dict(os.environ, env):
             keys = send_usage.send_file(self.root, path)
-        argv = (record / "argv").read_text().split("\n")
+        argv = (record / "argv").read_text(encoding="utf-8").split("\n")
         self.assertEqual(argv[:3], ["s3api", "put-object", "--bucket"])
         self.assertIn("usage-writer", argv)
         self.assertIn("alias/usage-detailed", argv)
@@ -252,8 +253,7 @@ class Sending(unittest.TestCase):
     def test_a_refusing_store_is_reported_and_logged(self):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        (bin_dir / "aws").write_text("#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n")
-        (bin_dir / "aws").chmod(0o755)
+        stand_ins.install(bin_dir, "aws", "#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n")
         self.config(store={"kind": "s3", "bucket": "b", "profile": "p"}, node="bench")
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}):
             with self.assertRaises(send_usage.Refused) as caught:
@@ -264,7 +264,7 @@ class Sending(unittest.TestCase):
 
     def test_a_folder_it_cannot_write_is_refused_and_logged(self):
         self.store.parent.mkdir(parents=True, exist_ok=True)
-        self.store.write_text("a file, not a folder")
+        self.store.write_text("a file, not a folder", encoding="utf-8")
         self.folder()
         with self.assertRaises(send_usage.Refused):
             send_usage.send_file(self.root, self.bundle_file())
@@ -273,7 +273,7 @@ class Sending(unittest.TestCase):
     def test_a_file_that_is_not_an_object_is_refused_and_logged(self):
         self.folder()
         path = self.root / "export.json"
-        path.write_text("[]")
+        path.write_text("[]", encoding="utf-8")
         with self.assertRaises(send_usage.Refused):
             send_usage.send_file(self.root, path)
         self.assertEqual(self.log_events(), ["export_refused"])
@@ -294,7 +294,7 @@ class Sending(unittest.TestCase):
         self.config(store={"kind": "folder", "path": str(self.store)}, node="Bench Mac's")
         (key,) = send_usage.send_file(self.root, self.bundle_file())
         self.assertTrue(key.startswith("incoming/Bench_Mac_s/"), key)
-        self.assertEqual(json.loads((self.store / key).read_text())["node"], "Bench_Mac_s")
+        self.assertEqual(json.loads((self.store / key).read_text(encoding="utf-8"))["node"], "Bench_Mac_s")
 
 
 class ClaudeLogin(unittest.TestCase):
@@ -308,16 +308,14 @@ class ClaudeLogin(unittest.TestCase):
     def fake_claude(self, status, code=0):
         folder = self.folder()
         exe = folder / "claude"
-        (folder / "status.json").write_text(json.dumps(status))
-        exe.write_text("#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json", code))
-        exe.chmod(0o755)
-        return str(exe)
+        (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        return str(stand_ins.install(exe.parent, exe.name, "#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json",
+                                                                                                    code)))
 
     def login(self, status):
         with mock.patch.object(send_usage.shutil, "which", lambda name: self.fake_claude(status)):
             return REAL_CLAUDE_LOGIN()
 
-    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
     def test_only_the_method_plan_and_tier_leave_the_machine(self):
         got = self.login({"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.com",
                           "orgId": "8941d022-0000", "orgName": "someone@example.com's Organization",
@@ -330,7 +328,6 @@ class ClaudeLogin(unittest.TestCase):
         self.assertEqual(self.login({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "team",
                                      "planTier": "other"})["plan"], "team")
 
-    @unittest.skipIf(os.name == "nt", "a shell script stands in for claude")
     def test_no_login_or_an_odd_answer_sends_nothing_of_it(self):
         self.assertIsNone(self.login({"loggedIn": False, "authMethod": "claude.ai", "subscriptionType": "max"}))
         self.assertIsNone(self.login({"loggedIn": True}))
@@ -350,10 +347,10 @@ class ClaudeLogin(unittest.TestCase):
                                                                                {"cost_usd": 1}], 200)):
             path = folder / "issue-{}".format(n) / "usage.json"
             path.parent.mkdir()
-            path.write_text(json.dumps(entries))
+            path.write_text(json.dumps(entries), encoding="utf-8")
             os.utime(path, (when, when))
         self.assertEqual(send_usage.last_model(folder), "claude-opus-5-5")
-        (folder / "issue-2" / "usage.json").write_text(json.dumps([{"model": "not a model name!"}]))
+        (folder / "issue-2" / "usage.json").write_text(json.dumps([{"model": "not a model name!"}]), encoding="utf-8")
         os.utime(folder / "issue-2" / "usage.json", (300, 300))
         self.assertEqual(send_usage.last_model(folder), "claude-sonnet-5-5")
 
@@ -368,14 +365,14 @@ class Heartbeat(unittest.TestCase):
 
     def state(self, folder, alive, queue, rows):
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "status.json").write_text(json.dumps({"queue": queue, "issues": rows}))
-        (folder / "lock").write_text(str(os.getpid() if alive else 999999))
+        (folder / "status.json").write_text(json.dumps({"queue": queue, "issues": rows}), encoding="utf-8")
+        (folder / "lock").write_text(str(os.getpid() if alive else 999999), encoding="utf-8")
 
     def test_live_and_dead_loops_and_no_titles(self):
-        (self.root / "loop.json").write_text(json.dumps({"max_issue_tokens": 5000, "projects": {"acme": {}}}))
+        (self.root / "loop.json").write_text(json.dumps({"max_issue_tokens": 5000, "projects": {"acme": {}}}), encoding="utf-8")
         (self.root / ".sanvio").mkdir()
         (self.root / ".sanvio" / "export.json").write_text(json.dumps({"node": "pi-1",
-                                                                      "export_projects": {"acme": "web-app"}}))
+                                                                      "export_projects": {"acme": "web-app"}}), encoding="utf-8")
         working = {"number": 7, "title": "Fix the payments bug", "state": "working", "tokens": 1200}
         self.state(self.root / ".loop", True, [{"number": 8}], [working])
         self.state(self.root / ".loop" / "projects" / "acme", False, [], [working])
@@ -404,10 +401,10 @@ class Heartbeat(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, "tzset"), "sets the machine's zone with time.tzset, which Windows lacks")
     def test_a_listed_loop_reports_each_issue_its_step_and_its_repository(self):
         """RQ-8: what each loop is working on, at which step, and where to review it, with no title."""
-        (self.root / "loop.json").write_text(json.dumps({"projects": {"acme": {}}}))
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"acme": {}}}), encoding="utf-8")
         (self.root / ".sanvio").mkdir()
         (self.root / ".sanvio" / "export.json").write_text(json.dumps({"node": "pi-1",
-                                                                      "export_projects": {"acme": "web-app"}}))
+                                                                      "export_projects": {"acme": "web-app"}}), encoding="utf-8")
         clone = self.root / "projects" / "acme"
         clone.mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -456,12 +453,12 @@ class Heartbeat(unittest.TestCase):
                 status = {"queue": [], "issues": []}
                 if ended:
                     status["ended"] = ended
-                (folder / "status.json").write_text(json.dumps(status))
+                (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
             if lock == "lock":
-                (folder / "lock").write_text("999999")
+                (folder / "lock").write_text("999999", encoding="utf-8")
         (self.root / ".sanvio").mkdir()
         (self.root / ".sanvio" / "export.json").write_text(json.dumps(
-            {"node": "pi-1", "export_projects": {name: name for name in cases}}))
+            {"node": "pi-1", "export_projects": {name: name for name in cases}}), encoding="utf-8")
         import loop
         with mock.patch.object(loop, "pid_alive", lambda pid: False):
             got = send_usage.heartbeat(self.root)

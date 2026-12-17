@@ -39,7 +39,7 @@ def now():
 def git(*args):
     """What a git command prints, or None when it fails."""
     try:
-        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False, encoding="utf-8")
     except OSError:
         return None
     return out.stdout.strip() if out.returncode == 0 else None
@@ -94,7 +94,8 @@ class Status:
         self.path = None
         self.data = {
             "state": "running",
-            "worktree": git("rev-parse", "--show-toplevel") or os.getcwd(),
+            # normpath: git says C:/x on Windows, where every other path here is C:\\x.
+            "worktree": os.path.normpath(git("rev-parse", "--show-toplevel") or os.getcwd()),
             "branch": git("symbolic-ref", "--short", "-q", "HEAD") or "",
             "pid": os.getpid(),
             "started": now(),

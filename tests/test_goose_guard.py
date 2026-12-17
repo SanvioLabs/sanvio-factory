@@ -104,11 +104,13 @@ class Verdicts(unittest.TestCase):
             self.assertIn(tool, why)
 
     def test_writes_to_where_goose_finds_plugins_and_settings_are_refused(self):
-        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": "/elsewhere/home"}):
+        # Drive and all: on Windows a path from / with no drive lands on whichever drive is current.
+        elsewhere = os.path.abspath(os.path.join(os.sep, "elsewhere", "home"))
+        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": elsewhere}):
             for refused in (event("write", path=".agents/plugins/x/hooks/hooks.json", content="{}"),
                             event("write", path="/repo/.config/goose/settings.json", content="{}"),
                             event("edit", path="/repo/.config/goose/settings.local.json", before="a", after="b"),
-                            event("write", path="/elsewhere/home/config/config.yaml", content=""),
+                            event("write", path=os.path.join(elsewhere, "config", "config.yaml"), content=""),
                             # The Mac's disk takes any case for the same folder.
                             event("write", path="/repo/.Agents/plugins/x.json", content="")):
                 refused_, why = goose_guard.verdict(refused, shell=SHELL)
@@ -170,7 +172,7 @@ class Held(unittest.TestCase):
             call = call or event("write", path=os.path.expanduser("~/notes.txt"), content="")
             done = subprocess.run([sys.executable, str(HOOKS / "goose_guard.py"), *args], capture_output=True,
                                   text=True, cwd=NO_REPO, timeout=30,
-                                  input=json.dumps(dict(call, working_dir=self.tree)))
+                                  input=json.dumps(dict(call, working_dir=self.tree)), encoding="utf-8")
             self.assertEqual(done.returncode, 0)
             return answer(done.stdout)
         self.assertEqual(run("--confine", self.tree, "--confine", self.git)[0], "block")
@@ -190,7 +192,7 @@ class Main(unittest.TestCase):
 
     def run_guard(self, stdin):
         return subprocess.run([sys.executable, str(HOOKS / "goose_guard.py")], input=stdin, capture_output=True,
-                              text=True, cwd=NO_REPO, timeout=30)
+                              text=True, cwd=NO_REPO, timeout=30, encoding="utf-8")
 
     def test_a_refusal_is_a_block_with_its_reason(self):
         done = self.run_guard(json.dumps(event("write", path=".env", content="")))
@@ -243,10 +245,30 @@ class Main(unittest.TestCase):
                 "goose_guard.DEADLINE = 1; goose_guard.verdict = lambda *a: time.sleep(10); "
                 "sys.exit(goose_guard.main())").format(str(HOOKS))
         done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
-                              timeout=30)
+                              timeout=30, encoding="utf-8")
         self.assertEqual(done.returncode, 0)
         self.assertEqual(answer(done.stdout), ("block", goose_guard.TOO_SLOW))
 
+
+    def test_with_no_sigalrm_as_on_windows_the_deadline_still_holds(self):
+        stdin = json.dumps(event("write", path="a.txt", content=""))
+        code = ("import signal, sys, time; sys.argv = ['goose_guard.py']; sys.path.insert(0, {!r}); import goose_guard; "
+                "signal.__dict__.pop('SIGALRM', None); goose_guard.DEADLINE = 1; goose_guard.verdict = lambda *a: time.sleep(10); "
+                "sys.exit(goose_guard.main())").format(str(HOOKS))
+        done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
+                              timeout=30, encoding="utf-8")
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(answer(done.stdout), ("block", goose_guard.TOO_SLOW))
+
+    def test_with_no_sigalrm_an_allowed_call_is_answered_once_and_the_timer_cancelled(self):
+        stdin = json.dumps(event("write", path="a.txt", content=""))
+        code = ("import signal, sys, time; sys.argv = ['goose_guard.py']; sys.path.insert(0, {!r}); import goose_guard; "
+                "signal.__dict__.pop('SIGALRM', None); goose_guard.DEADLINE = 1; code = goose_guard.main(); time.sleep(2); sys.exit(code)"
+                ).format(str(HOOKS))
+        done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
+                              timeout=30, encoding="utf-8")
+        self.assertEqual((done.returncode, answer(done.stdout)), (0, ("allow", None)))
+        self.assertEqual(done.stdout.count("\n"), 1)
 
 if __name__ == "__main__":
     unittest.main()

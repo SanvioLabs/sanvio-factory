@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_review_pr_workflow as single  # noqa: E402 (the import needs tests/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -77,14 +79,14 @@ class FakeOidc:
 
 class TheGeneratedWorkflow(unittest.TestCase):
     def test_the_committed_file_is_what_the_script_makes(self):
-        self.assertEqual(BEDROCK.read_text(), bedrock_workflow.build(SOURCE.read_text(), BEDROCK.read_text()),
+        self.assertEqual(BEDROCK.read_text(encoding="utf-8"), bedrock_workflow.build(SOURCE.read_text(encoding="utf-8"), BEDROCK.read_text(encoding="utf-8")),
                          "run python3 scripts/bedrock_workflow.py")
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "bedrock_workflow.py"), "--check"],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_an_anchor_gone_from_review_pr_stops_the_build_and_says_why(self):
-        source = SOURCE.read_text()
+        source = SOURCE.read_text(encoding="utf-8")
         values = bedrock_workflow.pins(source)
         for number, (why, anchor, _) in enumerate(bedrock_workflow.EDITS, 1):
             for placeholder, value in values.items():
@@ -99,7 +101,7 @@ class TheGeneratedWorkflow(unittest.TestCase):
                 self.assertIn("scripts/bedrock_workflow.py", str(caught.exception))
 
     def test_a_dependabot_bump_to_either_file_regenerates_to_the_same_thing(self):
-        source, current = SOURCE.read_text(), BEDROCK.read_text()
+        source, current = SOURCE.read_text(encoding="utf-8"), BEDROCK.read_text(encoding="utf-8")
         old_checkout = bedrock_workflow.CHECKOUT.search(source).group(1)
         new_checkout = "actions/checkout@" + "b" * 40 + " # v9.9.9"
         bumped = bedrock_workflow.build(source.replace(old_checkout, new_checkout), current.replace(old_checkout, new_checkout))
@@ -109,21 +111,21 @@ class TheGeneratedWorkflow(unittest.TestCase):
         self.assertEqual(bedrock_workflow.build(source, current.replace(old_aws, new_aws)), current.replace(old_aws, new_aws))
 
     def test_it_says_its_generated_and_review_pr_yml_says_so_too(self):
-        first = BEDROCK.read_text().splitlines()[0]
+        first = BEDROCK.read_text(encoding="utf-8").splitlines()[0]
         self.assertIn("GENERATED from review-pr.yml by scripts/bedrock_workflow.py", first)
-        header = SOURCE.read_text().split("\nname:", 1)[0]
+        header = SOURCE.read_text(encoding="utf-8").split("\nname:", 1)[0]
         self.assertIn("review-pr-bedrock.yml, the review on Amazon Bedrock, is made from this file", " ".join(header.replace("#", "").split()))
-        self.assertNotIn("ANTHROPIC_API_KEY", BEDROCK.read_text().split("\nname:", 1)[0])
+        self.assertNotIn("ANTHROPIC_API_KEY", BEDROCK.read_text(encoding="utf-8").split("\nname:", 1)[0])
 
 
 class WhoGetsTheToken(unittest.TestCase):
     def setUp(self):
-        self.code = single.code(BEDROCK.read_text())
+        self.code = single.code(BEDROCK.read_text(encoding="utf-8"))
         self.jobs = single.jobs(self.code)
 
     def test_review_pr_yml_and_its_caller_ask_for_no_id_token(self):
-        self.assertNotIn("id-token", single.code(SOURCE.read_text()))
-        self.assertNotIn("id-token", yaml_blocks(README.read_text())[0])
+        self.assertNotIn("id-token", single.code(SOURCE.read_text(encoding="utf-8")))
+        self.assertNotIn("id-token", yaml_blocks(README.read_text(encoding="utf-8"))[0])
 
     def test_only_the_review_job_asks_for_id_token(self):
         self.assertEqual(sorted(single.block(self.code, "permissions")), ["contents: read", "pull-requests: write"])
@@ -152,7 +154,7 @@ class WhoGetsTheToken(unittest.TestCase):
 
 class TheReviewJob(unittest.TestCase):
     def setUp(self):
-        self.code = single.code(BEDROCK.read_text())
+        self.code = single.code(BEDROCK.read_text(encoding="utf-8"))
         self.steps = single.job_steps(single.jobs(self.code)["review"])
         self.names = [name for name, _ in self.steps]
 
@@ -198,12 +200,12 @@ class TheReviewJob(unittest.TestCase):
         fake.claims = claims
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "output"
-            out.write_text("")
+            out.write_text("", encoding="utf-8")
             env = {"FACTORY_REPO": factory_repo, "GITHUB_OUTPUT": str(out)}
             if token:
                 env.update(ACTIONS_ID_TOKEN_REQUEST_URL=fake.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN="T")
             done = single.run_script(self.step(OWN), tmp, **env)
-            return done, out.read_text()
+            return done, out.read_text(encoding="utf-8")
 
     def test_the_identity_check_passes_the_factorys_own_workflow_and_names_its_commit(self):
         for ref, repo in ((OWN_REF, "acme/factory"), (OWN_REF.replace("acme/factory", "Acme/Factory"), "acme/factory")):
@@ -242,7 +244,7 @@ class TheReviewJob(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             skill = Path(tmp) / "harness" / "skills" / "review-pr"
             skill.mkdir(parents=True)
-            (skill / "SKILL.md").write_text(front + "Review it.\n")
+            (skill / "SKILL.md").write_text(front + "Review it.\n", encoding="utf-8")
             return single.run_script(self.step(HOLD), tmp, AGENT_NAME=name, AGENT_FILE=file, AGENT_TOOLS=tools)
 
     def test_the_agent_is_held_to_this_harness(self):
@@ -260,7 +262,7 @@ class TheReviewJob(unittest.TestCase):
 
     def test_the_cli_installs_with_every_script_off_but_its_own(self):
         install = self.step("Install the Claude Code CLI")
-        version = re.search(r"claude-code@([0-9.]+)", single.code(SOURCE.read_text())).group(1)
+        version = re.search(r"claude-code@([0-9.]+)", single.code(SOURCE.read_text(encoding="utf-8"))).group(1)
         self.assertIn("npm install -g --ignore-scripts @anthropic-ai/claude-code@" + version, install)
         self.assertIn('cd "$(npm root -g)/@anthropic-ai/claude-code"', install)
         self.assertIn("node install.cjs", install)
@@ -294,15 +296,14 @@ class TheReviewJob(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
-            (bin_dir / "claude").write_text("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n")
-            (bin_dir / "claude").chmod(0o755)
-            (Path(tmp) / "prompt.md").write_text("review\n")
+            stand_ins.install(bin_dir, "claude", "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n")
+            (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
+                [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
                 env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
                      "GITHUB_WORKSPACE": tmp, "FAKE_REPORT": report, **env},
-                capture_output=True, text=True)
+                capture_output=True, text=True, encoding="utf-8")
             return done, (Path(tmp) / "report.json").exists()
 
     def test_a_report_holding_the_session_isnt_posted(self):
@@ -329,7 +330,7 @@ class WhatTheAgentCanReach(unittest.TestCase):
             for side in ("base", "head"):
                 (Path(tmp) / side).mkdir()
                 (Path(tmp) / side / "notes").symlink_to("/proc/self/environ")
-                (Path(tmp) / side / "AGENTS.md").write_text("rules\n")
+                (Path(tmp) / side / "AGENTS.md").write_text("rules\n", encoding="utf-8")
             done = single.run_script(self.step("Remove the pull request's own rules"), tmp)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             for side in ("base", "head"):
@@ -342,18 +343,16 @@ class WhatTheAgentCanReach(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
-            (bin_dir / "claude").write_text(
-                '#!/bin/sh\ncat > /dev/null\nprintf \'{"verdict": "PASS", "seen": "%s%s"}\\n\' '
+            stand_ins.install(bin_dir, "claude", '#!/bin/sh\ncat > /dev/null\nprintf \'{"verdict": "PASS", "seen": "%s%s"}\\n\' '
                 '"${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"\n')
-            (bin_dir / "claude").chmod(0o755)
-            (Path(tmp) / "prompt.md").write_text("review\n")
+            (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
+                [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
                 env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
-                     "GITHUB_WORKSPACE": tmp, **token}, capture_output=True, text=True)
+                     "GITHUB_WORKSPACE": tmp, **token}, capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn('"seen": "none"', (Path(tmp) / "report.json").read_text())
+            self.assertIn('"seen": "none"', (Path(tmp) / "report.json").read_text(encoding="utf-8"))
         install = self.step("Install the Claude Code CLI")
         self.assertIn("env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL node install.cjs", install)
 
@@ -369,19 +368,19 @@ class WhatTheAgentCanReach(unittest.TestCase):
 
 class TheAgentsJob(unittest.TestCase):
     def setUp(self):
-        steps = single.job_steps(single.jobs(single.code(BEDROCK.read_text()))["agents"])
+        steps = single.job_steps(single.jobs(single.code(BEDROCK.read_text(encoding="utf-8")))["agents"])
         self.steps = dict(steps)
 
     def resolve(self, front):
         with tempfile.TemporaryDirectory() as tmp:
             skill = Path(tmp) / "harness" / "skills" / "review-pr"
             skill.mkdir(parents=True)
-            (skill / "SKILL.md").write_text(front + "Review it.\n")
+            (skill / "SKILL.md").write_text(front + "Review it.\n", encoding="utf-8")
             out = Path(tmp) / "output"
-            out.write_text("")
+            out.write_text("", encoding="utf-8")
             done = single.run_script(self.steps["Resolve the agents"], tmp, AGENTS="review-pr",
                                      GITHUB_OUTPUT=str(out))
-            return done, out.read_text()
+            return done, out.read_text(encoding="utf-8")
 
     def test_an_agent_with_a_ci_shell_line_stops_the_run(self):
         done, out = self.resolve("---\nci-shell: env\n---\n")
@@ -400,15 +399,15 @@ class TheAgentsJob(unittest.TestCase):
         for actor, skipped in (("dependabot[bot]", True), ("someone", False)):
             with self.subTest(actor=actor), tempfile.TemporaryDirectory() as tmp:
                 env_file = Path(tmp) / "env"
-                env_file.write_text("")
+                env_file.write_text("", encoding="utf-8")
                 done = single.run_script(step, tmp, FACTORY_DEPLOY_KEY="", ACTOR=actor, GITHUB_ENV=str(env_file))
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertEqual("REVIEW_SKIPPED=true" in env_file.read_text(), skipped)
+                self.assertEqual("REVIEW_SKIPPED=true" in env_file.read_text(encoding="utf-8"), skipped)
 
 
 class TheRole(unittest.TestCase):
     def setUp(self):
-        self.text = TEMPLATE.read_text()
+        self.text = TEMPLATE.read_text(encoding="utf-8")
         self.code = single.code(self.text)
 
     def test_it_trusts_only_the_bedrock_workflow_for_one_repos_pull_requests(self):
@@ -433,7 +432,7 @@ class TheRole(unittest.TestCase):
 
 class TheBedrockCaller(unittest.TestCase):
     def setUp(self):
-        blocks = yaml_blocks(README.read_text())
+        blocks = yaml_blocks(README.read_text(encoding="utf-8"))
         self.assertEqual(len(blocks), 2)
         self.caller = blocks[1]
 

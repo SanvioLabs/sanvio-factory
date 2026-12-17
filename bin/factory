@@ -68,6 +68,12 @@ prompt="/$name"
 if [ $# -gt 0 ]; then
   prompt="$prompt $*"
 fi
+# Git for Windows' bash turns an argument that starts with / into a Windows path when it starts a program
+# that isn't its own, so /review-pr would reach claude.exe as C:/Program Files/Git/review-pr (#1052). Its rule
+# for // is to pass one /. Only there: elsewhere // would reach claude as written.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*) prompt="/$prompt" ;;
+esac
 
 # The mode, the tools and no MCP servers are set here, so a person's own settings add no tool to a run
 # nobody watches. Their Bash allow rules still apply, which is why guard.py holds a headless shell to

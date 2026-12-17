@@ -250,7 +250,7 @@ def gh(args):
     import loop  # here, not at the top: examples/ci/aws-review-drift.yml checks this file out without loop.py
     try:
         done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT)
+                              timeout=GH_TIMEOUT, encoding="utf-8")
     except FileNotFoundError:
         return 127, "", "gh isn't installed or isn't on PATH"
     except subprocess.TimeoutExpired:

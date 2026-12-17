@@ -58,7 +58,7 @@ def run_authz(root):
     env = dict(os.environ, PYTHONPATH=str(_path.LIB))
     return subprocess.run(cmd + ["-p", "api_security.authz", "-q", "-rA", "-p", "no:cacheprovider",
                                  str(root / "security" / "fixtures.py")],
-                          capture_output=True, text=True, env=env, cwd=str(root))
+                          capture_output=True, text=True, env=env, cwd=str(root), encoding="utf-8")
 
 
 class GeneratedAuthzTests(unittest.TestCase):

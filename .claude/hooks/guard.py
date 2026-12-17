@@ -90,6 +90,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import tempfile
@@ -433,7 +434,7 @@ def git_dir(start):
             break
         if os.path.isfile(dot):
             try:
-                with open(dot) as handle:
+                with open(dot, encoding="utf-8") as handle:
                     line = handle.read().strip()
             except OSError:
                 return None
@@ -455,7 +456,7 @@ def git_dir_configs(start):
         return []
     found = [os.path.join(gitdir, "config"), os.path.join(gitdir, "config.worktree")]
     try:
-        with open(os.path.join(gitdir, "commondir")) as handle:
+        with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
             found.append(os.path.join(gitdir, handle.read().strip(), "config"))
     except OSError:
         pass
@@ -466,7 +467,7 @@ def risky_git_config(start):
     """The config file that could make a git read run a command, or None."""
     for path in git_dir_configs(start):
         try:
-            with open(path, errors="replace") as handle:
+            with open(path, errors="replace", encoding="utf-8") as handle:
                 if RISKY_GIT_CONFIG.search(handle.read()):
                     return path
         except OSError:
@@ -685,7 +686,7 @@ def path_names_credential(path, cwd):
     counts. Case is ignored, as the Mac's disk ignores it: .ENV opens .env.
     """
     plain = os.path.expanduser(path)
-    forms = (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))
+    forms = [slashed(form) for form in (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))]
     return any(CREDENTIAL.search(" " + form.lower()) or CREDENTIAL_DIR.search(form.lower()) for form in forms)
 
 
@@ -737,7 +738,8 @@ def bare_repos():
     for folder in [ROOT, projects] + sorted(os.path.join(projects, name) for name in listing(projects)):
         for name in listing(folder):
             if name.lower().endswith(".git") and name != ".git" and os.path.isdir(os.path.join(folder, name)):
-                found.append(os.path.relpath(os.path.join(folder, name), ROOT).lower())
+                # With /, as a glob writes it, on Windows too: projects\\backup.git would match no glob (#1052).
+                found.append(os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, "/").lower())
     return found
 
 
@@ -937,7 +939,7 @@ def glob_prefixes(pattern, base):
         return None
     found = []
     for one in spelled:
-        parts = ESCAPE.sub(r"\1", one).split("/")
+        parts = ESCAPE.sub(r"\1", slashed(one)).split("/")  # on Windows \\ is a folder's end, not an escape
         fixed = []
         for part in parts:
             if GLOB_MAGIC.search(part):
@@ -1023,6 +1025,10 @@ HOME_TOOL_PATHS = (".nvm", ".pyenv", ".rbenv", ".rustup", ".volta", ".cargo/bin"
 # one, or one that climbs with ... A : ends one too, so PATH=/a:/b gives both.
 SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>:;|&(,]))(~[^\s'\";|&<>(),:]*|/[^\s'\";|&<>(),:]+"
                         r"|\.\.(?:/[^\s'\";|&<>(),:]*)?)")
+# On Windows, a path a command names can also be a drive's, C:\x or C:/x, or climb with ..\, and Git Bash's /c/x
+# is C:/x. SHELL_PATH reads none of the three as Windows opens them.
+WIN_SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>;|&(,]))([A-Za-z]:[\\/][^\s'\";|&<>(),]*|\.\.\\[^\s'\";|&<>(),]*)")
+MSYS_DRIVE = re.compile(r"\A/([A-Za-z])(?=/|\Z)")
 URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]*")
 HOME_VAR = re.compile(r"\$\{?HOME\}?(?![A-Za-z0-9_])")
 
@@ -1119,9 +1125,8 @@ def shell_held_git(command, cwd, folders):
     """The first path a held build's shell command names on held_git_part(), or None: absolute, ~ or .. paths, as
     shell_outside() reads them. git config with no path names none, so the loop hashes the files as well."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
-        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
+    for word in shell_words(text):
+        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(native(word))))
         if held_git_part(full, folders):
             return word
     return None
@@ -1164,10 +1169,61 @@ def tool_paths():
     found = [os.path.realpath(path) for path in SYSTEM_PATHS]
     found += [os.path.realpath(os.path.join(home, path)) for path in HOME_TOOL_PATHS]
     found.append(os.path.realpath(tempfile.gettempdir()))
+    top = git_root() if on_windows() else None
+    if top:  # Git bash's /usr/bin, /bin and /mingw64, the system tools there; never its /etc
+        found += [os.path.realpath(os.path.join(top, sub)) for sub in ("usr", "bin", "mingw64", "cmd")]
     for prefix in {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}:
         if not within(home, [prefix]) and not within(ROOT, [prefix]):
             found.append(prefix)
     return found
+
+
+def on_windows():
+    """Whether paths here are Windows paths. A test can answer it."""
+    return os.name == "nt"
+
+
+def shell_words(text, windows=None):
+    """The path words a command's text names, as SHELL_PATH finds them, and on Windows WIN_SHELL_PATH's too."""
+    windows = on_windows() if windows is None else windows
+    words = [found.group(1) for found in SHELL_PATH.finditer(text)]
+    return words + ([found.group(1) for found in WIN_SHELL_PATH.finditer(text)] if windows else [])
+
+
+def native(word, windows=None):
+    """A path word as this system opens it: on Windows, Git Bash's /c/x is C:/x."""
+    windows = on_windows() if windows is None else windows
+    return MSYS_DRIVE.sub(lambda found: found.group(1).upper() + ":", word) if windows else word
+
+
+def slashed(path, windows=None):
+    """A path with Windows' \\ as /, on Windows, so a pattern written with / reads it. Elsewhere \\ is part of a name,
+    or an escape, and stays."""
+    windows = on_windows() if windows is None else windows
+    return path.replace("\\", "/") if windows else path
+
+
+def git_root(git=None):
+    """Git for Windows' own folder, which its bash takes as /, from where git is: git.exe sits in cmd\\, bin\\
+    or mingw64\\bin\\ under it. None when git isn't found there."""
+    found = git if git is not None else shutil.which("git")
+    if not found:
+        return None
+    parts = os.path.normpath(found).split(os.sep)
+    lowered = [part.lower() for part in parts]
+    for marker in ("mingw64", "cmd", "bin"):
+        if marker in lowered[:-1]:
+            return os.sep.join(parts[:lowered.index(marker)]) + os.sep
+    return None
+
+
+def rooted_on_windows(cwd, git=None):
+    """Where a path written from / with no drive, as /etc/hosts, can land on Windows (#1052): Git for Windows'
+    own folder, which its bash takes as /, then the root of cwd's drive, which cmd.exe takes as \\. Python
+    3.13 doesn't call such a path absolute, so without this it wouldn't be checked at all."""
+    top = git_root(git)
+    drive = os.path.splitdrive(os.path.abspath(cwd or os.sep))[0]
+    return ([top] if top else []) + [drive + os.sep]
 
 
 def shell_outside(command, cwd, folders):
@@ -1181,17 +1237,24 @@ def shell_outside(command, cwd, folders):
     Claude Code's sandbox denyRead is what holds the shell."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
     tools = None
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
+    for word in shell_words(text):
         climbs = word.startswith("..")
         if climbs:
             full = os.path.realpath(os.path.join(cwd, word))
         else:
-            plain = os.path.normpath(os.path.expanduser(word))
-            top = plain.lstrip(os.sep).split(os.sep)[0]
-            if not os.path.isabs(plain) or not top or not os.path.lexists(os.sep + top):
+            plain = os.path.normpath(os.path.expanduser(native(word)))
+            drive, rest = os.path.splitdrive(plain)  # no drive but on Windows
+            top = rest.lstrip(os.sep).split(os.sep)[0]
+            if os.path.isabs(plain):
+                roots = [drive + os.sep]
+            elif on_windows() and not drive and rest.startswith(os.sep):
+                roots = rooted_on_windows(cwd)  # /etc/hosts: Git bash's own /etc, or cmd.exe's drive
+            else:
+                roots = []
+            root = next((r for r in roots if top and os.path.lexists(os.path.join(r, top))), None)
+            if root is None:
                 continue  # ~someone with no such user, the root alone, or a first folder that isn't there
-            full = os.path.realpath(plain)
+            full = os.path.realpath(os.path.join(root, rest.lstrip(os.sep)))
         if within(full, folders):
             continue
         if tools is None:
@@ -1329,7 +1392,8 @@ def decide(event, held=None, factory=None):
     if tool == "Bash":
         command = data.get("command", "")
         named = EXISTENCE_CHECK.sub(" ", command)
-        if CREDENTIAL.search(" " + named.lower()) or SECRET_COMMANDS.search(command):
+        if (any(CREDENTIAL.search(" " + form.lower()) for form in {named, slashed(named)})
+                or SECRET_COMMANDS.search(command)):
             return ("deny", "That command reads a credential or prints secrets. Agents never do "
                     "that. Check the secret exists without showing its value, or ask a human.")
         written = log_write(command)

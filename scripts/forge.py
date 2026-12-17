@@ -97,7 +97,7 @@ def gh(*args):
     import loop  # noqa: E402  beside this file; here, not at the top, as factories.py imports it
     try:
         done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT)
+                              timeout=GH_TIMEOUT, encoding="utf-8")
     except subprocess.TimeoutExpired:
         result = 124, "", "gh didn't answer in {} seconds".format(GH_TIMEOUT)
     else:

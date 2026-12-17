@@ -40,6 +40,7 @@ import os
 import re
 import signal
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -189,14 +190,26 @@ def answer(out, refused, reason=""):
     return 0
 
 
+def deadline(too_slow):
+    """Call too_slow after DEADLINE seconds, and return what cancels it. SIGALRM where there is one; Windows has
+    none, so a timer thread there."""
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, too_slow)
+        signal.alarm(DEADLINE)
+        return lambda: signal.alarm(0)
+    timer = threading.Timer(DEADLINE, too_slow)
+    timer.daemon = True
+    timer.start()
+    return timer.cancel
+
+
 def main():
     out, sys.stdout = sys.stdout, sys.stderr  # anything else printed goes to stderr, so stdout holds only the answer
 
     def too_slow(*_):
         os._exit(answer(out, True, TOO_SLOW))
 
-    signal.signal(signal.SIGALRM, too_slow)
-    signal.alarm(DEADLINE)
+    stop = deadline(too_slow)
     tool = "tool"
     try:
         event = json.load(sys.stdin)
@@ -206,7 +219,7 @@ def main():
         refused, reason = verdict(event, guard.confined_folders(confine), shell)
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
-    signal.alarm(0)
+    stop()
     sys.stdout = out
     return answer(out, refused, reason)
 

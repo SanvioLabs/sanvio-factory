@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -40,7 +42,7 @@ class Folder(unittest.TestCase):
 
     def test_factory_folders_stay_out_of_searches_too(self):
         # REQ-001, amended 2026-11-07: the harness never reads a factory's checkout, so .ignore doesn't bring it back.
-        searchable = (ROOT / ".ignore").read_text().splitlines()
+        searchable = (ROOT / ".ignore").read_text(encoding="utf-8").splitlines()
         self.assertFalse([line for line in searchable if "factories" in line and not line.startswith("#")], searchable)
 
     def test_factories_json_stays_on_the_machine_and_the_example_is_tracked(self):
@@ -48,7 +50,7 @@ class Folder(unittest.TestCase):
         self.assertFalse(ignored("factories.example.json"))
 
     def test_the_readme_says_what_a_reader_must_check(self):
-        text = (ROOT / "factories" / "README.md").read_text()
+        text = (ROOT / "factories" / "README.md").read_text(encoding="utf-8")
         for words in ("factories.json", "never run", "allowed to see", "projects/"):
             self.assertIn(words, text)
 
@@ -64,7 +66,7 @@ class Steps(unittest.TestCase):
 
     def write(self, data):
         text = data if isinstance(data, str) else json.dumps(data)
-        (self.root / "factories.json").write_text(text)
+        (self.root / "factories.json").write_text(text, encoding="utf-8")
 
     def refused(self, words):
         with self.assertRaises(factories.StepError) as caught:
@@ -189,8 +191,7 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         record = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n")
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -274,18 +275,17 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, env=env, encoding="utf-8")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("isn't valid JSON", done.stderr)
         self.assertFalse(calls.exists())
 
     def test_the_command_says_when_there_is_nothing_to_do(self):
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("No factory is configured", done.stdout)
 
@@ -297,7 +297,7 @@ def git_repo(folder):
                                     "--allow-empty", "-m", "one"]):
         subprocess.run(["git", "-C", str(folder)] + args, check=True, env=ISOLATED)
     return subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True,
-                          check=True, env=ISOLATED).stdout.strip()
+                          check=True, env=ISOLATED, encoding="utf-8").stdout.strip()
 
 
 class Commits(unittest.TestCase):
@@ -306,7 +306,7 @@ class Commits(unittest.TestCase):
         self.head = git_repo(self.root / "factories" / "build-team")
 
     def step(self, **extra):
-        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", **extra)]}))
+        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", **extra)]}), encoding="utf-8")
         step, = factories.read_steps(self.root)
         return step
 
@@ -329,7 +329,7 @@ class Commits(unittest.TestCase):
         self.assertEqual(found, {"commit": self.head, "pinned": False, "verified": True, "dirty": False})
 
     def test_a_remote_commit_is_declared_and_unverified_with_no_git(self):
-        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, commit="abc1234")]}))
+        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, commit="abc1234")]}), encoding="utf-8")
         step, = factories.read_steps(self.root)
         with mock.patch("subprocess.run", side_effect=AssertionError("a process started")):
             found = factories.resolve_commit(step)
@@ -362,8 +362,8 @@ class Commits(unittest.TestCase):
         folder = self.root / "factories" / "build-team"
         ran = self.root / "the-factory-s-filter-ran"
         subprocess.run(["git", "-C", str(folder), "config", "filter.x.clean", "touch {}; cat".format(ran)], check=True)
-        (folder / ".gitattributes").write_text("* filter=x\n")
-        (folder / "README.md").write_text("changed")
+        (folder / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
+        (folder / "README.md").write_text("changed", encoding="utf-8")
         found, calls = self.git_calls()
         self.assertFalse([c for c in calls if "status" in c], calls)
         self.assertFalse(ran.exists(), "a filter from the factory's own config ran")
@@ -373,7 +373,7 @@ class Commits(unittest.TestCase):
         harness = Path(tempfile.mkdtemp())
         git_repo(harness / "inside")  # the harness's own repo, which a copied folder sits in
         (harness / "inside" / "factories" / "copied").mkdir(parents=True)
-        (harness / "inside" / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", factory="copied")]}))
+        (harness / "inside" / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", factory="copied")]}), encoding="utf-8")
         step, = factories.read_steps(harness / "inside")
         with self.assertRaises(factories.StepError) as caught:
             factories.resolve_commit(step)
@@ -383,10 +383,11 @@ class Commits(unittest.TestCase):
         folder = self.root / "factories" / "build-team"
         ran = self.root / "the-factory-s-filter-ran"
         shared = self.root / "shared.gitconfig"
-        shared.write_text('[filter "x"]\n\tclean = touch {}; cat\n'.format(ran))
+        # With /: git reads a \\ in a config value as an escape.
+        shared.write_text('[filter "x"]\n\tclean = touch {}; cat\n'.format(ran.as_posix()), encoding="utf-8")
         subprocess.run(["git", "-C", str(folder), "config", "include.path", str(shared)], check=True)
-        (folder / ".gitattributes").write_text("* filter=x\n")
-        (folder / "README.md").write_text("changed")
+        (folder / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
+        (folder / "README.md").write_text("changed", encoding="utf-8")
         found, calls = self.git_calls()
         self.assertFalse([c for c in calls if "status" in c], calls)
         self.assertFalse(ran.exists(), "a filter from a config the factory's checkout includes ran")
@@ -400,23 +401,22 @@ class Commits(unittest.TestCase):
         subprocess.run(["git", "-C", str(folder), "config", "extensions.worktreeConfig", "true"], check=True)
         subprocess.run(["git", "-C", str(folder), "config", "--worktree", "filter.x.clean", "touch {}; cat".format(ran)],
                        check=True)
-        (folder / ".gitattributes").write_text("* filter=x\n")
-        (folder / "README.md").write_text("changed")
+        (folder / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
+        (folder / "README.md").write_text("changed", encoding="utf-8")
         found, calls = self.git_calls()
         self.assertFalse([c for c in calls if "status" in c], calls)
         self.assertFalse(ran.exists(), "a filter from the factory's worktree config ran")
         self.assertEqual(found["dirty"], "unchecked")
 
     def test_a_pin_that_differs_stops_the_command_with_no_gh_call(self):
-        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", commit="0" * 40)]}))
+        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, where="local", commit="0" * 40)]}), encoding="utf-8")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        (bin_dir / "gh").write_text("#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
         env = dict(ISOLATED, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, env=env, encoding="utf-8")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(self.head, done.stderr)
         self.assertFalse(calls.exists())
@@ -428,13 +428,13 @@ class Example(unittest.TestCase):
     def test_the_example_is_tracked_and_reads_as_one_step(self):
         self.assertFalse(ignored("factories.example.json"))
         root = Path(tempfile.mkdtemp())
-        (root / "factories.json").write_text((ROOT / "factories.example.json").read_text())
+        (root / "factories.json").write_text((ROOT / "factories.example.json").read_text(encoding="utf-8"), encoding="utf-8")
         step, = factories.read_steps(root)
         self.assertEqual(step["where"], "remote")
         self.assertIn(step["merge_method"], factories.MERGE_METHODS)  # since T079 (review after Phase 13)
 
     def test_the_example_names_no_real_factory(self):
-        data = json.loads((ROOT / "factories.example.json").read_text())
+        data = json.loads((ROOT / "factories.example.json").read_text(encoding="utf-8"))
         self.assertEqual({step["factory"] for step in data["steps"]}, self.PLACEHOLDERS)
 
 
@@ -501,11 +501,10 @@ class FakeGh(unittest.TestCase):
         self.home = self.root / "gh-home"
         self.home.mkdir()
         self.responses = []
-        (self.home / "responses.json").write_text("[]")
+        (self.home / "responses.json").write_text("[]", encoding="utf-8")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(FAKE_GH)
-        (bin_dir / "gh").chmod(0o755)
+        stand_ins.install(bin_dir, "gh", FAKE_GH)
         env = mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
                                            "FAKE_GH_HOME": str(self.home)})
         env.start()
@@ -525,7 +524,7 @@ class FakeGh(unittest.TestCase):
         self.respond(["pr", "list"], "[]")
         self.respond(["api", "repos/o/r", "--jq", ".visibility"], "public")
         self.respond(["api", "graphql"], json.dumps(["ID_factory-bot", "User"]))
-        (bin_dir / "loop.py").write_text(FAKE_LOOP)
+        (bin_dir / "loop.py").write_text(FAKE_LOOP, encoding="utf-8")
         self.reviewed("posted")
         self.respond(["pr", "view"], json.dumps({"state": "OPEN", "headRefOid": "c0ffee1234567c0ffee1234567c0ffee1234567a"}))
         loop_script = mock.patch.object(factories, "LOOP", bin_dir / "loop.py")
@@ -535,14 +534,14 @@ class FakeGh(unittest.TestCase):
     def reviewed(self, state, sha="c0ffee1234567c0ffee1234567c0ffee1234567a", note="", verdict=None, base="main"):
         """What the fake loop.py records for the next review it runs, against the base the pull request names."""
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"sha": sha, "state": state, "note": note, "verdict": verdict, "base": base}))
+            {"sha": sha, "state": state, "note": note, "verdict": verdict, "base": base}), encoding="utf-8")
 
     def loop_calls(self):
         path = self.home / "loop-calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def configure(self, **extra):
-        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, **extra)]}))
+        (self.root / "factories.json").write_text(json.dumps({"steps": [dict(STEP, **extra)]}), encoding="utf-8")
 
     def respond(self, prefix, out, code=0, first=False):
         """gh answers a call starting with prefix with out and code. The first match wins. A pull request
@@ -563,7 +562,7 @@ class FakeGh(unittest.TestCase):
             self.responses.insert(0, [prefix, out, code])
         else:
             self.responses.append([prefix, out, code])
-        (self.home / "responses.json").write_text(json.dumps(self.responses))
+        (self.home / "responses.json").write_text(json.dumps(self.responses), encoding="utf-8")
 
     def rest_checks(self, sha, rollup, first):
         """The same checks as the base repo's REST endpoints print them through the script's --jq: check runs
@@ -583,7 +582,7 @@ class FakeGh(unittest.TestCase):
 
     def calls(self):
         path = self.home / "calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def writes(self):
         return [call for call in self.calls()
@@ -709,7 +708,7 @@ class Dispatch(FakeGh):
         self.assertEqual(self.writes(), [])
 
     def test_the_loop_s_own_ready_label_counts(self):
-        (self.root / "loop.json").write_text(json.dumps({"ready_label": "build-me"}))
+        (self.root / "loop.json").write_text(json.dumps({"ready_label": "build-me"}), encoding="utf-8")
         self.issue(labels=["build-me"])
         code, _, err = self.run_cli("dispatch", "12", "--repo", "o/r", "--yes")
         self.assertNotEqual(code, 0)
@@ -790,7 +789,7 @@ class Guards(FakeGh):
     def test_a_project_s_own_ready_label_is_refused(self):
         app = self.root / "projects" / "app"
         clone_of(app, "o/app")
-        (app / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "app-ready"}))
+        (app / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "app-ready"}), encoding="utf-8")
         self.issue(labels=["app-ready"])
         self.refused("--repo", "o/app", says="app-ready")
 
@@ -800,7 +799,7 @@ class Guards(FakeGh):
         self.refused("--repo", "o/r", says="loop-ready")
 
     def test_with_no_clone_here_the_default_ready_label_counts_too(self):
-        (self.root / "loop.json").write_text(json.dumps({"ready_label": "harness-ready"}))
+        (self.root / "loop.json").write_text(json.dumps({"ready_label": "harness-ready"}), encoding="utf-8")
         self.issue(labels=["loop-ready"])
         self.refused("--repo", "o/elsewhere", says="loop-ready")
 
@@ -828,13 +827,13 @@ class Guards(FakeGh):
         code, out, _ = self.run_cli("dispatch", "12", "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Repo:    o/r", out)
-        record, = [json.loads(p.read_text()) for p in (self.root / ".sanvio" / "factories").glob("run-*.json")]
+        record, = [json.loads(p.read_text(encoding="utf-8")) for p in (self.root / ".sanvio" / "factories").glob("run-*.json")]
         self.assertEqual(record["repo"], "o/r")
 
     def test_a_local_checkout_with_uncommitted_changes_is_flagged_before_the_yes(self):
         folder = self.root / "factories" / "build-team"
         git_repo(folder)
-        (folder / "README.md").write_text("changed, not committed")
+        (folder / "README.md").write_text("changed, not committed", encoding="utf-8")
         self.configure(where="local")
         self.issue()
         with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}):
@@ -842,7 +841,7 @@ class Guards(FakeGh):
         self.assertEqual(code, 0)
         self.assertIn("uncommitted changes", out)
         self.assertLess(out.index("uncommitted changes"), out.index("Submitted"))
-        record, = [json.loads(p.read_text()) for p in (self.root / ".sanvio" / "factories").glob("run-*.json")]
+        record, = [json.loads(p.read_text(encoding="utf-8")) for p in (self.root / ".sanvio" / "factories").glob("run-*.json")]
         self.assertTrue(record["dirty"])
 
 
@@ -947,7 +946,7 @@ class Notice(FakeGh):
 class Record(FakeGh):
     def records(self):
         folder = self.root / ".sanvio" / "factories"
-        return [json.loads(path.read_text()) for path in sorted(folder.glob("run-*.json"))] if folder.exists() else []
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("run-*.json"))] if folder.exists() else []
 
     def test_a_factory_login_s_account_id_is_recorded_and_one_unreadable_is_refused(self):
         self.issue()
@@ -1036,11 +1035,11 @@ class Running(FakeGh):
         record = self.record()
         record["factory_login"] = "factory-bot"  # its pull requests come from factory-bot's fork
         record["factory_id"] = "ID_factory-bot"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.before = len(self.calls())
 
     def record(self):
-        return json.loads(self.run_path.read_text())
+        return json.loads(self.run_path.read_text(encoding="utf-8"))
 
     def age(self, hours, field="started"):
         """The run's field set hours ago, and the head it last saw first seen then too: nothing has happened
@@ -1054,7 +1053,7 @@ class Running(FakeGh):
                 record["started"] = then  # nothing happens to a run before it starts
         if record.get("head_seen"):
             record["head_seen"]["at"] = then
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
 
     def linked(self, labels=(), prs=(), state="OPEN"):
         self.respond(["issue", "view", "12"], json.dumps(
@@ -1083,7 +1082,7 @@ class UnreadableRecords(Running):
     def test_a_record_whose_repo_is_not_owner_name_is_named_unreadable(self):
         record = self.record()
         record["repo"] = "o/r\nand more"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, out, err = self.run_cli("list")
         self.assertNotEqual(code, 0)
         self.assertIn("couldn't read its record", err)
@@ -1093,14 +1092,14 @@ class UnreadableRecords(Running):
     def test_a_repo_without_a_slash_is_unreadable_too(self):
         record = self.record()
         record["repo"] = "just-a-name"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, out, err = self.run_cli("list")
         self.assertIn("isn't OWNER/NAME", err)
 
     def test_a_record_whose_reviewed_commit_is_not_a_whole_one_is_named_unreadable(self):
         record = self.record()
         record["review"] = {"sha": "c0ffee1234567", "state": "posted", "note": ""}
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, out, err = self.run_cli("list")
         self.assertNotEqual(code, 0)
         self.assertIn("couldn't read its record", err)
@@ -1110,7 +1109,7 @@ class UnreadableRecords(Running):
         # the sha a review stores is the pull request's head, which GitHub always sends whole
         record = self.record()
         record["review"] = {"sha": "c" * 40, "state": "posted", "note": ""}
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, out, err = self.run_cli("list")
         self.assertEqual(code, 0, err)
         self.assertIn(record["run"], out)
@@ -1118,7 +1117,7 @@ class UnreadableRecords(Running):
     def test_list_marks_a_record_s_run_repo_factory_and_base(self):
         record = self.record()
         record.update(run="run\x01name", factory="build\x02team", repo="o/r", base="ma\x03in")
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, out, err = self.run_cli("list")
         self.assertEqual(code, 0, err)
         self.assertIn("run?name", out)
@@ -1138,7 +1137,7 @@ class Status(Running):
     def test_a_merged_pull_request_ends_the_run_with_no_clone_here(self):
         record = self.record()
         record.update(state="returned", pr=31)
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         self.respond(["pr", "view"], json.dumps({"state": "MERGED", "headRefOid": "c0ffee1234567c0ffee1234567c0ffee1234567a"}), first=True)
         self.status()
@@ -1182,7 +1181,7 @@ class Status(Running):
         # Before T070 only the stop's own line said it, and unquoted (review after Phase 11, by probe).
         record = self.record()
         record["submit_label"] = "factory ready"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked()
         self.age(25)
         want = "gh issue edit 12 -R o/r --remove-label 'factory ready'"
@@ -1260,7 +1259,7 @@ class Review(Running):
         clone_of(self.root / "projects" / "app", "o/app")
         record = self.record()
         record["repo"] = "O/App"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         self.review()
         self.assertEqual(self.loop_calls(), [["review", "--pr", "31", "--project", "projects/app"]])
@@ -1269,7 +1268,7 @@ class Review(Running):
     def test_a_repo_with_no_clone_here_is_named_not_reviewed(self):
         record = self.record()
         record["repo"] = "o/elsewhere"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         code, out, _ = self.review()
         self.assertEqual(self.loop_calls(), [])
@@ -1287,7 +1286,7 @@ class Review(Running):
                        check=True, env=ISOLATED)
         record = self.record()
         record["repo"] = "o/elsewhere"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         _, out, _ = self.review()
         self.assertEqual(self.loop_calls(), [])
@@ -1314,7 +1313,7 @@ class Review(Running):
         clone_of(self.root / "projects" / "other", "o/other")
         record = self.record()
         record["repo"] = "o/elsewhere"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         with mock.patch.object(loop, "origin", wraps=loop.origin) as read:
             _, out, _ = self.review()
@@ -1333,7 +1332,7 @@ class Review(Running):
         clone_of(self.root / "projects" / "app", "o/app")
         record = self.record()
         record["repo"] = "O/App"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         self.review()
         self.assertEqual(self.loop_calls(), [["review", "--pr", "31", "--project", "projects/app"]])
@@ -1370,7 +1369,7 @@ class Review(Running):
         self.linked(prs=[31])
         self.review()
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"exit": 1, "stderr": "The loop is already running here (see .loop/lock)."}))
+            {"exit": 1, "stderr": "The loop is already running here (see .loop/lock)."}), encoding="utf-8")
         self.respond(["pr", "view"], json.dumps({"state": "OPEN", "headRefOid": "beef0001beef0001beef0001beef0001beef0001"}), first=True)
         _, out, _ = self.review()
         self.assertIn("the review didn't run: The loop is already running here (see .loop/lock).", out)
@@ -1379,7 +1378,7 @@ class Review(Running):
     def test_a_review_of_an_older_commit_is_not_taken_as_the_new_one_s(self):
         self.linked(prs=[31])
         self.review()
-        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}))
+        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}), encoding="utf-8")
         self.respond(["pr", "view"], json.dumps({"state": "OPEN", "headRefOid": "beef0001beef0001beef0001beef0001beef0001"}), first=True)
         _, out, _ = self.review()
         self.assertIn("the loop's review is of c0ffee1234567c0ffee1234567c0ffee1234567a, not beef0001beef0001beef0001beef0001beef0001", out)  # T074, whole since T078
@@ -1495,7 +1494,7 @@ class Rounds(Reviewing):
         self.configure(max_rounds=2)
         record = self.record()
         record["max_rounds"] = 2
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         for sha in ("aaaa0001aaaa0001aaaa0001aaaa0001aaaa0001", "bbbb0002bbbb0002bbbb0002bbbb0002bbbb0002"):
             self.new_head(sha)
@@ -1602,11 +1601,11 @@ class Rounds(Reviewing):
 
     def test_the_review_s_result_comes_from_the_loop_s_output_never_its_files(self):
         self.verdict("Ready")
-        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}))
+        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}), encoding="utf-8")
         state = self.root / ".loop"
         state.mkdir()
         (state / "status.json").write_text(json.dumps(
-            {"reviews": {"31": {"number": 31, "sha": self.head, "state": "posted", "note": ""}}}))
+            {"reviews": {"31": {"number": 31, "sha": self.head, "state": "posted", "note": ""}}}), encoding="utf-8")
         self.linked(prs=[31])
         _, out, _ = self.review()
         self.assertIn("no review of c0ffee1 yet", out)
@@ -1634,14 +1633,14 @@ class Lifecycle(Reviewing):
         # ended and the label stayed on (Phase 6 review).
         submit = self.record()["submit_label"]
         self.linked(labels=[submit])
-        before = self.run_path.read_text()
+        before = self.run_path.read_text(encoding="utf-8")
         for tty, answer in ((False, None), (True, "no")):
             with self.subTest(tty=tty):
                 code, out, err = self.cancel(tty=tty, answer=answer)
                 self.assertNotEqual(code, 0)
                 self.assertIn("--remove-label " + submit, out)
                 self.assertIn("Nothing changed", out)
-                self.assertEqual(self.run_path.read_text(), before)
+                self.assertEqual(self.run_path.read_text(encoding="utf-8"), before)
                 self.assertEqual(self.new_writes(), [])
 
     def test_cancel_with_a_yes_ends_the_run_and_takes_the_label_off_together(self):
@@ -1650,7 +1649,7 @@ class Lifecycle(Reviewing):
             with self.subTest(extra=extra):
                 record = self.record()
                 record.update(state="submitted", ended=None, why=None, waiting_on="factory")
-                self.run_path.write_text(json.dumps(record))
+                self.run_path.write_text(json.dumps(record), encoding="utf-8")
                 self.linked(labels=[submit])
                 code, _, err = self.cancel(*extra, answer=answer)
                 self.assertEqual(code, 0, err)
@@ -1764,7 +1763,7 @@ class Lifecycle(Reviewing):
                 record = self.record()
                 record.update(state="returned", pr=31, ended=None, why=None, started=factories.now())
                 record.pop("review", None)
-                self.run_path.write_text(json.dumps(record))
+                self.run_path.write_text(json.dumps(record), encoding="utf-8")
                 self.linked(prs=[31])
                 if case == "failed":
                     self.reviewed("failed", note="agent exit 1")
@@ -1873,7 +1872,7 @@ class Lifecycle(Reviewing):
         self.assertFalse(factories.is_over({"state": "returned", "ended": None}))
         record = self.record()
         record.update(state="needs-person", ended=None, until_new_commit=self.head, why="unreadable")
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         code, _, err = self.cancel("--yes")
         self.assertEqual(code, 0, err)  # cancel takes the same view of it as status does: not over
 
@@ -1904,7 +1903,7 @@ class Lifecycle(Reviewing):
         self.linked(prs=[31])
         record = self.record()
         record.update(state="returned", pr=31)
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         with mock.patch("subprocess.run", lambda cmd, *a, **k: hang(cmd, *a, **k) if cmd[:1] != ["gh"] else
                         real(cmd, *a, **k)):
             _, out, _ = self.review()
@@ -1930,7 +1929,7 @@ class Lifecycle(Reviewing):
         record = self.record()
         record.update(state="ready for a person", pr=31, checks={"result": "ready for a person"},
                       review={"sha": self.head, "state": "posted", "note": "", "posted": "ready", "verdict": "ready"})
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.respond(["issue", "view", "12"], "", code=1, first=True)  # GitHub can't be read
         code, _, _ = self.status()
         self.assertEqual(code, 1)
@@ -1949,19 +1948,19 @@ class Lifecycle(Reviewing):
 
     def test_a_run_another_command_is_moving_on_is_left_alone(self):
         self.linked(prs=[31])
-        before = self.run_path.read_text()
+        before = self.run_path.read_text(encoding="utf-8")
         held = loop.FileLock(self.run_path.with_suffix(".lock"))
         self.assertTrue(held.acquire())  # another factories.py command, holding the run's lock
         code, _, err = self.status()
         self.assertIn("another factories.py command is moving it on", err)
-        self.assertEqual(self.run_path.read_text(), before)
+        self.assertEqual(self.run_path.read_text(encoding="utf-8"), before)
         self.assertEqual(self.loop_calls(), [])
         code, _, err = self.review()
         self.assertNotEqual(code, 0)
         self.assertIn("another factories.py command is moving it on", err)
         held.release()
         self.status()
-        self.assertNotEqual(self.run_path.read_text(), before)
+        self.assertNotEqual(self.run_path.read_text(encoding="utf-8"), before)
 
     def test_the_verdict_is_read_with_the_loop_s_own_comment_query(self):
         self.linked(prs=[31])
@@ -1981,10 +1980,10 @@ class Lifecycle(Reviewing):
 
     def test_a_record_missing_a_field_it_needs_is_named_and_the_others_still_move(self):
         other = dict(self.record(), run="run-99-20261101T000000", issue=99)
-        (self.run_path.parent / (other["run"] + ".json")).write_text(json.dumps(other))
+        (self.run_path.parent / (other["run"] + ".json")).write_text(json.dumps(other), encoding="utf-8")
         record = self.record()
         del record["repo"]
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.respond(["issue", "view", "99"], json.dumps({"number": 99, "state": "OPEN", "labels": [],
                                                          "closedByPullRequestsReferences": []}), first=True)
         code, out, err = self.status()
@@ -1996,7 +1995,7 @@ class Lifecycle(Reviewing):
         record = self.record()
         record.update(state="returned", pr=31)
         del record["base"]
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked(prs=[31])
         before = len(self.calls())
         code, _, err = self.status()
@@ -2008,7 +2007,7 @@ class Lifecycle(Reviewing):
     def rounds_(self, most):
         record = self.record()
         record["max_rounds"] = most
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
 
     def pr_state(self, number, state, draft=False):
         self.respond(["pr", "view", str(number)], json.dumps({
@@ -2125,7 +2124,7 @@ class Lifecycle(Reviewing):
     def test_one_unreadable_record_stops_no_other_run(self):
         self.linked(prs=[31])
         bad = self.run_path.parent / "run-99-20261107T000000.json"
-        bad.write_text('{"run": "run-99", ')
+        bad.write_text('{"run": "run-99", ', encoding="utf-8")
         code, out, err = self.status()
         self.assertNotEqual(code, 0)
         self.assertIn("run-99", err)
@@ -2157,7 +2156,7 @@ class Lifecycle(Reviewing):
     def test_a_lock_file_left_behind_never_reads_busy(self):
         # A pid-file lock read an empty file or a reused pid as held, for good (Phase 6 review).
         self.linked(prs=[31])
-        self.run_path.with_suffix(".lock").write_text(str(os.getpid()))
+        self.run_path.with_suffix(".lock").write_text(str(os.getpid()), encoding="utf-8")
         code, _, err = self.status()
         self.assertNotIn("another factories.py command", err)
         held = loop.FileLock(self.run_path.with_suffix(".lock"))
@@ -2179,7 +2178,7 @@ class Lifecycle(Reviewing):
 
         @contextlib.contextmanager
         def spoil(path):
-            path.write_text('{"run": ')
+            path.write_text('{"run": ', encoding="utf-8")
             with real(path):
                 yield
         with mock.patch.object(factories, "run_lock", spoil):
@@ -2188,7 +2187,7 @@ class Lifecycle(Reviewing):
         self.assertIn("couldn't read its record", err)
 
     def test_resend_or_cancel_of_an_unreadable_record_says_so(self):
-        self.run_path.write_text('{"run": ')
+        self.run_path.write_text('{"run": ', encoding="utf-8")
         for command in ("resend", "cancel"):
             code, _, err = self.run_cli(command, self.run_path.stem, "--yes")
             self.assertNotEqual(code, 0)
@@ -2220,7 +2219,7 @@ class Lifecycle(Reviewing):
         path = self.root / "x.json"
         Path(str(path) + ".part").mkdir()  # another writer's file, at the name a fixed one would use
         factories.write_json(path, {"a": 1})
-        self.assertEqual(json.loads(path.read_text()), {"a": 1})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"a": 1})
 
 
 class Returned(Reviewing):
@@ -2242,7 +2241,7 @@ class Returned(Reviewing):
     def test_a_run_recorded_before_account_ids_is_never_independent_and_reads_no_account(self):
         record = self.record()
         del record["factory_id"]
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.link(31)
         self.status()
         self.assertEqual(self.record()["state"], "returned")
@@ -2260,7 +2259,7 @@ class Returned(Reviewing):
     def test_with_no_factory_login_no_fork_is_the_factory_s(self):
         record = self.record()
         record["factory_login"] = None
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.link(31)
         _, out, _ = self.status()
         self.assertEqual(self.record()["state"], "submitted")
@@ -2286,7 +2285,7 @@ class Returned(Reviewing):
     def test_the_step_s_factory_login_is_the_only_author(self):
         record = self.record()
         record["factory_login"] = "factory-bot"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.link(31, author={"login": "someone"})
         self.status()
         self.assertEqual(self.record()["state"], "submitted")
@@ -2525,7 +2524,7 @@ class Checks(Reviewing):
     def test_required_checks_come_from_the_recorded_base(self):
         record = self.record()
         record["base"] = "release"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.respond(["repo", "view"], json.dumps({"nameWithOwner": "o/r", "defaultBranchRef": {"name": "next"}}),
                      first=True)
         self.respond(["api", "repos/o/r/branches/release"], branch(["release-checks"]), first=True)
@@ -2553,13 +2552,12 @@ class Checks(Reviewing):
         for base, merged in (("main", True), ("develop", False)):
             with self.subTest(base=base):
                 log = bin_ / "log"
-                log.write_text("")
-                (bin_ / "gh").write_text('#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
-                                         .format(base, log))
-                (bin_ / "gh").chmod(0o755)
+                log.write_text("", encoding="utf-8")
+                stand_ins.install(bin_, "gh", '#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
+                                         .format(base, shlex.quote(log.as_posix())))
                 done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False,
-                                      env=dict(os.environ, PATH=str(bin_) + ":" + os.environ["PATH"]))
-                self.assertEqual(log.read_text().split(), ["pr", "merge", "31", "-R", "o/r",
+                                      env=dict(os.environ, PATH=str(bin_) + os.pathsep + os.environ["PATH"]), encoding="utf-8")
+                self.assertEqual(log.read_text(encoding="utf-8").split(), ["pr", "merge", "31", "-R", "o/r",
                                                           "--match-head-commit", self.head] if merged else [])
                 # Before T074 a moved base exited 1 and said nothing (review after Phase 12).
                 self.assertEqual(done.returncode, 0 if merged else 1)
@@ -2569,7 +2567,7 @@ class Checks(Reviewing):
         # Before T078 gh asked which method, or failed with no terminal (review after Phase 13, CTO).
         record = self.record()
         record["merge_method"] = "squash"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.rollup(self.run_("checks"))
         _, out, _ = self.review()
         self.assertIn("gh pr merge 31 -R o/r --squash --match-head-commit " + self.head, out)
@@ -2604,7 +2602,7 @@ class Checks(Reviewing):
     def test_a_record_made_before_wider_defaults_still_gets_them(self):
         record = self.record()
         record["ci_paths"] = [".github"]
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.rollup(self.run_("checks"))
         self.respond(["api", "repos/o/r/git/trees/" + self.head], tree(**{"codecov.yml": "c2"}), first=True)
         self.review()
@@ -2728,7 +2726,7 @@ class Checks(Reviewing):
     def test_a_base_branch_name_is_encoded_in_the_workflows_url(self):
         record = self.record()
         record["base"] = "release/1.x+rc"
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.respond(["api", "repos/o/r/branches/release%2F1.x%2Brc"], branch(["checks"]), first=True)
         self.respond(["pr", "view"], json.dumps({"state": "OPEN", "headRefOid": self.head,
                                                  "baseRefName": "release/1.x+rc",
@@ -2894,7 +2892,7 @@ class Checks(Reviewing):
         self.assertEqual(self.record()["checks"]["result"], "changes CI")
         record = self.record()
         record["ci_paths"] = ["ci"]
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.respond(["api", "repos/o/r/git/trees/" + self.head], tree(ci="c2"), first=True)
         self.review()
         self.assertEqual(self.record()["checks"]["result"], "changes CI")
@@ -2966,7 +2964,7 @@ class Checks(Reviewing):
         self.rollup(self.run_("checks"))
         self.review()
         self.assertEqual(self.record()["state"], "ready for a person")
-        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}))
+        (self.home / "loop-outcome.json").write_text(json.dumps({"skip": True}), encoding="utf-8")
         self.head = "eeee0005eeee0005eeee0005eeee0005eeee0005"
         self.rollup(self.run_("checks"))
         _, out, _ = self.review()
@@ -3026,7 +3024,7 @@ class WholeRun(Reviewing):
     def test_no_gh_call_in_the_script_can_merge_approve_or_close(self):
         """Every gh(...) call in factories.py, read from its source: no literal names a forbidden command."""
         import ast
-        tree = ast.parse((ROOT / "scripts" / "factories.py").read_text())
+        tree = ast.parse((ROOT / "scripts" / "factories.py").read_text(encoding="utf-8"))
         words = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "gh":
@@ -3046,14 +3044,14 @@ class List(Running):
         # A record written before T062 can hold a why with a line break (review after Phase 10).
         record = self.record()
         record.update(state="stopped", why="gone\nrun-99: ready for a person", ended="2026-11-07T00:00:00+00:00")
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         _, out, _ = self.run_cli("list")
         self.assertEqual(len(out.splitlines()), 1, out)
 
     def test_each_run_on_a_line_from_its_record_alone(self):
         record = self.record()
         record.update(state="returned", pr=31, rounds=1)
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         before = len(self.calls())
         code, out, _ = self.run_cli("list")
         self.assertEqual(code, 0)
@@ -3074,12 +3072,12 @@ class List(Running):
 
     def record_at(self, folder):
         path, = (folder / "factories").glob("run-*.json")
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def test_an_ended_run_says_why(self):
         record = self.record()
         record.update(state="stopped", why="no pull request after 24 hours", ended="2026-11-07T10:00:00+00:00")
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         _, out, _ = self.run_cli("list")
         self.assertIn("stopped: no pull request after 24 hours", out)
 
@@ -3432,7 +3430,7 @@ class Boundaries(FakeGh):
         import ast
         modules = {"factory_checks": factory_checks, "forge": forge}
         for script, allowed in (("factories.py", ("factory_checks", "forge")), ("factory_checks.py", ("forge",))):
-            tree = ast.parse((ROOT / "scripts" / script).read_text())
+            tree = ast.parse((ROOT / "scripts" / script).read_text(encoding="utf-8"))
             found = {}
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.module in modules:
@@ -3499,7 +3497,7 @@ class OneHome(unittest.TestCase):
                           ("CHANGELOG.md", "a ready verdict waits on you with none"),
                           ("CHANGELOG.md", "a failed GitHub read changes nothing except")):
             with self.subTest(path=path, old=old):
-                text = (ROOT / path).read_text()
+                text = (ROOT / path).read_text(encoding="utf-8")
                 self.assertNotIn(old, text)
                 self.assertIn("HOW-IT-WORKS.md", text)
 
@@ -3510,7 +3508,7 @@ class OneHome(unittest.TestCase):
     def entry(self, heading):
         """heading's CHANGELOG entry, or None in a copy whose CHANGELOG doesn't carry it: a copy keeps its own
         entries, so a check of one skips there (review after Phase 13)."""
-        text = (ROOT / "CHANGELOG.md").read_text()
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         return text[text.index(heading):].split("\n## ", 1)[0] if heading in text else None
 
     def ranges(self):
@@ -3526,7 +3524,7 @@ class OneHome(unittest.TestCase):
         # the CHANGELOG check covers the entries that once restated them (review after Phase 12).
         link = "HOW-IT-WORKS.md#handing-work-to-another-factory"
         texts = {"factories.py's docstring": factories.__doc__}
-        texts.update((path, (ROOT / path).read_text()) for path in ("skills/dispatch/SKILL.md", "factories/README.md"))
+        texts.update((path, (ROOT / path).read_text(encoding="utf-8")) for path in ("skills/dispatch/SKILL.md", "factories/README.md"))
         texts.update((heading, self.entry(heading)) for heading in self.ENTRIES if self.entry(heading) is not None)
         _, _, high, _ = factories.LIMITS["time_limit_hours"]
         _, least, most, _ = factories.LIMITS["max_rounds"]
@@ -3543,7 +3541,7 @@ class OneHome(unittest.TestCase):
             with self.subTest(where=where, link=True):
                 self.assertIn(link, texts[where])
         self.assertIn("Handing work to another factory", factories.__doc__)
-        home = " ".join((ROOT / "HOW-IT-WORKS.md").read_text().split())
+        home = " ".join((ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8").split())
         self.assertIn("## Handing work to another factory", home)
         for words in self.ranges() + ["no value turns either off", "counted from the submission",
                                       "no limit whatever its checks read", "`no required check`",
@@ -3568,22 +3566,22 @@ class OneHome(unittest.TestCase):
         # and four places named the origins that count, two forms where the code takes more (review after
         # Phase 12).
         for path in ("HOW-IT-WORKS.md", "skills/dispatch/SKILL.md", "CHANGELOG.md"):
-            text = " ".join((ROOT / path).read_text().split())
+            text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
             with self.subTest(path=path):
                 self.assertNotIn("baseRefName -q .baseRefName", text)
                 self.assertNotIn("merges only while", text)
-        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text().split())
+        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8").split())
         self.assertIn("checks the base just before merging", how)
         self.assertIn("protect every branch a pull request could target", how)
         for path in ("factories/README.md", "docs/maintaining.md", "scripts/factories.py"):
             with self.subTest(path=path):
-                self.assertNotIn("counts only as", (ROOT / path).read_text())
-                self.assertNotIn("only in those two forms", (ROOT / path).read_text())
-        self.assertIn("*github.com only*", (ROOT / "docs/maintaining.md").read_text())
+                self.assertNotIn("counts only as", (ROOT / path).read_text(encoding="utf-8"))
+                self.assertNotIn("only in those two forms", (ROOT / path).read_text(encoding="utf-8"))
+        self.assertIn("*github.com only*", (ROOT / "docs/maintaining.md").read_text(encoding="utf-8"))
 
     def maintaining(self):
         """docs/maintaining.md with its whitespace collapsed, so a line wrap doesn't move a command."""
-        return " ".join((ROOT / "docs/maintaining.md").read_text().split())
+        return " ".join((ROOT / "docs/maintaining.md").read_text(encoding="utf-8").split())
 
     def test_the_doc_s_send_back_uses_resend_s_header(self):
         # Before #425 the live review check wrote resend's header out, and the two could drift apart.
@@ -3601,11 +3599,11 @@ class OneHome(unittest.TestCase):
     def test_the_merge_method_and_the_gh_version_are_written_where_the_merge_is(self):
         # Before T079 the docs said to add the method to the command by hand, and nothing said which gh has
         # --match-head-commit (review after Phase 13, CTO).
-        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text().split())
+        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8").split())
         self.assertIn("`merge_method`", how)
         self.assertIn("gh 2.13.0", how)
         for path in ("HOW-IT-WORKS.md", "skills/dispatch/SKILL.md"):
-            text = " ".join((ROOT / path).read_text().split())
+            text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
             with self.subTest(path=path):
                 self.assertNotIn("such as `--squash`", text)
                 self.assertNotIn("never looked up again", text)
@@ -3615,14 +3613,14 @@ class OneHome(unittest.TestCase):
 
     def test_when_a_run_takes_its_merge_method_is_written_where_the_merge_is(self):
         # Before #426 nothing said a run keeps the method it was dispatched with, or that steps checks it.
-        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text().split())
+        how = " ".join((ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8").split())
         self.assertIn("copied into the run's record", how)
         self.assertIn("a later change to `factories.json` doesn't reach a live run", how)
 
     def test_the_origins_that_count_are_the_forms_the_code_takes(self):
         # Before T079 the README said "in whatever form the URL takes there", which the code doesn't take
         # (review after Phase 13, CTO).
-        readme = (ROOT / "factories/README.md").read_text()
+        readme = (ROOT / "factories/README.md").read_text(encoding="utf-8")
         section = " ".join(readme[readme.index("## github.com only"):].split("\n## ", 1)[0].split())
         for form in ("`https://github.com/`", "`https://USER@github.com/`", "`git@github.com:`",
                      "`ssh://git@github.com/`", "in any case"):
@@ -3641,12 +3639,12 @@ class OneHome(unittest.TestCase):
         import re
         named = set()
         for path in ("factories.py", "factory_checks.py", "forge.py", "loop.py"):
-            text = " ".join((ROOT / "scripts" / path).read_text().split())
+            text = " ".join((ROOT / "scripts" / path).read_text(encoding="utf-8").split())
             named.update(re.findall(r"([\w/.-]+\.md)'s \*([^*]+)\*", text))
         self.assertIn(("factories/README.md", "github.com only"), named)
         for doc, heading in sorted(named):
             with self.subTest(doc=doc, heading=heading):
-                self.assertRegex((ROOT / doc).read_text(), r"(?m)^#{2,3} " + re.escape(heading) + "$")
+                self.assertRegex((ROOT / doc).read_text(encoding="utf-8"), r"(?m)^#{2,3} " + re.escape(heading) + "$")
 
 
 class Origin(unittest.TestCase):
@@ -3862,7 +3860,7 @@ class AfterReady(Reviewing):
     def test_a_review_that_didn_t_run_prints_loop_py_s_last_line_shown(self):
         last = "start" + " " * 200 + "x" * 92 + "end"
         self.assertEqual(len(last), 300)
-        (self.home / "loop-outcome.json").write_text(json.dumps({"exit": 1, "stderr": last}))
+        (self.home / "loop-outcome.json").write_text(json.dumps({"exit": 1, "stderr": last}), encoding="utf-8")
         _, out, _ = self.review()
         self.assertIn("the review didn't run: " + forge.shown(last), out)
         self.assert_shown(out, last)
@@ -3871,7 +3869,7 @@ class AfterReady(Reviewing):
     def test_a_posted_review_with_no_verdict_doesn_t_count(self):
         # Before T078 it was taken, with no verdict to check GitHub's against (review after Phase 13, correctness).
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"sha": self.head, "state": "posted", "note": "", "verdict": None, "base": "main", "no_verdict": True}))
+            {"sha": self.head, "state": "posted", "note": "", "verdict": None, "base": "main", "no_verdict": True}), encoding="utf-8")
         self.linked(prs=[31])
         _, out, _ = self.review()
         self.assertIn("posted with no verdict, so it doesn't count", out)
@@ -3881,7 +3879,7 @@ class AfterReady(Reviewing):
         """#423: loop.py skips a head it already reviewed against the same base, so telling a person to run
         review again asks for the same verdict-less answer: the run waits for a new commit instead."""
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"sha": self.head, "state": "posted", "note": "", "verdict": None, "base": "main", "no_verdict": True}))
+            {"sha": self.head, "state": "posted", "note": "", "verdict": None, "base": "main", "no_verdict": True}), encoding="utf-8")
         self.linked(prs=[31])
         _, out, _ = self.review()
         self.assertIn("a new commit from the factory clears it", out)
@@ -3900,13 +3898,13 @@ class AfterReady(Reviewing):
     def test_a_base_github_or_the_loop_sent_prints_collapsed(self):
         # Before T078 these printed as they came (review after Phase 13, security).
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"sha": self.head, "state": "posted", "note": "", "verdict": "ready", "base": "dev" + " " * 300 + "elop"}))
+            {"sha": self.head, "state": "posted", "note": "", "verdict": "ready", "base": "dev" + " " * 300 + "elop"}), encoding="utf-8")
         _, out, _ = self.review()
         self.assertIn("the loop reviewed it against dev elop, not main", out)
 
     def test_a_review_against_another_base_doesn_t_count(self):
         (self.home / "loop-outcome.json").write_text(json.dumps(
-            {"sha": self.head, "state": "posted", "note": "", "verdict": "ready", "base": "develop"}))
+            {"sha": self.head, "state": "posted", "note": "", "verdict": "ready", "base": "develop"}), encoding="utf-8")
         _, out, _ = self.review()
         self.assertIn("the loop reviewed it against develop, not main", out)
         self.assertNotIn("checks", self.record())
@@ -3943,7 +3941,7 @@ class AfterReady(Reviewing):
     def test_an_unreviewed_head_stops_at_the_limit(self):
         record = self.record()
         record.update(state="returned", pr=31)
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         _, out, _ = self.status()
         self.assertIn("isn't reviewed yet", out)
         self.age(25)
@@ -3960,7 +3958,7 @@ class Records(Running):
         record = dict(self.record(), run="run-{}-20261107T000000".format(number), issue=number)
         record.update(fields)
         path = self.run_path.with_name(record["run"] + ".json")
-        path.write_text(json.dumps(record))
+        path.write_text(json.dumps(record), encoding="utf-8")
         return path
 
     def test_dispatch_writes_version_1(self):
@@ -3970,7 +3968,7 @@ class Records(Running):
         record = self.record()
         for field in ("version", "waiting_on", "rounds", "ended"):
             record.pop(field, None)
-        self.run_path.write_text(json.dumps(record))
+        self.run_path.write_text(json.dumps(record), encoding="utf-8")
         self.linked()
         code, out, err = self.status()
         self.assertEqual(code, 0, err)
@@ -4021,7 +4019,7 @@ class Records(Running):
 
     def test_without_file_locks_each_command_refuses_in_one_line(self):
         self.linked()
-        with mock.patch.dict(sys.modules, {"fcntl": None}):
+        with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": None}):
             for command in (("status",), ("cancel", self.record()["run"])):
                 with self.subTest(command=command):
                     code, out, err = self.run_cli(*command)
@@ -4032,7 +4030,7 @@ class Records(Running):
     def test_without_file_locks_dispatch_refuses_before_reading_anything(self):
         # Before T062 dispatch added the label and wrote a record nothing could then watch (review after Phase 9).
         calls = len(self.calls())
-        with mock.patch.dict(sys.modules, {"fcntl": None}):
+        with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": None}):
             code, out, err = self.run_cli("dispatch", "14", "--repo", "o/r", "--yes")
         self.assertEqual(code, 1)
         self.assertIn("file lock", err)
@@ -4057,10 +4055,10 @@ class Records(Running):
         self.linked()
         _, out, err = self.status()
         self.assertIn("newer", out + err)
-        self.assertEqual(json.loads(bad.read_text())["version"], 2)
+        self.assertEqual(json.loads(bad.read_text(encoding="utf-8"))["version"], 2)
 
     def test_dispatch_refuses_while_a_record_for_the_issue_can_t_be_read(self):
-        self.run_path.write_text("{ not json")
+        self.run_path.write_text("{ not json", encoding="utf-8")
         writes = len(self.writes())
         code, _, err = self.run_cli("dispatch", "12", "--repo", "o/r", "--yes")
         self.assertEqual(code, 1)
@@ -4083,7 +4081,7 @@ class LoopSurface(unittest.TestCase):
         # loop.py ships first, and its entry names what factories.py will use; before T074 nothing held the two
         # together, and origin was missing (review after Phase 12).
         import re
-        text = (ROOT / "CHANGELOG.md").read_text()
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         if "uses these names from `loop.py`:" not in text:
             self.skipTest("this CHANGELOG doesn't carry the loop.py entry")
         start = text.index("uses these names from `loop.py`:") + len("uses these names from `loop.py`:")
@@ -4092,7 +4090,7 @@ class LoopSurface(unittest.TestCase):
 
     def test_factories_uses_these_loop_names_and_loop_has_each(self):
         import ast
-        tree = ast.parse((ROOT / "scripts" / "factories.py").read_text())
+        tree = ast.parse((ROOT / "scripts" / "factories.py").read_text(encoding="utf-8"))
         used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
                 and isinstance(node.value, ast.Name) and node.value.id == "loop"}
         self.assertEqual(sorted(used), sorted(self.USED))
@@ -4106,7 +4104,7 @@ class RealLoop(test_loop.ReviewFixture, unittest.TestCase):
     def test_factories_reads_the_line_review_pr_prints(self):
         sha = self.push(7, "seven.txt")
         self.view_pr(7, sha)
-        (self.state / "review-tail").write_text("VERDICT: ready with nits")
+        (self.state / "review-tail").write_text("VERDICT: ready with nits", encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(loop.Loop(self.work, self.cfg).review(pr=7), 0)

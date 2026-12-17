@@ -52,7 +52,7 @@ def run(folder, args):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
         done = subprocess.run([sys.executable] + args, cwd=str(folder), env=env, capture_output=True,
-                              text=True, timeout=TIMEOUT)
+                              text=True, timeout=TIMEOUT, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "timed out after {} seconds".format(TIMEOUT)
     return done.returncode, done.stdout + done.stderr
@@ -158,7 +158,7 @@ def read_manifest(folder):
     if not path.is_file():
         return None, []  # check_paths names it
     try:
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError) as error:
         return None, ["workflow.json: not valid JSON ({})".format(error)]
     if not isinstance(manifest, dict):
@@ -212,7 +212,7 @@ def usable(folder, manifest, key):
 def read_case(case):
     """(case.json as a dict, or None, and its problem, or None). A missing case.json is check_paths's."""
     try:
-        spec = json.loads((case / "case.json").read_text())
+        spec = json.loads((case / "case.json").read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError) as error:
         return None, "case.json is not valid JSON ({})".format(error)
     except OSError:
@@ -317,7 +317,7 @@ def check_inputs(folder, inputs_folder):
             continue
         name = rel(folder, path)
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             found.append("{}: no invented: true (it can't be read as text)".format(name))
             continue
@@ -345,7 +345,7 @@ def check_standard_refs(folder, outputs_folder):
             files += [p for p in (case / "case.json", case_output(case)) if p and p.is_file()]
     for path in sorted(files):
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
         for number, line in enumerate(text.splitlines(), 1):

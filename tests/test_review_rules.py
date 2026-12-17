@@ -15,10 +15,13 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 RULES = ROOT / "review-rules.json"
@@ -44,7 +47,7 @@ def _headings_with_lines(path):
     """(line index, level, text) for each heading outside a fenced code block."""
     found = []
     in_fence = False
-    for i, line in enumerate(Path(path).read_text().splitlines()):
+    for i, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines()):
         if FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -63,7 +66,7 @@ def headings(path):
 
 def section(path, heading):
     """The text from a heading to the next heading of the same or higher level, or None."""
-    lines = Path(path).read_text().splitlines()
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
     found = _headings_with_lines(path)
     for n, (start, level, text) in enumerate(found):
         if text != heading:
@@ -155,7 +158,7 @@ Only in the other file.
 
 class RealFile(unittest.TestCase):
     def setUp(self):
-        self.rules = json.loads(RULES.read_text())
+        self.rules = json.loads(RULES.read_text(encoding="utf-8"))
 
     def test_every_rule_has_the_shape(self):
         self.assertEqual(validate(self.rules), [])
@@ -302,8 +305,8 @@ class Drift(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        (self.root / "prose.md").write_text(PROSE)
-        (self.root / "other.md").write_text(OTHER)
+        (self.root / "prose.md").write_text(PROSE, encoding="utf-8")
+        (self.root / "other.md").write_text(OTHER, encoding="utf-8")
 
     def test_the_example_holds(self):
         self.assertEqual(drift(self.root, [look_for_rule()]), [])
@@ -313,7 +316,7 @@ class Drift(unittest.TestCase):
         self.assertEqual(drift(self.root, [rule]), [])
 
     def test_a_renamed_heading_fails(self):
-        (self.root / "prose.md").write_text(PROSE.replace("## Alpha", "## Alpha renamed"))
+        (self.root / "prose.md").write_text(PROSE.replace("## Alpha", "## Alpha renamed"), encoding="utf-8")
         self.assertTrue(drift(self.root, [look_for_rule()]))
 
     def test_a_text_changed_by_one_word_fails(self):
@@ -388,11 +391,10 @@ class Script(unittest.TestCase):
 
     def write_fake(self):
         gh = self.bin / "gh"
-        gh.write_text('#!/bin/sh\nif [ "$1" = repo ]; then\n'
+        stand_ins.install(gh.parent, gh.name, '#!/bin/sh\nif [ "$1" = repo ]; then\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\nexit $?\nfi\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
                           self.visibility_log, self.visibility, self.log, self.script))
-        gh.chmod(0o755)
 
     def run_script(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -405,7 +407,7 @@ class Script(unittest.TestCase):
         return self.run_script("except", "--finding", finding, "--reason", reason, *extra)
 
     def loaded(self):
-        return json.loads(self.rules.read_text())
+        return json.loads(self.rules.read_text(encoding="utf-8"))
 
 
 class Except(Script):
@@ -430,9 +432,9 @@ class Except(Script):
         self.assertIn("https://github.com/o/r/issues/4242", out)
 
     def test_only_the_appended_lines_change(self):
-        old = self.rules.read_text()
+        old = self.rules.read_text(encoding="utf-8")
         self.assertEqual(self.file_one()[0], 0)
-        new = self.rules.read_text()
+        new = self.rules.read_text(encoding="utf-8")
         kept = old.rstrip()[:-1].rstrip()
         self.assertTrue(new.startswith(kept + ",\n"))
         self.assertTrue(new.endswith("\n]\n"))
@@ -494,7 +496,7 @@ class Except(Script):
 
     def test_the_gh_call_names_no_repo(self):
         self.assertEqual(self.file_one()[0], 0)
-        args = self.log.read_text().splitlines()
+        args = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(args[:2], ["issue", "create"])
         self.assertIn("--title=Exception: A check runs only in the browser.", args)
         self.assertFalse([arg for arg in args if arg.startswith("--repo") or arg == "-R"])
@@ -514,7 +516,7 @@ class PublicRepo(Script):
 
     def test_it_reads_the_current_repos_visibility_before_opening_the_issue(self):
         self.assertEqual(self.file_one()[0], 0)
-        self.assertEqual(self.visibility_log.read_text().splitlines(),
+        self.assertEqual(self.visibility_log.read_text(encoding="utf-8").splitlines(),
                          ["repo", "view", "--json", "visibility", "-q", ".visibility"])
 
     def test_a_public_repo_opens_nothing_and_writes_nothing(self):
@@ -533,7 +535,7 @@ class PublicRepo(Script):
         code, _, err = self.file_one("A check runs only in the browser.", "Later.", "--public-ok")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.loaded()[-1]["issue"], 4242)
-        self.assertEqual(self.log.read_text().splitlines()[:2], ["issue", "create"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines()[:2], ["issue", "create"])
 
     def test_a_private_or_internal_repo_files_it_with_no_flag(self):
         for visibility in ("PRIVATE", "INTERNAL"):
@@ -582,7 +584,7 @@ class AwsSecurity(unittest.TestCase):
         self.out = self.clone / ".awssecurityagent" / "filtering.md"
 
     def write_rules(self, *rules):
-        self.rules.write_text(json.dumps([look_for_rule()] + list(rules), indent=2) + "\n")
+        self.rules.write_text(json.dumps([look_for_rule()] + list(rules), indent=2) + "\n", encoding="utf-8")
 
     def run_script(self, *extra, project=None):
         out, err = io.StringIO(), io.StringIO()
@@ -602,7 +604,7 @@ class AwsSecurity(unittest.TestCase):
             ignore_rule(path="scripts/legacy/**"))
         code, _, err = self.run_script()
         self.assertEqual(code, 0, err)
-        text = self.out.read_text()
+        text = self.out.read_text(encoding="utf-8")
         self.assertIn("\n## Code Review\n", text)
         patterns = text.split("### IgnorePatterns\n", 1)[1].split("### ContextHints\n", 1)[0]
         self.assertEqual(patterns, "\ngenerated/**\n\n**/*.snap\n\n")
@@ -616,7 +618,7 @@ class AwsSecurity(unittest.TestCase):
     def test_a_rule_past_its_review_by_date_is_still_written(self):
         self.write_rules(ignore_rule(date="2026-01-01", review_by="2026-02-01"))
         self.assertEqual(self.run_script()[0], 0)
-        self.assertIn("- An example finding to leave out.", self.out.read_text())
+        self.assertIn("- An example finding to leave out.", self.out.read_text(encoding="utf-8"))
 
     def test_the_output_is_the_same_each_run(self):
         self.write_rules(ignore_rule())
@@ -650,7 +652,7 @@ class AwsSecurity(unittest.TestCase):
         self.write_rules(ignore_rule(text=text, reason="y" * 10))
         code, _, err = self.run_script()
         self.assertEqual(code, 0, err)
-        hint = [l for l in self.out.read_text().splitlines() if l.startswith("- ")][0]
+        hint = [l for l in self.out.read_text(encoding="utf-8").splitlines() if l.startswith("- ")][0]
         self.assertEqual(len(hint), 500)
 
     def test_over_1000_patterns_write_nothing_and_name_the_rule(self):
@@ -665,10 +667,10 @@ class AwsSecurity(unittest.TestCase):
 
     def test_a_refusal_leaves_an_existing_file_as_it_was(self):
         self.out.parent.mkdir()
-        self.out.write_text("old\n")
+        self.out.write_text("old\n", encoding="utf-8")
         self.write_rules(*[self.hint_rule(n) for n in range(21)])
         self.assertEqual(self.run_script()[0], 1)
-        self.assertEqual(self.out.read_text(), "old\n")
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "old\n")
 
     def test_check_exits_0_when_equal_and_writes_nothing(self):
         self.write_rules(ignore_rule())
@@ -681,13 +683,13 @@ class AwsSecurity(unittest.TestCase):
     def test_check_exits_1_and_prints_the_difference_when_it_differs(self):
         self.write_rules(ignore_rule())
         self.assertEqual(self.run_script()[0], 0)
-        self.out.write_text(self.out.read_text().replace("It is an example.", "Changed by hand."))
-        changed = self.out.read_text()
+        self.out.write_text(self.out.read_text(encoding="utf-8").replace("It is an example.", "Changed by hand."), encoding="utf-8")
+        changed = self.out.read_text(encoding="utf-8")
         code, out, _ = self.run_script("--check")
         self.assertEqual(code, 1)
         self.assertIn("-- An example finding to leave out. Reason: Changed by hand. (2026-12-11)", out)
         self.assertIn("+- An example finding to leave out. Reason: It is an example. (2026-12-11)", out)
-        self.assertEqual(self.out.read_text(), changed)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), changed)
 
     def test_check_on_a_clone_with_no_file_exits_1(self):
         self.write_rules(ignore_rule())
@@ -701,8 +703,8 @@ class AwsSecurity(unittest.TestCase):
                          ignore_rule(id="ignore-everywhere", text="Everyone's."))
         self.assertEqual(self.run_script()[0], 0)
         self.assertEqual(self.run_script(project=other)[0], 0)
-        app = self.out.read_text()
-        web = (other / ".awssecurityagent" / "filtering.md").read_text()
+        app = self.out.read_text(encoding="utf-8")
+        web = (other / ".awssecurityagent" / "filtering.md").read_text(encoding="utf-8")
         self.assertIn("Only the app's.", app)
         self.assertNotIn("Only the app's.", web)
         self.assertIn("Everyone's.", app)
@@ -755,7 +757,7 @@ class AwsOutputs(unittest.TestCase):
         self.root = Path(tmp.name)
         self.rules = self.root / "review-rules.json"
         self.agents = self.root / "AGENTS.md"
-        self.agents.write_text(AGENTS)
+        self.agents.write_text(AGENTS, encoding="utf-8")
         self.clone = self.root / "projects" / "app"
         self.clone.mkdir(parents=True)
         self.out = self.root / "out"
@@ -766,7 +768,7 @@ class AwsOutputs(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def write_rules(self, *rules):
-        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n")
+        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n", encoding="utf-8")
 
     def run_script(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -786,7 +788,7 @@ class AwsOutputs(unittest.TestCase):
         code, _, err = self.pack()
         self.assertEqual(code, 0, err)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["look-for-example.json", "look-for-other.json"])
-        self.assertEqual(json.loads((self.out / "look-for-example.json").read_text()), {
+        self.assertEqual(json.loads((self.out / "look-for-example.json").read_text(encoding="utf-8")), {
             "name": "look-for-example", "description": "The first rule says what to check.",
             "id": "look-for-example"})
 
@@ -794,7 +796,7 @@ class AwsOutputs(unittest.TestCase):
         self.rules.write_bytes(RULES.read_bytes())
         code, _, err = self.pack()
         self.assertEqual(code, 0, err)
-        looks = [rule for rule in json.loads(RULES.read_text()) if rule["kind"] == "look-for"]
+        looks = [rule for rule in json.loads(RULES.read_text(encoding="utf-8")) if rule["kind"] == "look-for"]
         self.assertEqual(len(list(self.out.iterdir())), len(looks))
 
     def test_a_description_of_500_passes_and_501_writes_nothing_and_names_the_rule(self):
@@ -819,7 +821,7 @@ class AwsOutputs(unittest.TestCase):
         self.write_rules(look_for_rule(), boundary_rule(), boundary_rule(id="boundary-two", text="Never deploy."))
         code, _, err = self.devops("--out", str(self.out))
         self.assertEqual(code, 0, err)
-        text = (self.out / "instructions.md").read_text()
+        text = (self.out / "instructions.md").read_text(encoding="utf-8")
         self.assertIn("- Never merge a pull request.\n- Never deploy.\n", text)
         self.assertIn("Work that has a gate is done when its gate passes.\nRun it and show the output.\n", text)
         self.assertNotIn("The guard also runs", text)
@@ -838,7 +840,7 @@ class AwsOutputs(unittest.TestCase):
     def test_no_done_section_writes_nothing(self):
         for text in ("# How to work here\n", "## Done means the gate passes\n\n## Next\n\nNot the definition.\n"):
             with self.subTest(text=text):
-                self.agents.write_text(text)
+                self.agents.write_text(text, encoding="utf-8")
                 self.write_rules(boundary_rule())
                 code, _, err = self.devops("--out", str(self.out))
                 self.assertEqual(code, 1)
@@ -846,7 +848,7 @@ class AwsOutputs(unittest.TestCase):
                 self.assertIn("Done means the gate passes", err)
 
     def test_no_done_section_at_all_writes_nothing(self):
-        self.agents.write_text("# How to work here\n")
+        self.agents.write_text("# How to work here\n", encoding="utf-8")
         self.write_rules(boundary_rule())
         code, _, err = self.devops("--out", str(self.out))
         self.assertEqual(code, 1)
@@ -854,11 +856,11 @@ class AwsOutputs(unittest.TestCase):
         self.assertIn("Done means the gate passes", err)
 
     def test_the_yaml_verifies_pull_requests_into_the_projects_base(self):
-        (self.clone / "loop.json").write_text(json.dumps({"test_command": "npm test", "base": "develop"}))
+        (self.clone / "loop.json").write_text(json.dumps({"test_command": "npm test", "base": "develop"}), encoding="utf-8")
         self.write_rules(look_for_rule())
         code, _, err = self.devops()
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.yaml.read_text(), "\n".join([
+        self.assertEqual(self.yaml.read_text(encoding="utf-8"), "\n".join([
             "# Written by scripts/review_rules.py aws-devops. Change the project's base, not this file.",
             "version: 1",
             "reviews:",
@@ -872,29 +874,29 @@ class AwsOutputs(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_the_factorys_entry_for_the_project_sets_the_base_when_its_own_doesnt(self):
-        (self.root / "loop.json").write_text(json.dumps({"projects": {"app": {"base": "trunk"}}}))
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"app": {"base": "trunk"}}}), encoding="utf-8")
         self.write_rules(look_for_rule())
         self.assertEqual(self.devops()[0], 0)
-        self.assertIn('target_branch: "trunk"', self.yaml.read_text())
+        self.assertIn('target_branch: "trunk"', self.yaml.read_text(encoding="utf-8"))
 
     def test_with_no_base_set_it_is_main(self):
         self.write_rules(look_for_rule())
         self.assertEqual(self.devops()[0], 0)
-        self.assertIn('target_branch: "main"', self.yaml.read_text())
+        self.assertIn('target_branch: "main"', self.yaml.read_text(encoding="utf-8"))
 
     def test_check_exits_0_when_equal_and_1_with_the_difference(self):
         self.write_rules(boundary_rule())
         self.assertEqual(self.devops("--out", str(self.out))[0], 0)
         code, _, err = self.devops("--out", str(self.out), "--check")
         self.assertEqual(code, 0, err)
-        self.yaml.write_text(self.yaml.read_text().replace("static-analysis", "verification-testing"))
-        changed = self.yaml.read_text()
+        self.yaml.write_text(self.yaml.read_text(encoding="utf-8").replace("static-analysis", "verification-testing"), encoding="utf-8")
+        changed = self.yaml.read_text(encoding="utf-8")
         code, out, _ = self.devops("--check")
         self.assertEqual(code, 1)
         self.assertIn("+    review_depth: static-analysis", out)
-        self.assertEqual(self.yaml.read_text(), changed)
+        self.assertEqual(self.yaml.read_text(encoding="utf-8"), changed)
         self.assertEqual(self.devops()[0], 0)
-        (self.out / "instructions.md").write_text("changed\n")
+        (self.out / "instructions.md").write_text("changed\n", encoding="utf-8")
         code, out, _ = self.devops("--out", str(self.out), "--check")
         self.assertEqual(code, 1)
         self.assertIn("+- Never merge a pull request.", out)
@@ -964,8 +966,8 @@ class NoAws(unittest.TestCase):
                 self.assertTrue(self.other_starts(changed))
 
     def test_the_only_command_it_runs_is_gh(self):
-        self.assertEqual(self.other_starts(SCRIPT.read_text()), [])
-        tree = ast.parse(SCRIPT.read_text())
+        self.assertEqual(self.other_starts(SCRIPT.read_text(encoding="utf-8")), [])
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -974,8 +976,8 @@ class NoAws(unittest.TestCase):
                 imported.add((node.module or "").split(".")[0])
         self.assertFalse(imported & {"urllib", "http", "socket", "ssl", "boto3", "botocore", "requests",
                                       "asyncio", "ftplib", "smtplib"}, imported)
-        self.assertNotIn("amazonaws", SCRIPT.read_text())
-        self.assertNotRegex(SCRIPT.read_text(), r"[\"\[]aws[\"\s,]")
+        self.assertNotIn("amazonaws", SCRIPT.read_text(encoding="utf-8"))
+        self.assertNotRegex(SCRIPT.read_text(encoding="utf-8"), r"[\"\[]aws[\"\s,]")
 
 
 class Fields(unittest.TestCase):
@@ -997,7 +999,7 @@ class Fields(unittest.TestCase):
 
 class Due(Script):
     def write_rules(self, *rules):
-        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n")
+        self.rules.write_text(json.dumps(list(rules), indent=2) + "\n", encoding="utf-8")
 
     def test_a_rule_past_its_date_is_listed_and_kept(self):
         self.write_rules(look_for_rule(), ignore_rule(id="ignore-old", review_by="2026-12-10"))

@@ -42,7 +42,7 @@ def failures(root):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     for folder in workflow_folders(root):
         done = subprocess.run([sys.executable, str(CHECK), str(folder)], capture_output=True, text=True,
-                              timeout=600, env=env)
+                              timeout=600, env=env, encoding="utf-8")
         output = done.stdout + done.stderr
         if done.returncode != 0 or done.stdout.strip() != "PASS":
             found[folder.name] = output
@@ -71,24 +71,24 @@ class ExampleWorkflows(unittest.TestCase):
                 for old, new in (("sample/inputs/", "sample/given/"), ("sample/outputs/", "sample/made/")):
                     (folder / old).rename(folder / new)
                     for path in sorted((folder / "evals").rglob("*")) + sorted((folder / "sample").rglob("*")):
-                        if path.is_file() and old in path.read_text():
-                            path.write_text(path.read_text().replace(old, new))
-                manifest = json.loads((folder / "workflow.json").read_text())
+                        if path.is_file() and old in path.read_text(encoding="utf-8"):
+                            path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                manifest = json.loads((folder / "workflow.json").read_text(encoding="utf-8"))
                 manifest.update(sample_inputs="sample/given", sample_outputs="sample/made")
-                (folder / "workflow.json").write_text(json.dumps(manifest, indent=2))
+                (folder / "workflow.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
                 for kind in ("gate", "review"):
                     first = sorted(p for p in (folder / "evals" / kind).iterdir() if p.is_dir())[0]
                     (first / "output.md").rename(first / "draft.md")
                 clean = folder / "evals" / "gate" / "99-clean-output"
                 clean.mkdir()
-                (clean / "case.json").write_text('{"expect": "pass", "why": "A finished output the gate lets through."}')
+                (clean / "case.json").write_text('{"expect": "pass", "why": "A finished output the gate lets through."}', encoding="utf-8")
                 shutil.copy(sorted((folder / "sample" / "made").glob("*.md"))[0], clean / "finished.md")
                 self.assertEqual(failures(folder.parent), {})
 
 
 class SupplierTermsExample(unittest.TestCase):
     def test_its_manifest_is_a_draft_that_runs_in_chat_and_the_loop(self):
-        manifest = json.loads((SUPPLIER_TERMS / "workflow.json").read_text())
+        manifest = json.loads((SUPPLIER_TERMS / "workflow.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["blueprint"], "../../blueprints/supplier-terms.md")
         self.assertEqual(manifest["runs"], ["chat", "loop"])
         self.assertEqual(manifest["status"], "draft")
@@ -96,13 +96,13 @@ class SupplierTermsExample(unittest.TestCase):
         self.assertEqual((SUPPLIER_TERMS / manifest["blueprint"]).resolve(), BLUEPRINTS / "supplier-terms.md")
 
     def test_it_names_no_one_the_blueprint_does_not(self):
-        allowed = NAME.findall((BLUEPRINTS / "supplier-terms.md").read_text()) + HARNESS_NAMES
+        allowed = NAME.findall((BLUEPRINTS / "supplier-terms.md").read_text(encoding="utf-8")) + HARNESS_NAMES
         for name in ("Juniper Bakery", "Maya Okafor", "Tom Reyes"):
             self.assertIn(name, allowed)
         files = [p for p in SUPPLIER_TERMS.rglob("*") if p.is_file() and p.suffix in (".md", ".json", ".py")]
         self.assertTrue(files)
         for path in files:
-            for found in NAME.findall(path.read_text()):
+            for found in NAME.findall(path.read_text(encoding="utf-8")):
                 words = found.split()
                 # A capitalised word that starts a sentence ("Dear", "Only") may lead into a name.
                 with self.subTest(file=path.relative_to(SUPPLIER_TERMS).as_posix(), name=found):
@@ -110,7 +110,7 @@ class SupplierTermsExample(unittest.TestCase):
                                     "{} isn't a name the blueprint uses".format(found))
 
     def test_the_names_check_catches_a_new_name(self):
-        allowed = NAME.findall((BLUEPRINTS / "supplier-terms.md").read_text()) + HARNESS_NAMES
+        allowed = NAME.findall((BLUEPRINTS / "supplier-terms.md").read_text(encoding="utf-8")) + HARNESS_NAMES
         for found in ("Sarah Chen", "Dear Sarah Chen", "Hollow Oak Bakery"):
             words = found.split()
             self.assertFalse(is_part_of(words, allowed) or is_part_of(words[1:], allowed), found)
@@ -139,7 +139,7 @@ class TheHelper(unittest.TestCase):
         self.assertIn("test_every_named_defect_has_a_gate_case", found["supplier-terms"])
 
     def test_a_loose_file_in_the_root_is_not_a_workflow(self):
-        (self.root / "README.md").write_text("# Worked workflows\n")
+        (self.root / "README.md").write_text("# Worked workflows\n", encoding="utf-8")
         self.assertEqual(workflow_folders(self.root), [self.copy])
         self.assertEqual(failures(self.root), {})
 
@@ -165,7 +165,7 @@ class TheHelper(unittest.TestCase):
 
 class BuildWorkflowSkill(unittest.TestCase):
     def setUp(self):
-        self.text = SKILL.read_text()
+        self.text = SKILL.read_text(encoding="utf-8")
 
     def test_it_stops_on_either_key(self):
         for key in ("`outcome`", "`standard_status`", "`build`", "`written`", "`write-standard`", "`no-fit`"):
