@@ -2808,7 +2808,9 @@ class LocalTimings(Factory):
 
     def test_local_timing_its_flags_are_refused_where_they_would_do_nothing_or_disagree(self):
         for args in (["--until", UNTIL], ["--history-project", "app"], ["--history-project", ""],
-                     ["--local-timings", "--project", "app"], ["--local-timings", "--until", "2026-13-01"]):
+                     ["--local-timings", "--project", "app"], ["--local-timings", "--until", "2026-13-01"],
+                     # A window that ends before it starts is a typo, not an empty window.
+                     ["--local-timings", "--since", "2026-10-20", "--until", "2026-10-19"]):
             with self.subTest(args=args):
                 code, _ = self.refused(*args)
                 self.assertEqual(code, 2)
@@ -2844,6 +2846,38 @@ class LocalTimings(Factory):
                             fix_reasons=(("tests", "scope", "docs", "security"), ()))])
         self.assertEqual(self.timings()["repeats"], {"runs": 1, "repeats": 1,
                                                      "by_cause": {"tests_failed": 0, "review_fix": 1, "unknown": 0}})
+
+    def test_local_timing_a_diagnosis_replan_after_round_1_s_build_shifts_its_lists_by_one_round(self):
+        # Round 1's build said the diagnosis didn't hold, so the loop planned again with no tests or review: the
+        # lists hold rounds 2 and 3, and round 3, the last, is never read.
+        replanned = [["SHAPE", "2026-10-16T09:00:00"], ["BUILD", "2026-10-16T09:05:00"],
+                     ["SHAPE", "2026-10-16T09:10:00"], ["BUILD", "2026-10-16T09:15:00"],
+                     ["VALIDATE", "2026-10-16T09:20:00"], ["BUILD", "2026-10-16T09:25:00"],
+                     ["VALIDATE", "2026-10-16T09:30:00"], ["SCALE", "2026-10-16T09:35:00"]]
+        for tests, cause in ((("passed", "passed"), "review_fix"), (("failed", "failed"), "tests_failed")):
+            with self.subTest(tests=tests):
+                self.history([dict(timed(1, "2026-10-16T09:00:00", rounds=3, tests=tests, verdicts=("FIX", "FIX"),
+                                         fix_reasons=(("tests",), ("scope",))), steps=replanned)])
+                expected = {"tests_failed": 0, "review_fix": 0, "unknown": 1}
+                expected[cause] = 1
+                self.assertEqual(self.timings()["repeats"]["by_cause"], expected)
+
+    def test_local_timing_a_step_back_after_validate_moves_no_round(self):
+        # A step-back's or a plan check's SHAPE comes after VALIDATE, and that round's results are in the lists.
+        stepped = [["SHAPE", "2026-10-16T09:00:00"], ["BUILD", "2026-10-16T09:05:00"],
+                   ["VALIDATE", "2026-10-16T09:10:00"], ["SHAPE", "2026-10-16T09:15:00"],
+                   ["BUILD", "2026-10-16T09:20:00"], ["VALIDATE", "2026-10-16T09:25:00"]]
+        self.history([dict(timed(1, "2026-10-16T09:00:00", rounds=2, tests=("failed", "passed"),
+                                 verdicts=("FIX", "PASS"), fix_reasons=(("tests",), ())), steps=stepped)])
+        self.assertEqual(self.timings()["repeats"]["by_cause"], {"tests_failed": 1, "review_fix": 0, "unknown": 0})
+
+    def test_local_timing_a_sum_too_big_for_a_float_is_null_not_infinity(self):
+        # Each is a finite number of minutes, about 1.7e306; 120 of them aren't, and JSON has no Infinity.
+        self.history([timed(n, "2026-10-16T09:00:00", steps={"SHAPE": 10 ** 308}) for n in range(120)])
+        shape = self.timings()["stages"]["SHAPE"]
+        self.assertEqual(shape["runs"], 120)
+        self.assertIsNone(shape["sum_minutes"])
+        self.assertNotIn("Infinity", json.dumps(self.printed("--since", SINCE, "--until", UNTIL)))
 
     def test_local_timing_a_replan_counts_as_unknown(self):
         # A step back or a conflict sends the run round again with tests passed and the review's PASS.

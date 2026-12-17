@@ -1230,7 +1230,8 @@ def timing_stats(lines, field, names):
     out = {}
     for name in names:
         minutes = line_minutes(lines, field, name)
-        out[name] = {"runs": len(minutes), "sum_minutes": rounded(sum(minutes)) if minutes else None,
+        total = sum(minutes)
+        out[name] = {"runs": len(minutes), "sum_minutes": rounded(total) if minutes and math.isfinite(total) else None,
                      "median_minutes": rounded(median(minutes)), "p90_minutes": rounded(percentile_90(minutes))}
     return out
 
@@ -1246,11 +1247,20 @@ def repeat_cause(tests, verdicts, reasons, at):
     return "unknown"
 
 
+def replanned_after_build(steps):
+    """Whether a run's steps have a BUILD straight followed by a SHAPE: round 1's build said a bug's diagnosis didn't
+    hold, and the loop planned again before any tests or review, so that round added nothing to tests, verdicts or
+    fix_reasons. The loop allows that once, in round 1. A step-back or plan check's SHAPE comes after VALIDATE."""
+    names = [pair[0] for pair in steps if isinstance(pair, list) and pair] if isinstance(steps, list) else []
+    return any(a == "BUILD" and b == "SHAPE" for a, b in zip(names, names[1:]))
+
+
 def repeat_rounds(lines):
     """The rounds the lines' runs repeated, by cause. A run of N rounds repeats max(N-1, 0) times, each counted once
     by the round before it, read from the same place in its tests, verdicts and fix_reasons. The last round is never
     read. A round those lists don't reach, or all three when one isn't a list or their lengths differ, is unknown.
-    A run whose rounds isn't a whole number of 0 or more adds nothing, and isn't in runs."""
+    Where round 1 was replanned after its build (replanned_after_build()), its repeat is unknown and the lists start
+    at round 2. A run whose rounds isn't a whole number of 0 or more adds nothing, and isn't in runs."""
     causes = {"tests_failed": 0, "review_fix": 0, "unknown": 0}
     runs = 0
     for line in lines:
@@ -1262,7 +1272,9 @@ def repeat_rounds(lines):
         tests, verdicts, reasons = line.get("tests"), line.get("verdicts"), line.get("fix_reasons")
         aligned = (all(isinstance(found, list) for found in (tests, verdicts, reasons))
                    and len(tests) == len(verdicts) == len(reasons))
-        known = min(repeats, len(tests)) if aligned else 0  # never a loop of `rounds` steps, which could be huge
+        first = min(repeats, 1 if replanned_after_build(line.get("steps")) else 0)
+        # Never a loop of `rounds` steps, which could be huge.
+        known = min(repeats - first, len(tests)) if aligned else 0
         for at in range(known):
             causes[repeat_cause(tests, verdicts, reasons, at)] += 1
         causes["unknown"] += repeats - known
@@ -1641,6 +1653,8 @@ def main(argv=None, root=ROOT, projects_dir=TRANSCRIPTS):
                 parser.error("{} needs --local-timings".format(flag))
     elif args.project is not None:
         parser.error("--project and --local-timings don't go together: use --history-project")
+    elif args.until is not None and args.until < args.since:
+        parser.error("--until {} is before --since {}".format(args.until, args.since))
     if args.local_timings:
         until = args.until or today.isoformat()
         print(json.dumps({"schema": SCHEMA, "generated": now.isoformat(timespec="seconds"), "since": args.since,
