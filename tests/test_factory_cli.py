@@ -54,7 +54,10 @@ class FactoryCli(unittest.TestCase):
         self.dir.cleanup()
 
     def run_harness(self, *args, name="factory"):
-        return subprocess.run([str(self.root / "bin" / name)] + list(args), cwd=self.elsewhere,
+        script = str(self.root / "bin" / name)
+        # A /bin/sh script: Windows runs it through Git's bash, as a person there would.
+        program = [stand_ins.bash(), script] if os.name == "nt" else [script]
+        return subprocess.run(program + list(args), cwd=self.elsewhere,
                               env=self.env, capture_output=True, text=True, timeout=30, encoding="utf-8")
 
     def recorded(self):

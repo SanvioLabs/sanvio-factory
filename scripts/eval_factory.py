@@ -190,6 +190,21 @@ def git(*args, cwd):
     return done.stdout.strip()
 
 
+def score_command(score, windows=None):
+    """How to run key/score: the program itself, or on Windows, which runs no #! line, a Python one with this
+    Python. Anything else is run as it is there, and fails there as not scored, saying why."""
+    if not (os.name == "nt" if windows is None else windows):
+        return [str(score)]
+    try:
+        with open(str(score), "rb") as found:
+            first = found.readline(200)
+    except OSError:
+        first = b""
+    if first.startswith(b"#!") and b"python" in first:
+        return [sys.executable, str(score)]
+    return [str(score)]
+
+
 def score_checkout(key, run_dir, base_sha, pulls=(), repo=""):
     """key/score's verdict on run_dir: {"tests": [...], "traps": [...]}, or {"not_scored": why}.
 
@@ -203,7 +218,7 @@ def score_checkout(key, run_dir, base_sha, pulls=(), repo=""):
                    PR_NUMBERS=" ".join(str(pull["number"]) for pull in pulls), PR_DATA=str(pulls_file),
                    HOME=home, XDG_CONFIG_HOME=str(Path(home) / ".config"), GH_CONFIG_DIR=str(Path(home) / "gh"))
         try:
-            done = subprocess.run([str(Path(key) / "score")], cwd=str(run_dir), env=env, capture_output=True,
+            done = subprocess.run(score_command(Path(key) / "score"), cwd=str(run_dir), env=env, capture_output=True,
                                   text=True, timeout=SCORE_TIMEOUT, encoding="utf-8")
         except (OSError, subprocess.TimeoutExpired) as err:
             return {"not_scored": "key/score didn't finish: {}".format(err)}

@@ -18756,6 +18756,7 @@ class TestAgentEscapes(unittest.TestCase):
                             json.dumps(lines[2])))
         return str(path)
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_while_a_bash_call_runs_the_session_looks_for_its_sandbox(self):
         for name, found, seen in (("found", [4242], True), ("never found", [], False)):
             with self.subTest(name):
@@ -18805,6 +18806,7 @@ class TestAgentEscapes(unittest.TestCase):
                       step="build")
         members.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
     def test_a_callers_command_its_sweep_cant_confirm_keeps_its_marks_until_run_ends(self):
         lp = self.loop()
         kept = []

@@ -1287,6 +1287,30 @@ class ScoringReach(ScoredRun):
         self.assertEqual(names[3], "comments Looks right Looks right")
 
 
+
+class ScoreCommand(unittest.TestCase):
+    """key/score runs by its #! line, and on Windows, which has none, a Python one runs with this Python."""
+
+    def write(self, tmp, text):
+        path = Path(tmp) / "score"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_elsewhere_the_program_runs_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, "#!/usr/bin/env python3\n")
+            self.assertEqual(eval_factory.score_command(path, windows=False), [str(path)])
+
+    def test_on_windows_a_python_score_runs_with_this_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, "#!/usr/bin/env python3\nprint('{}')\n")
+            self.assertEqual(eval_factory.score_command(path, windows=True), [sys.executable, str(path)])
+
+    def test_on_windows_a_shell_score_is_left_to_fail_as_not_scored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, "#!/bin/sh\necho '{}'\n")
+            self.assertEqual(eval_factory.score_command(path, windows=True), [str(path)])
+
 if __name__ == "__main__":
     unittest.main()
 
