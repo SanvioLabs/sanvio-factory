@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests"""
+import os
 import re
 import subprocess
 import unittest
@@ -29,6 +30,8 @@ class Steering(unittest.TestCase):
         self.assertEqual(imported, linked)
         for name in linked:
             link = ROOT / ".kiro" / "steering" / name
+            if os.name == "nt" and not link.is_symlink():
+                self.skipTest("this Windows clone has no symlinks (core.symlinks off); check_setup.py says so")
             self.assertEqual(link.resolve(), (ROOT / "steering" / name).resolve(), name)
 
     def test_gemini_loads_the_same_files_claude_code_imports(self):

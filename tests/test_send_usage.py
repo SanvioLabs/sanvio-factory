@@ -236,6 +236,7 @@ class Sending(unittest.TestCase):
         record.mkdir()
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
+        stand_ins.skip_on_windows("aws")  # the store's upload starts aws by name
         stand_ins.install(bin_dir, "aws", AWS_STAND_IN, test=self)
         self.config(store={"kind": "s3", "bucket": "b", "prefix": "team", "profile": "usage-writer",
                            "region": "us-east-2", "detailed_key": "alias/usage-detailed"}, node="bench")
@@ -253,6 +254,7 @@ class Sending(unittest.TestCase):
     def test_a_refusing_store_is_reported_and_logged(self):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
+        stand_ins.skip_on_windows("aws")
         stand_ins.install(bin_dir, "aws", "#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n", test=self)
         self.config(store={"kind": "s3", "bucket": "b", "profile": "p"}, node="bench")
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}):
@@ -306,6 +308,7 @@ class ClaudeLogin(unittest.TestCase):
         return Path(tmp.name)
 
     def fake_claude(self, status, code=0):
+        stand_ins.skip_on_windows("claude")  # the login check runs the claude shutil.which gives it
         folder = self.folder()
         exe = folder / "claude"
         (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")

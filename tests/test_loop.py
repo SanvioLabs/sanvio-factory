@@ -14639,6 +14639,7 @@ class ReviewFixture:
     script's tests can run it against the real review."""
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # the reader is a stand-in claude, which review runs by its path
         self.tmp = tempfile.TemporaryDirectory()
         tmp = Path(self.tmp.name)
         self.state = tmp / "state"
@@ -14715,7 +14716,6 @@ class ReviewFixture:
         return {"number": number, "title": title, "headRefOid": sha, "baseRefName": "main", "isDraft": draft}
 
     def go(self):
-        stand_ins.skip_on_windows("claude")  # the reader is a stand-in claude, run by its path
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return loop.Loop(self.work, self.cfg).review(once=True)
 

@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -968,7 +969,8 @@ class FactoryUpdatesApplies(unittest.TestCase):
                           ("git@github.com:SanvioLabs/sanvio-factory.git", "upstream"),
                           ("https://github.com/acme/our-factory.git", "not upstream")):
             done = subprocess.run([stand_ins.bash(), "-c", '{} "$1"'.format(command.group(1)), "bash", url], cwd=ROOT,
-                                  capture_output=True, text=True, encoding="utf-8")
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  env=stand_ins.shell_env(os.environ))  # python3 is this Python on Windows
             self.assertEqual(done.stdout.strip(), said, (url, done.stderr))
 
     def test_step_9_and_step_10_hold_a_file_back_the_same_way(self):
@@ -1039,7 +1041,8 @@ class FactoryUpdatesMods(unittest.TestCase):
     def test_the_marketplace_name_command_prints_the_name(self):
         command = re.search(r"^\s*(python3 -c '[^']*marketplace\.json[^']*')\s*$", self.raw(), re.M)
         self.assertTrue(command, "step 11 gives no command that reads the marketplace's name")
-        done = subprocess.run([stand_ins.bash(), "-c", command.group(1)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        done = subprocess.run([stand_ins.bash(), "-c", command.group(1)], cwd=ROOT, capture_output=True, text=True,
+                              encoding="utf-8", env=stand_ins.shell_env(os.environ))
         name = check_setup.read_json(ROOT / ".claude-plugin" / "marketplace.json")["name"]
         self.assertEqual(done.stdout.strip(), name, done.stderr)
 

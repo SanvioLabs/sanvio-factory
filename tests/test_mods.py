@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -67,6 +68,10 @@ def check_mod(folder):
             return "{} failed (exit {}):\n{}".format(" ".join(command), result.returncode, report)
     return None
 
+# On Windows the mods' own tests fail on paths written for macOS and Linux, such as a session root of /h/starter:
+# the mods themselves are to be checked on Windows separately (#1052).
+ON_WINDOWS = "the mods' own tests assume macOS and Linux paths, and don't pass on Windows yet"
+
 
 class Mods(unittest.TestCase):
     """Each mod under examples/mods/ validates and passes its own tests."""
@@ -74,6 +79,8 @@ class Mods(unittest.TestCase):
     def setUp(self):
         if not shutil.which("claude"):
             self.skipTest(NEEDS_CLAUDE)
+        if os.name == "nt":
+            self.skipTest(ON_WINDOWS)
 
 
 def add_mod_test(folder):
@@ -152,6 +159,8 @@ class CheckModCatchesFailures(unittest.TestCase):
     def setUp(self):
         if not shutil.which("claude"):
             self.skipTest(NEEDS_CLAUDE)
+        if os.name == "nt":
+            self.skipTest(ON_WINDOWS)
         self.copy = Path(tempfile.mkdtemp()) / "harness-lens"
         self.addCleanup(shutil.rmtree, self.copy.parent)
         shutil.copytree(MODS_DIR / "harness-lens", self.copy)

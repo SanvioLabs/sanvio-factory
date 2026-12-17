@@ -141,6 +141,7 @@ class Fixture(unittest.TestCase):
 
     def logging_git(self):
         """(a PATH whose git logs each call's arguments and runs the real git, the log)."""
+        stand_ins.skip_on_windows("git")  # the script starts git by name, which finds git.exe first there
         real = shutil.which("git")
         self.assertIsNotNone(real)
         bin_dir, log = self.tmp / "bin", self.tmp / "git-calls.log"
