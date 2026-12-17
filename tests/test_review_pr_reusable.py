@@ -821,7 +821,7 @@ class GradeTheReview(unittest.TestCase):
         """Run the step that puts the grade on each comment the fetch kept, two agents' here. Returns gh's
         argument lines and the bodies it sent."""
         with tempfile.TemporaryDirectory() as tmp:
-            path = single.fake_gh(tmp)
+            path = single.fake_gh(tmp, test=self)
             (Path(tmp) / "comments").mkdir()
             for name, number in (("review-pr", "11"), ("cto", "12")):
                 (Path(tmp) / "comments" / (name + ".md")).write_text(

@@ -111,6 +111,14 @@ def install(folder, name, source, test=None):
     return path
 
 
+def is_gh(cmd):
+    """Whether the command line cmd starts gh: gh by name, or this Python running the stand-in SANVIO_GH_STANDIN
+    names, as loop.gh_argv() builds it while a test's stand-in is installed."""
+    cmd = [str(word) for word in cmd or ()]
+    standin = os.environ.get(GH_STANDIN)
+    return cmd[:1] == ["gh"] or bool(standin and len(cmd) > 1 and cmd[1] == os.path.abspath(standin))
+
+
 def shell_wrapper(path, source, shell):
     """A Python script that runs the shell stand-in source with shell, passing its arguments, stdin and exit code
     through. source also goes to path.sh, as bytes, so no \r reaches the shell."""

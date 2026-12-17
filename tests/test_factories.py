@@ -649,7 +649,7 @@ class MergeSettings(FakeGh):
         real = subprocess.run
 
         def no_gh(cmd, *args, **kwargs):
-            if cmd and cmd[0] == "gh":
+            if stand_ins.is_gh(cmd):
                 raise FileNotFoundError(2, "No such file or directory", "gh")
             return real(cmd, *args, **kwargs)
 
@@ -1892,7 +1892,7 @@ class Lifecycle(Reviewing):
         real = subprocess.run
 
         def hang(cmd, *args, **kwargs):
-            if cmd[:1] == ["gh"] or (len(cmd) > 1 and cmd[1] == str(factories.LOOP)):
+            if stand_ins.is_gh(cmd) or (len(cmd) > 1 and cmd[1] == str(factories.LOOP)):
                 self.assertIn("timeout", kwargs)
                 raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
             return real(cmd, *args, **kwargs)
@@ -1904,7 +1904,7 @@ class Lifecycle(Reviewing):
         record = self.record()
         record.update(state="returned", pr=31)
         self.run_path.write_text(json.dumps(record), encoding="utf-8")
-        with mock.patch("subprocess.run", lambda cmd, *a, **k: hang(cmd, *a, **k) if cmd[:1] != ["gh"] else
+        with mock.patch("subprocess.run", lambda cmd, *a, **k: hang(cmd, *a, **k) if not stand_ins.is_gh(cmd) else
                         real(cmd, *a, **k)):
             _, out, _ = self.review()
         self.assertIn("the review didn't finish", out)

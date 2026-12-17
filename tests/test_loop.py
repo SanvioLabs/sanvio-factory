@@ -8161,7 +8161,7 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(self.own_commands(calls), [("sandbox", c, p) for c, p in expected])
         # No git, gh or agent call went through it: sh ran nothing else in the sandbox, and nothing the run
         # started itself, an agent included, was started under sandbox-exec.
-        self.assertTrue(any(c[:1] == ["git"] for c, _ in calls) and any(c[:1] == ["gh"] for c, _ in calls))
+        self.assertTrue(any(c[:1] == ["git"] for c, _ in calls) and any(stand_ins.is_gh(c) for c, _ in calls))
         agent = str(Path(self.tmp.name) / "bin" / "agent")
         self.assertTrue(any(isinstance(p, list) and agent in p for p in popens), popens)
         self.assertFalse([p for p in popens if isinstance(p, list) and p[:1] == [loop.SANDBOX_EXEC]])

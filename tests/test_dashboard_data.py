@@ -1198,6 +1198,7 @@ class WorkByType(Factory):
         empty = self.root.parent / "empty"
         empty.mkdir()
         with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            os.environ.pop(stand_ins.GH_STANDIN, None)  # no gh means no stand-in either: patch.dict puts it back
             self.assertEqual(self.build()["work_by_type"], {"value": None, "why": "gh unavailable"})
 
     def test_it_prints_no_title_author_login_body_or_address(self):
