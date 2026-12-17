@@ -236,7 +236,7 @@ class Sending(unittest.TestCase):
         record.mkdir()
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        stand_ins.install(bin_dir, "aws", AWS_STAND_IN)
+        stand_ins.install(bin_dir, "aws", AWS_STAND_IN, test=self)
         self.config(store={"kind": "s3", "bucket": "b", "prefix": "team", "profile": "usage-writer",
                            "region": "us-east-2", "detailed_key": "alias/usage-detailed"}, node="bench")
         path = self.bundle_file("detailed")
@@ -253,7 +253,7 @@ class Sending(unittest.TestCase):
     def test_a_refusing_store_is_reported_and_logged(self):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        stand_ins.install(bin_dir, "aws", "#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n")
+        stand_ins.install(bin_dir, "aws", "#!/bin/sh\necho 'An error occurred (AccessDenied)' >&2\nexit 254\n", test=self)
         self.config(store={"kind": "s3", "bucket": "b", "profile": "p"}, node="bench")
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}):
             with self.assertRaises(send_usage.Refused) as caught:
@@ -310,7 +310,7 @@ class ClaudeLogin(unittest.TestCase):
         exe = folder / "claude"
         (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
         return str(stand_ins.install(exe.parent, exe.name, "#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json",
-                                                                                                    code)))
+                                                                                                    code), test=self))
 
     def login(self, status):
         with mock.patch.object(send_usage.shutil, "which", lambda name: self.fake_claude(status)):

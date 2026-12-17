@@ -139,7 +139,7 @@ class AzureClient(unittest.TestCase):
         self.state = tmp / "state"
         self.state.mkdir()
         self.az = tmp / "az"
-        stand_ins.install(self.az.parent, self.az.name, FAKE_AZ)
+        stand_ins.install(self.az.parent, self.az.name, FAKE_AZ, test=self)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -499,7 +499,7 @@ class OnTheFake:
         self.state.mkdir()
         (self.state / "token").write_text(jwt({"upn": "Pat@Fabrikam.example", "unique_name": "other@example"}), encoding="utf-8")
         az = tmp / "az"
-        stand_ins.install(az.parent, az.name, FAKE_AZ)
+        stand_ins.install(az.parent, az.name, FAKE_AZ, test=self)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -1079,11 +1079,11 @@ class ARun(OnTheFake):
         tmp = Path(self.tmp.name)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        stand_ins.install(bin_dir, "az", FAKE_AZ)  # not a copy: on Windows the stand-in is its .exe too
+        stand_ins.install(bin_dir, "az", FAKE_AZ, test=self)  # not a copy: on Windows the stand-in is its .exe too
         for name, body in (("claude", test_loop.AGENT),
                            ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
             path = bin_dir / name
-            stand_ins.install(path.parent, path.name, body)
+            stand_ins.install(path.parent, path.name, body, test=self)
         self.harness = tmp / "harness"
         (self.harness / "steering").mkdir(parents=True)
         (self.harness / ".claude" / "hooks").mkdir(parents=True)

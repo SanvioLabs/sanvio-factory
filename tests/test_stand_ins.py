@@ -16,6 +16,7 @@ SCRIPT = "#!/usr/bin/env python3\nimport sys\nprint('stood in', ' '.join(sys.arg
 
 class StandIns(unittest.TestCase):
     def test_a_stand_in_on_path_answers_for_its_name_with_its_arguments(self):
+        stand_ins.skip_on_windows("probe-cmd")
         with tempfile.TemporaryDirectory() as tmp:
             stand_ins.install(tmp, "probe-cmd", SCRIPT)
             with mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ["PATH"]}):
@@ -24,12 +25,14 @@ class StandIns(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "stood in issue view 12"))
 
     def test_the_path_it_returns_runs_the_script(self):
+        stand_ins.skip_on_windows("probe-cmd")
         with tempfile.TemporaryDirectory() as tmp:
             path = stand_ins.install(tmp, "probe-cmd", SCRIPT)
             done = subprocess.run([str(path), "x"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.stdout.strip(), "stood in x")
 
     def test_a_shell_stand_in_runs_with_its_arguments(self):
+        stand_ins.skip_on_windows("sh-cmd")
         with tempfile.TemporaryDirectory() as tmp:
             path = stand_ins.install(tmp, "sh-cmd", "#!/bin/sh\necho \"hi $*\"\nexit 3\n")
             done = subprocess.run([str(path), "a", "b"], capture_output=True, text=True, encoding="utf-8")
@@ -40,11 +43,62 @@ class StandIns(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sh-cmd"
             wrapper = stand_ins.shell_wrapper(path, "#!/bin/sh\nread line\necho \"$line $1\"\nexit 4\n", shell)
-            self.assertTrue(wrapper.startswith(stand_ins.PYTHON_SHEBANGS))
+            self.assertTrue(stand_ins.python_script(wrapper))
             path.write_text(wrapper, encoding="utf-8")
             # Bytes: a text-mode pipe on Windows would send \r\n, which sh's read keeps.
             done = subprocess.run([sys.executable, str(path), "arg"], input=b"from stdin\n", capture_output=True)
         self.assertEqual((done.returncode, done.stdout.decode("utf-8").strip()), (4, "from stdin arg"))
+
+
+class GhStandIn(unittest.TestCase):
+    """gh stands in through SANVIO_GH_STANDIN, which scripts/loop.py's gh_argv() runs, on every OS, and no .exe is
+    built for it or anything else (#1052)."""
+
+    def test_the_variable_names_a_python_gh_for_its_test_alone(self):
+        owner = unittest.TestCase()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(stand_ins.GH_STANDIN, None)
+            path = stand_ins.install(tmp, "gh", SCRIPT, test=owner)
+            self.assertEqual(os.environ[stand_ins.GH_STANDIN], str(path))
+            done = subprocess.run([sys.executable, os.environ[stand_ins.GH_STANDIN], "pr", "list"],
+                                  capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(done.stdout.strip(), "stood in pr list")
+            owner.doCleanups()
+            self.assertNotIn(stand_ins.GH_STANDIN, os.environ)
+
+    def test_a_shell_gh_runs_through_a_python_wrapper_with_its_arguments_and_exit_code(self):
+        stand_ins.bash()  # skips where there's no bash
+        owner = unittest.TestCase()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=False):
+            path = stand_ins.install(tmp, "gh", "#!/bin/sh\necho \"gh $*\"\nexit 5\n", test=owner)
+            runs = os.environ[stand_ins.GH_STANDIN]
+            self.assertNotEqual(runs, str(path))
+            done = subprocess.run([sys.executable, runs, "api", "x"], capture_output=True)
+            owner.doCleanups()
+        self.assertEqual((done.returncode, done.stdout.decode("utf-8").strip()), (5, "gh api x"))
+
+    def test_a_gh_with_no_test_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(TypeError):
+            stand_ins.install(tmp, "gh", SCRIPT)
+
+    def test_nothing_but_the_script_is_written(self):
+        owner = unittest.TestCase()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=False):
+            stand_ins.install(tmp, "gh", SCRIPT, test=owner)
+            stand_ins.install(tmp, "probe-cmd", SCRIPT)
+            owner.doCleanups()
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["gh", "probe-cmd"])
+
+    def test_no_exe_is_ever_built(self):
+        source = (Path(__file__).resolve().parent / "stand_ins.py").read_text(encoding="utf-8")
+        for word in ("ScriptMaker", "distlib", "def launcher", "pip._vendor"):
+            self.assertNotIn(word, source)
+
+    def test_another_stand_in_skips_on_windows_and_runs_elsewhere(self):
+        with self.assertRaises(unittest.SkipTest) as said:
+            stand_ins.skip_on_windows("claude", windows=True)
+        self.assertIn("claude", str(said.exception))
+        self.assertIsNone(stand_ins.skip_on_windows("claude", windows=False))
 
 
 class WindowsBash(unittest.TestCase):

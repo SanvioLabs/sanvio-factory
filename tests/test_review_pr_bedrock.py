@@ -296,7 +296,7 @@ class TheReviewJob(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
-            stand_ins.install(bin_dir, "claude", "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n")
+            stand_ins.install(bin_dir, "claude", "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n", test=self)
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
@@ -344,7 +344,7 @@ class WhatTheAgentCanReach(unittest.TestCase):
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
             stand_ins.install(bin_dir, "claude", '#!/bin/sh\ncat > /dev/null\nprintf \'{"verdict": "PASS", "seen": "%s%s"}\\n\' '
-                '"${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"\n')
+                '"${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"\n', test=self)
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(

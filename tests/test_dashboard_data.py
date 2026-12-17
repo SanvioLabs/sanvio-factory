@@ -68,11 +68,11 @@ PRS = [pr(41, "2026-10-27T09:30:00Z", "loop/issue-264",
        pr(46, "2026-10-27T11:00:00Z", "docs-2")]
 
 
-def fake_gh(folder, script):
+def fake_gh(folder, script, test):
     """A gh in folder that runs the shell script given, for PATH to find instead of the real one."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "gh"
-    stand_ins.install(path.parent, path.name, "#!/bin/sh\n" + script + "\n")
+    stand_ins.install(path.parent, path.name, "#!/bin/sh\n" + script + "\n", test=test)
 
 # A stand-in for gh, found on PATH. It logs each call, answers pr list from prs-<state>.json for its
 # --state, or prs.json when there's none ([] when neither is there), hand_finishes's api graphql for an issue's
@@ -138,7 +138,7 @@ class Factory(unittest.TestCase):
         self.transcripts = Path(tmp.name).resolve() / "transcripts"  # not there until a test writes one
         # A gh that fails unless a test says otherwise, so no test reaches the real one.
         self.bin = Path(tmp.name).resolve() / "bin"
-        fake_gh(self.bin, "exit 1")
+        fake_gh(self.bin, "exit 1", self)
         patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + SYSTEM_PATH})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -150,12 +150,12 @@ class Factory(unittest.TestCase):
         self.bin.mkdir(parents=True, exist_ok=True)
         stand_ins.install(self.bin, "gh", "#!/usr/bin/env python3\nimport sys\n"
                                           "sys.stdout.write(open({!r}, encoding='utf-8').read())\n".format(
-                                              str(self.bin / "prs.json")))
+                                              str(self.bin / "prs.json")), test=self)
 
     def answer_gh(self):
         """Put GH in place of the gh that fails, answering from files in self.bin and logging each call there."""
         fake = self.bin / "gh"
-        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
+        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), test=self)
 
     def fill(self):
         write(self.root, ".loop/issue-7/usage.json", [
@@ -628,12 +628,12 @@ class GhUnavailable(Factory):
         self.fill()
         for script in ("echo not json", "echo '{\"number\": 1}'"):
             with self.subTest(script=script):
-                fake_gh(self.bin, script)
+                fake_gh(self.bin, script, self)
                 self.assert_unavailable_but_blocked_filled()
 
     def test_gh_timing_out(self):
         self.fill()
-        fake_gh(self.bin, "exec sleep 5")
+        fake_gh(self.bin, "exec sleep 5", self)
         with mock.patch.object(dashboard_data, "GH_TIMEOUT", 0.2):
             self.assert_unavailable_but_blocked_filled()
 
@@ -819,7 +819,7 @@ class HandFinishes(Factory):
     def setUp(self):
         super().setUp()
         fake = self.bin / "gh"
-        stand_ins.install(fake.parent, fake.name, CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
+        stand_ins.install(fake.parent, fake.name, CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), test=self)
         lines(self.root, ".loop/history.jsonl", [
             finished(5, "2026-10-01T10:00:00", "blocked", tokens=100, cost=1.0),  # before SINCE, still summed
             finished(6, "2026-10-21T10:00:00", "blocked", tokens=50, cost=0.5),

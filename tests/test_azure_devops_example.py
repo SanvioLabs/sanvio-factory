@@ -66,7 +66,7 @@ class Example(unittest.TestCase):
         (self.root / "company").mkdir()
         (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
         az = self.root / "az"
-        run = stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n")  # on Windows, its .exe
+        run = stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n", test=self)  # on Windows, its .exe
         status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(run))
         self.assertEqual(status, "PASS", (line, fix))
 

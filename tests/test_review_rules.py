@@ -394,7 +394,7 @@ class Script(unittest.TestCase):
         stand_ins.install(gh.parent, gh.name, '#!/bin/sh\nif [ "$1" = repo ]; then\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\nexit $?\nfi\n'
                       'for arg in "$@"; do printf "%s\\n" "$arg"; done >> "{}"\n{}\n'.format(
-                          self.visibility_log, self.visibility, self.log, self.script))
+                          self.visibility_log, self.visibility, self.log, self.script), test=self)
 
     def run_script(self, *argv):
         out, err = io.StringIO(), io.StringIO()

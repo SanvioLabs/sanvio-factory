@@ -115,11 +115,11 @@ if [ -n "$expr" ]; then jq -r "$expr" "$FAKE/comments.json"; fi
 """
 
 
-def fake_gh(folder, comments=()):
+def fake_gh(folder, comments=(), test=None):
     """A bin/ folder in `folder` holding the stand-in gh, with `comments` as the pull request's comments."""
     bin_dir = Path(folder) / "bin"
     bin_dir.mkdir()
-    stand_ins.install(bin_dir, "gh", FAKE_GH)
+    stand_ins.install(bin_dir, "gh", FAKE_GH, test=test)
     (Path(folder) / "comments.json").write_text(json.dumps(list(comments)), encoding="utf-8")
     return os.pathsep.join([str(bin_dir), os.environ["PATH"]])
 
@@ -470,7 +470,7 @@ class TheAgentsCommentsStayApart(unittest.TestCase):
     def post(self, agent, comments, report="Fine.\n\nVERDICT: ready\n"):
         """Post as `agent` over `comments`. Returns gh's argument lines and the comment it wrote."""
         with tempfile.TemporaryDirectory() as tmp:
-            path = fake_gh(tmp, comments)
+            path = fake_gh(tmp, comments, test=self)
             (Path(tmp) / "report.md").write_text(report, encoding="utf-8")
             result = run_script(reusable_step(self.POST), tmp, PATH=path, FAKE=tmp, RUNNER_TEMP=tmp, REPO="o/r",
                                 PR="7", GH_TOKEN="", HEAD_SHA="abc123", AGENT_NAME=agent, STANDARDS_LOADED="true")
@@ -514,7 +514,7 @@ class TheAgentsCommentsStayApart(unittest.TestCase):
     def fetch(self, comments, names, head="abc123"):
         """Run the grade job's fetch over `comments`. Returns its result, the reports and the kept comments."""
         with tempfile.TemporaryDirectory() as tmp:
-            path = fake_gh(tmp, comments)
+            path = fake_gh(tmp, comments, test=self)
             result = run_script(reusable_step(self.FETCH), tmp, PATH=path, FAKE=tmp, RUNNER_TEMP=tmp, REPO="o/r",
                                 PR="7", GH_TOKEN="", HEAD_SHA=head, AGENT_NAMES=names)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

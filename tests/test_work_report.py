@@ -93,7 +93,7 @@ class Report(unittest.TestCase):
         self.bin = Path(tmp.name).resolve() / "bin"
         self.bin.mkdir()
         fake = self.bin / "gh"
-        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
+        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), test=self)
         patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + SYSTEM_PATH})
         patcher.start()
         self.addCleanup(patcher.stop)

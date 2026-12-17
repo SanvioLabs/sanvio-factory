@@ -2222,7 +2222,7 @@ class TestAPass(unittest.TestCase):
         # codex is the same stand-in under the name loop.json can give, found on PATH as the real one would be.
         for name, body in (("gh", GH), ("agent", AGENT), ("codex", AGENT), ("tmux", TMUX)):
             path = bin_dir / name
-            stand_ins.install(path.parent, path.name, body)
+            stand_ins.install(path.parent, path.name, body, test=self)
         self.origin = tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         self.work = tmp / "work"
@@ -2595,7 +2595,7 @@ class TestAPass(unittest.TestCase):
     def claude_agents(self):
         """The claude stand-in on PATH, as the build and reader agents."""
         claude = Path(self.tmp.name) / "bin" / "claude"
-        stand_ins.install(claude.parent, claude.name, AGENT)
+        stand_ins.install(claude.parent, claude.name, AGENT, test=self)
         self.cfg.update(agent="claude -p --permission-mode acceptEdits", reader_agent="claude -p")
 
     def settings_for(self, step):
@@ -2695,7 +2695,7 @@ class TestAPass(unittest.TestCase):
         """retro on, both agents the claude stand-in, a pass after one failed round, and with logged the
         made-up session log as the build's and, under its own record ids, the review's."""
         claude = Path(self.tmp.name) / "bin" / "claude"
-        stand_ins.install(claude.parent, claude.name, AGENT)
+        stand_ins.install(claude.parent, claude.name, AGENT, test=self)
         self.cfg.update(agent="claude -p --permission-mode acceptEdits", reader_agent="claude -p", retro=True)
         (self.state / "fix-once").write_text("", encoding="utf-8")
         transcripts = Path(self.tmp.name) / "transcripts"
@@ -3085,7 +3085,7 @@ class TestAPass(unittest.TestCase):
 
     def test_the_start_up_names_each_agent_whose_tokens_the_budget_cant_count(self):
         claude = Path(self.tmp.name) / "bin" / "claude"
-        stand_ins.install(claude.parent, claude.name, AGENT)
+        stand_ins.install(claude.parent, claude.name, AGENT, test=self)
         self.cfg.update(agent="codex", reader_agent="claude", max_issue_tokens=1)
         self.go()
         warned = [l for l in self.lines() if l.split()[2] == "WARN"]
@@ -3095,7 +3095,7 @@ class TestAPass(unittest.TestCase):
 
     def test_a_claude_command_line_is_counted_but_one_that_chose_text_is_named(self):
         claude = Path(self.tmp.name) / "bin" / "claude"
-        stand_ins.install(claude.parent, claude.name, AGENT)
+        stand_ins.install(claude.parent, claude.name, AGENT, test=self)
         self.cfg.update(agent="claude -p --permission-mode acceptEdits", reader_agent="claude -p", max_issue_tokens=1)
         self.go()
         self.assertEqual([l for l in self.lines() if l.split()[2] == "WARN"], [])
@@ -3220,7 +3220,7 @@ class TestAPass(unittest.TestCase):
 
     def test_an_ollama_reader_with_no_init_event_records_the_model_its_setting_names(self):
         ollama = Path(self.tmp.name) / "bin" / "ollama"
-        stand_ins.install(ollama.parent, ollama.name, AGENT)
+        stand_ins.install(ollama.parent, ollama.name, AGENT, test=self)
         self.cfg.update(reader_agent="ollama:qwen3:8b")
         self.go()
         entries = json.loads((self.work / ".loop" / "issue-12" / "usage.json").read_text(encoding="utf-8"))
@@ -3254,7 +3254,7 @@ class TestAPass(unittest.TestCase):
             "    import shutil\n"
             "    shutil.copy(os.path.join({!r}, sys.argv[sys.argv.index('--agent') + 1] + '.json'),\n"
             "                os.path.join(os.environ['LOOP_TEST_STATE'], 'kiro-agent.json'))\n"
-            "prompt = sys.stdin.read()\n").format(str(agents)), 1))
+            "prompt = sys.stdin.read()\n").format(str(agents)), 1), test=self)
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "kiro_guard.py").write_text("", encoding="utf-8")
@@ -3381,7 +3381,7 @@ class TestAPass(unittest.TestCase):
             "                      'reasoning': 10, 'cache': {'read': 20, 'write': 30}}}}]\n"
             "        real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
             "        real.flush()\n"
-            "    atexit.register(emit)\n"), 1))
+            "    atexit.register(emit)\n"), 1), test=self)
         hooks = self.work / ".claude" / "hooks"
         (hooks / "opencode_guard").mkdir(parents=True, exist_ok=True)
         (hooks / "opencode_guard" / "server.js").write_text("", encoding="utf-8")
@@ -3568,7 +3568,7 @@ class TestAPass(unittest.TestCase):
             "        _g_real.write('    __( O)>  goose is ready\\n')\n"
             "        _g_real.write(''.join(json.dumps(e) + '\\n' for e in events))\n"
             "        _g_real.flush()\n"
-            "    atexit.register(_g_emit)\n"), 1))
+            "    atexit.register(_g_emit)\n"), 1), test=self)
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "goose_guard.py").write_text("", encoding="utf-8")
@@ -3734,7 +3734,7 @@ class TestAPass(unittest.TestCase):
             "            open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w').write(json.dumps({\n"
             "                'modelMetrics': {'m': {'usage': {'inputTokens': tokens + 20, 'outputTokens': 50,\n"
             "                                                 'cacheReadTokens': 20, 'cacheWriteTokens': 0}}}}))\n"
-            "    atexit.register(_cp_emit)\n"), 1))
+            "    atexit.register(_cp_emit)\n"), 1), test=self)
         hooks = self.work / ".claude" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         (hooks / "copilot_guard.py").write_text("", encoding="utf-8")
@@ -5279,7 +5279,7 @@ class TestAPass(unittest.TestCase):
     def test_a_refused_commit_blocks_the_issue_before_the_tests_run(self):
         # Hooks are off for the loop's commit, so a signing program that says no stands in.
         signer = Path(self.tmp.name) / "signer"
-        stand_ins.install(signer.parent, signer.name, "#!/bin/sh\necho SIGNER-SAID-NO >&2\nexit 1\n")
+        stand_ins.install(signer.parent, signer.name, "#!/bin/sh\necho SIGNER-SAID-NO >&2\nexit 1\n", test=self)
         git(self.work, "config", "commit.gpgSign", "true")
         git(self.work, "config", "gpg.program", str(signer))
         self.go()
@@ -9493,7 +9493,7 @@ class TestSubmoduleSafe(unittest.TestCase):
             self.plain(self.factory, *args)
         self.marker = self.root / "ran"
         trap = self.root / "trap.sh"
-        stand_ins.install(trap.parent, trap.name, "#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(self.marker))
+        stand_ins.install(trap.parent, trap.name, "#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(self.marker), test=self)
         # The repository a command leaves: its own fsmonitor, and a clean filter its .gitattributes names for a
         # file changed since it was staged there to the same size, so a git status inside it has to run the filter
         # to compare it, and runs the trap.
@@ -9705,7 +9705,7 @@ class TestSubmoduleSafe(unittest.TestCase):
         stand_ins.install(claude.parent, claude.name, "#!{}\nimport json, subprocess\n"
                           "done = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
                           "open({!r}, 'w').write(json.dumps([done.returncode, done.stdout]))\n"
-                          "print('done')\n".format(sys.executable, str(said)))
+                          "print('done')\n".format(sys.executable, str(said)), test=self)
         self.lp.cfg[which] = "claude -p"
         return said
 
@@ -10375,7 +10375,7 @@ class TestSandbox(unittest.TestCase):
                      ["worktree", "add", "-q", "-b", "loop/issue-1", str(tree)]):
             subprocess.run(["git"] + args, cwd=str(root), env=env, check=True, capture_output=True)
         marker, trap = self.root / "ran", self.root / "trap.sh"
-        stand_ins.install(trap.parent, trap.name, "#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(marker))
+        stand_ins.install(trap.parent, trap.name, "#!/bin/sh\necho ran >> '{}'\nexit 1\n".format(marker), test=self)
         # What the command leaves: a repository with its own fsmonitor and a clean filter for a file changed to the
         # same size since it was staged there, a .gitmodules that would override diff.ignoreSubmodules, and the
         # submodule entry in the worktree's index.
@@ -10967,7 +10967,7 @@ class TestSandboxStrict(unittest.TestCase):
         # profile, so this runs where a nested sandbox-exec can't, as inside the loop's own sandbox.
         factory, own, tree = self.factory_project()
         stub = self.root / "sandbox-exec"
-        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n')
+        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n', test=self)
         pid_file = tree / "bg.pid"
 
         def kill_it():
@@ -10994,7 +10994,7 @@ class TestSandboxStrict(unittest.TestCase):
         # between add_all()'s look at the index and its git add. The stand-in sandbox-exec, as above.
         factory, own, tree = self.factory_project()
         stub = self.root / "sandbox-exec"
-        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n')
+        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n', test=self)
         pid_file = tree / "bg.pid"
 
         def kill_it():
@@ -11036,7 +11036,7 @@ class TestSandboxStrict(unittest.TestCase):
         import pty
         factory, own, tree = self.factory_project()
         stub = self.root / "sandbox-exec"
-        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n')
+        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n', test=self)
         for strict in (False, True):
             with self.subTest(strict=strict):
                 master, slave = pty.openpty()
@@ -13376,7 +13376,7 @@ class TestProject(unittest.TestCase):
         # The stand-in agent as claude, the name the project's loop.json gives, so the build gets the guard.
         for name, body in (("gh", GH), ("claude", AGENT)):
             path = bin_dir / name
-            stand_ins.install(path.parent, path.name, body)
+            stand_ins.install(path.parent, path.name, body, test=self)
         self.harness = tmp / "harness"
         (self.harness / "steering").mkdir(parents=True)
         (self.harness / ".claude" / "hooks").mkdir(parents=True)
@@ -14116,7 +14116,7 @@ class TestProject(unittest.TestCase):
 
     def test_an_agent_other_than_claude_is_never_stopped(self):
         builder = Path(self.tmp.name) / "bin" / "builder"
-        stand_ins.install(builder.parent, builder.name, BUDGET_AGENT)
+        stand_ins.install(builder.parent, builder.name, BUDGET_AGENT, test=self)
         (self.state / "events-build").write_text("3", encoding="utf-8")
         self.budget_run(max_issue_tokens=150, agent="builder")
         self.assertTrue((self.state / "LATE-build").exists())
@@ -14626,7 +14626,7 @@ class ReviewFixture:
         # The reader is named claude: review mode runs only a reader it can confine.
         for name, body in (("gh", REVIEW_GH), ("claude", REVIEW_AGENT)):
             path = self.bin / name
-            run = stand_ins.install(path.parent, path.name, body)
+            run = stand_ins.install(path.parent, path.name, body, test=self)
             if name == "claude":
                 self.claude = str(run)  # what runs it: on Windows its .exe, which a path is never given
         origin = tmp / "origin.git"
@@ -14684,7 +14684,7 @@ class ReviewFixture:
         path = self.bin / name / "claude"
         path.parent.mkdir()
         # By the path install() returns: on Windows, only its .exe runs (#1052).
-        self.cfg["reader_agent"] = str(stand_ins.install(path.parent, path.name, body)) + " -p"
+        self.cfg["reader_agent"] = str(stand_ins.install(path.parent, path.name, body, test=self)) + " -p"
 
     def list_prs(self, *rows):
         self.prs = list(rows)
@@ -15457,7 +15457,7 @@ class TestReview(ReviewFixture, unittest.TestCase):
         self.cfg["reader_agent"] = "codex exec"
         path = self.bin / "second" / "claude"
         path.parent.mkdir()
-        run = stand_ins.install(path.parent, path.name, REVIEW_AGENT)  # on Windows, its .exe (#1052)
+        run = stand_ins.install(path.parent, path.name, REVIEW_AGENT, test=self)  # on Windows, its .exe (#1052)
         self.cfg["review_agent"] = str(run) + " -p --model other --tools Bash,Read"
         sha = self.push(7, "thing.txt")
         self.list_prs(self.pr(7, sha))
@@ -15480,7 +15480,7 @@ class TestReview(ReviewFixture, unittest.TestCase):
     def named_reader(self, name):
         """The stand-in reader under a name loop.json can give, found on PATH as the real one would be."""
         path = self.bin / name
-        stand_ins.install(path.parent, path.name, REVIEW_AGENT)
+        stand_ins.install(path.parent, path.name, REVIEW_AGENT, test=self)
 
     def test_a_named_ollama_reviews_a_pull_request_as_it_is_since_it_has_no_tools(self):
         self.named_reader("ollama")
@@ -17625,7 +17625,7 @@ class TestCallerSandbox(unittest.TestCase):
         (home / "notes.txt").write_text("made-up home text\n", encoding="utf-8")
         (home / ".ssh" / "key").write_text("x", encoding="utf-8")
         tool = home / ".pyenv" / "bin" / "tool"
-        stand_ins.install(tool.parent, tool.name, "#!/bin/sh\necho tool-ok\n")
+        stand_ins.install(tool.parent, tool.name, "#!/bin/sh\necho tool-ok\n", test=self)
         git = {"GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(home)}
         env = dict(os.environ, **git)
         for args in (["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
@@ -18346,7 +18346,7 @@ class TestHeldCommands(unittest.TestCase):
         for folder in (own, tree):
             folder.mkdir(parents=True)
         stub = self.root / "sandbox-exec"
-        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n')
+        stand_ins.install(stub.parent, stub.name, '#!/bin/sh\nshift 2\nexec "$@"\n', test=self)
         return loop.Loop(factory, dict(loop.DEFAULTS, sandbox_strict=True), project=own), tree, stub
 
     def test_a_command_whose_session_isnt_confirmed_empty_fails_and_no_git_runs_in_its_tree(self):
@@ -19105,7 +19105,7 @@ class TestAgentEscapes(unittest.TestCase):
         stand_ins.install(path.parent, path.name, "#!{}\nimport json, sys, time\nprint({!r}, flush=True)\ntime.sleep({})\n"
                         "print({!r}, flush=True)\nprint({!r}, flush=True)\n".format(
                             sys.executable, json.dumps(lines[0]), pause, json.dumps(lines[1]) if ends else "",
-                            json.dumps(lines[2])))
+                            json.dumps(lines[2])), test=self)
         return str(path)
 
     @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
@@ -25381,7 +25381,7 @@ class TestGitHubTokenCommand(unittest.TestCase):
         self.cfg["github_token_command"] = "{} {} {}".format(
             shlex.quote(sys.executable), shlex.quote(str(command)), MINTED)
         spy = tmp / "bin" / "git"
-        stand_ins.install(spy.parent, spy.name, GIT_SPY.replace("REAL", repr(shutil.which("git"))))
+        stand_ins.install(spy.parent, spy.name, GIT_SPY.replace("REAL", repr(shutil.which("git"))), test=self)
         # origin here is a bare folder, not https://github.com: the config check has its own tests below.
         remote = mock.patch.object(loop.Loop, "token_config_problem", return_value=None)
         remote.start()

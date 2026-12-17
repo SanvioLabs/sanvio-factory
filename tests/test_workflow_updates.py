@@ -151,7 +151,7 @@ class Fixture(unittest.TestCase):
             "#!/usr/bin/env python3\nimport subprocess, sys\n"
             "with open({log!r}, 'a', encoding='utf-8', newline='\\n') as out:\n"
             "    out.write(''.join(arg + '\\x1f' for arg in sys.argv[1:]) + '\\n')\n"
-            "sys.exit(subprocess.call([{real!r}] + sys.argv[1:]))\n").format(log=str(log), real=real))
+            "sys.exit(subprocess.call([{real!r}] + sys.argv[1:]))\n").format(log=str(log), real=real), test=self)
         return str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), log
 
     def calls(self, log):

@@ -43,7 +43,7 @@ class FactoryCli(unittest.TestCase):
         skill(self.root, "plain", "headless-tools: Read\n")
         fake = tmp / "fakebin"
         fake.mkdir()
-        stand_ins.install(fake, "claude", FAKE_CLAUDE)
+        stand_ins.install(fake, "claude", FAKE_CLAUDE, test=self)
         self.elsewhere = tmp / "elsewhere"
         self.elsewhere.mkdir()
         self.record = tmp / "record"
@@ -89,7 +89,7 @@ class FactoryCli(unittest.TestCase):
     def test_under_git_bash_the_skill_s_slash_is_doubled_so_it_reaches_claude_as_one(self):
         # Git bash passes // as /, and would turn a lone /x into a Windows path for claude.exe.
         uname = Path(self.dir.name).resolve() / "fakebin" / "uname"
-        stand_ins.install(uname.parent, uname.name, "#!/bin/sh\necho MINGW64_NT-10.0-26100\n")
+        stand_ins.install(uname.parent, uname.name, "#!/bin/sh\necho MINGW64_NT-10.0-26100\n", test=self)
         result = self.run_harness("x", "a")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.recorded()[2:4], ["-p", "//x a"])

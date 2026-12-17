@@ -650,7 +650,7 @@ class Draft(Drafted):
         self.git("checkout", "-q", "main")
         self.git("branch", "-q", "-D", branch())
         agent = self.tmp / "fake-agent"
-        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable))  # its .exe on Windows
+        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable), test=self)  # its .exe on Windows
         self.log = self.tmp / "agent.json"
         self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
 
@@ -1074,7 +1074,7 @@ class Voted(Drafted):
                                                  "- Good: Going well\n- Hard: Going badly\n", encoding="utf-8")
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        stand_ins.install(self.bin, "gh", FAKE_GH)
+        stand_ins.install(self.bin, "gh", FAKE_GH, test=self)
         self.said({})
         self.env = {"SANVIO_PULSE_FOLDER": str(self.pulse), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
         self.tomorrow = (date.today() + timedelta(days=1)).isoformat()

@@ -1,11 +1,14 @@
-"""Commands the tests stand in for, such as gh, claude or tmux, that run on every OS (#1052).
+"""Commands the tests stand in for, such as gh, claude or tmux (#1052).
 
-A stand-in is a short Python script put first on PATH. macOS and Linux run it by its #! line. Windows doesn't:
-a process is started from a .exe, so a call to gh there found the real gh.exe instead, or nothing. install()
-writes the script, and on Windows a <name>.exe beside it that runs it with this Python, built by the same
-launcher pip uses for a package's console scripts. A stand-in written for /bin/sh runs there through Git's
-bash, from a Python script that launcher can make a .exe of, and a test installing one where there's no such
-bash is skipped, saying so.
+A stand-in is a short script put first on PATH, which macOS and Linux run by its #! line. Windows doesn't: a
+program there is started from a .exe, and this repo builds none, since an unsigned .exe named like a well-known
+tool, made in a temp folder and run, is what endpoint security on a company machine stops (Pat, 2026-12-17).
+
+So gh, which every script starts through loop.gh_argv() (#1059), stands in through SANVIO_GH_STANDIN instead:
+install(folder, "gh", source, test) names the stand-in there until that test ends, on every OS, so macOS runs
+the path Windows does. A gh written for /bin/sh is run by a Python wrapper, through bash. The script stays on
+PATH as well, for a shell line that starts gh by name, which Git's bash finds on Windows too. Any other stand-in
+on Windows is only a script: a test that starts one by name there skips, through skip_on_windows().
 
 bash() is the bash a test runs a skill's shell command with. On Windows, a bare "bash" starts WSL's
 System32\\bash.exe, which CreateProcess finds before PATH and whose errors come back in UTF-16, so it is Git's
@@ -21,6 +24,7 @@ import sys
 import time
 import unittest
 from pathlib import Path, PureWindowsPath
+from unittest import mock
 
 PYTHON_SHEBANGS = ("#!/usr/bin/env python3", "#!/usr/bin/env python", "#!/usr/bin/python3")
 
@@ -79,57 +83,49 @@ def command_line(*words, windows=None):
     windows = os.name == "nt" if windows is None else windows
     return subprocess.list2cmdline([str(w) for w in words]) if windows else " ".join(shlex.quote(str(w)) for w in words)
 
-def install(folder, name, source):
-    """Write the stand-in folder/name from source and make it runnable. The path to run it by: the script itself,
-    or on Windows the .exe beside it. A name on PATH finds either."""
+
+GH_STANDIN = "SANVIO_GH_STANDIN"  # scripts/loop.py's GH_STANDIN (#1059): the file its gh_argv() runs for gh
+
+
+def install(folder, name, source, test=None):
+    """Write the stand-in folder/name from source, make it runnable by its #! line, and return its path.
+
+    For gh, test is the TestCase it stands in for: SANVIO_GH_STANDIN names it, or a Python wrapper that runs a
+    shell one, until that test ends. A gh with no test is refused, so no test can forget the variable and reach
+    the real gh on Windows."""
     path = Path(folder) / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(source, encoding="utf-8")
+    path.write_bytes(source.encode("utf-8"))  # bytes, so no \r reaches a shell
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    if os.name != "nt":
-        return path
-    if not python_script(source):
-        source = shell_wrapper(path, source, bash())
-        path.write_text(source, encoding="utf-8")
-    elif not source.startswith(PYTHON_SHEBANGS):
-        # A #! naming a Python by its path: pip's launcher knows a python only by the shebangs it expects, and
-        # runs sys.executable either way.
-        source = PYTHON_SHEBANGS[0] + "\n" + source.split("\n", 1)[1] if "\n" in source else PYTHON_SHEBANGS[0]
-        path.write_text(source, encoding="utf-8")
-    return launcher(path, source)
+    if name == "gh":
+        if test is None:
+            raise TypeError("install(folder, \"gh\", source, test): a gh stand-in needs its test, to name it in "
+                            + GH_STANDIN)
+        runs = path
+        if not python_script(source):
+            runs = path.parent / "gh-standin.py"
+            runs.write_text(shell_wrapper(path, source, bash()), encoding="utf-8")
+        patcher = mock.patch.dict(os.environ, {GH_STANDIN: str(runs)})
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return path
 
 
 def shell_wrapper(path, source, shell):
-    """For a shell stand-in on Windows: source goes to path.sh, and what comes back is a Python script that runs
-    it with shell, passing its arguments, stdin and exit code through, which launcher() can make a .exe of."""
+    """A Python script that runs the shell stand-in source with shell, passing its arguments, stdin and exit code
+    through. source also goes to path.sh, as bytes, so no \r reaches the shell."""
     script = Path(str(path) + ".sh")
-    script.write_bytes(source.encode("utf-8"))  # bytes, so no \r reaches bash
+    script.write_bytes(source.encode("utf-8"))
     return ("#!/usr/bin/env python3\nimport subprocess\nimport sys\n"
             "sys.exit(subprocess.call([{!r}, {!r}] + sys.argv[1:]))\n").format(str(shell), str(script))
 
 
-def launcher(path, source=None):
-    """On Windows, path.exe, which runs the Python script at path with sys.executable. Raises unittest.SkipTest
-    for a script that isn't Python, or where pip's launcher isn't there to build one."""
-    source = path.read_text(encoding="utf-8") if source is None else source
-    if not python_script(source):
-        raise unittest.SkipTest("{} is a shell script, which Windows can't run as a command".format(path.name))
-    try:
-        from pip._vendor.distlib.scripts import ScriptMaker
-    except ImportError:
-        raise unittest.SkipTest("pip's script launcher isn't installed, so {} can't stand in on Windows".format(
-            path.name))
-    maker = ScriptMaker(str(path.parent), str(path.parent))
-    maker.executable = sys.executable
-    maker.variants = {""}
-    maker.clobber = True
-    # The script and its .exe share a folder, so without force it sees the script as up to date and makes nothing.
-    maker.force = True
-    made = maker.make(path.name)
-    exe = [Path(one) for one in made if one.lower().endswith(".exe")]
-    if not exe:
-        raise unittest.SkipTest("pip's script launcher made no .exe for {}".format(path.name))
-    return exe[0]
+def skip_on_windows(name, windows=None):
+    """Skip the test calling this on Windows, where the stand-in for name can't be started by name: it would need
+    a .exe, which this repo doesn't build (#1052)."""
+    if (os.name == "nt") if windows is None else windows:
+        raise unittest.SkipTest("on Windows a stand-in for {} would need a built .exe, which the tests don't make "
+                                "(#1052)".format(name))
 
 
 def windows_bash(path_value, system_root, git_exec_path):

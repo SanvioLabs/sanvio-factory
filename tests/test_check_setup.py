@@ -174,7 +174,7 @@ class SetupCheck(unittest.TestCase):
             (bin_dir / "git").symlink_to(shutil.which("git"))
         if script is not None:
             gh = bin_dir / "gh"
-            stand_ins.install(gh.parent, gh.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script))
+            stand_ins.install(gh.parent, gh.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script), test=self)
         os.environ["PATH"] = os.pathsep.join(folders)
 
     def assert_no_token(self, result):
@@ -550,7 +550,7 @@ class AzureDevOpsFixture(unittest.TestCase):
         """An az that records its arguments in az.args and then runs script."""
         self.az = self.root / "bin" / "az"
         self.az.parent.mkdir(exist_ok=True)
-        run = stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
+        run = stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script), test=self)
         # What runs it: on Windows the .exe, since a path is never given one.
         self.which = lambda name: (str(run) if name == "az" and self.az.exists()
                                    else "/usr/bin/npx" if name == "npx" else None)
@@ -949,7 +949,7 @@ class Mods(unittest.TestCase):
 
     def stand_in(self, script):
         claude = self.bin / "claude"
-        stand_ins.install(claude.parent, claude.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script))
+        stand_ins.install(claude.parent, claude.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script), test=self)
 
     def listed(self, *entries):
         path = self.tmp / "plugins.json"

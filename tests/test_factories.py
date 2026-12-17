@@ -191,7 +191,7 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         record = self.root / "gh-calls"
-        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n")
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + shlex.quote(str(record)) + "\nexit 1\n", test=self)
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -275,7 +275,7 @@ class Steps(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n", test=self)
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
                               capture_output=True, text=True, env=env, encoding="utf-8")
@@ -413,7 +413,7 @@ class Commits(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         calls = self.root / "gh-calls"
-        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n")
+        stand_ins.install(bin_dir, "gh", "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\n", test=self)
         env = dict(ISOLATED, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "factories.py"), "steps", "--root", str(self.root)],
                               capture_output=True, text=True, env=env, encoding="utf-8")
@@ -504,7 +504,7 @@ class FakeGh(unittest.TestCase):
         (self.home / "responses.json").write_text("[]", encoding="utf-8")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        stand_ins.install(bin_dir, "gh", FAKE_GH)
+        stand_ins.install(bin_dir, "gh", FAKE_GH, test=self)
         env = mock.patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
                                            "FAKE_GH_HOME": str(self.home)})
         env.start()
@@ -2554,7 +2554,7 @@ class Checks(Reviewing):
                 log = bin_ / "log"
                 log.write_text("", encoding="utf-8")
                 stand_ins.install(bin_, "gh", '#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
-                                         .format(base, shlex.quote(log.as_posix())))
+                                         .format(base, shlex.quote(log.as_posix())), test=self)
                 done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False,
                                       env=dict(os.environ, PATH=str(bin_) + os.pathsep + os.environ["PATH"]), encoding="utf-8")
                 self.assertEqual(log.read_text(encoding="utf-8").split(), ["pr", "merge", "31", "-R", "o/r",

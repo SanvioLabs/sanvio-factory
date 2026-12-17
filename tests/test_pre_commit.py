@@ -59,7 +59,7 @@ class PreCommitHook(unittest.TestCase):
         answer = "echo {}\nexit {}\n".format(said, code)
         if public:
             answer = 'case "$*" in *{}*) echo PUBLIC; exit 0 ;; esac\n'.format(public) + answer
-        stand_ins.install(gh.parent, gh.name, "#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer))
+        stand_ins.install(gh.parent, gh.name, "#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer), test=self)
         self.addCleanup(shutil.rmtree, folder, True)
         return {"PATH": str(folder) + os.pathsep + os.environ["PATH"]}, folder / "gh.log"
 
