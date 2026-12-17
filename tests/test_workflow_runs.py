@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflow_runs.py"
@@ -648,8 +650,7 @@ class Draft(Drafted):
         self.git("checkout", "-q", "main")
         self.git("branch", "-q", "-D", branch())
         agent = self.tmp / "fake-agent"
-        agent.write_text(FAKE_AGENT.format(python=sys.executable), encoding="utf-8")
-        agent.chmod(0o755)
+        stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable))
         self.log = self.tmp / "agent.json"
         self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
 

@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -91,8 +93,7 @@ class Report(unittest.TestCase):
         self.bin = Path(tmp.name).resolve() / "bin"
         self.bin.mkdir()
         fake = self.bin / "gh"
-        fake.write_text(GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), encoding="utf-8")
-        fake.chmod(0o755)
+        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
         patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + SYSTEM_PATH})
         patcher.start()
         self.addCleanup(patcher.stop)

@@ -14,6 +14,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_setup  # noqa: E402 (the import needs scripts/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 # Keep the person's own git config out of these repos, so an unset key is unset.
 ISOLATED = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -166,8 +168,7 @@ class SetupCheck(unittest.TestCase):
         (bin_dir / "git").symlink_to(shutil.which("git"))
         if script is not None:
             gh = bin_dir / "gh"
-            gh.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script), encoding="utf-8")
-            gh.chmod(0o755)
+            stand_ins.install(gh.parent, gh.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script))
         os.environ["PATH"] = str(bin_dir)
 
     def assert_no_token(self, result):
@@ -543,8 +544,7 @@ class AzureDevOpsFixture(unittest.TestCase):
         """An az that records its arguments in az.args and then runs script."""
         self.az = self.root / "bin" / "az"
         self.az.parent.mkdir(exist_ok=True)
-        self.az.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script), encoding="utf-8")
-        self.az.chmod(0o755)
+        stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
         self.which = lambda name: (str(self.az) if name == "az" and self.az.exists()
                                    else "/usr/bin/npx" if name == "npx" else None)
 
@@ -942,8 +942,7 @@ class Mods(unittest.TestCase):
 
     def stand_in(self, script):
         claude = self.bin / "claude"
-        claude.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script), encoding="utf-8")
-        claude.chmod(0o755)
+        stand_ins.install(claude.parent, claude.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script))
 
     def listed(self, *entries):
         path = self.tmp / "plugins.json"

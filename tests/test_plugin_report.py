@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "plugin_report.py"
@@ -33,8 +35,7 @@ def run(args=(), stdout=None, path=None):
         bin_dir.mkdir()
         if stdout is not None:
             fake = bin_dir / "claude"
-            fake.write_text("#!{}\nimport sys\nsys.stdout.write({!r})\n".format(sys.executable, stdout), encoding="utf-8")
-            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            stand_ins.install(fake.parent, fake.name, "#!{}\nimport sys\nsys.stdout.write({!r})\n".format(sys.executable, stdout))
         env = dict(os.environ, PATH=path if path is not None else str(bin_dir))
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
                               timeout=60, env=env, encoding="utf-8")

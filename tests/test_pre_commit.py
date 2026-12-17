@@ -2,9 +2,12 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / ".githooks" / "pre-commit"
@@ -56,8 +59,7 @@ class PreCommitHook(unittest.TestCase):
         answer = "echo {}\nexit {}\n".format(said, code)
         if public:
             answer = 'case "$*" in *{}*) echo PUBLIC; exit 0 ;; esac\n'.format(public) + answer
-        gh.write_text("#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer), encoding="utf-8")
-        gh.chmod(0o755)
+        stand_ins.install(gh.parent, gh.name, "#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer))
         self.addCleanup(shutil.rmtree, folder, True)
         return {"PATH": str(folder) + os.pathsep + os.environ["PATH"]}, folder / "gh.log"
 

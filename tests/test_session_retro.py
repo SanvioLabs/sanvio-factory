@@ -364,3 +364,32 @@ class Classify(Kept):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrivateWithoutPosixCalls(unittest.TestCase):
+    """#1052: Windows has no os.O_NOFOLLOW, and no os.fchmod before Python 3.13. A private copy still never
+    follows a link there, and still writes."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        saved = {name: getattr(os, name) for name in ("O_NOFOLLOW", "fchmod") if hasattr(os, name)}
+        for name in saved:
+            delattr(os, name)
+        self.addCleanup(lambda: [setattr(os, name, value) for name, value in saved.items()])
+
+    def test_it_writes_the_copy(self):
+        session_retro.write_private(self.folder / "copy.jsonl", "line\n")
+        self.assertEqual((self.folder / "copy.jsonl").read_text(encoding="utf-8"), "line\n")
+
+    def test_a_link_where_the_copy_goes_is_refused_and_its_target_left_alone(self):
+        target = self.folder / "elsewhere.txt"
+        target.write_text("theirs", encoding="utf-8")
+        try:
+            (self.folder / "copy.jsonl").symlink_to(target)
+        except OSError:
+            self.skipTest("this machine can't make a symlink")
+        with self.assertRaises(OSError):
+            session_retro.write_private(self.folder / "copy.jsonl", "line\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "theirs")

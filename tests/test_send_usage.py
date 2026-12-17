@@ -12,6 +12,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
@@ -309,8 +311,7 @@ class ClaudeLogin(unittest.TestCase):
         folder = self.folder()
         exe = folder / "claude"
         (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
-        exe.write_text("#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json", code), encoding="utf-8")
-        exe.chmod(0o755)
+        stand_ins.install(exe.parent, exe.name, "#!/bin/sh\ncat '{}'\nexit {}\n".format(folder / "status.json", code))
         return str(exe)
 
     def login(self, status):

@@ -20,6 +20,8 @@ import dashboard_data  # noqa: E402 (needs scripts/ on the path first)
 import token_report  # noqa: E402 (same reason)
 from log_chain import link  # noqa: E402 (same reason)
 from usage_report import log_path  # noqa: E402 (same reason)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 TODAY = datetime.date(2026, 10, 27)
 SINCE = "2026-10-15"
@@ -66,8 +68,7 @@ def fake_gh(folder, script):
     """A gh in folder that runs the shell script given, for PATH to find instead of the real one."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "gh"
-    path.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
-    path.chmod(0o755)
+    stand_ins.install(path.parent, path.name, "#!/bin/sh\n" + script + "\n")
 
 # A stand-in for gh, found on PATH. It logs each call, answers pr list from prs-<state>.json for its
 # --state, or prs.json when there's none ([] when neither is there), hand_finishes's api graphql for an issue's
@@ -146,8 +147,7 @@ class Factory(unittest.TestCase):
     def answer_gh(self):
         """Put GH in place of the gh that fails, answering from files in self.bin and logging each call there."""
         fake = self.bin / "gh"
-        fake.write_text(GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), encoding="utf-8")
-        fake.chmod(0o755)
+        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
 
     def fill(self):
         write(self.root, ".loop/issue-7/usage.json", [
@@ -811,8 +811,7 @@ class HandFinishes(Factory):
     def setUp(self):
         super().setUp()
         fake = self.bin / "gh"
-        fake.write_text(CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), encoding="utf-8")
-        fake.chmod(0o755)
+        stand_ins.install(fake.parent, fake.name, CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
         lines(self.root, ".loop/history.jsonl", [
             finished(5, "2026-10-01T10:00:00", "blocked", tokens=100, cost=1.0),  # before SINCE, still summed
             finished(6, "2026-10-21T10:00:00", "blocked", tokens=50, cost=0.5),
@@ -1452,6 +1451,8 @@ class Conversations(Factory):
 
     def setUp(self):
         super().setUp()
+        if not hasattr(time, "tzset"):
+            self.skipTest("these set the machine's time zone with time.tzset, which Windows doesn't have")
         # West of UTC, where an evening's replies carry tomorrow's UTC date, whatever the machine's zone.
         zone = os.environ.get("TZ")
         os.environ["TZ"] = "America/Los_Angeles"

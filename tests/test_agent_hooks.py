@@ -15,6 +15,8 @@ HOOKS = ROOT / ".claude" / "hooks"
 sys.path.insert(0, str(HOOKS))
 import guard  # noqa: E402 (the import needs .claude/hooks/ on the path first)
 import session_start  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 
 # A folder no repo holds, for a guard run as a person's session: the suite may itself run inside a loop
@@ -1410,8 +1412,7 @@ def without_claude(folder, env=None):
     repo says it couldn't check the mods at once, and never runs the real claude (#658)."""
     env = dict(os.environ if env is None else env)
     stand_in = Path(folder) / "claude"
-    stand_in.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    stand_in.chmod(0o755)
+    stand_ins.install(stand_in.parent, stand_in.name, "#!/bin/sh\nexit 1\n")
     env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
     return env
 

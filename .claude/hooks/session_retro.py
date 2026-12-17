@@ -142,9 +142,16 @@ def private_folder(folder):
 
 
 def open_private(path):
-    """path, opened to write over, readable by its owner alone. It never follows a link at path."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)  # a file already there keeps its old mode otherwise
+    """path, opened to write over, readable by its owner alone. It never follows a link at path.
+
+    Windows has no O_NOFOLLOW, and no fchmod before Python 3.13, so there a link at path is refused before the
+    open, and the file's mode is left to the folder's, which private_folder() keeps to its owner (#1052)."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and os.path.islink(path):
+        raise OSError("{} is a link, and a private copy never follows one".format(path))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)  # a file already there keeps its old mode otherwise
     return os.fdopen(fd, "wb")
 
 

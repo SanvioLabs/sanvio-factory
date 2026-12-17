@@ -23,6 +23,8 @@ import loop  # noqa: E402 (same reason)
 
 sys.path.append(str(Path(__file__).resolve().parent))  # last, so nothing here shadows a module in scripts/
 import fake_azure_devops  # noqa: E402 (needs tests/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 
 class AzureOrigin(unittest.TestCase):
@@ -137,8 +139,7 @@ class AzureClient(unittest.TestCase):
         self.state = tmp / "state"
         self.state.mkdir()
         self.az = tmp / "az"
-        self.az.write_text(FAKE_AZ, encoding="utf-8")
-        self.az.chmod(self.az.stat().st_mode | stat.S_IEXEC)
+        stand_ins.install(self.az.parent, self.az.name, FAKE_AZ)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -498,8 +499,7 @@ class OnTheFake:
         self.state.mkdir()
         (self.state / "token").write_text(jwt({"upn": "Pat@Fabrikam.example", "unique_name": "other@example"}), encoding="utf-8")
         az = tmp / "az"
-        az.write_text(FAKE_AZ, encoding="utf-8")
-        az.chmod(az.stat().st_mode | stat.S_IEXEC)
+        stand_ins.install(az.parent, az.name, FAKE_AZ)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -1083,8 +1083,7 @@ class ARun(OnTheFake):
         for name, body in (("claude", test_loop.AGENT),
                            ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
             path = bin_dir / name
-            path.write_text(body, encoding="utf-8")
-            path.chmod(path.stat().st_mode | stat.S_IEXEC)
+            stand_ins.install(path.parent, path.name, body)
         self.harness = tmp / "harness"
         (self.harness / "steering").mkdir(parents=True)
         (self.harness / ".claude" / "hooks").mkdir(parents=True)

@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 import check_setup  # noqa: E402 (the import needs scripts/ on the path first)
 import guard  # noqa: E402 (the same, for .claude/hooks/)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 # A tool name of the server's, as the README writes one in backticks.
 TOOL = re.compile(r"`((?:core|wit|repo|search|work|wiki|pipelines|testplan|advsec)(?:_[a-z_]+)?)`")
@@ -64,8 +66,7 @@ class Example(unittest.TestCase):
         (self.root / "company").mkdir()
         (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
         az = self.root / "az"
-        az.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        az.chmod(0o755)
+        stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n")
         status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(az))
         self.assertEqual(status, "PASS", (line, fix))
 
