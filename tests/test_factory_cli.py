@@ -84,6 +84,15 @@ class FactoryCli(unittest.TestCase):
                                                "--strict-mcp-config",
                                                "--tools", "Read,Grep,Bash", "--allowedTools", PASSED])
 
+    @unittest.skipIf(os.name == "nt", "it stands in a uname for Git bash's; on Windows the real one answers")
+    def test_under_git_bash_the_skill_s_slash_is_doubled_so_it_reaches_claude_as_one(self):
+        # Git bash passes // as /, and would turn a lone /x into a Windows path for claude.exe.
+        uname = Path(self.dir.name).resolve() / "fakebin" / "uname"
+        stand_ins.install(uname.parent, uname.name, "#!/bin/sh\necho MINGW64_NT-10.0-26100\n")
+        result = self.run_harness("x", "a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded()[2:4], ["-p", "//x a"])
+
     def assert_refused(self, *args):
         result = self.run_harness(*args)
         self.assertEqual(result.returncode, 2)
