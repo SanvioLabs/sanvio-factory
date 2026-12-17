@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from unittest import mock
 import sys
 import tempfile
 import unittest
@@ -91,9 +92,16 @@ class NotArmed(Case):
         self.assertIsNone(self.stop(SANVIO_HEADLESS="1"))
 
 
+
+def says_then_fails(text):
+    """A check that prints text then exits 1, in a form both sh and Windows' cmd.exe run: neither ; nor false means
+    the same to both."""
+    return '"{}" -c "print(\'{}\'); raise SystemExit(1)"'.format(sys.executable, text)
+
+
 class Blocks(Case):
     def test_a_failing_check_refuses_the_stop_and_hands_back_its_output(self):
-        self.arm("--check", "echo 3 tests failing; false")
+        self.arm("--check", says_then_fails("3 tests failing"))
         out = self.stop()
         self.assertEqual(out["decision"], "block")
         self.assertIn("3 tests failing", out["reason"])
@@ -128,7 +136,7 @@ class LetsItStop(Case):
         self.assertTrue(self.armed())
 
     def test_no_progress_hands_it_back(self):
-        self.arm("--check", "echo same; false")
+        self.arm("--check", says_then_fails("same"))
         outs = [self.stop() for _ in range(5)]
         self.assertEqual([out.get("decision") for out in outs[:3]], ["block"] * 3)
         self.assertNotIn("decision", outs[3])
@@ -227,3 +235,19 @@ class TheShellCall(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsShell(unittest.TestCase):
+    """On Windows, shell=True is cmd.exe, which exits 1, not 127, for a name it can't find (#1052)."""
+
+    def run_on(self, name, code, output):
+        done = subprocess.CompletedProcess([], code, stdout="", stderr=output)
+        with mock.patch.object(until_done.subprocess, "run", return_value=done), \
+                mock.patch.object(until_done.os, "name", name):
+            return until_done.run_command("x", ".")
+
+    def test_cmd_s_not_found_is_a_check_that_couldnt_run(self):
+        said = "'x' is not recognized as an internal or external command,\noperable program or batch file."
+        self.assertEqual(self.run_on("nt", 1, said)[0], None)
+        self.assertEqual(self.run_on("posix", 1, said)[0], 1)
+        self.assertEqual(self.run_on("nt", 1, "2 tests failed")[0], 1)
