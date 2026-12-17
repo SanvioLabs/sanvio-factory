@@ -14,6 +14,7 @@ bash() is the bash a test runs a skill's shell command with. On Windows, a bare 
 System32\\bash.exe, which CreateProcess finds before PATH and whose errors come back in UTF-16, so it is Git's
 bash instead, or the test is skipped.
 """
+import atexit
 import functools
 import os
 import shlex
@@ -21,6 +22,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path, PureWindowsPath
@@ -45,11 +47,15 @@ WINDOWS_ESSENTIALS = ("SYSTEMROOT", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "
 
 
 def essentials(environ=None, windows=None):
-    """The part of environ a bare test environment keeps so its programs start: WINDOWS_ESSENTIALS on Windows,
-    nothing elsewhere."""
+    """The part of environ a bare test environment keeps so its programs start: WINDOWS_ESSENTIALS on Windows, and
+    on every OS the gh stand-in SANVIO_GH_STANDIN names while a test has one installed, so a script the test starts
+    reaches the stand-in and not the real gh."""
     environ = os.environ if environ is None else environ
     windows = os.name == "nt" if windows is None else windows
-    return {key: environ[key] for key in WINDOWS_ESSENTIALS if key in environ} if windows else {}
+    kept = {key: environ[key] for key in WINDOWS_ESSENTIALS if key in environ} if windows else {}
+    if environ.get(GH_STANDIN):
+        kept[GH_STANDIN] = environ[GH_STANDIN]
+    return kept
 
 
 def remove_tree(path):
@@ -126,6 +132,26 @@ def shell_wrapper(path, source, shell):
     script.write_bytes(source.encode("utf-8"))
     return ("#!/usr/bin/env python3\nimport subprocess\nimport sys\n"
             "sys.exit(subprocess.call([{!r}, {!r}] + sys.argv[1:]))\n").format(str(shell), str(script))
+
+
+@functools.lru_cache(maxsize=None)
+def python3_folder():
+    """A folder holding python3, a shell script that runs this Python, removed when the tests end. On Windows a
+    python3 on PATH is often the Microsoft Store's alias, which only says to install Python."""
+    folder = Path(tempfile.mkdtemp(prefix="python3-"))
+    atexit.register(shutil.rmtree, folder, True)
+    (folder / "python3").write_bytes('#!/bin/sh\nexec "{}" "$@"\n'.format(Path(sys.executable).as_posix()).encode("utf-8"))
+    return folder
+
+
+def shell_env(env, windows=None):
+    """env for a workflow step a test runs with bash(), on top of essentials(): on Windows, its PATH starts with
+    python3_folder(), so the step's python3 is this Python, as it is on the Linux runner the step is written for."""
+    windows = os.name == "nt" if windows is None else windows
+    env = {**essentials(windows=windows), **env}
+    if windows:
+        env["PATH"] = os.pathsep.join(part for part in (str(python3_folder()), env.get("PATH")) if part)
+    return env
 
 
 def skip_on_windows(name, windows=None):

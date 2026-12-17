@@ -301,8 +301,8 @@ class TheReviewJob(unittest.TestCase):
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
                 [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
-                env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
-                     "GITHUB_WORKSPACE": tmp, "FAKE_REPORT": report, **env},
+                env=stand_ins.shell_env({"PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]), "RUNNER_TEMP": tmp,
+                     "GITHUB_WORKSPACE": tmp, "FAKE_REPORT": report, **env}),
                 capture_output=True, text=True, encoding="utf-8")
             return done, (Path(tmp) / "report.json").exists()
 
@@ -349,8 +349,8 @@ class WhatTheAgentCanReach(unittest.TestCase):
             script = self.step(REVIEW).split("run: |\n", 1)[1]
             done = subprocess.run(
                 [stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)], cwd=tmp,
-                env={"PATH": "{}:{}".format(bin_dir, os.environ["PATH"]), "RUNNER_TEMP": tmp,
-                     "GITHUB_WORKSPACE": tmp, **token}, capture_output=True, text=True, encoding="utf-8")
+                env=stand_ins.shell_env({"PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]), "RUNNER_TEMP": tmp,
+                     "GITHUB_WORKSPACE": tmp, **token}), capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn('"seen": "none"', (Path(tmp) / "report.json").read_text(encoding="utf-8"))
         install = self.step("Install the Claude Code CLI")

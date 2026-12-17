@@ -95,7 +95,7 @@ def run_script(step, cwd, **env):
     """Run a step's script from `cwd`, as Actions would from the workspace."""
     script = step.split("run: |\n", 1)[1]
     return subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
-                          cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
+                          cwd=cwd, env=stand_ins.shell_env({"PATH": os.environ["PATH"], **env}), capture_output=True, text=True, encoding="utf-8")
 
 
 BOT = "github-actions[bot]"

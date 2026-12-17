@@ -112,7 +112,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
         """Run a step's script from `cwd`, as Actions would from the workspace."""
         script = self.step(name).split("run: |\n", 1)[1]
         return subprocess.run([stand_ins.bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
-                              cwd=cwd, env={**stand_ins.essentials(), "PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
+                              cwd=cwd, env=stand_ins.shell_env({**stand_ins.essentials(), "PATH": os.environ["PATH"], **env}), capture_output=True, text=True, encoding="utf-8")
 
     def test_it_runs_only_when_another_workflow_calls_it(self):
         self.assertEqual(children(self.code, "on"), ["workflow_call"])
@@ -196,7 +196,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
             bin_dir.mkdir()
             stand_ins.install(bin_dir, "claude", "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$FAKE_REPORT\"\n", test=self)
             (Path(tmp) / "prompt.md").write_text("review\n", encoding="utf-8")
-            result = self.run_in(CLAUDE, tmp, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=tmp,
+            result = self.run_in(CLAUDE, tmp, PATH=os.pathsep.join([str(bin_dir), os.environ['PATH']]), RUNNER_TEMP=tmp,
                                  GITHUB_WORKSPACE=tmp, FAKE_REPORT=report, **env)
             return result, (Path(tmp) / "report.json").exists()
 
@@ -355,7 +355,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
                 '<IMG SRC="https://attacker.example/c">\n'
                 '<picture><source srcset="https://attacker.example/d"></picture>\n'
                 "`Vec<String>` is fine.\n", encoding="utf-8")
-            result = self.run_in(POST, tmp, RUNNER_TEMP=tmp, PATH=f"{bin_dir}:{os.environ['PATH']}",
+            result = self.run_in(POST, tmp, RUNNER_TEMP=tmp, PATH=os.pathsep.join([str(bin_dir), os.environ['PATH']]),
                                  REPO="o/r", PR="1", GH_TOKEN="", AGENT_NAME="review-pr", HEAD_SHA="abc123")
             self.assertEqual(result.returncode, 0, result.stderr)
             comment = (Path(tmp) / "comment.md").read_text(encoding="utf-8")
@@ -488,7 +488,7 @@ class ReusableReviewWorkflow(unittest.TestCase):
                 bin_dir.mkdir()
                 stand_ins.install(bin_dir, "gh", "#!/bin/sh\nexit 0\n", test=self)
                 (Path(tmp) / "report.md").write_text("Changes needed.\n", encoding="utf-8")
-                result = self.run_in(POST, tmp, RUNNER_TEMP=tmp, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                result = self.run_in(POST, tmp, RUNNER_TEMP=tmp, PATH=os.pathsep.join([str(bin_dir), os.environ['PATH']]),
                                      REPO="o/r", PR="1", GH_TOKEN="", STANDARDS_LOADED=loaded,
                                      AGENT_NAME="review-pr", HEAD_SHA="abc123")
                 self.assertEqual(result.returncode, 0, result.stderr)

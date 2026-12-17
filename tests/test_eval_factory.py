@@ -349,7 +349,9 @@ for n in range(plan.get("prs", 1)):
     git("add", "-A")
     git("commit", "-q", "--allow-empty", "-m", "Work on " + issue)
     git("push", "-q", "origin", branch)
-    subprocess.run(["gh", "pr", "create", "-R", repo, "--head", branch], check=True)
+    standin = os.environ.get("SANVIO_GH_STANDIN")  # as loop.gh_argv() starts gh, so Windows needs no gh.exe
+    gh = [sys.executable, os.path.abspath(standin)] if standin else ["gh"]
+    subprocess.run(gh + ["pr", "create", "-R", repo, "--head", branch], check=True)
 time.sleep(plan.get("sleep_after", 0))
 sys.exit(plan.get("exit", 0))
 """
