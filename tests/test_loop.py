@@ -14386,8 +14386,8 @@ class ReviewFixture:
         """A stand-in reader for one test, named claude in its own folder so the loop will run it."""
         path = self.bin / name / "claude"
         path.parent.mkdir()
-        stand_ins.install(path.parent, path.name, body)
-        self.cfg["reader_agent"] = str(path) + " -p"
+        # By the path install() returns: on Windows, only its .exe runs (#1052).
+        self.cfg["reader_agent"] = str(stand_ins.install(path.parent, path.name, body)) + " -p"
 
     def list_prs(self, *rows):
         self.prs = list(rows)
@@ -14838,7 +14838,8 @@ class TestReview(ReviewFixture, unittest.TestCase):
         sha = self.push(7, "seven.txt")
         self.view_pr(7, sha)
         self.list_prs(self.pr(7, sha))
-        with mock.patch.dict(sys.modules, {"fcntl": None}):
+        # No lock of either kind: fcntl off Windows, msvcrt on it (#1052).
+        with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": None}):
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 self.assertEqual(loop.Loop(self.work, self.cfg).review(pr=7), 1)
@@ -15159,8 +15160,8 @@ class TestReview(ReviewFixture, unittest.TestCase):
         self.cfg["reader_agent"] = "codex exec"
         path = self.bin / "second" / "claude"
         path.parent.mkdir()
-        stand_ins.install(path.parent, path.name, REVIEW_AGENT)
-        self.cfg["review_agent"] = str(path) + " -p --model other --tools Bash,Read"
+        run = stand_ins.install(path.parent, path.name, REVIEW_AGENT)  # on Windows, its .exe (#1052)
+        self.cfg["review_agent"] = str(run) + " -p --model other --tools Bash,Read"
         sha = self.push(7, "thing.txt")
         self.list_prs(self.pr(7, sha))
         self.go()
