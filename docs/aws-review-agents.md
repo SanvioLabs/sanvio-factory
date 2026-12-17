@@ -125,13 +125,15 @@ it, so the other projects' clones don't ignore it too. The DevOps agent
 doesn't read `ignore` rules, so it may raise the finding again.
 
 On the loop's own pull requests, the loop applies the same rules itself once
-the factory's `loop.json` lists the agents' logins in `outside_review_logins`.
+the factory's `loop.json` lists the agents' logins in `outside_review_logins`,
+each with `[bot]` on the end as the API gives it.
 When no round is working, it triages each new line comment from those logins,
 using the threshold on the base branch. A finding to fix goes to the next
 round's plan once you put the issue back on the loop. A finding it accepts as
 it is gets one reply in its thread, naming the severity and the reason.
 Everything else is listed on the pull request for you, and auto-merge waits
-until those threads are resolved. The loop never resolves a thread. If the
+while any thread those agents started is unresolved, unless the loop accepted
+it. The loop never resolves a thread. If the
 repository requires conversation resolution before merging, you resolve the
 threads the loop replied to as well, or the merge stays blocked.
 [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md) (*Answering a review yourself*) has the

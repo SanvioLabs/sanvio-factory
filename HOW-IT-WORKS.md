@@ -500,7 +500,7 @@ remove the key once you trust the loop.
 | `label_own_prs` | `false` | Whether `run` puts `review_label` on each pull request it opens or pushes to, so `review` takes it. Needs `review_label` set. A label that isn't added is an `ERROR` line in the log, and the issue isn't blocked. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `review_hold_label` | `skip-review` | A label the loop puts on its open pull request when a round on it starts, and takes off just before that round's push, so outside review agents that skip by label review the finished change. A pull request the loop blocks keeps it. Empty means off. Independent of `label_own_prs` and `review_label`. A label that can't be added or removed is one `WARN` line per run, never a block. GitHub only |
 | `review_logins` | empty | The GitHub logins whose review a round reads, such as the person who hands this loop issues as a factory. Empty means the login the loop runs as. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
-| `outside_review_logins` | empty | The GitHub logins your outside review agents comment as, as their comments show them, whose line comments on the loop's own open pull requests the idle pass triages. *Answering a review yourself* below has what it does with each. Empty triages nothing and asks GitHub nothing more than before. A value that isn't a list of logins is one `ERROR` line, and nothing is triaged. GitHub only. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
+| `outside_review_logins` | empty | The GitHub logins your outside review agents comment as, in the API's form with `[bot]` on the end, such as `review-agent[bot]`, though a comment on GitHub's page shows the login without it. Only a bot account's comments count, so a login without `[bot]` matches nothing. Its line comments on the loop's own open pull requests the idle pass triages. *Answering a review yourself* below has what it does with each. Empty triages nothing and asks GitHub nothing more than before. A value that isn't a list of logins is one `ERROR` line, and nothing is triaged. GitHub only. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `agent_env` | empty | Variables every agent keeps although their names look like a secret's, for a provider that signs in through them, such as `["AWS_PROFILE", "AWS_REGION"]` for Bedrock. Each is kept only where it's set. A value that isn't a list of strings, such as `"AWS_PROFILE"` or `["A", 3]`, is refused with one `ERROR` line when `run`, `review` or `review --pr` starts, so nothing is taken. An empty list is fine. When one of the provider settings `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_PROFILE`, `GOOGLE_APPLICATION_CREDENTIALS` or a `CLAUDE_CODE_*_TOKENS` limit is set where the loop starts but isn't listed here, the loop logs one `WARN` line at start naming each one, never its value. No agent gets it, so list it here to pass it through. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `network_allow` | `null` | A list of domains, an empty one included, runs a `claude` build and tester agent's shell commands in Claude Code's sandbox: network only to those domains, writes only to the worktree and temp, and the home folder's credential folders (`~/.ssh`, `~/.aws`, `~/.config/gh` and others) unreadable. It fails closed and never auto-approves a command. `null` leaves it off. On Windows, on Linux without `bwrap` and `socat`, or with another build agent, the loop logs an `ERROR` and takes no issue. With it set, `run` also checks at start that the sandbox can start: `bwrap` making a network namespace on Linux, `sandbox-exec` applying a profile on macOS. Where it can't, as inside another sandbox or a container, the loop logs one `ERROR` and takes no issue; setting it to `null` leaves containment to the outer sandbox. That doesn't apply to a caller project, whose agents run only in Claude Code's sandbox: there the `ERROR` says it can't run on this machine. A pass doesn't prove Claude Code's sandbox will start. An entry anyone can register a host under, such as `github.io`, `pages.dev` or `co.uk`, gets one `WARN` line at start, since the agents could reach a host someone else runs there; the run carries on. A name under one, such as `myorg.github.io`, isn't warned about. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `fork` | `null` | `OWNER/NAME` of a fork of `origin`'s repo, owned by the login the loop runs as. Set, `run` pushes every `loop/issue-N` to it through a remote named `fork`, never to `origin`, and opens each pull request into `origin`'s base from `<owner>:loop/issue-N`. A round fetches the fork's branch and takes only that fork's pull request, and the merge that keeps both [`CHANGELOG.md`](CHANGELOG.md) entries pushes there too. Before an issue is worked, once a run, the loop checks that GitHub has the fork under that name, that its parent is `origin`'s repo and that its own login owns it; one that fails blocks the issue saying why, and nothing is pushed. An issue whose `loop/issue-N` is still on `origin` from before `fork` was set blocks too, and the merge leaves its pull request alone. Every `gh` call then names `origin`'s repo, and `auto_merge`, which never merges a pull request from a fork, never merges these. `null` pushes to `origin`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own. A fork is a fork of one repo, so set a project's in its `projects` entry: a top-level one reaches every project too, and blocks each one whose `origin` it isn't a fork of |
@@ -931,10 +931,16 @@ posts nothing back to the comments. With it set, the loop also answers outside
 review agents' findings on its own pull requests, by the skill's own rules,
 without waiting on a person. On each idle poll, when no round is working, it
 takes the line comments that start a thread on each open loop pull request
-whose worktree is there, by a login in the list and not taken before: 20 at
-most a poll, older heads' included. A person's comment, a reply inside a
-thread, a review's summary and a conversation comment are left alone. One
-`reader_agent` per pull request, held to the worktree, judges them. Its
+whose worktree is there, by a bot account whose login is in the list, and
+not taken before: 20 at most a poll, older heads' included, and one triage a
+pull request an hour at most. A person's comment, a reply inside a thread, a
+review's summary and a conversation comment are left alone. One
+`reader_agent` per pull request judges them, held as the review of a
+stranger's pull request is: to the worktree, its stderr kept out of what it
+says, and refused where the agent can't be held that way, which is `claude`
+alone today. A finding no reader can judge, because the reader was refused,
+failed, the worktree had changes or the issue is over its budget, is listed
+for a person with why, and never triaged again. Its
 prompt carries the skill's text from *Then triage by severity and worth.* up
 to step 4, read from the factory's own copy, with each finding fenced as
 evidence. The threshold is `review_severity_threshold` under `workspace:` in
@@ -948,27 +954,39 @@ section, nothing is triaged and the log says so once. Then:
 | `Valid` below the threshold, or `Valid, not worth it` on a medium or low finding | One reply in its thread: `Severity: <severity>. Accepted as is: <reason>`, the reason on one line and cut to 300 characters |
 | Anything else: `Ask`, `Partly valid`, `Not valid`, `Question`, a critical or high finding judged not worth it, or one the reader's answer doesn't cover | Lists it on the pull request for a person, with the reason or question, and replies nothing |
 
+A finding whose own text says `critical` or `high` is never judged below it:
+the higher of what it states and what the reader says decides, as the skill
+asks. A reason goes on GitHub as inline code, so a link, an image, a mention
+or a reference to another repository in it doesn't render, and a key's shape
+in it is cut out.
+
 The list is one comment from the loop's login, starting
 `<!-- loop-outside-findings -->`, edited in place, with each entry's link,
 reason and comment id. With `outside_review_logins` set, `loop.py review`
-won't merge while any finding on it is in an unresolved thread, and its
-`MERGE` line says `an outside review finding is still open`. Threads it can't
-read hold the merge too, and so does a loop login `gh` can't name. A
-finding not triaged yet, such as one left while rounds are working, doesn't
-hold it. The loop never resolves a thread, approves, or files an exception:
+won't merge while a thread one of those agents started is unresolved, unless
+the loop's own reply in it accepts the finding as it is, and its `MERGE` line
+says `an outside review finding is still open`. That's read from GitHub, not
+from the loop's records, so a finding not triaged yet holds the merge too.
+Line comments or threads it can't read hold it, and so does a loop login `gh`
+can't name. The loop never resolves a thread, approves, or files an exception:
 a person resolves each thread once it's settled.
 
 Whoever controls a listed login writes what the reader reads, and through it
-so can anyone who gets text into what that agent reviews. The reader has read
-tools only, in the worktree. Only one fixed verdict and severity per finding
-count from its answer. So the most a planted instruction can get the loop to
-do is post one `Accepted as is` reply in that finding's own thread, with the
-reason cut to 300 characters and mentions made harmless, or put the finding's
-text before the next round's planner as evidence, in a round a person
-starts. It can't push, merge, resolve or label anything. Unattended, it runs
-one reader per pull request with new findings, 20 findings a poll at most,
-recorded in the issue's `usage.json`. It runs none once that issue's run is
-over `max_issue_tokens` or `max_issue_cost_usd`. Emptying
+so can anyone who gets text into what that agent reviews: a bot that takes
+commands from any commenter makes that anyone. The reader has read tools
+only, in the worktree. Only one fixed verdict and severity per finding count
+from its answer, and one reader answers for all of a pull request's new
+findings at once, so a planted instruction in one can steer what the reader
+says of another. The stated-severity rule above keeps a critical or high one
+from being accepted. One that states neither can be accepted as is, with one
+reply in its own thread, so a medium or low finding's acceptance is the
+reader's word. Beyond that, the most a planted instruction can do is put a
+finding's text before the next round's planner as evidence, in a round a
+person starts. It can't push, merge, resolve or label anything. A collaborator
+who can edit a bot's comment before it's triaged writes it too. Unattended, it
+runs one reader per pull request with new findings, an hour apart at most, 20
+findings a poll at most, recorded in the issue's `usage.json`, and none once
+that issue's run is over `max_issue_tokens` or `max_issue_cost_usd`. Emptying
 `outside_review_logins` switches it off.
 
 **What the review can see.** The reviewer gets the plan, the diff and the

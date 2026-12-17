@@ -45,13 +45,15 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 ## 2026-12-16: The loop answers outside review agents' findings on its own pull requests
 
 With the new machine key `outside_review_logins` set, [`scripts/loop.py`](scripts/loop.py) triages the line comments those
-logins leave on its own open pull requests when no round is working, so a pull request doesn't wait on a person for
-findings the team accepts. One reader per pull request, held to the worktree, applies the
+bot logins leave on its own open pull requests when no round is working, at most once an hour a pull request, so a
+pull request doesn't wait on a person for findings the team accepts. One reader per pull request, held as the review
+of a stranger's pull request is, applies the
 [`respond-to-review`](skills/respond-to-review/SKILL.md) skill's severity and worth rules, read from the factory's own
 copy, against the threshold on the base branch. A finding to fix goes to the next round's plan as quoted evidence,
 once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>`.
-The rest are listed on one comment from the loop for a person, and `loop.py review` won't auto-merge while any of
-them is in an unresolved thread. The loop never resolves a thread, approves or files an exception. Empty, which is
+A finding that states critical or high is never judged below it. The rest, and any finding no reader could judge,
+are listed on one comment from the loop for a person, and `loop.py review` won't auto-merge while any thread those
+agents started is unresolved, unless the loop accepted it. The loop never resolves a thread, approves or files an exception. Empty, which is
 the default, changes nothing and asks GitHub nothing more. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Answering a review
 yourself*) has the detail.
 
@@ -62,7 +64,7 @@ yourself*) has the detail.
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/aws-review-agents.md`](docs/aws-review-agents.md), `CHANGELOG.md`.
 
 **Do:** to have the loop answer your review agents, set `outside_review_logins` in the factory's `loop.json` to the
-logins they comment as. If your repository requires conversation resolution before merging, a person still resolves
+logins they comment as, with `[bot]` on the end (`review-agent[bot]`). If your repository requires conversation resolution before merging, a person still resolves
 the threads the loop replied to.
 
 ## 2026-12-16: respond-to-review triages findings by severity and worth
