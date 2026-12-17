@@ -54,7 +54,8 @@ def main(argv):
     if copy == ROOT:
         print("refused: {} is this checkout; use a scratch copy of the factory".format(copy), file=sys.stderr)
         return 1
-    if git(copy, "rev-parse", "--show-toplevel").strip() != str(copy):
+    top = git(copy, "rev-parse", "--show-toplevel").strip()
+    if not top or Path(top).resolve() != copy:  # as paths: git writes C:/x on Windows
         print("refused: {} isn't the top of a git clone".format(copy), file=sys.stderr)
         return 1
     if git(copy, "status", "--porcelain").strip():

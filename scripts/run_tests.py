@@ -94,7 +94,8 @@ class Status:
         self.path = None
         self.data = {
             "state": "running",
-            "worktree": git("rev-parse", "--show-toplevel") or os.getcwd(),
+            # normpath: git says C:/x on Windows, where every other path here is C:\\x.
+            "worktree": os.path.normpath(git("rev-parse", "--show-toplevel") or os.getcwd()),
             "branch": git("symbolic-ref", "--short", "-q", "HEAD") or "",
             "pid": os.getpid(),
             "started": now(),
