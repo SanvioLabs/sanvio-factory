@@ -52,6 +52,18 @@ Files: [`scripts/windows_suite.py`](scripts/windows_suite.py), [`tests/test_wind
 
 **Do:** nothing.
 
+## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
+
+A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.
+
+**Needs:** 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue; 2026-12-05: A context connector looks business terms up, definitions only; 2026-11-29: Models by path and size; 2026-11-29: VALIDATE's time is split into its parts
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. An issue blocked this way needs its reviewer looked at, then put it back.
+
 ## 2026-12-16: The whole suite runs on Windows in CI
 
 CI has a new job, `suite on windows (python 3.13)`, that runs every test on `windows-latest` on each pull request and push to `main`. [`scripts/windows_suite.py`](scripts/windows_suite.py) runs it in pieces, each module, and a large one by class, as a process of its own with 25 minutes each, four at a time, so a test that hangs costs only its own piece, and a minute before its limit a piece writes every thread's stack to its output, so the hang says where it is. The job doesn't block a merge yet: when tests fail it still passes, and its run summary lists each piece's result, where a piece that timed out stopped, and the failures grouped by the last line of their traceback, with each piece's output kept as an artifact for 30 days. It measures what #1052 fixes, so the starter passes on Windows itself and a copy there no longer needs its own skip list. The existing `loop on windows` job is unchanged.
