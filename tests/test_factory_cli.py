@@ -28,6 +28,11 @@ def skill(root, name, extra):
     (folder / "SKILL.md").write_text("---\nname: {}\ndescription: A skill.\n{}---\n\n# {}\n".format(name, extra, name), encoding="utf-8")
 
 
+# Under Git bash, bin/factory doubles the skill's slash so a native claude.exe gets one /. The stand-in claude is a
+# script bash runs itself, which keeps both.
+SLASH = "//" if os.name == "nt" else "/"
+
+
 class FactoryCli(unittest.TestCase):
     """bin/factory copied into a fake harness, run from another folder, with a fake claude on PATH."""
 
@@ -74,14 +79,14 @@ class FactoryCli(unittest.TestCase):
         cwd, headless, *argv = self.recorded()
         self.assertEqual(Path(cwd), self.root)
         self.assertEqual(headless, "1")
-        self.assertEqual(argv, ["-p", "/x a b", "--permission-mode", "default", "--strict-mcp-config", "--tools",
+        self.assertEqual(argv, ["-p", SLASH + "x a b", "--permission-mode", "default", "--strict-mcp-config", "--tools",
                                 "Read,Grep,Bash",
                                 "--allowedTools", PASSED])
 
     def test_json_asks_for_json_output(self):
         result = self.run_harness("--json", "x")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.recorded()[2:], ["-p", "/x", "--output-format", "json", "--permission-mode", "default",
+        self.assertEqual(self.recorded()[2:], ["-p", SLASH + "x", "--output-format", "json", "--permission-mode", "default",
                                                "--strict-mcp-config",
                                                "--tools", "Read,Grep,Bash", "--allowedTools", PASSED])
 

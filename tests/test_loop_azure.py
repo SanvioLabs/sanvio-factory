@@ -133,6 +133,7 @@ class AzureClient(unittest.TestCase):
     logs a failure as one line; the fake serves exactly that list (FS-002)."""
 
     def setUp(self):
+        stand_ins.skip_on_windows("az")
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         tmp = Path(self.tmp.name)
@@ -492,6 +493,7 @@ class OnTheFake:
     """Azure DevOps' tracker and code host on the loop, against the fake backend, with a fake az that prints a token."""
 
     def setUp(self):
+        stand_ins.skip_on_windows("az")  # the client finds az with shutil.which, which a script without .exe escapes
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         tmp = Path(self.tmp.name)
@@ -1079,7 +1081,7 @@ class ARun(OnTheFake):
         tmp = Path(self.tmp.name)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        stand_ins.install(bin_dir, "az", FAKE_AZ, test=self)  # not a copy: on Windows the stand-in is its .exe too
+        stand_ins.install(bin_dir, "az", FAKE_AZ, test=self)
         for name, body in (("claude", test_loop.AGENT),
                            ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
             path = bin_dir / name

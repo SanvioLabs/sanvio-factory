@@ -1330,7 +1330,7 @@ class LoopAgentPrivate(unittest.TestCase):
     def test_a_shell_command_naming_the_home_folder_or_the_factory_itself_runs(self):
         # #1033 review: ~ and $HOME are above the factory, and a build names them all the time, so only a path in
         # a private folder is refused in a command. Claude Code's deny rules and sandbox hold the rest.
-        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}):  # Windows' ~
             for command in ("echo $HOME", "ls ~", "cd ~ && ls", "HOME=$HOME npm test", "cp x.txt ~/Documents",
                             "ls {}".format(self.root), "node -e '1 // 2'"):
                 self.assertIsNone(self.ask("Bash", command=command), command)
@@ -1407,7 +1407,9 @@ class LoopAgentPrivate(unittest.TestCase):
 
     def test_the_data_volumes_own_root_is_above_the_factory(self):
         # On a Mac, /System/Volumes/Data is the data volume's root: /Users there is /Users by identity, but the root
-        # itself is another inode from /, so it's read as / (#1033 security review).
+        # itself is another inode from /, so it's read as / (#1033 security review). On Windows it's C:\System.
+        if os.name == "nt":
+            self.skipTest("/System/Volumes/Data is a Mac's data volume; Windows reads it as a folder on C:")
         above = ("deny", guard.UNATTENDED_ABOVE)
         self.assertEqual(self.ask("Grep", pattern="x", path="/System/Volumes/Data"), above)
         self.assertEqual(self.ask("Grep", pattern="x", path="/system/volumes/data/"), above)
@@ -1720,7 +1722,10 @@ def without_claude(folder, env=None):
     env = dict(os.environ if env is None else env)
     stand_in = Path(folder) / "claude"
     stand_ins.install(stand_in.parent, stand_in.name, "#!/bin/sh\nexit 1\n")
-    env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+    path = env.get("PATH", "").split(os.pathsep)
+    if os.name == "nt":  # the stand-in can't be found there, so no folder holding a claude stays on PATH instead
+        path = [part for part in path if not (part and shutil.which("claude", path=part))]
+    env["PATH"] = os.pathsep.join([str(folder)] + path)
     return env
 
 

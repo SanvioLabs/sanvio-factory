@@ -179,3 +179,24 @@ class CommandLine(unittest.TestCase):
 
     def test_cmd_gets_double_quotes(self):
         self.assertEqual(stand_ins.command_line(r"C:\a b\python.exe", "x", windows=True), r'"C:\a b\python.exe" x')
+
+
+class LongPaths(unittest.TestCase):
+    """skip_without_long_paths() skips only on a Windows machine whose LongPathsEnabled isn't 1."""
+
+    def test_off_windows_long_paths_are_always_taken(self):
+        self.assertTrue(stand_ins.long_paths(windows=False, read=lambda: 0))
+
+    def test_on_windows_it_follows_long_paths_enabled(self):
+        self.assertTrue(stand_ins.long_paths(windows=True, read=lambda: 1))
+        self.assertFalse(stand_ins.long_paths(windows=True, read=lambda: 0))
+
+    def test_a_setting_it_cant_read_counts_as_off(self):
+        def unreadable():
+            raise FileNotFoundError("no such value")
+        self.assertFalse(stand_ins.long_paths(windows=True, read=unreadable))
+
+    def test_the_skip_names_the_setting(self):
+        with self.assertRaisesRegex(unittest.SkipTest, "LongPathsEnabled"):
+            stand_ins.skip_without_long_paths(windows=True, read=lambda: 0)
+        stand_ins.skip_without_long_paths(windows=True, read=lambda: 1)

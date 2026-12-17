@@ -34,6 +34,7 @@ def run(args=(), stdout=None, path=None):
         bin_dir = Path(folder) / "bin"
         bin_dir.mkdir()
         if stdout is not None:
+            stand_ins.skip_on_windows("claude")  # the script starts claude by name
             fake = bin_dir / "claude"
             stand_ins.install(fake.parent, fake.name, "#!{}\nimport sys\nsys.stdout.write({!r})\n".format(sys.executable, stdout))
         env = dict(os.environ, PATH=path if path is not None else str(bin_dir))

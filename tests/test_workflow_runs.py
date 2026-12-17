@@ -31,7 +31,8 @@ class Runs(unittest.TestCase):
         self.records = self.tmp / "records"
 
     def run_it(self, *args, env=None):
-        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
+        environ = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("SANVIO_", "HARNESS_")) or k == stand_ins.GH_STANDIN}  # the test's gh
         environ.update(env or {})
         environ["PYTHONDONTWRITEBYTECODE"] = "1"
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args) + ["--dir", str(self.workflows),
@@ -649,8 +650,9 @@ class Draft(Drafted):
         super().setUp()
         self.git("checkout", "-q", "main")
         self.git("branch", "-q", "-D", branch())
+        stand_ins.skip_on_windows("the drafting agent")  # SANVIO_DRAFT_AGENT is run as a program
         agent = self.tmp / "fake-agent"
-        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable), test=self)  # its .exe on Windows
+        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable), test=self)
         self.log = self.tmp / "agent.json"
         self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
 

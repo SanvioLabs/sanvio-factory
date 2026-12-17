@@ -897,9 +897,8 @@ def loop_agent_private(tool, data, cwd, root):
     held out of them. root is factory_root()'s."""
     if tool == "Bash":
         text = URL.sub(" ", HOME_VAR.sub("~", data.get("command", "")))
-        for found in SHELL_PATH.finditer(text):
-            word = found.group(1)
-            full = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
+        for word in shell_words(text):  # on Windows, C:\x, C:/x and Git Bash's /c/x too (#1052)
+            full = os.path.realpath(os.path.join(cwd, os.path.expanduser(native(word))))
             folder = loop_private(full, root)
             if folder:
                 return folder, None
@@ -1172,6 +1171,8 @@ def tool_paths():
     top = git_root() if on_windows() else None
     if top:  # Git bash's /usr/bin, /bin and /mingw64, the system tools there; never its /etc
         found += [os.path.realpath(os.path.join(top, sub)) for sub in ("usr", "bin", "mingw64", "cmd")]
+        # and SYSTEM_PATHS as Git bash finds them under its own folder, such as /dev/null and /tmp (#1052)
+        found += [os.path.realpath(os.path.join(top, path.lstrip("/"))) for path in SYSTEM_PATHS]
     for prefix in {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}:
         if not within(home, [prefix]) and not within(ROOT, [prefix]):
             found.append(prefix)

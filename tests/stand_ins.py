@@ -162,6 +162,30 @@ def skip_on_windows(name, windows=None):
                                 "(#1052)".format(name))
 
 
+def long_paths(windows=None, read=None):
+    """Whether this machine takes a path past 260 characters: always off Windows, and on Windows only where
+    LongPathsEnabled is 1. read is winreg's lookup, swapped in tests."""
+    if not ((os.name == "nt") if windows is None else windows):
+        return True
+    if read is None:
+        def read():
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+                return winreg.QueryValueEx(key, "LongPathsEnabled")[0]
+    try:
+        return read() == 1
+    except OSError:
+        return False
+
+
+def skip_without_long_paths(windows=None, read=None):
+    """Skip the test calling this on a Windows machine with long paths off: it builds a path past 260 characters,
+    which Windows refuses there. Turning on LongPathsEnabled lets it run."""
+    if not long_paths(windows, read):
+        raise unittest.SkipTest("Windows long paths are off on this machine (LongPathsEnabled), and this test "
+                                "builds a path past 260 characters")
+
+
 def windows_bash(path_value, system_root, git_exec_path):
     """The bash.exe to use on Windows: the first on path_value that isn't under system_root or a WindowsApps
     folder (both are WSL's), else the one Git for Windows ships beside git_exec_path, else None."""

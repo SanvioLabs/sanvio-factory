@@ -359,9 +359,9 @@ sys.exit(plan.get("exit", 0))
 
 class WithFakeGh(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(os.path.realpath(tmp.name))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(stand_ins.remove_tree_within, tmp)  # on Windows an ended start command can hold a log a moment
+        self.tmp = Path(os.path.realpath(tmp))
         self.gh_home = self.tmp / "gh"
         (self.gh_home / "remotes").mkdir(parents=True)
         bin_dir = self.tmp / "bin"
@@ -1451,7 +1451,8 @@ class Report(WithFakeGh):
 
     def test_a_browser_prints_the_pdf(self):
         browser = self.tmp / "browser"
-        browser = stand_ins.install(browser.parent, browser.name, FAKE_BROWSER, test=self)  # its .exe on Windows
+        stand_ins.skip_on_windows("a browser")
+        browser = stand_ins.install(browser.parent, browser.name, FAKE_BROWSER, test=self)
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1460,7 +1461,8 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_still_leaves_the_html_and_says_why(self):
         browser = self.tmp / "broken-browser"
-        browser = stand_ins.install(browser.parent, browser.name, "#!/bin/sh\nexit 1\n", test=self)  # its .exe on Windows
+        stand_ins.skip_on_windows("a browser")
+        browser = stand_ins.install(browser.parent, browser.name, "#!/bin/sh\nexit 1\n", test=self)
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1469,7 +1471,8 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_is_passed_over_for_the_next_one(self):
         broken, working = self.tmp / "stale-wrapper", self.tmp / "browser"
-        broken = stand_ins.install(broken.parent, broken.name, "#!/bin/sh\nexit 126\n", test=self)  # .exe on Windows
+        stand_ins.skip_on_windows("a browser")
+        broken = stand_ins.install(broken.parent, broken.name, "#!/bin/sh\nexit 126\n", test=self)
         working = stand_ins.install(working.parent, working.name, FAKE_BROWSER, test=self)
         with mock.patch("eval_report.find_browsers", return_value=[str(broken), str(working)]):
             code, out = self.report("b")
@@ -1623,6 +1626,7 @@ class Groups(WithFakeGh):
 
 class SessionCost(unittest.TestCase):
     def setUp(self):
+        stand_ins.skip_without_long_paths()  # the clone's name below runs a path past Windows' 260 characters
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(os.path.realpath(tmp.name))

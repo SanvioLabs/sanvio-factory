@@ -539,6 +539,7 @@ class AzureDevOpsFixture(unittest.TestCase):
             "-d", "core", "work-items", "repositories", "wiki", "search"]
 
     def setUp(self):
+        stand_ins.skip_on_windows("az")  # check_setup runs the az shutil.which finds, which a script escapes there
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -551,7 +552,6 @@ class AzureDevOpsFixture(unittest.TestCase):
         self.az = self.root / "bin" / "az"
         self.az.parent.mkdir(exist_ok=True)
         run = stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script), test=self)
-        # What runs it: on Windows the .exe, since a path is never given one.
         self.which = lambda name: (str(run) if name == "az" and self.az.exists()
                                    else "/usr/bin/npx" if name == "npx" else None)
 
@@ -916,6 +916,7 @@ class Mods(unittest.TestCase):
     SENTINEL = "/SENTINEL-install-path"
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # check_mods runs the claude shutil.which finds
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)

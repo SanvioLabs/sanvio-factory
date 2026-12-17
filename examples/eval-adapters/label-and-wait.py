@@ -33,7 +33,11 @@ def say(text):
 
 
 def gh(*args):
-    return subprocess.run(["gh"] + list(args), capture_output=True, text=True, check=True, encoding="utf-8").stdout
+    # SANVIO_GH_STANDIN names a Python file to run for gh, as scripts/loop.py's gh_argv() does: the tests' stand-in,
+    # which on Windows can't be started by the name gh.
+    standin = os.environ.get("SANVIO_GH_STANDIN")
+    argv = [sys.executable, os.path.abspath(standin)] if standin else ["gh"]
+    return subprocess.run(argv + list(args), capture_output=True, text=True, check=True, encoding="utf-8").stdout
 
 
 def pull_requests(repo):
