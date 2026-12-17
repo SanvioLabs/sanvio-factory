@@ -1761,3 +1761,15 @@ class EndSessionOnWindows(unittest.TestCase):
             process.wait.assert_called_once_with()
         with mock.patch.object(eval_factory.loop, "on_windows", return_value=False):
             self.assertEqual(eval_factory.own_group(), {"start_new_session": True})
+
+
+class SessionInside(unittest.TestCase):
+    """A session under the clone counts, compared as this system compares paths (#1052)."""
+
+    def test_inside_the_clone_or_below_and_not_a_sibling(self):
+        import eval_session_cost
+        clone = os.path.join(os.path.abspath(os.sep), "work", "clone")
+        self.assertTrue(eval_session_cost.inside(clone, clone))
+        self.assertTrue(eval_session_cost.inside(os.path.join(clone, "wt", "issue-1"), clone))
+        self.assertFalse(eval_session_cost.inside(clone + "-other", clone))
+        self.assertTrue(eval_session_cost.inside(clone + os.sep, clone))

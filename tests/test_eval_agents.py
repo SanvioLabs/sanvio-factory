@@ -1185,3 +1185,27 @@ class Baseline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RemoveTree(unittest.TestCase):
+    """A run's folder goes even where git left read-only files, which Windows won't delete as they are (#1052)."""
+
+    def test_a_read_only_file_is_made_writable_and_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "clone.git" / "objects"
+            folder.mkdir(parents=True)
+            (folder / "ab").write_text("x")
+            os.chmod(folder / "ab", 0o444)
+            eval_agents.remove_tree(Path(tmp) / "clone.git")
+            self.assertFalse((Path(tmp) / "clone.git").exists())
+
+    def test_the_handler_makes_the_file_writable_then_tries_again(self):
+        seen = {}
+        with mock.patch.object(eval_agents.shutil, "rmtree", side_effect=lambda path, **kw: seen.update(kw)):
+            eval_agents.remove_tree("x")
+        handler = next(iter(seen.values()))
+        retried = []
+        with mock.patch.object(eval_agents.os, "chmod") as chmod:
+            handler(retried.append, "x/objects/ab", None)
+        chmod.assert_called_once_with("x/objects/ab", eval_agents.stat.S_IWRITE)
+        self.assertEqual(retried, ["x/objects/ab"])

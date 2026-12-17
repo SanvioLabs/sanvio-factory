@@ -74,6 +74,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -136,6 +137,22 @@ def load_cases(folder):
     return cases
 
 
+def remove_tree(path, quiet=False):
+    """Remove a folder and everything in it. Git makes its object files read-only, and Windows won't delete a
+    read-only file, so each one is made writable and tried again (#1052): otherwise a URL case's clone could
+    never be removed, and a run's copy of the code would stay in the temporary folder. quiet: what still
+    can't be removed is left, not raised."""
+    def writable(func, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+    handler = {"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}
+    try:
+        shutil.rmtree(str(path), **handler)
+    except OSError:
+        if not quiet:
+            raise
+
+
 def unpack(data, into):
     """Unpack a tar archive's regular files and folders into the folder into. A link, an absolute path or a
     path with .. in it is left out, so nothing lands outside into or points out of it."""
@@ -181,14 +198,14 @@ def materialise(case):
             # Stop git at this folder, so a folder that isn't a repository doesn't find one it sits inside.
             env["GIT_CEILING_DIRECTORIES"] = str(repo.parent)
             if git(repo, "rev-parse", "--git-dir").returncode != 0:
-                shutil.rmtree(folder, ignore_errors=True)
+                remove_tree(folder, quiet=True)
                 return None, unreadable
         else:
             repo = folder / "clone.git"
             done = subprocess.run(["git", "clone", "--bare", "--quiet", "--", location, str(repo)],
                                   capture_output=True, env=env, timeout=TIMEOUT)
             if done.returncode != 0:
-                shutil.rmtree(folder, ignore_errors=True)
+                remove_tree(folder, quiet=True)
                 return None, unreadable
             env["GIT_CEILING_DIRECTORIES"] = str(folder)
         verify = None if commit.startswith("-") else git(repo, "rev-parse", "--verify", "--quiet",
@@ -198,15 +215,15 @@ def materialise(case):
         diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", sha + "^", sha) if sha else None
         archive = git(repo, "archive", "--format=tar", sha) if diff is not None and diff.returncode == 0 else None
         if archive is None or archive.returncode != 0:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder, quiet=True)
             return None, missing
         (folder / "work.patch").write_bytes(diff.stdout)
         unpack(archive.stdout, folder / "tree")
         # The agent starts in folder: the clone's history must be gone before it does, or the run fails.
         if repo == folder / "clone.git":
-            shutil.rmtree(repo)
+            remove_tree(repo)
     except (OSError, subprocess.TimeoutExpired, tarfile.TarError):
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, quiet=True)
         return None, unreadable
     return folder, None
 
@@ -372,7 +389,7 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
         return {"passed": passed, "reasons": reasons, "reply": reply, "tokens": tokens, "seconds": seconds}
     finally:
         if made is not None:
-            shutil.rmtree(made, ignore_errors=True)
+            remove_tree(made, quiet=True)
 
 
 def status(passes, runs):
