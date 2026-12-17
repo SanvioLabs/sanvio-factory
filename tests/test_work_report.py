@@ -91,7 +91,7 @@ class Report(unittest.TestCase):
         self.bin = Path(tmp.name).resolve() / "bin"
         self.bin.mkdir()
         fake = self.bin / "gh"
-        fake.write_text(GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
+        fake.write_text(GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), encoding="utf-8")
         fake.chmod(0o755)
         patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + SYSTEM_PATH})
         patcher.start()
@@ -103,7 +103,7 @@ class Report(unittest.TestCase):
         if changelog is not None:
             files["changelog"] = {"encoding": "base64", "content": base64.b64encode(changelog.encode()).decode()}
         for name, content in files.items():
-            (self.bin / (name + ".json")).write_text(json.dumps(content))
+            (self.bin / (name + ".json")).write_text(json.dumps(content), encoding="utf-8")
 
     def build(self):
         return work_report.build(self.root, SINCE, TODAY, now=NOW)
@@ -170,7 +170,7 @@ class Report(unittest.TestCase):
         self.assertIn("- D4: 0 of 1 done, due Nov 12 2026", text)
 
     def test_a_changelog_entry_is_what_shipped_not_a_milestone(self):
-        (self.root / "CHANGELOG.md").write_text("## 2026-10-28: Not merged yet\n")
+        (self.root / "CHANGELOG.md").write_text("## 2026-10-28: Not merged yet\n", encoding="utf-8")
         self.answer(changelog="# What's new\n\n## 2026-10-25: Loop run history\n\nx\n\n## 2026-10-12: Before the period\n")
         doc = self.build()
         self.assertEqual(doc["changelog"], [{"date": "2026-10-25", "name": "Loop run history"}])
@@ -210,7 +210,7 @@ class Report(unittest.TestCase):
         self.assertIn("stopped at", doc["watch"][0])
 
     def test_gh_failing_leaves_each_section_saying_why_and_still_exits_0(self):
-        (self.bin / "fail").write_text("")
+        (self.bin / "fail").write_text("", encoding="utf-8")
         doc = self.build()
         for key in ("pull_requests", "totals", "by_person", "by_day", "specs", "milestones", "releases"):
             self.assertEqual(doc[key], {"value": None, "why": "gh unavailable"}, key)
@@ -247,7 +247,7 @@ class Report(unittest.TestCase):
 
     def test_the_search_asks_github_for_merged_pull_requests_with_reviewers_types(self):
         self.build()
-        calls = [json.loads(line) for line in (self.bin / "calls.json").read_text().splitlines()]
+        calls = [json.loads(line) for line in (self.bin / "calls.json").read_text(encoding="utf-8").splitlines()]
         search = next(c for c in calls if c[:2] == ["api", "graphql"])
         self.assertIn("q=repo:{owner}/{repo} is:pr is:merged merged:>=2026-10-20", search[search.index("-F") + 1:][:1])
         query = search[search.index("-f") + 1]
@@ -256,7 +256,7 @@ class Report(unittest.TestCase):
         self.assertIn("states: [APPROVED]", query)
 
     def test_a_page_it_cant_read_loses_the_search_with_its_own_reason(self):
-        (self.bin / "search.json").write_text(json.dumps(pages([pr(1, "2026-10-21T10:00:00Z")]) + [{"data": {"search": None}}]))
+        (self.bin / "search.json").write_text(json.dumps(pages([pr(1, "2026-10-21T10:00:00Z")]) + [{"data": {"search": None}}]), encoding="utf-8")
         doc = self.build()
         self.assertEqual(doc["totals"], {"value": None, "why": "GitHub's search returned a page it couldn't read"})
 

@@ -34,7 +34,7 @@ def git(root, *args):
     """A git command's output, or None when it fails (unset key, no remote)."""
     try:
         result = subprocess.run(["git", "-C", str(root)] + list(args),
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
     except OSError:
         return None
     return result.stdout.strip() if result.returncode == 0 else None
@@ -65,7 +65,7 @@ def check_links(root):
     """CLAUDE.md, .claude/skills and the Kiro steering link all lead back to the real files."""
     problems = []
     claude = root / "CLAUDE.md"
-    if not claude.is_file() or "@AGENTS.md" not in claude.read_text():
+    if not claude.is_file() or "@AGENTS.md" not in claude.read_text(encoding="utf-8"):
         problems.append("CLAUDE.md doesn't import @AGENTS.md")
     skills = root / ".claude" / "skills"
     if not skills.is_dir() or skills.resolve() != (root / "skills").resolve():
@@ -139,7 +139,7 @@ def check_gate(root):
         return ("WARN", "gate: examples/proposal/ is gone, so the example gate wasn't run",
                 "Fine if you've removed the example on purpose.")
     result = subprocess.run([sys.executable, str(example_dir / "gates" / "proposal_gate.py"), str(example)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, encoding="utf-8")
     if result.returncode == 0:
         return ("PASS", "gate: the example proposal passes", None)
     return ("FAIL", "gate: the example proposal fails on a clone where it should pass",
@@ -158,7 +158,7 @@ def repo_visibility(ref):
         return ""
     try:
         result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+                                capture_output=True, text=True, timeout=GH_TIMEOUT, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return result.stdout.strip().upper() if result.returncode == 0 else ""
@@ -259,7 +259,7 @@ def skill_names(folder):
     names = {}
     for skill in sorted(Path(folder).glob("*/SKILL.md")):
         names[skill.parent.name] = skill
-        match = re.search(r"^name:\s*(\S+)", skill.read_text(errors="replace"), re.M)
+        match = re.search(r"^name:\s*(\S+)", skill.read_text(errors="replace", encoding="utf-8"), re.M)
         if match:
             names[match.group(1)] = skill
     return names
@@ -304,7 +304,7 @@ def check_security_levels(root):
         identity = folder / ".studio-project.yaml"
         if not identity.is_file():
             continue
-        fields = tool.workspace_fields(identity.read_text(errors="replace"))
+        fields = tool.workspace_fields(identity.read_text(errors="replace", encoding="utf-8"))
         raw = fields.get("security_level", "off")
         level = raw if raw in tool.LEVELS else "off"
         levels.append("{} {}".format(folder.name, level))
@@ -320,14 +320,14 @@ def check_security_levels(root):
         if missing:
             warnings.append("{} is {} but {} missing".format(folder.name, level, ", ".join(missing)))
         stamp = folder / "security" / "VERSION"
-        digest = stamp.read_text().strip().partition("+")[2] if stamp.is_file() else ""
+        digest = stamp.read_text(encoding="utf-8").strip().partition("+")[2] if stamp.is_file() else ""
         if digest and tool.project_hash(folder) != digest:
             warnings.append("{}'s security/api_security or security workflows differ from its stamp".format(folder.name))
         elif digest:
-            ours = (tool.TOOL / "VERSION").read_text().strip()
-            if stamp.read_text().strip() != ours:
+            ours = (tool.TOOL / "VERSION").read_text(encoding="utf-8").strip()
+            if stamp.read_text(encoding="utf-8").strip() != ours:
                 warnings.append("{}'s security/VERSION {} is not this factory's {}".format(
-                    folder.name, stamp.read_text().strip(), ours))
+                    folder.name, stamp.read_text(encoding="utf-8").strip(), ours))
     if warnings:
         return ("WARN", "security: " + "; ".join(warnings),
                 "Run python3 tools/api-security/apply.py --level <level> projects/<name>. "
@@ -349,7 +349,7 @@ def approved_tools(root):
     an italic placeholder row don't count, and neither does any other table in the file. A missing or
     unreadable file is an empty table, so every server warns."""
     try:
-        text = (Path(root) / APPROVED_TOOLS).read_text(errors="replace")
+        text = (Path(root) / APPROVED_TOOLS).read_text(errors="replace", encoding="utf-8")
     except OSError:
         return set()
     names, inside, rows = set(), False, 0
@@ -378,7 +378,7 @@ def mcp_server_names(path):
     """The keys of a config file's mcpServers object, and nothing else from it. ValueError when the file
     can't be read as JSON or mcpServers isn't an object."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ValueError(str(exc))
     if not isinstance(data, dict):
@@ -454,7 +454,7 @@ def azure_devops_servers(root):
     found = []
     for source in MCP_SOURCES:
         try:
-            data = json.loads((Path(root) / source).read_text())
+            data = json.loads((Path(root) / source).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         servers = data.get("mcpServers") if isinstance(data, dict) else None
@@ -686,7 +686,7 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 def read_json(path):
     """A JSON file's contents, or None when it's missing or isn't JSON."""
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -747,7 +747,7 @@ def listed_plugins(root, which):
         return None, "claude isn't on PATH"
     try:
         result = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True,
-                                timeout=CLAUDE_TIMEOUT, cwd=str(root))
+                                timeout=CLAUDE_TIMEOUT, cwd=str(root), encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "claude plugin list took longer than {} seconds".format(CLAUDE_TIMEOUT)
     except OSError:

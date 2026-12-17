@@ -55,7 +55,7 @@ UPSTREAM = {
 def git(repo, *args):
     done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] + list(args),
-                          capture_output=True, text=True, env=GIT_ENV, timeout=60)
+                          capture_output=True, text=True, env=GIT_ENV, timeout=60, encoding="utf-8")
     if done.returncode != 0:
         raise AssertionError("git {} failed: {}".format(" ".join(args), done.stderr))
     return done.stdout.strip()
@@ -65,7 +65,7 @@ def write(folder, files):
     for name, text in files.items():
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
+        target.write_text(text, encoding="utf-8")
 
 
 def snapshot(root):
@@ -113,7 +113,7 @@ class Fixture(unittest.TestCase):
                          "runs": ["chat"],
                          "source": {"repo": ORIGIN, "ref": "main", "path": "wf", "commit": self.installed}}
         self.write_manifest(self.manifest)
-        (self.folder / "edited.md").write_text("edited here\n")
+        (self.folder / "edited.md").write_text("edited here\n", encoding="utf-8")
         (self.folder / "gone.md").unlink()
         write(self.folder, {"clash.md": "our own clash\n", "notes.md": "only here\n", ".settings": "LOCAL=1\n",
                             "inbox/private.md": "a real input\n"})
@@ -121,14 +121,14 @@ class Fixture(unittest.TestCase):
         self.backups = self.tmp / "backups"
 
     def write_manifest(self, manifest):
-        (self.folder / "workflow.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (self.folder / "workflow.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     def run_script(self, *args, path=None):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         if path is not None:
             env["PATH"] = path
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(ROOT), env=env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, encoding="utf-8")
 
     def plan(self, path=None):
         return self.run_script("plan", "demo", str(self.clone), "--dir", str(self.dir), path=path)
@@ -145,12 +145,12 @@ class Fixture(unittest.TestCase):
         bin_dir.mkdir()
         wrapper = bin_dir / "git"
         wrapper.write_text("#!/bin/sh\nprintf '%s\\037' \"$@\" >> '{}'\nprintf '\\n' >> '{}'\nexec '{}' \"$@\"\n"
-                           .format(log, log, real))
+                           .format(log, log, real), encoding="utf-8")
         wrapper.chmod(0o755)
         return str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), log
 
     def calls(self, log):
-        return [line.split("\x1f")[:-1] for line in log.read_text().splitlines() if line]
+        return [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines() if line]
 
     def assertRefusedInOneLine(self, done, words):
         self.assertEqual(done.returncode, 1, done.stdout)
@@ -215,7 +215,7 @@ class Plan(Fixture):
 
     def test_a_commit_that_isnt_on_the_ref_is_refused_and_nothing_changes(self):
         git(self.clone, "checkout", "--quiet", "-b", "side", self.installed)
-        (self.clone / "wf" / "take.md").write_text("side\n")
+        (self.clone / "wf" / "take.md").write_text("side\n", encoding="utf-8")
         git(self.clone, "commit", "--quiet", "-am", "side")
         side = git(self.clone, "rev-parse", "HEAD")
         git(self.clone, "checkout", "--quiet", "main")
@@ -262,7 +262,7 @@ class Apply(Fixture):
         self.assertEqual(done.returncode, 0, done.stderr)
 
         for name in ("take.md", "skills/x/SKILL.md", "new.md"):
-            self.assertEqual((self.folder / name).read_text(), UPSTREAM[name], name)
+            self.assertEqual((self.folder / name).read_text(encoding="utf-8"), UPSTREAM[name], name)
         for name, data in guarded.items():
             self.assertEqual((self.folder / name).read_bytes(), data, name)
         self.assertFalse((self.folder / "gone.md").exists())
@@ -276,7 +276,7 @@ class Apply(Fixture):
             self.assertEqual((saved / name).read_bytes(), data, name)
         self.assertFalse((saved / "new.md").exists())
 
-        written = (self.folder / "workflow.json").read_text()
+        written = (self.folder / "workflow.json").read_text(encoding="utf-8")
         manifest = json.loads(written)
         self.assertEqual(manifest["source"]["commit"], self.tip)
         self.assertEqual(written, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "indent 2")
@@ -339,7 +339,7 @@ class TheScript(unittest.TestCase):
 
 class TheSkill(unittest.TestCase):
     def test_it_plans_with_the_script_and_runs_nothing_from_the_clone(self):
-        text = " ".join(SKILL.read_text().split())
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
         for words in ("scripts/workflow_updates.py plan", "scripts/workflows.py show",
                       "Nothing in the clone is ever run", "can't be updated until its source is recorded",
                       "its own yes", "python3 scripts/check_workflow.py"):

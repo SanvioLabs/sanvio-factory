@@ -21,7 +21,7 @@ FAKE_CLAUDE = """#!/bin/sh
 def skill(root, name, extra):
     folder = root / "skills" / name
     folder.mkdir(parents=True)
-    (folder / "SKILL.md").write_text("---\nname: {}\ndescription: A skill.\n{}---\n\n# {}\n".format(name, extra, name))
+    (folder / "SKILL.md").write_text("---\nname: {}\ndescription: A skill.\n{}---\n\n# {}\n".format(name, extra, name), encoding="utf-8")
 
 
 class FactoryCli(unittest.TestCase):
@@ -34,12 +34,12 @@ class FactoryCli(unittest.TestCase):
         (self.root / "bin").mkdir(parents=True)
         shutil.copy2(SCRIPT, self.root / "bin" / SCRIPT.name)
         (self.root / "bin" / SCRIPT.name).chmod(0o755)  # test_the_script_is_executable checks the real bits
-        (self.root / "bin" / "factory-tools").write_text(APPROVED)
+        (self.root / "bin" / "factory-tools").write_text(APPROVED, encoding="utf-8")
         skill(self.root, "x", "headless: true\nheadless-tools: {}\n".format(TOOLS))
         skill(self.root, "plain", "headless-tools: Read\n")
         fake = tmp / "fakebin"
         fake.mkdir()
-        (fake / "claude").write_text(FAKE_CLAUDE)
+        (fake / "claude").write_text(FAKE_CLAUDE, encoding="utf-8")
         (fake / "claude").chmod(0o755)
         self.elsewhere = tmp / "elsewhere"
         self.elsewhere.mkdir()
@@ -53,10 +53,10 @@ class FactoryCli(unittest.TestCase):
 
     def run_harness(self, *args, name="factory"):
         return subprocess.run([str(self.root / "bin" / name)] + list(args), cwd=self.elsewhere,
-                              env=self.env, capture_output=True, text=True, timeout=30)
+                              env=self.env, capture_output=True, text=True, timeout=30, encoding="utf-8")
 
     def recorded(self):
-        return self.record.read_text().splitlines()
+        return self.record.read_text(encoding="utf-8").splitlines()
 
     def test_the_script_is_executable(self):
         self.assertTrue(os.access(SCRIPT, os.X_OK), "chmod +x bin/factory")
@@ -120,7 +120,7 @@ class FactoryCli(unittest.TestCase):
         self.assert_refused("indented")
 
     def test_an_entry_that_matches_a_file_name_is_still_checked_as_written(self):
-        (self.root / "Bash(gh pr view:x)").write_text("")
+        (self.root / "Bash(gh pr view:x)").write_text("", encoding="utf-8")
         skill(self.root, "glob", "headless: true\nheadless-tools: Read, Bash(gh pr view:*)\n")
         result = self.run_harness("glob")
         self.assertEqual(result.returncode, 0, result.stderr)

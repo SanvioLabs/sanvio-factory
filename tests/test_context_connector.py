@@ -189,12 +189,12 @@ class Protocol(unittest.TestCase):
 
 class Example(unittest.TestCase):
     def test_the_session_config_starts_this_server_and_nothing_else(self):
-        config = json.loads((EXAMPLE / "mcp-config.json").read_text())
+        config = json.loads((EXAMPLE / "mcp-config.json").read_text(encoding="utf-8"))
         self.assertEqual(list(config["mcpServers"]), ["context"])
         self.assertEqual(config["mcpServers"]["context"]["args"], ["examples/context-connector/server.py"])
 
     def test_the_demo_gives_the_before_run_no_connector(self):
-        lines = [line for line in (EXAMPLE / "demo.sh").read_text().splitlines() if line.startswith("claude ")]
+        lines = [line for line in (EXAMPLE / "demo.sh").read_text(encoding="utf-8").splitlines() if line.startswith("claude ")]
         self.assertEqual(len(lines), 2)
         self.assertNotIn("--mcp-config", lines[0])
         self.assertIn("--strict-mcp-config", lines[0])
@@ -205,7 +205,7 @@ class Example(unittest.TestCase):
         for name in (".mcp.json", ".claude/settings.json"):
             path = ROOT / name
             if path.is_file():
-                self.assertNotIn("context-connector", path.read_text())
+                self.assertNotIn("context-connector", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

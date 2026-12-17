@@ -69,9 +69,9 @@ class Pieces(unittest.TestCase):
     def test_a_small_module_runs_whole_and_a_large_one_by_class_each_class_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             tests = Path(tmp)
-            (tests / "test_small.py").write_text("class A(object):\n    pass\n")
+            (tests / "test_small.py").write_text("class A(object):\n    pass\n", encoding="utf-8")
             many = "".join("class T{}(object):\n    pass\n".format(n) for n in range(windows_suite.SPLIT_OVER + 5))
-            (tests / "test_big.py").write_text(many)
+            (tests / "test_big.py").write_text(many, encoding="utf-8")
             got = windows_suite.pieces(tests)
         names = [name for name, _ in got]
         self.assertIn("test_small", names)

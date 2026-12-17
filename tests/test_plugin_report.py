@@ -33,11 +33,11 @@ def run(args=(), stdout=None, path=None):
         bin_dir.mkdir()
         if stdout is not None:
             fake = bin_dir / "claude"
-            fake.write_text("#!{}\nimport sys\nsys.stdout.write({!r})\n".format(sys.executable, stdout))
+            fake.write_text("#!{}\nimport sys\nsys.stdout.write({!r})\n".format(sys.executable, stdout), encoding="utf-8")
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         env = dict(os.environ, PATH=path if path is not None else str(bin_dir))
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              timeout=60, env=env)
+                              timeout=60, env=env, encoding="utf-8")
 
 
 def previous(folder, rows, name="2026-10-10-pat.md"):
@@ -45,7 +45,7 @@ def previous(folder, rows, name="2026-10-10-pat.md"):
     lines = ["# Report", "", "## Plugins and mods", "", "| Plugin | Version | Scope |", "|---|---|---|"]
     lines += ["| {} | {} | {} |".format(*row) for row in rows] + ["", "## Proposals", "", "| x | y | z |"]
     path = Path(folder) / name
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(path)
 
 
@@ -76,7 +76,7 @@ class PluginReportTest(unittest.TestCase):
         self.assertEqual(run(stdout=json.dumps(FIXTURE)).stdout.splitlines()[-1], "No earlier report to compare with.")
         with tempfile.TemporaryDirectory() as folder:
             bare = Path(folder) / "2026-10-10-pat.md"
-            bare.write_text("# Report\n\nNo plugin table here.\n")
+            bare.write_text("# Report\n\nNo plugin table here.\n", encoding="utf-8")
             result = run(["--previous", str(bare)], stdout=json.dumps(FIXTURE))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "No earlier report to compare with.")
@@ -98,7 +98,7 @@ class PluginReportTest(unittest.TestCase):
     def test_a_report_that_couldnt_read_versions_is_no_earlier_report(self):
         with tempfile.TemporaryDirectory() as folder:
             failed = Path(folder) / "2026-10-10-pat.md"
-            failed.write_text(run(stdout="not json").stdout + "\n## Proposals\n")
+            failed.write_text(run(stdout="not json").stdout + "\n## Proposals\n", encoding="utf-8")
             result = run(["--previous", str(failed)], stdout=json.dumps(FIXTURE))
         self.assertEqual(result.stdout.splitlines()[-1], "No earlier report to compare with.")
 

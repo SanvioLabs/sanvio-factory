@@ -55,13 +55,13 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name) / "harness"
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        (self.root / ".gitignore").write_text("local-data/\n")
+        (self.root / ".gitignore").write_text("local-data/\n", encoding="utf-8")
         self.folder = self.root / "local-data" / "retro"
 
     def log(self, records, name=SESSION, where=None):
         path = (where or Path(self.tmp.name)) / (name + ".jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(one) + "\n" for one in records))
+        path.write_text("".join(json.dumps(one) + "\n" for one in records), encoding="utf-8")
         return path
 
     def event(self, path, hook="SessionEnd", session=SESSION):
@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
         full = {k: v for k, v in os.environ.items() if not k.endswith(("_RETRO", "_HEADLESS"))}
         full.update(env, CLAUDE_PROJECT_DIR=str(self.root))
         return subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, text=True,
-                              env=full, timeout=30)
+                              env=full, timeout=30, encoding="utf-8")
 
     def kept(self):
         return sorted(path.name for path in self.folder.glob("*.jsonl")) if self.folder.is_dir() else []
@@ -129,7 +129,7 @@ class Capture(Base):
             self.log(CORRECTED + [said("r4", "Done now")])
             session_retro.capture(self.root, self.event(path, "SessionEnd"))
         self.assertEqual(session_retro.listed(self.folder), [SESSION])
-        self.assertIn('"r4"', (self.folder / (SESSION + ".jsonl")).read_text())
+        self.assertIn('"r4"', (self.folder / (SESSION + ".jsonl")).read_text(encoding="utf-8"))
 
     def test_the_copy_and_its_folder_are_readable_by_their_owner_alone(self):
         with mock.patch.dict(os.environ, {"SANVIO_RETRO": "on"}):
@@ -138,7 +138,7 @@ class Capture(Base):
         self.assertEqual(stat.S_IMODE((self.folder / (SESSION + ".jsonl")).stat().st_mode), 0o600)
 
     def test_nothing_is_copied_where_git_does_not_ignore_the_folder(self):
-        (self.root / ".gitignore").write_text("")  # as a ticket that dropped the line would leave it
+        (self.root / ".gitignore").write_text("", encoding="utf-8")  # as a ticket that dropped the line would leave it
         with mock.patch.dict(os.environ, {"SANVIO_RETRO": "on"}):
             self.assertIsNone(session_retro.capture(self.root, self.event(self.log(CORRECTED))))
         outside = Path(self.tmp.name) / "not-a-checkout"
@@ -200,7 +200,7 @@ class Kept(Base):
 
     def replied(self, text, session=SESSION):
         session_retro.private_folder(self.folder)
-        (self.folder / (session + ".reply.txt")).write_text(text)
+        (self.folder / (session + ".reply.txt")).write_text(text, encoding="utf-8")
 
     def keep(self, records=CORRECTED):
         with mock.patch.dict(os.environ, {"SANVIO_RETRO": "on"}):
@@ -213,7 +213,7 @@ class PromptAndRecord(Kept):
         out = io.StringIO()
         self.assertEqual(session_retro.prompt(self.root, out=out), 0)
         self.assertIn("Session {} (kept), 1 correction signal".format(SESSION), out.getvalue())
-        text = (self.folder / (SESSION + ".prompt.md")).read_text()
+        text = (self.folder / (SESSION + ".prompt.md")).read_text(encoding="utf-8")
         self.assertIn('- r3 the person wrote: "That\'s wrong, it goes in loop.json"', text)
         self.assertIn("r2", text)  # the Read, from the loop's digest
         self.assertIn("FINDING: CAUSE | record id or none", text)
@@ -254,7 +254,7 @@ class PromptAndRecord(Kept):
         self.replied(reply)
         out = io.StringIO()
         self.assertEqual(session_retro.record(self.root, SESSION, out=out), 0)
-        entry = (self.root / ".loop" / "lessons.md").read_text()
+        entry = (self.root / ".loop" / "lessons.md").read_text(encoding="utf-8")
         self.assertIn("session {}: 1 signal".format(SESSION), entry)
         self.assertIn("the person corrected the agent [record r3]", entry)
         self.assertNotIn("it goes in loop.json", entry)  # lessons.md is never pruned: no words of theirs
@@ -270,7 +270,7 @@ class PromptAndRecord(Kept):
         self.keep()
         self.replied("FINDING: IGNORED | r3 | this repo | steering | /work/README.md | It was never read.\n")
         session_retro.record(self.root, SESSION, out=io.StringIO())
-        self.assertIn("(unverified)", (self.root / ".loop" / "lessons.md").read_text())
+        self.assertIn("(unverified)", (self.root / ".loop" / "lessons.md").read_text(encoding="utf-8"))
 
     def test_with_none_kept_prompt_reads_this_session(self):
         folder = self.own()
@@ -282,7 +282,7 @@ class PromptAndRecord(Kept):
         self.assertIn("Session newest (this session)", out.getvalue())
         self.replied("", session="newest")
         session_retro.record(self.root, "newest", out=io.StringIO())
-        self.assertIn("session newest: 1 signal", (self.root / ".loop" / "lessons.md").read_text())
+        self.assertIn("session newest: 1 signal", (self.root / ".loop" / "lessons.md").read_text(encoding="utf-8"))
         self.assertTrue((folder / "newest.jsonl").exists())  # Claude Code's own log is never deleted
 
     def test_no_session_to_read_says_so(self):
@@ -335,15 +335,15 @@ class Classify(Kept):
         self.assertEqual(session_retro.classify(self.root, SESSION, out=out, run=run), 0)
         cmd, kwargs = calls[0]
         self.assertEqual(cmd, ["claude", "-p"] + loop.UNTRUSTED_CLAUDE)
-        self.assertEqual(kwargs["input"], (self.folder / (SESSION + ".prompt.md")).read_text())
+        self.assertEqual(kwargs["input"], (self.folder / (SESSION + ".prompt.md")).read_text(encoding="utf-8"))
         self.assertEqual((kwargs["env"]["SANVIO_RETRO"], kwargs["env"]["SANVIO_HEADLESS"]), ("off", "1"))
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", kwargs["env"])
         reply = self.folder / (SESSION + ".reply.txt")
-        self.assertIn("ABSENT", reply.read_text())
+        self.assertIn("ABSENT", reply.read_text(encoding="utf-8"))
         self.assertEqual(stat.S_IMODE(reply.stat().st_mode), 0o600)
         self.assertIn("1 FINDING line", out.getvalue())
         self.assertEqual(session_retro.record(self.root, SESSION, out=io.StringIO()), 0)
-        self.assertIn("- ABSENT", (self.root / ".loop" / "lessons.md").read_text())
+        self.assertIn("- ABSENT", (self.root / ".loop" / "lessons.md").read_text(encoding="utf-8"))
         self.assertEqual(list(self.folder.iterdir()), [self.folder / "candidates.txt"])
 
     def test_a_classifier_that_fails_saves_nothing(self):

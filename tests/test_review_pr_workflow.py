@@ -82,7 +82,7 @@ def job_steps(text):
 
 def reusable_step(name):
     """The one step named `name` in any job of the reusable workflow, without its comments."""
-    found = [text for job in jobs(code(REUSABLE.read_text())).values() for each, text in job_steps(job)
+    found = [text for job in jobs(code(REUSABLE.read_text(encoding="utf-8"))).values() for each, text in job_steps(job)
              if each == name]
     assert len(found) == 1, "no single step named " + name
     return found[0]
@@ -92,7 +92,7 @@ def run_script(step, cwd, **env):
     """Run a step's script from `cwd`, as Actions would from the workspace."""
     script = step.split("run: |\n", 1)[1]
     return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
-                          cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True)
+                          cwd=cwd, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, encoding="utf-8")
 
 
 BOT = "github-actions[bot]"
@@ -116,9 +116,9 @@ def fake_gh(folder, comments=()):
     """A bin/ folder in `folder` holding the stand-in gh, with `comments` as the pull request's comments."""
     bin_dir = Path(folder) / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
     (bin_dir / "gh").chmod(0o755)
-    (Path(folder) / "comments.json").write_text(json.dumps(list(comments)))
+    (Path(folder) / "comments.json").write_text(json.dumps(list(comments)), encoding="utf-8")
     return "{}:{}".format(bin_dir, os.environ["PATH"])
 
 
@@ -129,7 +129,7 @@ def comment(number, login, body):
 class ReviewPrWorkflow(unittest.TestCase):
     def setUp(self):
         self.assertTrue(WORKFLOW.is_file(), "examples/ci/review-pr.yml doesn't exist")
-        self.text = WORKFLOW.read_text()
+        self.text = WORKFLOW.read_text(encoding="utf-8")
         self.code = code(self.text)
 
     def scope(self):
@@ -163,8 +163,8 @@ class ReviewPrWorkflow(unittest.TestCase):
                 env={"PATH": os.environ["PATH"], "HEAD_REPO": "o/r", "THIS_REPO": "o/r", "REVIEWER": "claude",
                      "REVIEW_MODEL": "", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "",
                      "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(added), **env},
-                capture_output=True, text=True)
-            return result, output.read_text(), added.read_text()
+                capture_output=True, text=True, encoding="utf-8")
+            return result, output.read_text(encoding="utf-8"), added.read_text(encoding="utf-8")
 
     def run_scope(self, reviewer, **env):
         return self.run_step("Skip a pull request from a fork", REVIEWER=reviewer, **env)[:2]
@@ -248,7 +248,7 @@ class ReviewPrWorkflow(unittest.TestCase):
             self.assertNotIn("${{", line, "pass it through env: and read it as a variable")
 
     def test_the_skill_points_at_the_example(self):
-        skill = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text()
+        skill = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("examples/ci/review-pr.yml", skill)
 
     def test_the_reviewer_defaults_to_claude(self):
@@ -387,11 +387,11 @@ class ResolveTheAgents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for path, text in files.items():
                 (Path(tmp) / "harness" / path).parent.mkdir(parents=True, exist_ok=True)
-                (Path(tmp) / "harness" / path).write_text(text)
+                (Path(tmp) / "harness" / path).write_text(text, encoding="utf-8")
             output = Path(tmp) / "output"
             output.touch()
             result = run_script(reusable_step(RESOLVE), tmp, AGENTS=agents, GITHUB_OUTPUT=str(output))
-            return result, dict(line.split("=", 1) for line in output.read_text().splitlines())
+            return result, dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
 
     def matrix(self, agents, extra=None):
         result, outputs = self.resolve(agents, extra)
@@ -407,7 +407,7 @@ class ResolveTheAgents(unittest.TestCase):
         self.assertIn(said, result.stdout, agents)
 
     def test_the_input_defaults_to_review_pr(self):
-        on = code(REUSABLE.read_text()).split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        on = code(REUSABLE.read_text(encoding="utf-8")).split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn('agents:\n        description: "Comma-separated review agents to run, each a skill in skills/ '
                       'or an agent in agents/."\n        required: false\n        default: review-pr\n'
                       '        type: string\n', on)
@@ -469,11 +469,11 @@ class TheAgentsCommentsStayApart(unittest.TestCase):
         """Post as `agent` over `comments`. Returns gh's argument lines and the comment it wrote."""
         with tempfile.TemporaryDirectory() as tmp:
             path = fake_gh(tmp, comments)
-            (Path(tmp) / "report.md").write_text(report)
+            (Path(tmp) / "report.md").write_text(report, encoding="utf-8")
             result = run_script(reusable_step(self.POST), tmp, PATH=path, FAKE=tmp, RUNNER_TEMP=tmp, REPO="o/r",
                                 PR="7", GH_TOKEN="", HEAD_SHA="abc123", AGENT_NAME=agent, STANDARDS_LOADED="true")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return (Path(tmp) / "args").read_text().splitlines(), (Path(tmp) / "comment.md").read_text()
+            return (Path(tmp) / "args").read_text(encoding="utf-8").splitlines(), (Path(tmp) / "comment.md").read_text(encoding="utf-8")
 
     def edited(self, args):
         return [line.split()[3].rsplit("/", 1)[1] for line in args if line.startswith("api --method PATCH")]
@@ -516,7 +516,7 @@ class TheAgentsCommentsStayApart(unittest.TestCase):
             result = run_script(reusable_step(self.FETCH), tmp, PATH=path, FAKE=tmp, RUNNER_TEMP=tmp, REPO="o/r",
                                 PR="7", GH_TOKEN="", HEAD_SHA=head, AGENT_NAMES=names)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            read = {folder: {p.name: p.read_text() for p in (Path(tmp) / folder).iterdir()}
+            read = {folder: {p.name: p.read_text(encoding="utf-8") for p in (Path(tmp) / folder).iterdir()}
                     for folder in ("reports", "comments")}
             return result, read["reports"], read["comments"]
 
@@ -563,7 +563,7 @@ def write(head, *names):
     for name in names:
         path = head / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("changed " + name + "\n")
+        path.write_text("changed " + name + "\n", encoding="utf-8")
 
 
 class SkipPaths(unittest.TestCase):
@@ -573,7 +573,7 @@ class SkipPaths(unittest.TestCase):
 
     def setUp(self):
         self.assertTrue(CALLED.is_file(), ".github/workflows/review-pr.yml doesn't exist")
-        self.text = CALLED.read_text()
+        self.text = CALLED.read_text(encoding="utf-8")
         self.code = code(self.text)
 
     def names(self):
@@ -588,12 +588,12 @@ class SkipPaths(unittest.TestCase):
 
             def git(*args):
                 return subprocess.run(["git", "-C", str(head), *args], env=env, check=True,
-                                      capture_output=True, text=True).stdout.strip()
+                                      capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
             git("init", "-q")
             (head / "src").mkdir()
-            (head / "src" / "x.py").write_text("def x():\n    return 'the same in both places'\n")
-            (head / "README.md").write_text("base\n")
+            (head / "src" / "x.py").write_text("def x():\n    return 'the same in both places'\n", encoding="utf-8")
+            (head / "README.md").write_text("base\n", encoding="utf-8")
             git("add", "-A")
             git("commit", "-q", "-m", "base")
             base = git("rev-parse", "HEAD")
@@ -606,8 +606,8 @@ class SkipPaths(unittest.TestCase):
             result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(script)],
                                     cwd=tmp, env={**env, "SKIP_PATHS": patterns, "BASE_SHA": base,
                                                   "GITHUB_ENV": str(added)},
-                                    capture_output=True, text=True)
-            return result, added.read_text()
+                                    capture_output=True, text=True, encoding="utf-8")
+            return result, added.read_text(encoding="utf-8")
 
     def test_the_input_is_optional_and_empty_by_default(self):
         on = self.code.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]

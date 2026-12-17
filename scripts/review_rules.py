@@ -248,7 +248,7 @@ def gh(args):
     """(exit code, stdout, stderr) for one gh call."""
     try:
         done = subprocess.run(["gh"] + args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT)
+                              timeout=GH_TIMEOUT, encoding="utf-8")
     except FileNotFoundError:
         return 127, "", "gh isn't installed or isn't on PATH"
     except subprocess.TimeoutExpired:

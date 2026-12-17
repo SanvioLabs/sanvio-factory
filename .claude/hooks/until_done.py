@@ -148,7 +148,7 @@ def run_command(command, cwd):
     """(exit status, output tail). None for the status means it couldn't run."""
     try:
         done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True,  # nosec B602
-                              timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL)
+                              timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "timed out after {}s".format(CHECK_TIMEOUT)
     except OSError as error:

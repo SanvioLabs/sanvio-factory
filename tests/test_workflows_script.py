@@ -21,7 +21,7 @@ EXAMPLES = "examples/workflows"
 def run(*args):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(ROOT), env=env,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
 
 
 def snapshot(root):
@@ -33,7 +33,7 @@ class TheExample(unittest.TestCase):
     def test_list_names_supplier_terms_with_its_owner_status_and_runs(self):
         done = run("list", "--dir", EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
-        owner = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text())["owner"]
+        owner = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text(encoding="utf-8"))["owner"]
         self.assertIn("supplier-terms\t{}\tdraft\tchat,loop".format(owner), done.stdout.splitlines())
 
     def test_show_prints_paths_from_the_root(self):
@@ -80,7 +80,7 @@ class TempWorkflows(unittest.TestCase):
                     "gate": "gates/{}_gate.py".format(name), "restricted_data": "none"}
         manifest.update(fields)
         (self.dir / name).mkdir()
-        (self.dir / name / "workflow.json").write_text(json.dumps(manifest))
+        (self.dir / name / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     def show(self, name, mode=None):
         args = ["show", name, "--dir", str(self.dir)] + (["--as", mode] if mode else [])
@@ -103,7 +103,7 @@ class TempWorkflows(unittest.TestCase):
 
     def test_names_that_reach_outside_one_workflow_folder_are_refused(self):
         self.add("new-quotes")
-        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself", "runs": ["chat"]}))
+        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself", "runs": ["chat"]}), encoding="utf-8")
         for name in (".", "", "new-quotes\\..", "..\\workflows"):
             done = self.show(name)
             self.assertEqual(done.returncode, 1, repr(name))
@@ -113,9 +113,9 @@ class TempWorkflows(unittest.TestCase):
     def test_a_schedule_with_restricted_data_not_stated_is_refused(self):
         self.add("weekly-orders", runs=["schedule"])
         path = self.dir / "weekly-orders" / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["restricted_data"]
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         done = self.show("weekly-orders", "schedule")
         self.assertEqual(done.returncode, 1)
         self.assertIn("not stated", done.stderr)
@@ -125,7 +125,7 @@ class TempWorkflows(unittest.TestCase):
         self.add("new-quotes")
         for name, text in (("not-json", "{ half a manifest"), ("a-list", "[1, 2]")):
             (self.dir / name).mkdir()
-            (self.dir / name / "workflow.json").write_text(text)
+            (self.dir / name / "workflow.json").write_text(text, encoding="utf-8")
         listed = run("list", "--dir", str(self.dir))
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(listed.stdout.splitlines(), ["new-quotes\tAna Ruiz, office lead\tlive\tchat"])
@@ -167,7 +167,7 @@ class TempWorkflows(unittest.TestCase):
     def test_list_and_show_change_no_file(self):
         self.add("old-quotes", status="retired")
         self.add("new-quotes", runs=["chat", "schedule"], restricted_data="personal")
-        (self.dir / "new-quotes" / "notes.md").write_text("kept as it is\n")
+        (self.dir / "new-quotes" / "notes.md").write_text("kept as it is\n", encoding="utf-8")
         before = snapshot(self.dir.parent)
         run("list", "--dir", str(self.dir))
         for name in ("old-quotes", "new-quotes", "missing"):
@@ -246,7 +246,7 @@ class Source(unittest.TestCase):
         self.assertIn("isn't an object", done.stderr)
 
     def test_the_example_records_a_sound_source_and_still_shows(self):
-        manifest = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text())
+        manifest = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["source"]["path"], "examples/workflows/supplier-terms")
         done = run("show", "supplier-terms", "--dir", EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -255,7 +255,7 @@ class Source(unittest.TestCase):
 
 class TheSkill(unittest.TestCase):
     def test_it_runs_the_script_first_and_never_sends(self):
-        text = " ".join(SKILL.read_text().split())
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
         for words in ("scripts/workflows.py show", "never sends", "never changes an input", "never fills in"):
             self.assertIn(words, text)
 

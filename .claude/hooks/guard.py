@@ -417,7 +417,7 @@ def git_dir(start):
             break
         if os.path.isfile(dot):
             try:
-                with open(dot) as handle:
+                with open(dot, encoding="utf-8") as handle:
                     line = handle.read().strip()
             except OSError:
                 return None
@@ -439,7 +439,7 @@ def git_dir_configs(start):
         return []
     found = [os.path.join(gitdir, "config"), os.path.join(gitdir, "config.worktree")]
     try:
-        with open(os.path.join(gitdir, "commondir")) as handle:
+        with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
             found.append(os.path.join(gitdir, handle.read().strip(), "config"))
     except OSError:
         pass
@@ -450,7 +450,7 @@ def risky_git_config(start):
     """The config file that could make a git read run a command, or None."""
     for path in git_dir_configs(start):
         try:
-            with open(path, errors="replace") as handle:
+            with open(path, errors="replace", encoding="utf-8") as handle:
                 if RISKY_GIT_CONFIG.search(handle.read()):
                     return path
         except OSError:

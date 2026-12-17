@@ -35,13 +35,13 @@ class OneCopy(unittest.TestCase):
         self.assertTrue({"logic.ts", "crew-logic.ts", "crew.tsx", "register.tsx"} <= names, sorted(names))
 
     def test_each_shared_name_is_defined_once(self):
-        text = "\n".join(p.read_text() for p in sources())
+        text = "\n".join(p.read_text(encoding="utf-8") for p in sources())
         for name in SHARED:
             pattern = r"function {0}\b|const {0} =".format(re.escape(name))
             self.assertEqual(len(re.findall(pattern, text)), 1, name)
 
     def test_each_view_type_is_declared_once_and_the_crew_copies_are_gone(self):
-        text = TYPES.read_text()
+        text = TYPES.read_text(encoding="utf-8")
         for name in ("Row", "Status", "Seen"):
             self.assertEqual(len(re.findall(r"type {}\b".format(name), text)), 1, name)
         self.assertEqual(re.findall(r"type Crew(?:Row|Status|Seen|Loop)\b", text), [])
@@ -72,7 +72,7 @@ README = MOD / "README.md"
 
 def paragraphs():
     """The README's paragraphs, split on blank lines, each with its whitespace collapsed to single spaces."""
-    return [" ".join(block.split()) for block in re.split(r"\n\s*\n", README.read_text()) if block.strip()]
+    return [" ".join(block.split()) for block in re.split(r"\n\s*\n", README.read_text(encoding="utf-8")) if block.strip()]
 
 
 def paragraph(test, phrase, start=False):
@@ -122,10 +122,10 @@ class WorkflowsView(unittest.TestCase):
 
     def listed(self):
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "workflows.py"), "list", "--dir", str(WORKFLOW_FIXTURES)],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, encoding="utf-8")
 
     def expected(self):
-        return (WORKFLOW_FIXTURES / "expected.tsv").read_text().splitlines()
+        return (WORKFLOW_FIXTURES / "expected.tsv").read_text(encoding="utf-8").splitlines()
 
     def test_the_fixtures_are_the_four_folders(self):
         names = sorted(p.parent.name for p in WORKFLOW_FIXTURES.glob("*/workflow.json"))
@@ -141,12 +141,12 @@ class WorkflowsView(unittest.TestCase):
         self.assertIn("broken/workflow.json", self.listed().stderr)
 
     def test_each_fixture_is_word_for_word_in_the_mod_test(self):
-        text = WORKFLOWS_TEST.read_text()
+        text = WORKFLOWS_TEST.read_text(encoding="utf-8")
         for path in sorted(WORKFLOW_FIXTURES.glob("*/workflow.json")):
-            self.assertIn(path.read_text().rstrip("\n"), text, path.parent.name)
+            self.assertIn(path.read_text(encoding="utf-8").rstrip("\n"), text, path.parent.name)
 
     def test_the_mod_test_asserts_expected_tsv_lines(self):
-        text = WORKFLOWS_TEST.read_text()
+        text = WORKFLOWS_TEST.read_text(encoding="utf-8")
         for line in self.expected():
             self.assertIn("'{}'".format(line.replace("\t", "\\t")), text)
 

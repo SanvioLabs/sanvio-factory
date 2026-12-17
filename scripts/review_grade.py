@@ -64,7 +64,7 @@ def verdict_of(environ, review_report):
     reports = {}
     for path in sorted((temp / "reports").glob("*.md")):
         try:
-            reports[path.stem] = path.read_text()
+            reports[path.stem] = path.read_text(encoding="utf-8")
         except OSError:
             reports[path.stem] = ""
     if rules is None:
@@ -73,7 +73,7 @@ def verdict_of(environ, review_report):
         verdicts = [review_report.rendered_verdict(text, rules) for text in reports.values()]
     else:
         try:
-            report = review_report.load((temp / "report.json").read_text(), rules)
+            report = review_report.load((temp / "report.json").read_text(encoding="utf-8"), rules)
         except (OSError, ValueError):  # no report, or not text: nothing to take a verdict from
             report = None
         verdicts = [report["verdict"] if report is not None else "unreadable"]
@@ -102,7 +102,7 @@ def read_checks(repo, sha, run_id, own_check_run, passing):
     the loop. A refused one is final, since reading again gets the same refusal."""
     try:
         done = subprocess.run(["gh", "api", "--paginate", "repos/{}/commits/{}/check-runs".format(repo, sha),
-                               "--jq", RUNS_JQ], capture_output=True, text=True, timeout=120)
+                               "--jq", RUNS_JQ], capture_output=True, text=True, timeout=120, encoding="utf-8")
     except (OSError, subprocess.SubprocessError) as error:
         return "pending", "gh couldn't be run ({})".format(error), False, None
     if done.returncode != 0:
@@ -171,10 +171,10 @@ def main(environ=None):
     lines = [line] + notes + ([NOT_LATER] if pending else [])
     print("\n".join(lines))
     try:
-        (Path(environ.get("RUNNER_TEMP", ".")) / "grade.txt").write_text(line + "\n")
+        (Path(environ.get("RUNNER_TEMP", ".")) / "grade.txt").write_text(line + "\n", encoding="utf-8")
         summary = environ.get("GITHUB_STEP_SUMMARY")
         if summary:
-            with open(summary, "a") as out:
+            with open(summary, "a", encoding="utf-8") as out:
                 out.write("\n".join(lines) + "\n")
     except OSError as error:
         print("::warning::The grade couldn't be written: {}".format(error))

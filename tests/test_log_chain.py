@@ -106,16 +106,16 @@ class Append(unittest.TestCase):
             for entry in ENTRIES:
                 log_chain.append(path, entry)
             self.assertEqual(verify(path), "intact")
-            self.assertEqual(len(path.read_text().splitlines()), len(ENTRIES))
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), len(ENTRIES))
 
     def test_it_links_to_an_unchained_log_s_last_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "log.jsonl"
-            path.write_text(json.dumps(ENTRIES[0]) + "\n" + json.dumps(ENTRIES[1]) + "\n")
+            path.write_text(json.dumps(ENTRIES[0]) + "\n" + json.dumps(ENTRIES[1]) + "\n", encoding="utf-8")
             log_chain.append(path, ENTRIES[2])
             log_chain.append(path, ENTRIES[3])
             self.assertEqual(verify(path), "intact")
-            last = json.loads(path.read_text().splitlines()[2])
+            last = json.loads(path.read_text(encoding="utf-8").splitlines()[2])
             self.assertEqual(last["prev"], hashlib.sha256(json.dumps(ENTRIES[1]).encode()).hexdigest())
 
     def test_parallel_writers_keep_the_chain(self):
@@ -128,6 +128,6 @@ class Append(unittest.TestCase):
             procs = [subprocess.Popen([sys.executable, "-c", code, str(w)]) for w in range(6)]
             for proc in procs:
                 self.assertEqual(proc.wait(timeout=60), 0)
-            self.assertEqual(len(path.read_text().splitlines()), 240)
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 240)
             self.assertEqual(verify(path), "intact")
 

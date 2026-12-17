@@ -87,7 +87,7 @@ def link_text(md, text, files, dirs):
 
 def tracked(root):
     files = set(subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True,
-                               check=True).stdout.split())
+                               check=True, encoding="utf-8").stdout.split())
     dirs = set()
     for f in files:
         d = os.path.dirname(f)
@@ -114,14 +114,14 @@ def main(argv):
         path = os.path.join(root, md)
         if os.path.islink(path):
             continue
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             text = f.read()
         new, count = link_text(md, text, files, dirs)
         if count:
             total += count
             print("{:4d}  {}".format(count, md))
             if not check:
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     f.write(new)
     print("{} file name{} {}".format(total, "" if total == 1 else "s", "to link" if check else "linked"))
     return 1 if check and total else 0

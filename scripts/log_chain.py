@@ -69,7 +69,7 @@ def locked(path):
     on Windows. A lock that can't be taken is skipped rather than blocking whoever writes."""
     lock_path = Path(path).with_name(Path(path).name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, "a")
+    handle = open(lock_path, "a", encoding="utf-8")
     try:
         try:
             import fcntl

@@ -34,7 +34,7 @@ def expanded(template):
 
 class HandRunGrade(unittest.TestCase):
     def setUp(self):
-        self.text = SKILL.read_text()
+        self.text = SKILL.read_text(encoding="utf-8")
         self.flat = " ".join(self.text.split())
         lines = output_lines(self.text)
         self.verdict = next(line for line in lines if line.startswith("Verdict: <"))
@@ -76,7 +76,7 @@ class HandRunGrade(unittest.TestCase):
         self.assertIn("no grade line", self.flat)
         # The loop's own reviews keep the last-line verdict. The CI review asks for a JSON report instead.
         path = ROOT / "scripts" / "loop.py"
-        self.assertIn("Its last line is its verdict", path.read_text(), path.name)
+        self.assertIn("Its last line is its verdict", path.read_text(encoding="utf-8"), path.name)
 
     def test_headless_runs_get_no_gh_pr_checks(self):
         headless = next(line for line in self.text.splitlines() if line.startswith("headless-tools:"))
@@ -101,7 +101,7 @@ class TheWorstVerdictGrades(unittest.TestCase):
     assertGrade = reusable.GradeTheReview.assertGrade
 
     def setUp(self):
-        self.code = single.code(reusable.WORKFLOW.read_text())
+        self.code = single.code(reusable.WORKFLOW.read_text(encoding="utf-8"))
 
     def test_the_order_runs_from_unreadable_to_ready(self):
         self.assertEqual(review_grade.WORST_FIRST, ("unreadable", "changes needed", "ready with nits", "ready"))

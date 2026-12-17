@@ -38,8 +38,8 @@ README_WORDS = ("Dev Containers: Reopen in Container", "devcontainer up --worksp
 
 def load():
     """devcontainer.json, the Dockerfile and the README, as the tests read them."""
-    return (json.loads((FOLDER / "devcontainer.json").read_text()), (FOLDER / "Dockerfile").read_text(),
-            (FOLDER / "README.md").read_text())
+    return (json.loads((FOLDER / "devcontainer.json").read_text(encoding="utf-8")), (FOLDER / "Dockerfile").read_text(encoding="utf-8"),
+            (FOLDER / "README.md").read_text(encoding="utf-8"))
 
 
 def home(cfg):
@@ -216,7 +216,7 @@ class TheRealFiles(unittest.TestCase):
         self.assertEqual(problems(*load()), [])
 
     def test_the_readme_quotes_the_loops_warning_as_it_is_written(self):
-        source = re.sub(r'"\s*\n\s*"', "", (ROOT / "scripts" / "loop.py").read_text())
+        source = re.sub(r'"\s*\n\s*"', "", (ROOT / "scripts" / "loop.py").read_text(encoding="utf-8"))
         self.assertIn(WARN, source, "the loop's WARN line changed: quote the new one in the README and here")
 
 
@@ -365,7 +365,7 @@ class BadInputs(unittest.TestCase):
                          ["postCreateCommand doesn't run {} after {}".format(SETUP, HOOKS)])
 
     def test_a_comment_in_devcontainer_json_fails_to_load(self):
-        text = (FOLDER / "devcontainer.json").read_text()
+        text = (FOLDER / "devcontainer.json").read_text(encoding="utf-8")
         with self.assertRaises(json.JSONDecodeError):
             json.loads(text.replace("{", "{\n  // a comment", 1))
 

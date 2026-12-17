@@ -31,17 +31,17 @@ class PreCommitHook(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root)] + list(args), env=ISOLATED,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8")
 
     def stage(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         self.assertEqual(self.git("add", "--", name).returncode, 0)
 
     def commit(self, env=None):
         done = subprocess.run(["git", "-C", str(self.root), "commit", "-q", "-m", "test"],
-                              env=dict(ISOLATED, **(env or {})), capture_output=True, text=True)
+                              env=dict(ISOLATED, **(env or {})), capture_output=True, text=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
 
     def fake_gh(self, said, code=0, public=None):
@@ -56,7 +56,7 @@ class PreCommitHook(unittest.TestCase):
         answer = "echo {}\nexit {}\n".format(said, code)
         if public:
             answer = 'case "$*" in *{}*) echo PUBLIC; exit 0 ;; esac\n'.format(public) + answer
-        gh.write_text("#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer))
+        gh.write_text("#!/bin/sh\necho \"$@\" >> '{}'\n{}".format(folder / "gh.log", answer), encoding="utf-8")
         gh.chmod(0o755)
         self.addCleanup(shutil.rmtree, folder, True)
         return {"PATH": str(folder) + os.pathsep + os.environ["PATH"]}, folder / "gh.log"
@@ -64,7 +64,7 @@ class PreCommitHook(unittest.TestCase):
     def test_the_starter_gitignore_keeps_the_company_record_out_of_add_all(self):
         shutil.copy2(ROOT / ".gitignore", self.root / ".gitignore")
         (self.root / "company").mkdir()
-        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n", encoding="utf-8")
         self.assertEqual(self.git("add", "-A").returncode, 0)
         self.assertNotIn("company/", self.git("diff", "--cached", "--name-only").stdout)
         self.assertEqual(self.git("add", "-f", "company/").returncode, 0)  # the opt-in a private copy makes
@@ -154,7 +154,7 @@ class PreCommitHook(unittest.TestCase):
         folder = self.root.parent / (self.root.name + "-home")
         folder.mkdir()
         self.addCleanup(shutil.rmtree, folder, True)
-        (folder / "gitconfig").write_text("[sanvio]\n\tprivate = git@github.com:acme/factory.git\n")
+        (folder / "gitconfig").write_text("[sanvio]\n\tprivate = git@github.com:acme/factory.git\n", encoding="utf-8")
         self.stage("company/COMPANY.md", "# Company\n")
         code, out = self.commit(dict(env, GIT_CONFIG_GLOBAL=str(folder / "gitconfig")))
         self.assertNotEqual(code, 0, out)
@@ -192,14 +192,14 @@ class PreCommitHook(unittest.TestCase):
         self.stage("company/COMPANY.md", "# Company\n")
         code, out = self.commit(env)
         self.assertEqual(code, 0, out)
-        self.assertIn("repo view https://github.com/acme/factory --json", log.read_text())
+        self.assertIn("repo view https://github.com/acme/factory --json", log.read_text(encoding="utf-8"))
         self.git("remote", "set-url", "origin", "https://someone@github.com/acme/starter.git")
         self.git("remote", "set-url", "upstream", "https://github.com/acme/factory.git")
         self.stage("company/COMPANY.md", "# Company, again\n")
         code, out = self.commit(env)
         self.assertNotEqual(code, 0, out)
         self.assertIn("which is public", out)
-        self.assertIn("repo view https://github.com/acme/starter --json", log.read_text())
+        self.assertIn("repo view https://github.com/acme/starter --json", log.read_text(encoding="utf-8"))
 
     def test_each_form_of_a_github_remote_is_asked_about_as_its_https_address(self):
         for remote in ("git@github.com:acme/factory.git", "ssh://git@github.com/acme/factory.git",
@@ -213,7 +213,7 @@ class PreCommitHook(unittest.TestCase):
                 self.stage("company/COMPANY.md", "# Company, " + remote + "\n")
                 code, out = self.commit(env)
                 self.assertEqual(code, 0, out)
-                self.assertIn("repo view https://github.com/acme/factory --json", log.read_text())
+                self.assertIn("repo view https://github.com/acme/factory --json", log.read_text(encoding="utf-8"))
 
     def test_the_company_record_in_another_case_is_held_to_the_same_rule(self):
         env, log = self.fake_gh("PUBLIC")
@@ -239,7 +239,7 @@ class PreCommitHook(unittest.TestCase):
                 company = self.root / name
                 company.mkdir()
                 subprocess.run(["git", "-C", str(company), "init", "-q"], check=True, env=ISOLATED)
-                (company / "COMPANY.md").write_text("# Company\n")
+                (company / "COMPANY.md").write_text("# Company\n", encoding="utf-8")
                 subprocess.run(["git", "-C", str(company), "add", "."], check=True, env=ISOLATED)
                 subprocess.run(["git", "-C", str(company), "-c", "user.name=t", "-c", "user.email=t@example.com",
                                 "commit", "-qm", "x"], check=True, env=ISOLATED)
@@ -268,7 +268,7 @@ class PreCommitHook(unittest.TestCase):
         self.stage("old.txt", "".join("line {}\n".format(n) for n in range(20)))
         self.assertEqual(self.commit()[0], 0)
         self.assertEqual(self.git("mv", "old.txt", "new.txt").returncode, 0)
-        with open(self.root / "new.txt", "a") as f:
+        with open(self.root / "new.txt", "a", encoding="utf-8") as f:
             f.write("key = " + FAKE_KEY + "\n")
         self.git("add", "new.txt")
         self.assertIn("R", self.git("diff", "--cached", "--name-status").stdout)

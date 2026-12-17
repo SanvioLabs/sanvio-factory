@@ -102,13 +102,13 @@ class TheHook(unittest.TestCase):
         """The hook run on event in tmp. A *_USAGE_LOG of the developer's own never reaches it."""
         clean = {k: v for k, v in os.environ.items() if not k.endswith("_USAGE_LOG")}
         return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True,
-                              text=True, env=dict(clean, CLAUDE_PROJECT_DIR=tmp, **env), timeout=30)
+                              text=True, env=dict(clean, CLAUDE_PROJECT_DIR=tmp, **env), timeout=30, encoding="utf-8")
 
     def run_hook(self, event, **env):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.hook(tmp, event, **env)
             logs = list((Path(tmp) / ".sanvio" / "usage").glob("*.jsonl"))
-            lines = [json.loads(l) for p in logs for l in p.read_text().splitlines()]
+            lines = [json.loads(l) for p in logs for l in p.read_text(encoding="utf-8").splitlines()]
             return result, lines
 
     def test_off_writes_nothing_for_any_event_but_a_session_start(self):
@@ -139,13 +139,13 @@ class TheHook(unittest.TestCase):
             usage = Path(tmp) / ".sanvio" / "usage"
             usage.mkdir(parents=True)
             bob = usage / "bob.jsonl"
-            bob.write_text(json.dumps({"ts": "2099-01-01T00:00:00Z", "event": "skill", "name": "learn"}) + "\n")
+            bob.write_text(json.dumps({"ts": "2099-01-01T00:00:00Z", "event": "skill", "name": "learn"}) + "\n", encoding="utf-8")
             before = bob.read_bytes()
             for event in ({"hook_event_name": "SessionStart", "source": "startup"},) + OFF_EVENTS:
                 self.hook(tmp, event, SANVIO_USAGE_LOG="off", LOGNAME="alice", USER="alice")
             self.assertEqual(bob.read_bytes(), before)
             self.assertEqual(sorted(p.name for p in usage.glob("*.jsonl")), ["alice.jsonl", "bob.jsonl"])
-            alice = [json.loads(line) for line in (usage / "alice.jsonl").read_text().splitlines()]
+            alice = [json.loads(line) for line in (usage / "alice.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual([line["event"] for line in alice], ["log_off"])
 
     def test_it_appends_a_line_and_prints_nothing(self):
@@ -175,11 +175,11 @@ class TheHook(unittest.TestCase):
     def test_bad_input_never_fails_the_call(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable, str(HOOK)], input="not json", capture_output=True,
-                                    text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=tmp), timeout=30)
+                                    text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=tmp), timeout=30, encoding="utf-8")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
     def test_the_log_is_gitignored(self):
-        lines = (ROOT / ".gitignore").read_text().splitlines()
+        lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
         # No trailing slash, so a link by either name is ignored too, not only a folder (security review).
         self.assertIn("/.sanvio", lines)
         self.assertIn("/.harness", lines)  # a leftover old folder that failed to move stays out of git
@@ -191,7 +191,7 @@ class TheHook(unittest.TestCase):
         self.assertFalse(ignored("reports/usage/README.md"))
 
     def test_it_is_wired_on_every_event_it_handles(self):
-        hooks = json.loads((ROOT / ".claude" / "settings.json").read_text())["hooks"]
+        hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
         for event in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse"):
             commands = [h["command"] for block in hooks.get(event, []) for h in block["hooks"]]
             self.assertTrue(any("usage_log.py" in c for c in commands), event)
@@ -203,16 +203,16 @@ class Keeping(unittest.TestCase):
     def write(self, tmp, *stamps):
         path = usage_log.log_path(tmp)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps({"ts": ts, "event": "skill", "name": "learn"}) + "\n" for ts in stamps))
+        path.write_text("".join(json.dumps({"ts": ts, "event": "skill", "name": "learn"}) + "\n" for ts in stamps), encoding="utf-8")
         return path
 
     def start(self, tmp, **env):
         env = dict({k: v for k, v in os.environ.items() if not k.endswith("_USAGE_LOG")}, CLAUDE_PROJECT_DIR=tmp, **env)
         return subprocess.run([sys.executable, str(HOOK)], input=json.dumps({"hook_event_name": "SessionStart"}),
-                              capture_output=True, text=True, env=env, timeout=30)
+                              capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
 
     def stamps(self, path):
-        return [json.loads(line)["ts"] for line in path.read_text().splitlines()]
+        return [json.loads(line)["ts"] for line in path.read_text(encoding="utf-8").splitlines()]
 
     def test_a_session_start_drops_entries_older_than_the_period(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -248,7 +248,7 @@ class Keeping(unittest.TestCase):
             path = self.write(tmp, "2020-01-01T00:00:00Z")
             self.start(tmp, SANVIO_USAGE_LOG="off")
             # The old entry is gone, and the one line left is the session start's own log_off line.
-            self.assertEqual([json.loads(line)["event"] for line in path.read_text().splitlines()], ["log_off"])
+            self.assertEqual([json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()], ["log_off"])
 
     def test_a_log_it_cant_rewrite_never_stops_the_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -270,9 +270,9 @@ class Chained(unittest.TestCase):
                 usage_log.record(tmp, {"event": "skill", "name": name}, "s1")
             path = usage_log.log_path(tmp)
             self.assertEqual(usage_log.log_chain.verify(path), "intact")
-            lines = path.read_text().splitlines()
+            lines = path.read_text(encoding="utf-8").splitlines()
             lines[1] = lines[1].replace("retro", "other")
-            path.write_text("\n".join(lines) + "\n")
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             self.assertEqual(usage_log.log_chain.verify(path), 3)
 
     def test_the_hooks_log_off_line_keeps_the_chain_intact(self):
@@ -284,8 +284,8 @@ class Chained(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.endswith("_USAGE_LOG")}
             subprocess.run([sys.executable, str(HOOK)], input=json.dumps({"hook_event_name": "SessionStart"}),
                            capture_output=True, text=True, timeout=30,
-                           env=dict(env, CLAUDE_PROJECT_DIR=tmp, SANVIO_USAGE_LOG="off", LOGNAME="alice", USER="alice"))
-            lines = [json.loads(line) for line in path.read_text().splitlines()]
+                           env=dict(env, CLAUDE_PROJECT_DIR=tmp, SANVIO_USAGE_LOG="off", LOGNAME="alice", USER="alice"), encoding="utf-8")
+            lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
             self.assertEqual([line["event"] for line in lines], ["skill", "skill", "log_off"])
             self.assertEqual(usage_log.log_chain.verify(path), "intact")
 
@@ -297,7 +297,7 @@ class Chained(unittest.TestCase):
                 usage_log.record(tmp, {"event": "skill", "name": "learn"}, now=stamp)
             usage_log.prune(tmp, now=now, days=90)
             path = usage_log.log_path(tmp)
-            self.assertEqual(len(path.read_text().splitlines()), 2)
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 2)
             self.assertEqual(usage_log.log_chain.verify(path), "intact")
 
 
@@ -316,7 +316,7 @@ class Report(unittest.TestCase):
 
     def write_log(self, tmp):
         path = Path(tmp) / "me.jsonl"
-        path.write_text("\n".join(json.dumps(l) for l in self.LINES) + "\nnot json\n")
+        path.write_text("\n".join(json.dumps(l) for l in self.LINES) + "\nnot json\n", encoding="utf-8")
         return path
 
     def test_it_reads_only_the_period_and_skips_bad_lines(self):
@@ -340,7 +340,7 @@ class Report(unittest.TestCase):
                {"ts": "2026-10-04T09:00:00Z", "event": "log_off"},
                {"ts": "2026-10-05T09:00:00Z", "event": "log_off"}]
         path = Path(tmp) / "me.jsonl"
-        path.write_text("".join(json.dumps(line) + "\n" for line in self.LINES + off))
+        path.write_text("".join(json.dumps(line) + "\n" for line in self.LINES + off), encoding="utf-8")
         return usage_report.read(path, "2026-10-01")
 
     def test_sessions_with_the_log_off_are_counted_in_the_period_after_the_sessions(self):
@@ -363,7 +363,7 @@ class Report(unittest.TestCase):
 
     def earlier_report(self, tmp, text):
         path = Path(tmp) / "earlier.md"
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         return usage_report.earlier_unused(path)
 
     def test_a_skill_unused_in_both_periods_is_named(self):
@@ -384,23 +384,23 @@ class Report(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = self.write_log(tmp)
             earlier = Path(tmp) / "earlier.md"
-            earlier.write_text("# Old report\n\nNo skills line here.\n")
+            earlier.write_text("# Old report\n\nNo skills line here.\n", encoding="utf-8")
             script = str(ROOT / "scripts" / "usage_report.py")
             for extra in ([], ["--previous", str(earlier)], ["--previous", str(Path(tmp) / "missing.md")]):
                 result = subprocess.run([sys.executable, script, "--log", str(log), "--since", "2026-10-01"] + extra,
-                                        capture_output=True, text=True, timeout=30)
+                                        capture_output=True, text=True, timeout=30, encoding="utf-8")
                 self.assertEqual(result.returncode, 0)
                 self.assertNotIn("Unused two sprints running", result.stdout)
 
     def test_a_missing_log_says_why(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / "usage_report.py"),
-                                 "--log", "/nonexistent/me.jsonl"], capture_output=True, text=True, timeout=30)
+                                 "--log", "/nonexistent/me.jsonl"], capture_output=True, text=True, timeout=30, encoding="utf-8")
         self.assertEqual(result.returncode, 1)
         self.assertIn("SANVIO_USAGE_LOG", result.stderr)
 
     def test_the_help_says_what_since_and_log_take(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / "usage_report.py"), "--help"],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, encoding="utf-8")
         text = " ".join(result.stdout.split())  # argparse wraps to the terminal width
         self.assertEqual(result.returncode, 0)
         self.assertIn("YYYY-MM-DD", text)
@@ -411,7 +411,7 @@ class Report(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return subprocess.run([sys.executable, str(ROOT / "scripts" / "usage_report.py"),
                                    "--log", str(self.write_log(tmp)), "--since", since],
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=30, encoding="utf-8")
 
     def assert_refused(self, result):
         self.assertEqual((result.returncode, result.stdout), (2, ""))
@@ -440,10 +440,10 @@ class Report(unittest.TestCase):
             lines[2] = json.dumps(changed)
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "me.jsonl"
-            log.write_text("".join(line + "\n" for line in lines))
+            log.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
             return subprocess.run([sys.executable, str(ROOT / "scripts" / "usage_report.py"),
                                    "--log", str(log), "--since", since],
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=30, encoding="utf-8")
 
     def test_an_edited_chained_log_says_from_which_line(self):
         result = self.chained_report(edit=True)
@@ -484,14 +484,14 @@ class Review(unittest.TestCase):
     def loop_log(self, *lines):
         path = self.root / ".loop" / "loop.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(line + "\n" for line in lines))
+        path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
 
     def spent(self, *days):
         """One loop run a day, each (YYYY-MM-DD, dollars), each under its own issue."""
         for n, (day, cost) in enumerate(days):
             path = self.root / ".loop" / "issue-{}".format(n + 1) / "usage.json"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps([{"step": "build", "run_started": day + "T09:00:00", "cost_usd": cost}]))
+            path.write_text(json.dumps([{"step": "build", "run_started": day + "T09:00:00", "cost_usd": cost}]), encoding="utf-8")
 
     def review(self):
         return usage_report.review(self.root, self.TODAY, self.log).splitlines()
@@ -513,9 +513,9 @@ class Review(unittest.TestCase):
     def test_an_edited_line_gives_the_line_number(self):
         for name in ("learn", "retro", "standup"):
             self.usage({"ts": "2026-11-01T10:00:00Z", "event": "skill", "name": name})
-        lines = self.log.read_text().splitlines()
+        lines = self.log.read_text(encoding="utf-8").splitlines()
         lines[1] = lines[1].replace("retro", "other")
-        self.log.write_text("\n".join(lines) + "\n")
+        self.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.assertIn("Usage log chain: changed after it was written, from line 3", self.review())
 
     def test_no_log_is_missing(self):
@@ -583,12 +583,12 @@ class Review(unittest.TestCase):
 
     def test_last_review_holds_today(self):
         self.main("--review")
-        self.assertEqual(self.last_review().read_text(), datetime.date.today().isoformat() + "\n")
+        self.assertEqual(self.last_review().read_text(encoding="utf-8"), datetime.date.today().isoformat() + "\n")
 
     def test_another_persons_log_is_not_counted(self):
         other = self.log.parent / "someone-else.jsonl"
         other.parent.mkdir(parents=True, exist_ok=True)
-        other.write_text(json.dumps({"ts": "2026-11-01T10:00:00Z", "event": "guard_deny", "rule": "x"}) + "\n")
+        other.write_text(json.dumps({"ts": "2026-11-01T10:00:00Z", "event": "guard_deny", "rule": "x"}) + "\n", encoding="utf-8")
         self.usage({"ts": "2026-11-01T10:00:00Z", "event": "skill", "name": "learn"})
         self.assertIn("Guard refusals: 0", self.review())
 
@@ -608,10 +608,10 @@ class Review(unittest.TestCase):
 
     def register(self, evidence="evidence.md"):
         """A one-entry controls.json in the root, with its evidence file there."""
-        (self.root / "evidence.md").write_text("x\n")
+        (self.root / "evidence.md").write_text("x\n", encoding="utf-8")
         (self.root / "controls.json").write_text(json.dumps([
             {"framework": "NIST SP 800-53 Rev. 5", "id": "AU-9", "name": "Protection of audit information",
-             "status": "core", "summary": "x", "evidence": [evidence]}]))
+             "status": "core", "summary": "x", "evidence": [evidence]}]), encoding="utf-8")
 
     def controls_section(self):
         lines = self.review()
@@ -619,14 +619,14 @@ class Review(unittest.TestCase):
 
     def test_the_review_ends_with_the_check_and_the_periods_controls_lines(self):
         self.register()
-        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG)
+        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG, encoding="utf-8")
         self.assertEqual(self.controls_section(), [
             "## Controls", "", "controls.json: 1 control, all evidence present", "",
             "2026-11-10: Chain the loop's logs: AU-9, prompt-injection"])
 
     def test_no_controls_lines_in_the_period_is_none(self):
         self.register()
-        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG.replace("**Controls:** AU-9, prompt-injection\n\n", ""))
+        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG.replace("**Controls:** AU-9, prompt-injection\n\n", ""), encoding="utf-8")
         section = self.controls_section()
         self.assertEqual(section[-1], "None.")
         self.assertNotIn("AC-5", "\n".join(section))
@@ -636,7 +636,7 @@ class Review(unittest.TestCase):
         self.assertEqual(self.controls_section()[-1], "None.")
 
     def test_no_register_says_so_and_still_reviews(self):
-        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG)
+        (self.root / "CHANGELOG.md").write_text(self.CHANGELOG, encoding="utf-8")
         self.assertEqual(self.controls_section(), ["## Controls", "", "No controls.json, so no controls to list."])
         code, out = self.main("--review")
         self.assertEqual(code, 0)
@@ -674,11 +674,11 @@ class Detailed(unittest.TestCase):
 
     def log(self):
         path = usage_log.log_path(self.root)
-        return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def commands(self):
         path = usage_log.commands_path(self.root)
-        return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def bash(self, command, cwd=None, now=NOW):
         event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or str(self.root)}
@@ -686,7 +686,7 @@ class Detailed(unittest.TestCase):
 
     def test_opting_in_writes_the_end_date_and_one_line_with_only_the_time_and_the_date(self):
         self.assertEqual(usage_log.opt_in(self.root, now=NOW), "2026-12-05")
-        self.assertEqual(json.loads(usage_log.detailed_path(self.root).read_text()), {"until": "2026-12-05"})
+        self.assertEqual(json.loads(usage_log.detailed_path(self.root).read_text(encoding="utf-8")), {"until": "2026-12-05"})
         line = self.log()[-1]
         self.assertEqual(set(line), {"ts", "event", "until", "prev"})
         self.assertEqual((line["event"], line["until"]), ("detailed_on", "2026-12-05"))
@@ -746,7 +746,7 @@ class Detailed(unittest.TestCase):
     def test_an_unreadable_opt_in_counts_as_ended(self):
         path = usage_log.detailed_path(self.root)
         path.parent.mkdir(parents=True)
-        path.write_text("not json")
+        path.write_text("not json", encoding="utf-8")
         self.assertIsNone(usage_log.detailed_until(self.root, NOW))
         self.assertEqual(usage_log.expire(self.root, NOW), "")
 
@@ -767,7 +767,7 @@ class Detailed(unittest.TestCase):
         path = usage_log.commands_path(self.root)
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"ts": "2026-01-01T00:00:00Z", "text": "old"}) + "\n"
-                        + json.dumps({"ts": "2026-11-20T00:00:00Z", "text": "new"}) + "\n")
+                        + json.dumps({"ts": "2026-11-20T00:00:00Z", "text": "new"}) + "\n", encoding="utf-8")
         usage_log.prune(self.root, now=NOW)
         self.assertEqual([l["text"] for l in self.commands()], ["new"])
 
@@ -780,9 +780,9 @@ class TheHookInDetailedMode(unittest.TestCase):
             event = {"hook_event_name": "PreToolUse", "session_id": "s9", "tool_name": "Bash",
                      "tool_input": {"command": "ls ~/code"}, "cwd": tmp}
             result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True,
-                                    text=True, env=dict(clean, CLAUDE_PROJECT_DIR=tmp), timeout=30)
+                                    text=True, env=dict(clean, CLAUDE_PROJECT_DIR=tmp), timeout=30, encoding="utf-8")
             self.assertEqual((result.returncode, result.stdout), (0, ""))
-            lines = [json.loads(l) for l in usage_log.commands_path(Path(tmp)).read_text().splitlines()]
+            lines = [json.loads(l) for l in usage_log.commands_path(Path(tmp)).read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(lines), 1)
         self.assertEqual(set(lines[0]), {"ts", "session", "verdict", "text", "redactions", "prev"})
         self.assertEqual((lines[0]["session"], lines[0]["text"]), ("s9", "ls ~/code"))

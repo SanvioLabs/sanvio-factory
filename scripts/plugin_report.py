@@ -32,7 +32,7 @@ def installed():
     One plugin can be registered at more than one scope, user and project say, at different versions, and
     both load. Each shows as its own row rather than one hiding the other."""
     try:
-        result = subprocess.run(["claude", "plugin", "list", "--json"], capture_output=True, text=True, timeout=60)
+        result = subprocess.run(["claude", "plugin", "list", "--json"], capture_output=True, text=True, timeout=60, encoding="utf-8")
     except FileNotFoundError:
         raise ValueError("claude isn't installed")
     except (OSError, subprocess.SubprocessError) as error:

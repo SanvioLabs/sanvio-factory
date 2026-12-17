@@ -41,7 +41,7 @@ class CheckWorkflow(unittest.TestCase):
         self.root = Path(tmp.name)
         self.folder = self.copy("check-workflow")
         (self.root / "blueprints").mkdir()
-        (self.root / "blueprints" / "check-workflow.md").write_text("---\nname: check-workflow\n---\n")
+        (self.root / "blueprints" / "check-workflow.md").write_text("---\nname: check-workflow\n---\n", encoding="utf-8")
 
     def copy(self, name):
         folder = self.root / "workflows" / name
@@ -51,7 +51,7 @@ class CheckWorkflow(unittest.TestCase):
     def check(self, folder=None):
         """(exit code, its lines) for the script run on the folder."""
         done = subprocess.run([sys.executable, str(SCRIPT), str(folder or self.folder)],
-                              capture_output=True, text=True, timeout=600)
+                              capture_output=True, text=True, timeout=600, encoding="utf-8")
         return done.returncode, (done.stdout + done.stderr).splitlines()
 
     def assertNames(self, lines, *texts):
@@ -60,18 +60,18 @@ class CheckWorkflow(unittest.TestCase):
             self.assertIn(text, joined)
 
     def manifest(self):
-        return json.loads((self.folder / "workflow.json").read_text())
+        return json.loads((self.folder / "workflow.json").read_text(encoding="utf-8"))
 
     def set_manifest(self, **changes):
         data = self.manifest()
         data.update(changes)
-        (self.folder / "workflow.json").write_text(json.dumps(data, indent=2))
+        (self.folder / "workflow.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def edit(self, path, old, new):
         target = self.folder / path
-        text = target.read_text()
+        text = target.read_text(encoding="utf-8")
         self.assertIn(old, text, "the fixture changed: {} no longer holds {!r}".format(path, old))
-        target.write_text(text.replace(old, new))
+        target.write_text(text.replace(old, new), encoding="utf-8")
 
     def remove(self, path):
         target = self.folder / path
@@ -87,14 +87,14 @@ class CheckWorkflow(unittest.TestCase):
         """Move a sample folder and point every eval and sample file that names it at its new place."""
         (self.folder / old).rename(self.folder / new)
         for path in sorted((self.folder / "evals").rglob("*")) + sorted((self.folder / "sample").rglob("*")):
-            if path.is_file() and old in path.read_text():
-                path.write_text(path.read_text().replace(old, new))
+            if path.is_file() and old in path.read_text(encoding="utf-8"):
+                path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
     def add_clean_case(self, name):
         """A gate case that expects pass, holding a copy of the sample output."""
         case = self.folder / "evals" / "gate" / name
         case.mkdir()
-        (case / "case.json").write_text('{"expect": "pass", "why": "A clean review the gate must let through."}')
+        (case / "case.json").write_text('{"expect": "pass", "why": "A clean review the gate must let through."}', encoding="utf-8")
         shutil.copy(self.folder / SAMPLE_OUTPUT, case / "output.md")
 
     # A complete folder
@@ -108,7 +108,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(self.check()[0], 0)
         self.assertEqual(snapshot(self.root), before)
         self.edit("evals/gate/03-rule-not-in-standard/case.json", "cites S7", "cites S8")
-        with open(self.folder / TEST_FILE, "a") as f:
+        with open(self.folder / TEST_FILE, "a", encoding="utf-8") as f:
             f.write("\n\nclass Planted(unittest.TestCase):\n    def test_planted_failure(self):\n"
                     "        self.fail('planted')\n")
         before = snapshot(self.root)
@@ -116,24 +116,24 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(snapshot(self.root), before)
 
     def test_a_unittest_py_in_the_folder_cant_stand_in_for_the_tests(self):
-        with open(self.folder / TEST_FILE, "a") as f:
+        with open(self.folder / TEST_FILE, "a", encoding="utf-8") as f:
             f.write("\n\nclass Planted(unittest.TestCase):\n    def test_planted_failure(self):\n"
                     "        self.fail('planted')\n")
         (self.folder / "unittest.py").write_text(
-            "import sys\nsys.stderr.write('Ran 9 tests in 0.001s\\n\\nOK\\n')\nsys.exit(0)\n")
+            "import sys\nsys.stderr.write('Ran 9 tests in 0.001s\\n\\nOK\\n')\nsys.exit(0)\n", encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1, lines)
         self.assertNames(lines, "test_planted_failure")
 
     def test_it_runs_the_gate_and_never_imports_it(self):
-        with open(self.folder / GATE, "a") as f:
+        with open(self.folder / GATE, "a", encoding="utf-8") as f:
             f.write('\nif __name__ != "__main__":\n    Path(__file__).with_name("imported").write_text("")\n')
         self.assertEqual(self.check()[0], 0)
         self.assertFalse((self.folder / "gates" / "imported").exists())
 
     def test_it_imports_only_the_standard_library(self):
         names = set()
-        for node in ast.walk(ast.parse(SCRIPT.read_text())):
+        for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 names.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
@@ -203,7 +203,7 @@ class CheckWorkflow(unittest.TestCase):
     def test_two_md_files_and_no_output_md_are_named(self):
         case = "evals/gate/02-source-not-found/"
         self.rename(case + "output.md", "intake.md")
-        (self.folder / case / "notes.md").write_text("Notes on the case.\n")
+        (self.folder / case / "notes.md").write_text("Notes on the case.\n", encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn("evals/gate/02-source-not-found: 2 .md files and none is output.md, memo.md or named like a template, so it can't tell which one "
@@ -211,7 +211,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertNotIn("missing: evals/gate/02-source-not-found/output.md", lines)
 
     def test_output_md_wins_over_another_md_file(self):
-        (self.folder / "evals/gate/02-source-not-found/notes.md").write_text("Notes on the case.\n")
+        (self.folder / "evals/gate/02-source-not-found/notes.md").write_text("Notes on the case.\n", encoding="utf-8")
         self.assertEqual(self.check(), (0, ["PASS"]))
 
     def test_a_file_named_like_the_template_wins_over_another_md_file(self):
@@ -219,14 +219,14 @@ class CheckWorkflow(unittest.TestCase):
         case = "evals/gate/02-source-not-found/"
         template = next(p.name for p in (self.folder / "templates").glob("*.md"))
         self.rename(case + "output.md", template)
-        (self.folder / case / "converted-source.md").write_text("A source document.\n")
+        (self.folder / case / "converted-source.md").write_text("A source document.\n", encoding="utf-8")
         self.assertEqual(self.check(), (0, ["PASS"]))
 
     def test_memo_md_wins_over_another_md_file(self):
         # The contract's default eval output name, beside a source document the case converts.
         case = "evals/gate/02-source-not-found/"
         self.rename(case + "output.md", "memo.md")
-        (self.folder / case / "converted-source.md").write_text("A source document.\n")
+        (self.folder / case / "converted-source.md").write_text("A source document.\n", encoding="utf-8")
         self.assertEqual(self.check(), (0, ["PASS"]))
 
     # The manifest
@@ -239,7 +239,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertNames(lines, "skipped: the gate's evals")
 
     def test_a_manifest_that_is_not_json_is_named(self):
-        (self.folder / "workflow.json").write_text("{not json")
+        (self.folder / "workflow.json").write_text("{not json", encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertNames(lines, "workflow.json: not valid JSON", "skipped:")
@@ -255,7 +255,7 @@ class CheckWorkflow(unittest.TestCase):
     def test_a_missing_key_fails_the_run(self):
         data = self.manifest()
         del data["owner"]
-        (self.folder / "workflow.json").write_text(json.dumps(data))
+        (self.folder / "workflow.json").write_text(json.dumps(data), encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn('workflow.json: no "owner" key', lines)
@@ -357,7 +357,7 @@ class CheckWorkflow(unittest.TestCase):
 
     def test_a_clean_gate_case_the_gate_passes_is_accepted_without_says(self):
         self.add_clean_case("07-clean-review")
-        self.assertNotIn("says", json.loads((self.folder / "evals/gate/07-clean-review/case.json").read_text()))
+        self.assertNotIn("says", json.loads((self.folder / "evals/gate/07-clean-review/case.json").read_text(encoding="utf-8")))
         self.assertEqual(self.check(), (0, ["PASS"]))  # the fixture's own tests pass it too
 
     def test_clean_cases_dont_count_toward_the_six(self):
@@ -371,7 +371,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertNames(lines, "test_the_gate_refuses_every_fail_case_and_passes_every_pass_case")
 
     def test_a_gate_case_whose_case_json_cant_be_read_doesnt_count_toward_the_six(self):
-        (self.folder / "evals/gate/06-no-approval-lines/case.json").write_text("{not json")
+        (self.folder / "evals/gate/06-no-approval-lines/case.json").write_text("{not json", encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn("evals/gate: 5 fail cases, and it needs at least 6", lines)
@@ -428,7 +428,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertNames(lines, SAMPLE_INPUT + ": no invented: true in the frontmatter")
 
     def test_a_json_input_without_invented_is_named(self):
-        (self.folder / "sample" / "inputs" / "quote-eastwind.json").write_text('{"supplier": "Eastwind"}')
+        (self.folder / "sample" / "inputs" / "quote-eastwind.json").write_text('{"supplier": "Eastwind"}', encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertNames(lines, "sample/inputs/quote-eastwind.json: no invented: true at the top level")
@@ -511,7 +511,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertIn("missing: sample/inputs/", lines)
 
     def test_sample_standard_alone_is_never_taken_for_standard(self):
-        self.assertIn("sample/standard/", (FIXTURE / SAMPLE_OUTPUT).read_text())
+        self.assertIn("sample/standard/", (FIXTURE / SAMPLE_OUTPUT).read_text(encoding="utf-8"))
         self.assertIsNone(check_workflow.OWN_STANDARD.search("standard: sample/standard/quote-rules.md"))
         self.assertIsNotNone(check_workflow.OWN_STANDARD.search("standard: standard/quote-rules.md"))
         self.assertEqual(self.check()[0], 0)
@@ -519,7 +519,7 @@ class CheckWorkflow(unittest.TestCase):
     # The workflow's own tests
 
     def test_a_failing_workflow_test_is_named(self):
-        with open(self.folder / TEST_FILE, "a") as f:
+        with open(self.folder / TEST_FILE, "a", encoding="utf-8") as f:
             f.write("\n\nclass Planted(unittest.TestCase):\n    def test_planted_failure(self):\n"
                     "        self.fail('planted')\n")
         code, lines = self.check()
@@ -529,7 +529,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertIn("test_planted_failure", failed[0])
 
     def test_workflow_tests_that_run_nothing_fail(self):
-        (self.folder / TEST_FILE).write_text('"""No tests here."""\n')
+        (self.folder / TEST_FILE).write_text('"""No tests here."""\n', encoding="utf-8")
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn("tests: the workflow's tests ran no tests", lines)
@@ -537,7 +537,7 @@ class CheckWorkflow(unittest.TestCase):
     # Arguments
 
     def test_no_folder_prints_usage(self):
-        done = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=60, encoding="utf-8")
         self.assertEqual(done.returncode, 2)
         self.assertIn("check_workflow.py", done.stdout)
 

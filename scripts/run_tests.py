@@ -39,7 +39,7 @@ def now():
 def git(*args):
     """What a git command prints, or None when it fails."""
     try:
-        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False, encoding="utf-8")
     except OSError:
         return None
     return out.stdout.strip() if out.returncode == 0 else None

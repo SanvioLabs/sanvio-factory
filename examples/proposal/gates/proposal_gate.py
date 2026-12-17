@@ -32,7 +32,7 @@ def section(text, name):
 
 def check(path, rates):
     """Every reason this proposal isn't ready. An empty list means it passes."""
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     problems = []
 
     for number, line in enumerate(text.splitlines(), 1):
@@ -93,7 +93,7 @@ def check(path, rates):
 
 
 def main(argv):
-    rates = json.loads((ROOT / "data" / "rates.json").read_text())
+    rates = json.loads((ROOT / "data" / "rates.json").read_text(encoding="utf-8"))
     paths = [Path(a) for a in argv] or sorted((ROOT / "proposals").glob("*.md"))
     if not paths:
         print("no proposals to check")

@@ -106,7 +106,7 @@ def load_cases(folder):
     no work until it runs: materialise() makes it then."""
     cases = []
     for spec in sorted(Path(folder).glob("*/case.json")):
-        case = json.loads(spec.read_text())
+        case = json.loads(spec.read_text(encoding="utf-8"))
         if ("agent" in case) == ("skill" in case):
             raise ValueError("{}: case.json names {} of agent and skill; it needs exactly one".format(
                 spec.parent.name, "both" if "agent" in case else "neither"))
@@ -219,9 +219,9 @@ def prompt(case, root=ROOT):
         instructions = Path(root) / "skills" / case["skill"] / "SKILL.md"
     else:
         instructions = Path(root) / "agents" / (case["agent"] + ".md")
-    parts = [instructions.read_text().strip()]
+    parts = [instructions.read_text(encoding="utf-8").strip()]
     if case.get("brief"):
-        parts.append("The job's brief:\n\n" + (Path(root) / case["brief"]).read_text().strip())
+        parts.append("The job's brief:\n\n" + (Path(root) / case["brief"]).read_text(encoding="utf-8").strip())
     work = Path(case["work"]).resolve()
     if case.get("source"):
         parts.append("The change to review is the diff in {work}. Read it from that file. The code as it stood "
@@ -331,7 +331,7 @@ def grade(case, reply, changed=()):
 
 def status_of(checkout):
     """The checkout's `git status --porcelain` lines; empty when it isn't a git repo."""
-    done = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True, encoding="utf-8")
     return set(done.stdout.splitlines()) if done.returncode == 0 else set()
 
 
@@ -357,7 +357,7 @@ def run_case(case, agent="claude", checkout=ROOT, root=ROOT):
         started = time.monotonic()
         try:
             done = subprocess.run(cmd, cwd=str(made or checkout), input=prompt(case, root), capture_output=True,
-                                  text=True, timeout=TIMEOUT)
+                                  text=True, timeout=TIMEOUT, encoding="utf-8")
             reply, tokens = done.stdout, None
             for line in done.stdout.splitlines():
                 found = result_line(line)
@@ -416,7 +416,7 @@ def latest(reviewer):
     *-reviewer.json also matches security-reviewer's files."""
     for path in sorted(SAVED.glob("*.json"), reverse=True):
         try:
-            if json.loads(path.read_text()).get("reviewer") == reviewer:
+            if json.loads(path.read_text(encoding="utf-8")).get("reviewer") == reviewer:
                 return path
         except (OSError, ValueError, AttributeError):
             continue
@@ -473,11 +473,11 @@ def main(argv):
         if not args.save:
             path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"agent": args.agent, "reviewer": reviewer, "folder": shown(args.folder),
-                                    "saved": now.isoformat(timespec="seconds"), "cases": results}, indent=2) + "\n")
+                                    "saved": now.isoformat(timespec="seconds"), "cases": results}, indent=2) + "\n", encoding="utf-8")
     if args.baseline == "latest" and baseline is None:
         print("no saved run for {} in {}/".format(reviewer, shown(SAVED)))
     elif baseline:
-        old = json.loads(Path(baseline).read_text())["cases"]
+        old = json.loads(Path(baseline).read_text(encoding="utf-8"))["cases"]
         diff = changed_since(old, results)
         shown_as = shown(baseline) if args.baseline == "latest" else baseline
         print("against {}: {}".format(shown_as, "no case changed" if not diff else ""))

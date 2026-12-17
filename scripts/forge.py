@@ -96,7 +96,7 @@ def gh(*args):
         return 1, "", refused
     try:
         done = subprocess.run(["gh"] + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT)
+                              timeout=GH_TIMEOUT, encoding="utf-8")
     except subprocess.TimeoutExpired:
         result = 124, "", "gh didn't answer in {} seconds".format(GH_TIMEOUT)
     else:

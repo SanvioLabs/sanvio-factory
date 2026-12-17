@@ -377,12 +377,12 @@ class TestMixedPair(unittest.TestCase):
         test_loop.TestAPass.setUp(self)
         self.tracker_state = Path(self.tmp.name) / "tracker-state"
         self.tracker_state.mkdir()
-        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["boards-me"])]))
-        (self.state / "issues.json").write_text("[]")  # the code host's backend holds no issue
+        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["boards-me"])]), encoding="utf-8")
+        (self.state / "issues.json").write_text("[]", encoding="utf-8")  # the code host's backend holds no issue
 
     def calls(self, state):
         path = state / "gh-calls"
-        return path.read_text().splitlines() if path.exists() else []
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
     def go(self):
         run = loop.Loop(self.work, self.cfg)
@@ -404,7 +404,7 @@ class TestMixedPair(unittest.TestCase):
 
     def test_an_issue_assigned_to_the_code_hosts_login_is_someone_elses(self):
         # The code host signs in as pat; on the tracker that's another person, so the loop leaves the issue.
-        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["pat"])]))
+        (self.tracker_state / "issues.json").write_text(json.dumps([test_loop.issue(12, assignees=["pat"])]), encoding="utf-8")
         self.go()
         self.assertFalse(any(c.startswith("pr create") for c in self.calls(self.state)))
 

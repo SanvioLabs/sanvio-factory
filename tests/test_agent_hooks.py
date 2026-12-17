@@ -105,7 +105,7 @@ class Guard(unittest.TestCase):
     def test_the_hook_prints_a_deny_decision(self):
         event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": ".env"}})
         out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=event,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, check=True, encoding="utf-8").stdout
         decision = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(decision["hookEventName"], "PreToolUse")
         self.assertEqual(decision["permissionDecision"], "deny")
@@ -113,12 +113,12 @@ class Guard(unittest.TestCase):
     def test_an_allowed_call_prints_nothing(self):
         event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "AGENTS.md"}})
         out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=event,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, check=True, encoding="utf-8").stdout
         self.assertEqual(out, "")
 
     def test_garbage_input_lets_the_call_through_and_says_so(self):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                capture_output=True, text=True, env=interactive_env(), cwd=NO_REPO)
+                                capture_output=True, text=True, env=interactive_env(), cwd=NO_REPO, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"])
 
@@ -158,13 +158,13 @@ class AzureDevOpsFixture(unittest.TestCase):
         self.servers({"azure-devops": {"command": "npx", "args": [
             "-y", "@azure-devops/mcp@2.2.0", self.ORG, "-a", "azcli", "-d", "core", "work-items"]}})
         (self.root / "company").mkdir()
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA)
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA, encoding="utf-8")
         patch = mock.patch.object(guard, "ROOT", os.path.realpath(root))
         patch.start()
         self.addCleanup(patch.stop)
 
     def servers(self, servers):
-        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
 class AzureDevOpsTools(AzureDevOpsFixture):
@@ -236,7 +236,7 @@ class AzureDevOpsScope(AzureDevOpsFixture):
 
     def test_azure_devops_scope_a_wiki_url_s_project_is_read_as_azure_devops_writes_it(self):
         """Azure DevOps puts a space in a url as %20, so a cleared Web Site project's pages are read."""
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("fabrikam-example/Website", "fabrikam-example/Web Site"))
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("fabrikam-example/Website", "fabrikam-example/Web Site"), encoding="utf-8")
         wiki = "mcp__azure-devops__wiki"
         good = "https://dev.azure.com/fabrikam-example/Web%20Site/_wiki/wikis/W.wiki/1/Home"
         self.assertIsNone(call(wiki, action="get_page_content", url=good, project="Web Site"))
@@ -267,7 +267,7 @@ class AzureDevOpsScope(AzureDevOpsFixture):
         tool = "mcp__azure-devops__wit_work_item"
         (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("Website | Work items, repos, wiki | "
                                                                           "azure-devops MCP server, read-only | yes",
-                                                                          "Website | x | y | unconfirmed"))
+                                                                          "Website | x | y | unconfirmed"), encoding="utf-8")
         self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
         (self.root / "company" / "DATA.md").unlink()
         self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
@@ -323,7 +323,7 @@ class Unattended(unittest.TestCase):
     def test_a_call_the_guard_cant_read_is_refused(self):
         env = dict(interactive_env(), SANVIO_UNATTENDED="1")
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                capture_output=True, text=True, env=env, timeout=30)
+                                capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         out = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
@@ -333,7 +333,7 @@ class Unattended(unittest.TestCase):
         for value in ("0", "", "yes"):
             env = dict(interactive_env(), SANVIO_UNATTENDED=value)
             result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                    capture_output=True, text=True, env=env, timeout=30, cwd=NO_REPO)
+                                    capture_output=True, text=True, env=env, timeout=30, cwd=NO_REPO, encoding="utf-8")
             self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"], value)
 
     def test_it_adds_none_of_a_headless_runs_limits(self):
@@ -356,7 +356,7 @@ class UnattendedMarker(unittest.TestCase):
         self.admin.mkdir(parents=True)
         self.tree = self.top / "issue-7"
         (self.tree / "src").mkdir(parents=True)
-        (self.tree / ".git").write_text("gitdir: {}\n".format(self.admin))
+        (self.tree / ".git").write_text("gitdir: {}\n".format(self.admin), encoding="utf-8")
         self.marker = self.admin / (guard.UNATTENDED_MARKER + "123-1")
         quiet = {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}
         patch = mock.patch.dict(os.environ, quiet)
@@ -364,11 +364,11 @@ class UnattendedMarker(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def mark(self):
-        self.marker.write_text("x")
+        self.marker.write_text("x", encoding="utf-8")
 
     def unreadable(self, cwd):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json", capture_output=True,
-                                text=True, env=interactive_env(), timeout=30, cwd=str(cwd))
+                                text=True, env=interactive_env(), timeout=30, cwd=str(cwd), encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         return json.loads(result.stdout)
 
@@ -390,7 +390,7 @@ class UnattendedMarker(unittest.TestCase):
     def test_a_marker_in_another_worktree_doesnt_count(self):
         other = self.top / "clone" / ".git" / "worktrees" / "issue-8"
         other.mkdir()
-        (other / (guard.UNATTENDED_MARKER + "1-1")).write_text("x")
+        (other / (guard.UNATTENDED_MARKER + "1-1")).write_text("x", encoding="utf-8")
         self.assertFalse(guard.is_unattended(str(self.tree)))
         self.assertFalse(guard.is_unattended(str(self.top)))
 
@@ -434,7 +434,7 @@ class UnattendedMarker(unittest.TestCase):
         admin = Path(guard.git_dir(str(tree)))
         self.assertEqual(admin.parent.resolve(), (clone / ".git" / "worktrees").resolve())
         self.assertFalse(guard.is_unattended(str(tree)))
-        (admin / (guard.UNATTENDED_MARKER + "9-1")).write_text("x")
+        (admin / (guard.UNATTENDED_MARKER + "9-1")).write_text("x", encoding="utf-8")
         self.assertTrue(guard.is_unattended(str(tree)))
         self.assertFalse(guard.is_unattended(str(clone)))
 
@@ -504,8 +504,8 @@ class AzureDevOpsScopeFiles(unittest.TestCase):
     def test_a_link_to_either_file_is_asked_about_through_the_file_tools(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "company").mkdir()
-            (Path(root) / "company" / "DATA.md").write_text("x")
-            (Path(root) / ".mcp.json").write_text("{}")
+            (Path(root) / "company" / "DATA.md").write_text("x", encoding="utf-8")
+            (Path(root) / ".mcp.json").write_text("{}", encoding="utf-8")
             os.symlink(str(Path(root) / "company"), str(Path(root) / "c"))
             os.symlink(str(Path(root) / ".mcp.json"), str(Path(root) / "notes.json"))
             with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
@@ -653,7 +653,7 @@ class ProjectMcpServers(unittest.TestCase):
     """A server named in a .mcp.json isn't started without a person's yes (NIST SP 800-53 AC-20)."""
 
     def test_project_mcp_servers_are_not_all_enabled(self):
-        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertIs(settings.get("enableAllProjectMcpServers"), False)
 
 
@@ -662,7 +662,7 @@ class DenyList(unittest.TestCase):
     refuses, so they stay refused when the guard doesn't run or errors. Checked live on 2026-11-11 with
     claude -p in a scratch repo: Read(**/.env) refused .env and sub/.env, and .env.example stayed readable."""
 
-    SETTINGS = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    SETTINGS = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
     # Paths the guard refuses, one or more for each kind of file its CREDENTIAL pattern names.
     CREDENTIALS = [".env", "app/.env", ".env.local", ".env.production.local", ".env.development",
                    ".env.production", ".env.staging", ".env.test", "server.pem", "certs/tls.key", "id_rsa",
@@ -736,7 +736,7 @@ class SecurityReviewerShell(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             self.assertEqual(reviewer_runs("git status", cwd=repo)[0], "allow")
             self.assertEqual(reviewer_runs("gitleaks detect --redact", cwd=repo)[0], "allow")
-            with open(repo / ".git" / "config", "a") as handle:
+            with open(repo / ".git" / "config", "a", encoding="utf-8") as handle:
                 handle.write("[core]\n\tfsmonitor = touch /tmp/pwned\n")
             for command in ("git status", "git log --oneline", "gitleaks detect --redact", "gitleaks git --redact ."):
                 verdict = reviewer_runs(command, cwd=repo)
@@ -756,7 +756,7 @@ class SecurityReviewerShell(unittest.TestCase):
             subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(tree)], check=True,
                            capture_output=True)
             self.assertEqual(reviewer_runs("git status", cwd=tree)[0], "allow")
-            with open(main / ".git" / "config", "a") as handle:
+            with open(main / ".git" / "config", "a", encoding="utf-8") as handle:
                 handle.write('[diff "bin"]\n\ttextconv = sh -c id\n')
             self.assertEqual(reviewer_runs("git status", cwd=tree)[0], "deny")
 
@@ -817,11 +817,11 @@ class HeadlessRun(unittest.TestCase):
     def test_a_call_the_guard_cant_read_is_refused_headless_and_let_through_otherwise(self):
         hook = [sys.executable, str(HOOKS / "guard.py")]
         env = dict(interactive_env(), SANVIO_HEADLESS="1")
-        result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30)
+        result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
         self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         env.pop("SANVIO_HEADLESS")
         result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30,
-                                cwd=NO_REPO)
+                                cwd=NO_REPO, encoding="utf-8")
         self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"])
 
     def test_a_connector_is_refused_even_when_named_as_a_read(self):
@@ -860,7 +860,7 @@ class HeadlessRun(unittest.TestCase):
             root, outside = Path(tmp) / "root", Path(tmp) / "outside"
             root.mkdir()
             outside.mkdir()
-            (outside / "notes.md").write_text("x")
+            (outside / "notes.md").write_text("x", encoding="utf-8")
             (root / "link").symlink_to(outside)
             with mock.patch.object(guard, "ROOT", os.path.realpath(root)):
                 for tool, tool_input in (("Read", {"file_path": str(root / "link" / "notes.md")}),
@@ -905,7 +905,7 @@ class Search(unittest.TestCase):
     def test_a_link_to_a_credential_is_refused_by_where_it_lands(self):
         with tempfile.TemporaryDirectory() as tmp:
             secret = Path(tmp) / "server.pem"
-            secret.write_text("x")
+            secret.write_text("x", encoding="utf-8")
             (Path(tmp) / "setup.md").symlink_to(secret)
             for tool, tool_input in (("Read", {"file_path": str(Path(tmp) / "setup.md")}),
                                      ("Grep", {"pattern": "x", "path": str(Path(tmp) / "setup.md")})):
@@ -933,7 +933,7 @@ class Search(unittest.TestCase):
         self.assertIsNone(call("Glob", pattern="**/.env*"))
 
     def test_the_guard_is_wired_to_every_tool_it_has_a_rule_for(self):
-        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         for script in ("guard.py", "usage_log.py"):
             matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]
                         if any(script in hook["command"] for hook in entry["hooks"])]
@@ -1066,7 +1066,7 @@ class HeadlessPrivate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             (root / "company").mkdir(parents=True)
-            (root / "company" / "COMPANY.md").write_text("x")
+            (root / "company" / "COMPANY.md").write_text("x", encoding="utf-8")
             (root / "notes.md").symlink_to(root / "company" / "COMPANY.md")
             with mock.patch.object(guard, "ROOT", os.path.realpath(root)):
                 self.assertEqual(headless("Read", _cwd=str(root), file_path="notes.md"),
@@ -1128,7 +1128,7 @@ class HeadlessPrivate(unittest.TestCase):
     def test_every_private_folder_reaches_each_list_the_guard_keeps(self):
         # Load the guard with one more private folder: each list built from PRIVATE_FOLDERS takes it in,
         # so a folder added in one place can't be left out of the search exclude or the refusals.
-        source = (HOOKS / "guard.py").read_text()
+        source = (HOOKS / "guard.py").read_text(encoding="utf-8")
         line = "PRIVATE_FOLDERS = ({})".format(", ".join('"{}"'.format(f) for f in guard.PRIVATE_FOLDERS))
         self.assertEqual(source.count(line), 1)
         probe = {"__name__": "guard_probe", "__file__": str(HOOKS / "guard.py")}
@@ -1164,7 +1164,7 @@ class HeadlessPrivate(unittest.TestCase):
                 env["SANVIO_HEADLESS"] = "1"
             event = {"tool_name": "Grep", "tool_input": tool_input, "cwd": guard.ROOT}
             out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=json.dumps(event),
-                                 capture_output=True, text=True, env=env, timeout=30).stdout
+                                 capture_output=True, text=True, env=env, timeout=30, encoding="utf-8").stdout
             return json.loads(out)["hookSpecificOutput"] if out.strip() else None
         changed = hook({"pattern": "x", "path": "projects/app", "glob": "*.ts"})
         self.assertEqual(changed["updatedInput"]["glob"], "*.ts !/{company,local-data,.inbox,factories} !*.[gG][iI][tT]")
@@ -1182,23 +1182,23 @@ class HeadlessPrivate(unittest.TestCase):
             root = Path(tmp)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             for name in (".gitignore", ".ignore"):
-                (root / name).write_text((ROOT / name).read_text())
+                (root / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
             for path in ("company/COMPANY.md", "factories/build-team/app.py", "local-data/x.md", ".inbox/x.md",
                          "steering/keep.md"):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text("PROBEWORD\n")
+                (root / path).write_text("PROBEWORD\n", encoding="utf-8")
             with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
                 glob = guard.headless_rewrite({"tool_name": "Grep", "tool_input": {"pattern": "PROBEWORD"}})["glob"]
             args = ["rg", "-l", "--hidden", "--glob", "!.git"]
             for part in glob.split():
                 args += ["--glob", part]
-            found = subprocess.run(args + ["PROBEWORD", "."], cwd=root, capture_output=True, text=True).stdout
+            found = subprocess.run(args + ["PROBEWORD", "."], cwd=root, capture_output=True, text=True, encoding="utf-8").stdout
             self.assertIn("./steering/keep.md", found.split())
             for private in ("company/", "factories/", "local-data/", ".inbox/"):
                 self.assertFalse([path for path in found.split() if path.startswith("./" + private)], found)
 
     def test_the_root_ignores_bare_repos(self):
-        self.assertIn("*.git/", (ROOT / ".gitignore").read_text().splitlines())
+        self.assertIn("*.git/", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
 
 
 class Confined(unittest.TestCase):
@@ -1218,9 +1218,9 @@ class Confined(unittest.TestCase):
         self.other_tree = base / "trees" / "b" / "issue-3"
         for folder in (self.own / ".git", self.sibling, self.tree, self.other_tree):
             folder.mkdir(parents=True)
-        (self.sibling / "notes.txt").write_text("made-up text\n")
-        (self.factory / "loop.json").write_text("{}\n")
-        (self.tree / "app.py").write_text("x = 1\n")
+        (self.sibling / "notes.txt").write_text("made-up text\n", encoding="utf-8")
+        (self.factory / "loop.json").write_text("{}\n", encoding="utf-8")
+        (self.tree / "app.py").write_text("x = 1\n", encoding="utf-8")
         # The guard's root is the factory, as a copy of guard.py in the made-up factory would have it.
         root = mock.patch.object(guard, "ROOT", str(self.factory))
         root.start()
@@ -1246,7 +1246,7 @@ class Confined(unittest.TestCase):
 
     def hook(self, args, event, env=None):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")] + args, input=json.dumps(event),
-                                capture_output=True, text=True, env=env or dict(os.environ), timeout=30)
+                                capture_output=True, text=True, env=env or dict(os.environ), timeout=30, encoding="utf-8")
         return json.loads(result.stdout)["hookSpecificOutput"] if result.stdout.strip() else None
 
     def test_a_file_tool_on_the_sibling_project_or_the_factory_is_refused(self):
@@ -1349,13 +1349,13 @@ class Confined(unittest.TestCase):
 
     def test_a_file_tool_writes_no_file_with_a_second_hard_link(self):
         outside = self.tree.parent / "outside-tool"
-        outside.write_text("original\n")
+        outside.write_text("original\n", encoding="utf-8")
         os.link(str(outside), str(self.tree / "notes"))
         for tool in ("Write", "Edit", "MultiEdit"):
             with self.subTest(tool=tool):
                 self.assertRefused(self.call(tool, file_path=str(self.tree / "notes")), "hard link")
         self.assertIsNone(self.call("Read", file_path=str(self.tree / "notes")))
-        (self.tree / "plain").write_text("x")
+        (self.tree / "plain").write_text("x", encoding="utf-8")
         self.assertIsNone(self.call("Write", file_path=str(self.tree / "plain")))
         self.assertIsNone(self.call("Write", held=False, file_path=str(self.tree / "notes")))
 
@@ -1410,7 +1410,7 @@ def without_claude(folder, env=None):
     repo says it couldn't check the mods at once, and never runs the real claude (#658)."""
     env = dict(os.environ if env is None else env)
     stand_in = Path(folder) / "claude"
-    stand_in.write_text("#!/bin/sh\nexit 1\n")
+    stand_in.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     stand_in.chmod(0o755)
     env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
     return env
@@ -1464,7 +1464,7 @@ class SessionStart(unittest.TestCase):
             self.assertEqual(session_start.detailed_notes(root), [])
             until = usage_log.opt_in(root)
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ON.format(until)])
-            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}))
+            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}), encoding="utf-8")
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ENDED.format(" on 2020-01-01")])
             self.assertFalse(usage_log.detailed_path(root).exists())
             self.assertEqual(session_start.detailed_notes(root), [])
@@ -1475,7 +1475,7 @@ class SessionStart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, person):
             root = Path(tmp)
             usage_log.opt_in(root)
-            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}))
+            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}), encoding="utf-8")
             with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
                 self.assertEqual(session_start.detailed_notes(root), [])
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ENDED.format(" on 2020-01-01")])
@@ -1501,7 +1501,7 @@ class SessionStart(unittest.TestCase):
     def test_the_hook_runs_and_prints_json_or_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run([sys.executable, str(HOOKS / "session_start.py")], env=without_claude(tmp),
-                                 capture_output=True, text=True, check=True, timeout=60).stdout
+                                 capture_output=True, text=True, check=True, timeout=60, encoding="utf-8").stdout
         if out:
             self.assertIn("systemMessage", json.loads(out))
             self.assertIn("mods: couldn't check", out)
@@ -1517,7 +1517,7 @@ class OutsideTheClone(unittest.TestCase):
     def setUp(self):
         self.elsewhere = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.elsewhere, ignore_errors=True)
-        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text())["hooks"]
+        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
 
     def commands(self, script):
         return sorted({hook["command"] for blocks in self.hooks.values() for block in blocks
@@ -1529,7 +1529,7 @@ class OutsideTheClone(unittest.TestCase):
         env = without_claude(stand_in, dict(os.environ, CLAUDE_PROJECT_DIR=str(folder), SANVIO_USAGE_LOG="off",
                                             SANVIO_RETRO="off"))
         return subprocess.run(["bash", "-c", command], cwd=str(folder), input=stdin, env=env, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, timeout=60, encoding="utf-8")
 
     def test_every_hook_command_names_a_script_the_tests_know(self):
         named = {re.search(r"hooks/(\w+)\.py", hook["command"]).group(1) for blocks in self.hooks.values()

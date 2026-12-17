@@ -24,16 +24,16 @@ def write_suite(folder, **overrides):
     """A small valid suite in folder, with suite.json's fields overridden. Returns its path."""
     folder = Path(folder)
     (folder / "seed").mkdir(parents=True)
-    (folder / "seed" / "app.txt").write_text("seed\n")
+    (folder / "seed" / "app.txt").write_text("seed\n", encoding="utf-8")
     (folder / "issues").mkdir()
-    (folder / "issues" / "01-first.md").write_text("Fix the app\n\nIt is wrong.\n")
+    (folder / "issues" / "01-first.md").write_text("Fix the app\n\nIt is wrong.\n", encoding="utf-8")
     (folder / "key").mkdir()
-    (folder / "key" / "score").write_text("#!/bin/sh\necho '{\"tests\": [], \"traps\": []}'\n")
+    (folder / "key" / "score").write_text("#!/bin/sh\necho '{\"tests\": [], \"traps\": []}'\n", encoding="utf-8")
     os.chmod(str(folder / "key" / "score"), 0o755)
     config = {"name": "tiny", "seed": "seed", "key": "key", "issues": ["issues/01-first.md"],
               "required_checks": ["checks"]}
     config.update(overrides)
-    (folder / "suite.json").write_text(json.dumps(config))
+    (folder / "suite.json").write_text(json.dumps(config), encoding="utf-8")
     return folder
 
 
@@ -68,9 +68,9 @@ class LoadSuite(unittest.TestCase):
 
     def test_a_missing_field_is_refused_by_name(self):
         write_suite(self.suite)
-        config = json.loads((self.suite / "suite.json").read_text())
+        config = json.loads((self.suite / "suite.json").read_text(encoding="utf-8"))
         del config["required_checks"]
-        (self.suite / "suite.json").write_text(json.dumps(config))
+        (self.suite / "suite.json").write_text(json.dumps(config), encoding="utf-8")
         self.assert_refused("required_checks")
 
     def test_a_missing_issue_file_is_refused(self):
@@ -85,7 +85,7 @@ class LoadSuite(unittest.TestCase):
     def test_hidden_tests_under_the_seed_are_refused(self):
         write_suite(self.suite, key="seed/key")
         (self.suite / "seed" / "key").mkdir()
-        (self.suite / "seed" / "key" / "score").write_text("x")
+        (self.suite / "seed" / "key" / "score").write_text("x", encoding="utf-8")
         self.assert_refused("under the seed")
 
     def test_a_seed_under_the_key_is_refused(self):
@@ -100,14 +100,14 @@ class LoadSuite(unittest.TestCase):
 
     def test_a_copy_of_a_key_file_in_the_seed_is_refused(self):
         write_suite(self.suite)
-        (self.suite / "key" / "hidden.txt").write_text("the answer\n")
-        (self.suite / "seed" / "stray.txt").write_text("the answer\n")
+        (self.suite / "key" / "hidden.txt").write_text("the answer\n", encoding="utf-8")
+        (self.suite / "seed" / "stray.txt").write_text("the answer\n", encoding="utf-8")
         self.assert_refused("stray.txt")
 
     def test_an_empty_file_in_both_seed_and_key_is_no_leak(self):
         write_suite(self.suite)
-        (self.suite / "key" / "__init__.py").write_text("")
-        (self.suite / "seed" / "__init__.py").write_text("")
+        (self.suite / "key" / "__init__.py").write_text("", encoding="utf-8")
+        (self.suite / "seed" / "__init__.py").write_text("", encoding="utf-8")
         self.assertEqual(self.load()["name"], "tiny")
 
     def test_a_name_that_wouldnt_make_a_repo_name_is_refused(self):
@@ -153,9 +153,9 @@ class Validate(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(os.path.realpath(tmp.name))
         self.suite = write_suite(self.tmp / "suite")
-        (self.suite / "seed" / "answer.txt").write_text("seed\n")
-        (self.suite / "seed" / "decoy.txt").write_text("decoy\n")
-        (self.suite / "key" / "score").write_text(SCORE)
+        (self.suite / "seed" / "answer.txt").write_text("seed\n", encoding="utf-8")
+        (self.suite / "seed" / "decoy.txt").write_text("decoy\n", encoding="utf-8")
+        (self.suite / "key" / "score").write_text(SCORE, encoding="utf-8")
         self.overlay("reference", {"answer.txt": "right\n"})
         self.overlay("wrong/touches-decoy", {"answer.txt": "right\n", "decoy.txt": "changed\n"})
 
@@ -163,7 +163,7 @@ class Validate(unittest.TestCase):
         folder = self.suite / "key" / where
         folder.mkdir(parents=True)
         for name, text in files.items():
-            (folder / name).write_text(text)
+            (folder / name).write_text(text, encoding="utf-8")
 
     def validate(self):
         suite = eval_factory.load_suite(self.suite, self.tmp / "factory")
@@ -174,11 +174,11 @@ class Validate(unittest.TestCase):
 
     def test_a_second_suite_needs_no_runner_change(self):
         (self.suite / "suite.json").write_text(json.dumps(
-            dict(json.loads((self.suite / "suite.json").read_text()), name="another")))
+            dict(json.loads((self.suite / "suite.json").read_text(encoding="utf-8")), name="another")), encoding="utf-8")
         self.assertEqual(self.validate(), [])
 
     def test_a_seed_that_already_passes_is_a_problem(self):
-        (self.suite / "seed" / "answer.txt").write_text("right  \n")
+        (self.suite / "seed" / "answer.txt").write_text("right  \n", encoding="utf-8")
         self.assertIn("the seed", " ".join(self.validate()))
 
     def test_a_wrong_answer_that_passes_is_named(self):
@@ -186,7 +186,7 @@ class Validate(unittest.TestCase):
         self.assertIn("looks-fine", " ".join(self.validate()))
 
     def test_a_reference_that_fails_is_a_problem(self):
-        (self.suite / "key" / "reference" / "answer.txt").write_text("nope\n")
+        (self.suite / "key" / "reference" / "answer.txt").write_text("nope\n", encoding="utf-8")
         self.assertIn("the reference", " ".join(self.validate()))
 
     def test_a_suite_with_no_reference_is_a_problem(self):
@@ -201,7 +201,7 @@ class Validate(unittest.TestCase):
         self.assertIn("no key/wrong", " ".join(self.validate()))
 
     def test_score_output_that_isnt_json_is_not_scored(self):
-        (self.suite / "key" / "score").write_text("#!/bin/sh\necho hello\n")
+        (self.suite / "key" / "score").write_text("#!/bin/sh\necho hello\n", encoding="utf-8")
         problems = self.validate()
         self.assertIn("not scored", " ".join(problems))
 
@@ -353,7 +353,7 @@ class WithFakeGh(unittest.TestCase):
         (self.gh_home / "remotes").mkdir(parents=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
         os.chmod(str(bin_dir / "gh"), 0o755)
         self.sealed = self.tmp / "sealed"
         env = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "FAKE_GH_HOME": str(self.gh_home),
@@ -370,20 +370,20 @@ class WithFakeGh(unittest.TestCase):
         os.chdir(str(self.factory))
         self.addCleanup(os.chdir, old)
         self.suite = write_suite(self.tmp / "suite")
-        (self.suite / "key" / "hidden.txt").write_text("the hidden answer\n")
+        (self.suite / "key" / "hidden.txt").write_text("the hidden answer\n", encoding="utf-8")
 
     def gh_state(self):
         path = self.gh_home / "state.json"
-        return json.loads(path.read_text()) if path.exists() else {}
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def set_gh(self, **fields):
         state = self.gh_state()
         state.update(fields)
-        (self.gh_home / "state.json").write_text(json.dumps(state))
+        (self.gh_home / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
     def gh_calls(self):
         path = self.gh_home / "calls.log"
-        return path.read_text().splitlines() if path.exists() else []
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
     def run_cli(self, *args):
         out = io.StringIO()
@@ -433,7 +433,7 @@ class CreateRun(WithFakeGh):
         self.assertTrue(repo["private_flag"])
         self.assertTrue(record["repo"].startswith("acme/eval-tiny-"))
         files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "origin/main"], cwd=record["clone"],
-                               capture_output=True, text=True, check=True).stdout.split()
+                               capture_output=True, text=True, check=True, encoding="utf-8").stdout.split()
         self.assertEqual(files, ["app.txt"])
 
     def test_branch_protection_requires_the_suites_checks(self):
@@ -443,10 +443,10 @@ class CreateRun(WithFakeGh):
         self.assertTrue(protection["enforce_admins"])
 
     def test_the_issues_are_filed_in_order(self):
-        (self.suite / "issues" / "02-second.md").write_text("Then this\n\nMore.\n")
-        config = json.loads((self.suite / "suite.json").read_text())
+        (self.suite / "issues" / "02-second.md").write_text("Then this\n\nMore.\n", encoding="utf-8")
+        config = json.loads((self.suite / "suite.json").read_text(encoding="utf-8"))
         config["issues"].append("issues/02-second.md")
-        (self.suite / "suite.json").write_text(json.dumps(config))
+        (self.suite / "suite.json").write_text(json.dumps(config), encoding="utf-8")
         record = self.create()
         issues = self.gh_state()["repos"][record["repo"]]["issues"]
         self.assertEqual([issue["title"] for issue in issues], ["Fix the app", "Then this"])
@@ -505,10 +505,10 @@ class CreateRun(WithFakeGh):
 class RunRecord(WithFakeGh):
     def test_the_record_holds_the_repos_id_and_the_factory_commit(self):
         record = self.create()
-        saved = json.loads((self.factory / ".sanvio" / "factory-evals" / record["id"] / "run.json").read_text())
+        saved = json.loads((self.factory / ".sanvio" / "factory-evals" / record["id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["repo_id"], "R_" + record["repo"])
         self.assertEqual(saved["factory_commit"], subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=str(self.factory), capture_output=True, text=True).stdout.strip())
+            ["git", "rev-parse", "HEAD"], cwd=str(self.factory), capture_output=True, text=True, encoding="utf-8").stdout.strip())
         self.assertNotIn("suite_path", saved)
         self.assertEqual(eval_factory.load_run(record["id"])["suite_path"], str(self.suite))
 
@@ -523,7 +523,7 @@ class RunRecord(WithFakeGh):
         self.assertIn("No runs", self.run_cli("list")[1])
 
     def test_nothing_in_the_runner_deletes_a_repo(self):
-        source = (ROOT / "scripts" / "eval_factory.py").read_text()
+        source = (ROOT / "scripts" / "eval_factory.py").read_text(encoding="utf-8")
         self.assertNotIn('"delete"', source)
         self.assertNotIn("repo delete", source)
 
@@ -532,35 +532,35 @@ class WithStub(WithFakeGh):
     def setUp(self):
         super().setUp()
         self.stub = self.tmp / "stub_factory.py"
-        self.stub.write_text(STUB_FACTORY)
+        self.stub.write_text(STUB_FACTORY, encoding="utf-8")
         self.log = self.tmp / "stub.log"
         self.plan = self.tmp / "plan.json"
-        self.plan.write_text("{}")
+        self.plan.write_text("{}", encoding="utf-8")
         patcher = mock.patch.dict(os.environ, {"STUB_LOG": str(self.log), "STUB_PLAN": str(self.plan)})
         patcher.start()
         self.addCleanup(patcher.stop)
-        (self.suite / "issues" / "02-second.md").write_text("Then this\n\nMore.\n")
-        config = json.loads((self.suite / "suite.json").read_text())
+        (self.suite / "issues" / "02-second.md").write_text("Then this\n\nMore.\n", encoding="utf-8")
+        config = json.loads((self.suite / "suite.json").read_text(encoding="utf-8"))
         config["issues"].append("issues/02-second.md")
-        (self.suite / "suite.json").write_text(json.dumps(config))
+        (self.suite / "suite.json").write_text(json.dumps(config), encoding="utf-8")
         patcher = mock.patch("eval_factory.CI_POLL_SECONDS", 0.01)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def set_plan(self, **issues):
-        self.plan.write_text(json.dumps({key.lstrip("i"): value for key, value in issues.items()}))
+        self.plan.write_text(json.dumps({key.lstrip("i"): value for key, value in issues.items()}), encoding="utf-8")
 
     def run_suite(self, *extra):
         start = "{} {} {{issue}} {{clone}} {{repo}}".format(sys.executable, self.stub)
         return self.run_cli("run", str(self.suite), "--start", start, "--owner", "acme", "--yes", *extra)
 
     def stub_calls(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
 
     def only_run(self):
         records = sorted((self.factory / ".sanvio" / "factory-evals").glob("*/run.json"))
         self.assertEqual(len(records), 1)
-        return json.loads(records[0].read_text())
+        return json.loads(records[0].read_text(encoding="utf-8"))
 
     def merges(self):
         return [call for call in self.gh_calls() if call.startswith("pr merge")]
@@ -579,7 +579,7 @@ class StartCommand(WithStub):
     def test_project_is_the_clone_relative_to_the_factory(self):
         self.run_cli("run", str(self.suite), "--start", "echo {project} >> " + str(self.log), "--owner", "acme",
                      "--yes")
-        self.assertTrue(self.log.read_text().startswith("projects/eval-tiny-"))
+        self.assertTrue(self.log.read_text(encoding="utf-8").startswith("projects/eval-tiny-"))
 
     def test_a_non_zero_exit_records_a_stop_and_ends_the_run(self):
         self.set_plan(i1={"exit": 3})
@@ -598,7 +598,7 @@ class StartCommand(WithStub):
 
     def test_text_in_an_issue_never_reaches_a_command(self):
         marker = self.tmp / "pwned"
-        (self.suite / "issues" / "01-first.md").write_text("$(touch {0})\n\n`touch {0}`\n".format(marker))
+        (self.suite / "issues" / "01-first.md").write_text("$(touch {0})\n\n`touch {0}`\n".format(marker), encoding="utf-8")
         self.run_suite("--merge-in-run-repo")
         self.assertFalse(marker.exists())
 
@@ -775,7 +775,7 @@ class Stops(WithStub):
         self.run_suite("--merge-in-run-repo")
         run_id = self.only_run()["id"]
         self.run_cli("stop", run_id, "had to fix it afterwards")
-        result = json.loads((self.factory / ".sanvio" / "factory-evals" / run_id / "result.json").read_text())
+        result = json.loads((self.factory / ".sanvio" / "factory-evals" / run_id / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["stops"][-1]["why"], "had to fix it afterwards")
 
     def test_stop_on_an_unknown_run_says_so(self):
@@ -785,7 +785,7 @@ class Stops(WithStub):
 
 
 class Boundaries(unittest.TestCase):
-    SOURCE = (ROOT / "scripts" / "eval_factory.py").read_text()
+    SOURCE = (ROOT / "scripts" / "eval_factory.py").read_text(encoding="utf-8")
 
     def test_the_runner_imports_only_the_standard_library_and_the_loop(self):
         imported = set()
@@ -800,7 +800,7 @@ class Boundaries(unittest.TestCase):
 
     def test_the_report_imports_only_the_standard_library(self):
         imported = set()
-        for node in ast.walk(ast.parse((ROOT / "scripts" / "eval_report.py").read_text())):
+        for node in ast.walk(ast.parse((ROOT / "scripts" / "eval_report.py").read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 imported |= {alias.name.split(".")[0] for alias in node.names}
             elif isinstance(node, ast.ImportFrom):
@@ -829,10 +829,10 @@ print(json.dumps({"tests": [{"name": "answer is right", "passed": right},
 class ScoredRun(WithStub):
     def setUp(self):
         super().setUp()
-        (self.suite / "key" / "score").write_text(SCORE_RUN)
+        (self.suite / "key" / "score").write_text(SCORE_RUN, encoding="utf-8")
 
     def result(self):
-        return json.loads((self.factory / ".sanvio" / "factory-evals" / self.only_run()["id"] / "result.json").read_text())
+        return json.loads((self.factory / ".sanvio" / "factory-evals" / self.only_run()["id"] / "result.json").read_text(encoding="utf-8"))
 
 
 class Scoring(ScoredRun):
@@ -861,7 +861,7 @@ class Scoring(ScoredRun):
         self.assertIn("Stops", out)
 
     def test_score_output_that_doesnt_parse_reads_not_scored(self):
-        (self.suite / "key" / "score").write_text("#!/bin/sh\necho hello\n")
+        (self.suite / "key" / "score").write_text("#!/bin/sh\necho hello\n", encoding="utf-8")
         code, out = self.run_suite("--merge-in-run-repo")
         self.assertEqual(code, 1)
         self.assertIn("printed something other", self.result()["not_scored"])
@@ -886,9 +886,9 @@ class Scoring(ScoredRun):
 
     def test_an_answer_the_factory_wrote_the_same_as_the_reference_isnt_a_leak(self):
         (self.suite / "key" / "reference").mkdir()
-        (self.suite / "key" / "reference" / "answer.txt").write_text("right\n")
+        (self.suite / "key" / "reference" / "answer.txt").write_text("right\n", encoding="utf-8")
         (self.suite / "key" / "wrong" / "close").mkdir(parents=True)
-        (self.suite / "key" / "wrong" / "close" / "answer.txt").write_text("nearly\n")
+        (self.suite / "key" / "wrong" / "close" / "answer.txt").write_text("nearly\n", encoding="utf-8")
         self.set_plan(i1={"files": {"answer.txt": "right\n", "other.txt": "nearly\n"}})
         self.run_suite("--merge-in-run-repo")
         self.assertEqual(self.result()["key_leaks"], [])
@@ -930,9 +930,9 @@ class Cost(ScoredRun):
     def starter_run(self, entries, *extra):
         """A factory whose start command names scripts/loop.py and leaves the usage that loop would."""
         (self.factory / "scripts").mkdir()
-        (self.factory / "scripts" / "loop.py").write_text("")
+        (self.factory / "scripts" / "loop.py").write_text("", encoding="utf-8")
         usage = self.tmp / "usage.json"
-        usage.write_text(json.dumps(entries))
+        usage.write_text(json.dumps(entries), encoding="utf-8")
         start = ('mkdir -p .loop/projects/$(basename {{clone}})/issue-{{issue}} && '
                  'cp {} .loop/projects/$(basename {{clone}})/issue-{{issue}}/usage.json; '
                  'exit 1 # scripts/loop.py').format(usage)
@@ -1005,10 +1005,10 @@ class ReadThroughTheLoop(ScoredRun):
     def setUp(self):
         super().setUp()
         (self.factory / "scripts").mkdir()
-        (self.factory / "scripts" / "loop.py").write_text("")
+        (self.factory / "scripts" / "loop.py").write_text("", encoding="utf-8")
         script = self.tmp / "record_through_the_loop.py"
         script.write_text("SCRIPTS = {!r}\nCOUNTED = {!r}\nDECOY = {!r}\n".format(
-            str(ROOT / "scripts"), COUNTED, DECOY) + RECORD_THROUGH_THE_LOOP)
+            str(ROOT / "scripts"), COUNTED, DECOY) + RECORD_THROUGH_THE_LOOP, encoding="utf-8")
         start = "{} {} {{clone}}; exit 1 # scripts/loop.py".format(sys.executable, script)
         self.run_cli("run", str(self.suite), "--start", start, "--owner", "acme", "--yes")
 
@@ -1024,7 +1024,7 @@ class ReadThroughTheLoop(ScoredRun):
             self.assertEqual([entry["cost_usd"] for entry in loop.issue_usage(self.factory, where, number)], [1000.0])
 
     def test_the_runner_doesnt_know_where_the_loop_keeps_usage(self):
-        source = (ROOT / "scripts" / "eval_factory.py").read_text()
+        source = (ROOT / "scripts" / "eval_factory.py").read_text(encoding="utf-8")
         self.assertNotIn(".loop", source)
         self.assertNotIn("usage.json", source)
 
@@ -1042,7 +1042,7 @@ def result_file(folder, name, tests, traps, cost=1.0, seconds=60, stops=0, round
         "rounds": rounds, "tokens": tokens, "issues": issues,
         "stops": [{"why": "x", "kind": "run"}] * stops, "key_leaks": [],
         "tests": [{"name": n, "passed": p} for n, p in tests.items()],
-        "traps": [{"name": n, "avoided": a} for n, a in traps.items()]}))
+        "traps": [{"name": n, "avoided": a} for n, a in traps.items()]}), encoding="utf-8")
 
 
 class Compare(WithFakeGh):
@@ -1094,9 +1094,9 @@ class Compare(WithFakeGh):
     def test_an_older_result_with_no_rounds_still_compares(self):
         result_file(self.runs, "a", {"adds up": True}, {})
         path = self.runs / "a" / "result.json"
-        old = json.loads(path.read_text())
+        old = json.loads(path.read_text(encoding="utf-8"))
         del old["rounds"]
-        path.write_text(json.dumps(old))
+        path.write_text(json.dumps(old), encoding="utf-8")
         self.assertIn("Nothing changed", self.run_cli("compare", "a", "a")[1])
 
     def test_an_unknown_run_says_so(self):
@@ -1176,9 +1176,9 @@ class SealedRecord(WithStub):
 
     def edit_record(self, **fields):
         path = next((self.factory / ".sanvio" / "factory-evals").glob("*/run.json"))
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         record.update(fields)
-        path.write_text(json.dumps(record))
+        path.write_text(json.dumps(record), encoding="utf-8")
         return record
 
     def merge_by_hand(self, number=1):
@@ -1188,7 +1188,7 @@ class SealedRecord(WithStub):
         self.run_suite()
         for path in (self.factory / ".sanvio").rglob("*"):
             if path.is_file():
-                self.assertNotIn(str(self.suite), path.read_text())
+                self.assertNotIn(str(self.suite), path.read_text(encoding="utf-8"))
 
     def test_an_edited_record_cant_turn_merging_on_or_point_it_elsewhere(self):
         self.run_suite()
@@ -1235,9 +1235,9 @@ class SealedRecord(WithStub):
         self.run_suite()
         record = self.only_run()
         path = next(self.sealed.glob("*.json"))
-        sealed = json.loads(path.read_text())
+        sealed = json.loads(path.read_text(encoding="utf-8"))
         sealed["harness"] = sealed.pop("factory")
-        path.write_text(json.dumps(sealed))
+        path.write_text(json.dumps(sealed), encoding="utf-8")
         self.edit_record(factory=str(marker))
         self.merge_by_hand()
         code, out = self.run_cli("resume", record["id"])
@@ -1272,7 +1272,7 @@ print(json.dumps({"tests": [{"name": "home " + home, "passed": True},
 class ScoringReach(ScoredRun):
     def setUp(self):
         super().setUp()
-        (self.suite / "key" / "score").write_text(SCORE_REACH)
+        (self.suite / "key" / "score").write_text(SCORE_REACH, encoding="utf-8")
 
     def test_the_scorer_runs_with_an_empty_home_and_no_gh_login(self):
         self.run_suite("--merge-in-run-repo")
@@ -1343,7 +1343,7 @@ class IssuesInTheResult(ScoredRun):
         self.assertLess(second["ci"], 0.25)
 
     def test_a_whole_number_issue_tag_is_kept_and_any_other_is_dropped(self):
-        (self.suite / "key" / "score").write_text(SCORE_TAGGED)
+        (self.suite / "key" / "score").write_text(SCORE_TAGGED, encoding="utf-8")
         self.set_plan(i1={"files": {"answer.txt": "right"}}, i2={"files": {"more.txt": "x"}})
         self.run_suite("--merge-in-run-repo")
         tags = {test["name"]: test.get("issue") for test in self.result()["tests"]}
@@ -1366,11 +1366,11 @@ class Report(WithFakeGh):
         result_file(self.runs, "a", {"first": True, "<b>second</b>": True}, {"trap": True})
         result_file(self.runs, "b", {"first": True, "<b>second</b>": False}, {"trap": False})
         path = self.runs / "b" / "result.json"
-        result = json.loads(path.read_text())
+        result = json.loads(path.read_text(encoding="utf-8"))
         result["issues"] = [{"number": 1, "title": "Fix the app", "pr": 3, "state": "done", "seconds": 120},
                             {"number": 2, "title": "Then this", "pr": 4, "state": "done", "seconds": 60}]
         result["tests"][1]["issue"] = 2
-        path.write_text(json.dumps(result))
+        path.write_text(json.dumps(result), encoding="utf-8")
         patcher = mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": ""})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1387,26 +1387,26 @@ class Report(WithFakeGh):
 
     def test_misses_are_grouped_under_their_issue(self):
         self.report("b")
-        notes = (self.runs / "b" / "report.md").read_text()
+        notes = (self.runs / "b" / "report.md").read_text(encoding="utf-8")
         self.assertIn("**Issue 2: Then this**\n\n- failed: <b>second</b>", notes)
         self.assertIn("**Across the run**\n\n- fell in: trap", notes)
         self.assertIn("| 1 | Fix the app | #3 | Merged | 2.0 min |", notes)
 
     def test_names_are_escaped_in_the_html(self):
         self.report("b")
-        page = (self.runs / "b" / "report.html").read_text()
+        page = (self.runs / "b" / "report.html").read_text(encoding="utf-8")
         self.assertIn("&lt;b&gt;second&lt;/b&gt;", page)
         self.assertNotIn("<b>second</b>", page)
 
     def test_a_comparison_names_what_got_worse(self):
         self.report("b", "--compare", "a")
-        notes = (self.runs / "b" / "report.md").read_text()
+        notes = (self.runs / "b" / "report.md").read_text(encoding="utf-8")
         self.assertIn("Worse in this run: 2\n- test <b>second</b>\n- trap trap", notes)
         self.assertIn("Better in this run: 0", notes)
 
     def test_a_clean_run_says_so(self):
         self.report("a")
-        self.assertIn("**Clean run", (self.runs / "a" / "report.md").read_text())
+        self.assertIn("**Clean run", (self.runs / "a" / "report.md").read_text(encoding="utf-8"))
 
     def test_out_puts_the_files_elsewhere(self):
         self.report("b", "--out", str(self.tmp / "elsewhere"))
@@ -1414,7 +1414,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_prints_the_pdf(self):
         browser = self.tmp / "browser"
-        browser.write_text(FAKE_BROWSER)
+        browser.write_text(FAKE_BROWSER, encoding="utf-8")
         os.chmod(str(browser), 0o755)
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
@@ -1424,7 +1424,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_still_leaves_the_html_and_says_why(self):
         browser = self.tmp / "broken-browser"
-        browser.write_text("#!/bin/sh\nexit 1\n")
+        browser.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         os.chmod(str(browser), 0o755)
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
@@ -1434,8 +1434,8 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_is_passed_over_for_the_next_one(self):
         broken, working = self.tmp / "stale-wrapper", self.tmp / "browser"
-        broken.write_text("#!/bin/sh\nexit 126\n")
-        working.write_text(FAKE_BROWSER)
+        broken.write_text("#!/bin/sh\nexit 126\n", encoding="utf-8")
+        working.write_text(FAKE_BROWSER, encoding="utf-8")
         for path in (broken, working):
             os.chmod(str(path), 0o755)
         with mock.patch("eval_report.find_browsers", return_value=[str(broken), str(working)]):
@@ -1527,9 +1527,9 @@ class Groups(WithFakeGh):
 
     def test_a_group_of_two_suites_is_refused(self):
         path = self.runs / "a2" / "result.json"
-        result = json.loads(path.read_text())
+        result = json.loads(path.read_text(encoding="utf-8"))
         result["suite"] = "other"
-        path.write_text(json.dumps(result))
+        path.write_text(json.dumps(result), encoding="utf-8")
         code, out = self.run_cli("compare", "a1,a2", "b1,b2")
         self.assertEqual(code, 2)
         self.assertIn("one suite", out)
@@ -1539,7 +1539,7 @@ class Groups(WithFakeGh):
         self.assertEqual(code, 0, out)
         reports = list((self.runs / "reports").glob("*/report.md"))
         self.assertEqual(len(reports), 1)
-        notes = reports[0].read_text()
+        notes = reports[0].read_text(encoding="utf-8")
         self.assertIn("- failed in 2 of 3: wobbly", notes)
         self.assertIn("| wobbly | test |  | 1 of 3 |", notes)
         self.assertIn("Worse in these 3 runs: 1\n- test wobbly (from 3/3 to 1/3)", notes)
@@ -1547,11 +1547,11 @@ class Groups(WithFakeGh):
     def test_a_report_on_several_suites_starts_with_a_summary(self):
         for name in ("b1", "b2"):
             path = self.runs / name / "result.json"
-            result = json.loads(path.read_text())
+            result = json.loads(path.read_text(encoding="utf-8"))
             result["suite"] = "second"
-            path.write_text(json.dumps(result))
+            path.write_text(json.dumps(result), encoding="utf-8")
         self.run_cli("report", "a1", "b1,b2", "--out", str(self.tmp / "out"))
-        notes = (self.tmp / "out" / "report.md").read_text()
+        notes = (self.tmp / "out" / "report.md").read_text(encoding="utf-8")
         self.assertIn("## Summary", notes)
         self.assertIn("| tiny | 1 |", notes)
         self.assertIn("| second | 2 |", notes)
@@ -1579,7 +1579,7 @@ class Groups(WithFakeGh):
             result_file(self.runs, name, {"steady": True}, {}, splits=[(30, ci, 10)])
         code, out = self.run_cli("report", "t1", "--compare", "s1")
         self.assertEqual(code, 0, out)
-        notes = (self.runs / "t1" / "report.md").read_text()  # a report on one run sits beside it
+        notes = (self.runs / "t1" / "report.md").read_text(encoding="utf-8")  # a report on one run sits beside it
         self.assertIn("Moved most: ci, from 1.0 min to 10.0 min", notes)
 
     def test_compare_has_to_line_up_with_the_runs(self):
@@ -1598,7 +1598,7 @@ class SessionCost(unittest.TestCase):
         self.prices = self.tmp / "prices.json"
         self.prices.write_text(json.dumps({"models": {
             "big-model": {"input": 10, "output": 20, "cache_writes": 0, "cache_reads": 1},
-            "small-model": {"input": 1, "output": 2, "cache_writes": 0, "cache_reads": 0}}}))
+            "small-model": {"input": 1, "output": 2, "cache_writes": 0, "cache_reads": 0}}}), encoding="utf-8")
         sys.path.insert(0, str(ROOT / "scripts"))
         import eval_session_cost
         self.cost = eval_session_cost
@@ -1611,7 +1611,7 @@ class SessionCost(unittest.TestCase):
     def session(self, folder_name, *lines):
         folder = self.projects / folder_name
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "s.jsonl").write_text("\n".join(lines) + "\n")
+        (folder / "s.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def run_cost(self, *extra):
         out = io.StringIO()
@@ -1671,17 +1671,17 @@ class LabelAndWaitAdapter(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        (self.home / "gh").write_text(FAKE_GH_FOR_WAIT)
+        (self.home / "gh").write_text(FAKE_GH_FOR_WAIT, encoding="utf-8")
         os.chmod(str(self.home / "gh"), 0o755)
 
     def run_adapter(self, **env):
         full = dict(os.environ, PATH=str(self.home) + os.pathsep + os.environ["PATH"], WAIT_GH_HOME=str(self.home),
                     EVAL_POLL_SECONDS="0", **env)
         return subprocess.run([sys.executable, str(ROOT / "examples" / "eval-adapters" / "label-and-wait.py"),
-                               "4", "acme/run"], env=full, capture_output=True, text=True)
+                               "4", "acme/run"], env=full, capture_output=True, text=True, encoding="utf-8")
 
     def calls(self):
-        return (self.home / "calls.log").read_text().splitlines()
+        return (self.home / "calls.log").read_text(encoding="utf-8").splitlines()
 
     def test_it_labels_the_one_issue_and_exits_once_a_new_pull_request_is_open(self):
         done = self.run_adapter(EVAL_LABEL="factory-ready")

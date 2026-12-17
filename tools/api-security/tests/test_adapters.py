@@ -96,7 +96,7 @@ def forgotten(event, identity):
 
     def test_a_broken_config_is_an_error_not_a_pass(self):
         root = fixture.project()
-        (root / "security" / "config.json").write_text("{not json")
+        (root / "security" / "config.json").write_text("{not json", encoding="utf-8")
         r = fixture.run_check(root)
         self.assertNotEqual(r.returncode, 0)
 
@@ -277,7 +277,7 @@ class TerraformUnreadableTests(unittest.TestCase):
     def test_a_symlink_under_the_paths_or_a_module_reaching_outside_is_refused(self):
         root = fixture.project(terraform=fixture.TERRAFORM + 'module "m" {\n  source = "./mod"\n}\n')
         (root / "node_modules" / "evil").mkdir(parents=True)
-        (root / "node_modules" / "evil" / "main.tf").write_text(self.HIDDEN)
+        (root / "node_modules" / "evil" / "main.tf").write_text(self.HIDDEN, encoding="utf-8")
         (root / "infra" / "mod").symlink_to(root / "node_modules" / "evil")
         with self.assertRaises(AdapterError):
             terraform_apigw.deployed_routes(root, ["infra"])
@@ -322,8 +322,8 @@ class TerraformUnreadableTests(unittest.TestCase):
             with self.subTest(link=link):
                 root = fixture.project()
                 (root / "node_modules" / "evil" / "prod").mkdir(parents=True)
-                (root / "node_modules" / "evil" / "prod" / "main.tf").write_text(self.HIDDEN)
-                (root / "node_modules" / "evil" / "main.tf").write_text(self.HIDDEN)
+                (root / "node_modules" / "evil" / "prod" / "main.tf").write_text(self.HIDDEN, encoding="utf-8")
+                (root / "node_modules" / "evil" / "main.tf").write_text(self.HIDDEN, encoding="utf-8")
                 (root / link).symlink_to(root / "node_modules" / "evil")
                 with self.assertRaises(AdapterError):
                     terraform_apigw.deployed_routes(root, paths)

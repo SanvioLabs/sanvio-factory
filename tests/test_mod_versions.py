@@ -28,14 +28,14 @@ class ModVersions(unittest.TestCase):
     def git(self, *args):
         done = subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
                                "-C", str(self.root)] + list(args),
-                              env=ISOLATED, capture_output=True, text=True)
+                              env=ISOLATED, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
 
     def mod(self, name, version):
         """Write a mod with this version, one code file, a README and a test."""
@@ -56,7 +56,7 @@ class ModVersions(unittest.TestCase):
 
     def check(self, base="main"):
         done = subprocess.run([sys.executable, str(SCRIPT), base], cwd=str(self.root),
-                              env=ISOLATED, capture_output=True, text=True)
+                              env=ISOLATED, capture_output=True, text=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
 
     def test_a_code_change_at_the_same_version_fails(self):

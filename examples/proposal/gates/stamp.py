@@ -70,25 +70,25 @@ def with_stamp(text, name):
 
 def stamp(path, name):
     """Stamp `name` on the file at `path`. Returns 0, or 1 with the reason printed."""
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     for before, how in state(text)[:ORDER.index(name)]:
         if how != "fresh":
             print("BLOCKED: {} is {} on {}. Run it first: stamp.py {} {}".format(before, how, path, before, path))
             return 1
     if name == "gate":
-        problems = check(path, json.loads((ROOT / "data" / "rates.json").read_text()))
+        problems = check(path, json.loads((ROOT / "data" / "rates.json").read_text(encoding="utf-8")))
         print("{} {}".format("FAIL" if problems else "PASS", path))
         for problem in problems:
             print("  - " + problem)
         if problems:
             return 1
-    Path(path).write_text(with_stamp(text, name))
+    Path(path).write_text(with_stamp(text, name), encoding="utf-8")
     print("stamped {}: {}".format(name, path))
     return 0
 
 
 def status(path):
-    rows = state(Path(path).read_text())
+    rows = state(Path(path).read_text(encoding="utf-8"))
     print(path)
     for name, how in rows:
         print("  {:<9} {}".format(name, how))
