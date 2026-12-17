@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-17: The test suite runs on Windows
+
+The whole suite now runs on Windows. Text is read and written as UTF-8, paths compare as paths, Git's bash runs the shell lines rather than WSL's, a temp folder a process still holds fails within a minute instead of hanging, and each test that needs what Windows lacks (macOS's `sandbox-exec`, POSIX sessions, signals and process groups, `pwd`) skips with a reason naming it. The tests build no `.exe`: an unsigned one named like a well-known tool, made in a temp folder and run, is what endpoint security on a company machine stops. So a test's stand-in `gh` goes through `SANVIO_GH_STANDIN` on every OS, and [`tests/stand_ins.py`](tests/stand_ins.py)'s `install()` refuses a `gh` without its test, so the variable is set for that test alone. A test whose stand-in for another program, such as `claude` or `tmux`, has to start by name skips on Windows.
+
+**Needs:** 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN; 2026-12-17: The Windows suite's summary shows on Windows; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-16: The whole suite runs on Windows in CI
+
+**Controls:** AC-5, AU-9, CM-3, SA-9
+
+Files: [`tests/stand_ins.py`](tests/stand_ins.py), [`tests/test_stand_ins.py`](tests/test_stand_ins.py), the scripts under [`scripts/`](scripts/) and the tests under [`tests/`](tests/) that read or write text or start a program, `CHANGELOG.md`.
+
+**Do:** if your copy skips starter tests on Windows with a list of its own, delete it once this is in. A test of your own that installs a stand-in `gh` passes its test: `stand_ins.install(folder, "gh", source, test=self)`.
+
 ## 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN
 
 Every `gh` call the scripts in [`scripts/`](scripts/) make now gets its program from one place, `gh_argv()` in [`scripts/loop.py`](scripts/loop.py). Set `SANVIO_GH_STANDIN` to a Python file and each call runs that file on the same Python, with the arguments, environment, working folder, stdin and timeout it always had, so a stand-in for `gh` can work on Windows, where a script named `gh` on `PATH` isn't found. With it unset or empty they run `gh` as before. A file that isn't there fails the call and never falls back to the real `gh`, and [`scripts/check_setup.py`](scripts/check_setup.py) counts `gh` as installed when the file exists. It's for tests and carries the same trust as `PATH`: whoever sets it picks what runs as you. A test now fails if a script starts `gh` any other way. The tests' own stand-ins don't use it yet.
