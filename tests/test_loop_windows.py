@@ -751,3 +751,16 @@ class SplitCommand(unittest.TestCase):
 
     def test_elsewhere_it_splits_as_a_posix_shell_does(self):
         self.assertEqual(loop.split_command(r"echo a\ b 'c d'", windows=False), ["echo", "a b", "c d"])
+
+
+class TokenCommandOnWindows(unittest.TestCase):
+    """github_token_command is refused on Windows before anything starts, where git can't be handed a pipe."""
+
+    def test_it_is_refused_on_windows_alone(self):
+        run = loop.Loop.__new__(loop.Loop)
+        run.cfg = {"github_token_command": "op read x"}
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertEqual(run.token_start_problem(), "the loop can't hand git a token through a pipe on Windows")
+        run.cfg = {"github_token_command": ""}
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertIsNone(run.token_start_problem())

@@ -9492,6 +9492,7 @@ class TestSubmoduleSafe(unittest.TestCase):
         ran.assert_not_called()
 
 
+@unittest.skipIf(os.name == "nt", "sandbox-exec and its profiles are macOS only; on Windows the loop runs its commands without one")
 class TestSandbox(unittest.TestCase):
     """sandbox_commands: on a Mac, test_command, generate_command and setup_command run inside sandbox-exec,
     which keeps them from reading credential files and the factory's own data. The runs are in TestAPass."""
@@ -10400,6 +10401,7 @@ def raw_index(project, tree, entries):
     index.write_bytes(data + hashlib.sha1(data).digest())
 
 
+@unittest.skipIf(os.name == "nt", "sandbox-exec and its profiles are macOS only; on Windows the loop runs its commands without one")
 class TestSandboxStrict(unittest.TestCase):
     """sandbox_strict (#696): on a Mac, a project's own test_command, generate_command and setup_command may
     write only their worktree, a temp folder of their own, git's folder for it and what sandbox_write_allow
@@ -17013,6 +17015,7 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory/.git"))"""
 
 
+@unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
 class TestCallerSandbox(unittest.TestCase):
     """A caller project's test_command, generate_command and setup_command write only to their worktree, the run's
     own temp folder and git's folder for that worktree, and read nothing under the factory, the loop's checkouts or
@@ -18073,6 +18076,7 @@ class TestHeldCommands(unittest.TestCase):
         self.assertEqual(self.lp.git("-C", str(other), "--version")[0], 0)
 
 
+@unittest.skipIf(os.name == "nt", "it stops processes with SIGSTOP and reads their owner's uid, neither of which Windows has")
 class TestEscapedProcesses(unittest.TestCase):
     """A process a caller's command starts with setsid leaves the command's session but never its sandbox, so once
     the command ends end_sandbox() finds it by asking the kernel which processes the sandbox refuses a marker file
@@ -24991,6 +24995,7 @@ os.execv(REAL, [REAL] + args)
 """
 
 
+@unittest.skipIf(os.name == "nt", "the loop refuses github_token_command on Windows, where git can't be handed a token through a pipe")
 class TestGitHubTokenCommand(unittest.TestCase):
     """github_token_command (#872): every gh call and every push and fetch of the loop's run on the token it prints,
     fetched again once it's 50 minutes old; a failure pauses the loop, never blocks, and never falls back to the
@@ -25540,6 +25545,7 @@ class TestGitHubTokenConfig(unittest.TestCase):
         self.assertNotIn(hidden, why)
 
 
+@unittest.skipIf(os.name == "nt", "the loop refuses github_token_command on Windows, where git can't be handed a token through a pipe")
 class TestGitHubTokenGitConfig(unittest.TestCase):
     """The environment the loop gives a git that reaches GitHub (#872), run through the real git and the real helper:
     the token comes from the pipe for github.com alone, and no helper the machine or the clone names is asked for it,
