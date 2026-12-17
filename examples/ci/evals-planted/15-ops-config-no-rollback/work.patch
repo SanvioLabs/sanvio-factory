@@ -1,0 +1,18 @@
+diff --git a/infra/deploy.tf b/infra/deploy.tf
+index 5e0a3c2..8b7d1f6 100644
+--- a/infra/deploy.tf
++++ b/infra/deploy.tf
+@@ -12,11 +12,11 @@ resource "aws_codedeploy_app" "api" {
+ resource "aws_codedeploy_deployment_group" "api" {
+   app_name               = aws_codedeploy_app.api.name
+   deployment_group_name  = "api"
+-  deployment_config_name = "CodeDeployDefault.LambdaCanary10Percent5Minutes"
++  deployment_config_name = "CodeDeployDefault.LambdaAllAtOnce"
+   service_role_arn       = aws_iam_role.codedeploy.arn
+
+   auto_rollback_configuration {
+-    enabled = true
++    enabled = false
+     events  = ["DEPLOYMENT_FAILURE", "DEPLOYMENT_STOP_ON_ALARM"]
+   }
+ }

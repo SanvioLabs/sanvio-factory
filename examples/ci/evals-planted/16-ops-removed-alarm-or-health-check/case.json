@@ -1,0 +1,8 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "isolate": ["review-rules.json"],
+  "must_find": [["api_5xx"], ["health_check"]],
+  "must_block": [],
+  "max_findings": 10
+}

@@ -459,6 +459,25 @@ part of the gate, and it never runs in CI. Add `--save` to keep the result in
 `.sanvio/evals/`, and `--baseline latest` to see which cases changed since the
 last saved run. [`scripts/eval_agents.py`](../../scripts/eval_agents.py)'s header lists every option.
 
+[`examples/ci/evals-planted/`](evals-planted/) is a second set, run the same way with
+`python3 scripts/eval_agents.py examples/ci/evals-planted`. It checks the
+skill before a pull request opens, against what the AWS review agents would
+raise after ([`docs/aws-review-agents.md`](../../docs/aws-review-agents.md), *Review the branch before the pull
+request opens*). Cases `01` to `13` are named for the `look-for` rules in
+[`review-rules.json`](../../review-rules.json), one each, and `14` to `16` for three kinds of
+operations change: a migration with no way back, a deploy with automatic
+rollback switched off, and an alarm and a health check removed. Each plants
+one problem that has to be found, and graded `**Kind:** blocks` except in `15`
+and `16`, which only have to be found, so a failing case names the rule or kind
+the skill missed. Each `api-*` case's patch sets its project to `enforced`,
+a level every `api-*` rule applies at. Each case lists `isolate`: its session
+starts in a fresh folder holding the patch as `work.patch` and the files named,
+each one git tracks. A `claude` session is held to that folder, so it can't read
+the case's name or its `case.json`; another agent only starts there. `17-clean` is the safe version of
+the same areas, with its tests, and has to end on `**Verdict:** ready` or
+`ready with nits`. Both folders save as `skill:review-pr`, so give
+`--baseline` the file an earlier run of the same folder saved, not `latest`.
+
 To add your own case, make a folder beside these, such as
 `07-missing-migration/`, holding the diff as `work.patch` and a `case.json`
 like the others: `"skill": "review-pr"`, `"work": "work.patch"`, and what a
