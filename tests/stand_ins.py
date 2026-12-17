@@ -42,6 +42,8 @@ def launcher(path, source=None):
     maker.executable = sys.executable
     maker.variants = {""}
     maker.clobber = True
+    # The script and its .exe share a folder, so without force it sees the script as up to date and makes nothing.
+    maker.force = True
     made = maker.make(path.name)
     exe = [Path(one) for one in made if one.lower().endswith(".exe")]
     if not exe:
