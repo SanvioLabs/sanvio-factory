@@ -2058,6 +2058,34 @@ class TestSandboxSettings(unittest.TestCase):
 
     def test_it_is_a_machine_key_and_off_by_default(self):
         self.assertIsNone(loop.DEFAULTS["network_allow"])
+
+    def test_a_factory_issues_build_and_tester_get_the_roots_guard_and_deny_rules_on_the_private_folders(self):
+        # #1033 security review: the worktree's own guard finds the factory from files the agent writes. So the
+        # root's guard runs too, told the root on its command line, and Claude Code's deny rules and sandbox keep
+        # the private folders out whatever either guard decides.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = [p for name in loop.ROOT_PRIVATE
+                       for p in dict.fromkeys([str(root.absolute() / name), os.path.realpath(str(root / name))])]
+            self.assertEqual(loop.root_private(root), private)
+            for allow in (["pypi.org"], None):
+                runner = loop.Loop(tmp, dict(CFG, network_allow=allow, tester_agent="claude -p"))
+                for which in ("agent", "tester_agent"):
+                    with self.subTest(which=which, allow=allow):
+                        cmd = runner.argv(which)[0]
+                        settings = json.loads(cmd[cmd.index("--settings") + 1])
+                        words = shlex.split(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+                        self.assertEqual(words, [sys.executable, str(root.absolute() / ".claude" / "hooks" / "guard.py"),
+                                                 "--factory", str(root.absolute())])
+                        self.assertEqual(settings["permissions"]["deny"], loop.caller_deny_rules(private))
+                        self.assertIn("Read(/{}/**)".format(root.absolute() / "company"), settings["permissions"]["deny"])
+                        if allow:
+                            self.assertEqual(settings["sandbox"]["filesystem"]["denyRead"],
+                                             loop.SANDBOX_DENY_READ + private)
+                        else:
+                            self.assertNotIn("sandbox", settings)
+                reader = runner.argv("reader_agent")[0]
+                self.assertNotIn("hooks", json.loads(reader[reader.index("--settings") + 1]))
         self.assertIn("network_allow", loop.MACHINE_KEYS)
 
 
@@ -2575,11 +2603,16 @@ class TestAPass(unittest.TestCase):
         started = (self.state / "agents-started").read_text().splitlines()
         self.assertEqual([line for line in started if line.startswith("plugin ")], [])  # not an agent run
         self.assertIn("retro", self.started_steps())
+        runner = loop.Loop(self.work, self.cfg)
+        # The build also gets the root's guard and the private folders' deny rules (#1033).
+        held = dict(json.loads(runner.guard_settings(factory=True)),
+                    permissions={"deny": loop.caller_deny_rules(loop.root_private(runner.root))})
         for step in ("plan", "build", "review", "retro"):
             argv = json.loads((self.state / (step + "-argv")).read_text())
             with self.subTest(step=step):
                 self.assertEqual(argv.count("--settings"), 1)
-                self.assertEqual(self.settings_for(step), dict(SYNC_OFF, enabledPlugins={"theirs@m": False}))
+                self.assertEqual(self.settings_for(step), dict(held if step == "build" else {}, **SYNC_OFF,
+                                                               enabledPlugins={"theirs@m": False}))
 
     def test_a_sandbox_that_cant_run_takes_no_issue(self):
         self.claude_agents()
@@ -5710,10 +5743,13 @@ class TestAPass(unittest.TestCase):
         self.assertTrue((self.state / "review-prompt").read_text().startswith("You are the reviewer"))
         built = loop.Loop(self.work, dict(loop.DEFAULTS, agent="claude"))
         self.assertEqual((built.repo, built.dir, built.rules), (self.work, self.work / ".loop", ""))
-        # Not started, so no plugins are listed yet: only claude.ai's sync is off (#743).
-        sync = json.dumps({"syncClaudeAiPlugins": False, "syncClaudeAiSkills": False})
-        self.assertEqual(built.argv("agent"), (["claude", "-p", "--permission-mode", "acceptEdits", "--settings", sync],
-                                               None))
+        # Not started, so no plugins are listed yet: only claude.ai's sync is off (#743). And the root's guard with
+        # the private folders' deny rules (#1033).
+        settings = json.dumps(dict(json.loads(built.guard_settings(factory=True)),
+                                   permissions={"deny": loop.caller_deny_rules(loop.root_private(built.root))},
+                                   syncClaudeAiPlugins=False, syncClaudeAiSkills=False))
+        self.assertEqual(built.argv("agent"), (["claude", "-p", "--permission-mode", "acceptEdits", "--settings",
+                                                settings], None))
 
     def test_a_lock_held_by_another_users_process_is_respected(self):
         original = os.kill
@@ -9825,7 +9861,7 @@ class TestSandbox(unittest.TestCase):
             ".ssh", ".aws", ".config/gh", ".config/gcloud", ".config/git", ".config/op", ".azure", ".kube",
             ".docker", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitconfig",
             ".m2/settings.xml", ".terraform.d", ".claude/.credentials.json", "Library/Keychains"})
-        self.assertEqual(set(loop.SANDBOX_ROOT_DENIED), {"company", "local-data", ".inbox",
+        self.assertEqual(set(loop.SANDBOX_ROOT_DENIED), {"company", "local-data", ".inbox", "factories",
                                                          ".claude/settings.local.json", ".loop"})
 
     def test_the_loops_own_state_is_denied_and_nothing_beside_it(self):
@@ -14196,8 +14232,11 @@ class TestProject(unittest.TestCase):
         command = shlex.quote(sys.executable) + " " + shlex.quote(str(guard))
         # And the plugin keys (#743): the stand-in lists no plugins, so the map is empty.
         plugins = {"syncClaudeAiPlugins": False, "syncClaudeAiSkills": False, "enabledPlugins": {}}
+        # And the factory's private folders denied to its file tools (#1033).
+        deny = {"deny": loop.caller_deny_rules(loop.root_private(self.harness))}
         self.assertEqual(json.loads(built[built.index("--settings") + 1]), dict({"hooks": {"PreToolUse": [
-            {"matcher": "Read|Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}}, **plugins))
+            {"matcher": "Read|Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]},
+            "permissions": deny}, **plugins))
         for step in ("plan", "review"):
             argv = json.loads((self.state / (step + "-argv")).read_text())
             self.assertEqual(argv.count("--settings"), 1, step)
@@ -17064,6 +17103,7 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/company"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/local-data"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.inbox"))
+(deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/factories"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.claude/settings.local.json"))
 (deny file-read* file-write* (subpath "/nowhere-639/home/work/factory/.loop"))
 (deny file-write* (subpath "/nowhere-639/home/work/factory/loop.json"))
@@ -20387,12 +20427,17 @@ class TestCallerConfinement(unittest.TestCase):
         self.layout()
         runner = self.runner(caller=False)
         guard = json.loads(runner.guard_settings())
-        # And claude.ai's sync off, as for every claude agent (#743): not started, so no plugin map.
+        # And claude.ai's sync off, as for every claude agent (#743): not started, so no plugin map. And the
+        # factory's private folders denied to its file tools and, where the sandbox is on, its shell (#1033).
+        private = loop.root_private(runner.root)
+        deny = {"deny": loop.caller_deny_rules(private)}
+        box = loop.sandbox_settings(["pypi.org"])
+        box["filesystem"]["denyRead"] += private
         for which in ("agent", "tester_agent"):
-            self.assertEqual(self.settings(runner, which),
-                             dict(guard, sandbox=loop.sandbox_settings(["pypi.org"]), **SYNC_OFF), which)
+            self.assertEqual(self.settings(runner, which), dict(guard, permissions=deny, sandbox=box, **SYNC_OFF),
+                             which)
         runner = self.runner(caller=False, network_allow=None)
-        self.assertEqual(self.settings(runner), dict(guard, **SYNC_OFF))
+        self.assertEqual(self.settings(runner), dict(guard, permissions=deny, **SYNC_OFF))
 
     def test_the_plugin_keys_join_a_builds_one_settings_and_leave_its_guard_sandbox_and_deny_rules(self):
         tree = self.layout()
@@ -20468,12 +20513,16 @@ class TestCallerConfinement(unittest.TestCase):
 
     def test_outside_caller_mode_the_command_line_and_environment_are_exactly_as_they_were(self):
         tree = self.layout()
+        box = loop.sandbox_settings(["pypi.org"])
         environ = {"PATH": os.environ["PATH"], "HOME": "/h", "LANG": "C", "GH_TOKEN": "x"}
         settings = json.dumps({"hooks": {"PreToolUse": [{"matcher": json.loads(
             (self.harness / ".claude" / "settings.json").read_text())["hooks"]["PreToolUse"][0]["matcher"],
             "hooks": [{"type": "command", "command": shlex.quote(sys.executable) + " " + shlex.quote(
                 str(self.harness.absolute() / ".claude" / "hooks" / "guard.py")), "timeout": 10}]}]},
-            "sandbox": loop.sandbox_settings(["pypi.org"]), **SYNC_OFF})  # and claude.ai's sync off (#743)
+            # The factory's private folders, denied to the file tools and the sandbox (#1033).
+            "permissions": {"deny": loop.caller_deny_rules(loop.root_private(self.harness))},
+            "sandbox": dict(box, filesystem={"denyRead": loop.SANDBOX_DENY_READ + loop.root_private(self.harness)}),
+            **SYNC_OFF})  # and claude.ai's sync off (#743)
         want = {"agent": ["claude", "-p", "--permission-mode", "acceptEdits", "--settings", settings],
                 "tester_agent": ["claude", "-p", "--settings", settings]}
         runner = self.runner(caller=False)
@@ -20662,11 +20711,17 @@ class TestPluginSettings(unittest.TestCase):
                 self.assertEqual(len(said), 1, said)
                 self.assertEqual(said[0][0], "WARN")
                 self.assertTrue(said[0][1].startswith("plugins: agent in loop.json"), said)
-                self.assertEqual(runner.argv("agent")[0], ["claude", "-p"] + words)
-                # A project's build keeps the guard's --settings, as it always had, and gets no plugin keys.
+                # No plugin keys, but the guard and the private folders' deny rules, as a project's build keeps the
+                # guard's (#1033).
+                held = dict(json.loads(runner.guard_settings(factory=True)),
+                            permissions={"deny": loop.caller_deny_rules(loop.root_private(runner.root))})
+                self.assertEqual(runner.argv("agent")[0], ["claude", "-p"] + words + ["--settings", json.dumps(held)])
+                # A project's build keeps the guard's --settings, as it always had, and gets no plugin keys, but
+                # the factory's private folders' deny rules (#1033).
                 project = self.runner("project", agent=given)
-                self.assertEqual(project.argv("agent")[0],
-                                 ["claude", "-p"] + words + ["--settings", project.guard_settings()])
+                held = dict(json.loads(project.guard_settings()),
+                            permissions={"deny": loop.caller_deny_rules(loop.root_private(project.root))})
+                self.assertEqual(project.argv("agent")[0], ["claude", "-p"] + words + ["--settings", json.dumps(held)])
                 # A confined reader is held as it always was.
                 reader = self.runner("project", reader_agent=given)
                 self.assertEqual(reader.argv("reader_agent", confine=True)[0], loop.confined(["claude", "-p"] + words))

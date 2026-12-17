@@ -2776,7 +2776,10 @@ SANDBOX_HOME_DENIED = (".ssh", ".aws", ".config/gh", ".config/gcloud", ".config/
                        ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
                        ".gitconfig", ".m2/settings.xml", ".terraform.d", ".claude/.credentials.json",
                        "Library/Keychains")
-SANDBOX_ROOT_DENIED = ("company", "local-data", ".inbox", ".claude/settings.local.json", ".loop")
+# The factory root's private folders, as .claude/hooks/guard.py's PRIVATE_FOLDERS names them: no agent or command
+# the loop starts reads them (#1033).
+ROOT_PRIVATE = ("company", "local-data", ".inbox", "factories")
+SANDBOX_ROOT_DENIED = ROOT_PRIVATE + (".claude/settings.local.json", ".loop")
 # Names on those lists that sandbox_allow never lets through: .loop is the loop's own state (#789).
 SANDBOX_NEVER_ALLOWED = (".loop",)
 # What those commands may read but not write under the factory's root (#691): the config the next run loads,
@@ -3773,12 +3776,13 @@ SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc",
                      "~/.docker", "~/.gnupg", "~/.config/gcloud", "~/.azure"]
 
 
-def guard_hook_settings(root, held=None):
+def guard_hook_settings(root, held=None, factory=False):
     """--settings for a claude build agent in a project's checkout, which holds none of the harness's
     hooks: the harness's guard.py before each tool call, by its absolute path, with the matcher
     .claude/settings.json gives it. Another agent, such as codex, has nowhere to put it. held, a caller's
     folders from held_to(), goes on the hook's command line, each after a --confine; without it the
-    command is as it always was."""
+    command is as it always was. factory puts the root after --factory, for a factory issue's agent: the
+    root's own guard then knows the factory's place from this, not from the worktree the agent writes (#1033)."""
     matcher = ""  # matches every tool, should settings.json not say
     try:
         settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -3793,6 +3797,8 @@ def guard_hook_settings(root, held=None):
     command = shlex.quote(sys.executable) + " " + shlex.quote(str(guard))
     for folder in held or ():
         command += " --confine " + shlex.quote(folder)
+    if factory:
+        command += " --factory " + shlex.quote(str(root.absolute()))
     hook = {"type": "command", "command": command, "timeout": 10}
     return json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}})
 
@@ -3819,7 +3825,17 @@ def sandbox_settings(domains):
 # What a caller project's build and tester agents may not read under the factory's root, besides the other
 # projects: the private folders .claude/hooks/guard.py's PRIVATE_FOLDERS names, the factory's loop.json, which
 # names every project and who accepts their work, and the local settings, which can hold a token.
-CALLER_ROOT_DENIED = ("company", "local-data", ".inbox", "factories", "loop.json", ".claude/settings.local.json")
+CALLER_ROOT_DENIED = ROOT_PRIVATE + ("loop.json", ".claude/settings.local.json")
+
+
+def root_private(root):
+    """ROOT_PRIVATE's folders under the factory's root, as absolute paths, each as written and resolved where those
+    differ, for a factory issue's agents' deny rules and sandbox (#1033). Named whether or not each is there."""
+    paths = []
+    for name in ROOT_PRIVATE:
+        written = str(Path(root).absolute() / name)
+        paths += [written, os.path.realpath(written)]
+    return list(dict.fromkeys(paths))
 
 
 def caller_denied(root, own):
@@ -9260,8 +9276,8 @@ class Loop:
         logs them on one line.
 
         checkout is the folder the agent runs in, for plugin_settings(), which every claude command gets in its
-        one --settings (#743). A claude command loop.json gives a --settings of its own is left as it always was:
-        start_checks() says so.
+        one --settings (#743). A claude command loop.json gives a --settings of its own gets no plugin keys, and
+        start_checks() says so; a build or tester still gets the guard and the deny rules in a --settings after it.
 
         tools is confined()'s, for a held command: None keeps UNTRUSTED_CLAUDE's --tools.
 
@@ -9346,10 +9362,21 @@ class Loop:
         if which in ("agent", "tester_agent") and claude:
             if self.caller() and not folders:
                 return None, "{} is a caller's build, and nothing says which worktree to hold it to".format(which)
+            own = not self.caller()
             if self.project:
                 settings.update(json.loads(self.guard_settings(folders if self.caller() else None)))
+            elif own:
+                # #1033: the factory's own issue. Its worktree's guard finds the factory from files the agent can
+                # write, so the root's own guard runs too, told the root on its command line.
+                settings.update(json.loads(self.guard_settings(factory=True)))
+            if own:
+                # #1033: Claude Code's deny rules keep Read, Grep, Glob and Edit out of the factory's private folders
+                # whatever a guard says, for a factory issue and a project's alike. A caller gets caller_denied()'s.
+                settings["permissions"] = {"deny": caller_deny_rules(root_private(self.root))}
             if isinstance(self.cfg.get("network_allow"), list):
                 settings["sandbox"] = sandbox_settings(self.cfg["network_allow"])
+                if own:
+                    settings["sandbox"]["filesystem"]["denyRead"] += root_private(self.root)
             if self.caller():
                 # SPEC-003 REQ-008: a caller's build reads nothing of the factory's or another project's.
                 # The sandbox's denyRead holds the shell, and the deny rules hold Read, Grep and Glob, which
@@ -9566,9 +9593,9 @@ class Loop:
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
 
-    def guard_settings(self, held=None):
+    def guard_settings(self, held=None, factory=False):
         """guard_hook_settings() for this factory's root."""
-        return guard_hook_settings(self.root, held)
+        return guard_hook_settings(self.root, held, factory)
 
     def plugin_settings(self, checkout=None):
         """The plugin keys for a claude agent's --settings (#743): no plugins or skills synced from claude.ai, and,
