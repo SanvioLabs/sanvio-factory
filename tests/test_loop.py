@@ -1897,7 +1897,7 @@ def use_sink(test, folder):
     """Point test.cfg's state_sink_command at SINK, written into folder."""
     path = Path(folder) / "sink"
     path.write_text(SINK, encoding="utf-8")
-    test.cfg["state_sink_command"] = "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(path)))
+    test.cfg["state_sink_command"] = stand_ins.command_line(sys.executable, path)
 
 
 def sink_calls(state):
@@ -2208,7 +2208,12 @@ class TestAPass(unittest.TestCase):
             os.environ.pop(k, None)
         os.environ.update(self.old_tmux)
         os.environ.pop("LOOP_TEST_STATE", None)
-        self.tmp.cleanup()
+        if os.name == "nt":
+            # Fails naming a file something still holds open, rather than retrying it forever (#1052).
+            self.tmp._finalizer.detach()
+            stand_ins.remove_tree_within(self.tmp.name)
+        else:
+            self.tmp.cleanup()
 
     def lines(self):
         """The log without its USAGE lines, or the BUDGET line for a run that reported no cost (#974): the tests
@@ -7883,6 +7888,7 @@ class TestAPass(unittest.TestCase):
                 self.assertEqual(self.own_commands(calls), [("shell", c, p) for c, p in expected])
                 self.probe.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "sandbox-exec and its profiles are macOS only; on Windows the loop runs its commands without one")
     def test_the_probe_runs_once_a_loop_however_many_commands_run(self):
         expected = self.every_own_command()
         self.cfg["sandbox_commands"] = True
@@ -7901,6 +7907,7 @@ class TestAPass(unittest.TestCase):
         self.assertIn("WARN sandbox-exec can't apply a profile here (sandbox_apply: Operation not permitted)",
                       "\n".join(self.lines()))
 
+    @unittest.skipIf(os.name == "nt", "sandbox-exec and its profiles are macOS only; on Windows the loop runs its commands without one")
     def test_the_tests_after_a_changelog_merge_go_through_the_sandbox_too(self):
         for on, available, how in ((True, True, "sandbox"), (False, True, "shell"), (True, False, "shell")):
             with self.subTest(sandbox_commands=on, available=available):

@@ -13,10 +13,12 @@ bash instead, or the test is skipped.
 """
 import functools
 import os
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path, PureWindowsPath
 
@@ -54,6 +56,28 @@ def remove_tree(path):
         func(name)
     shutil.rmtree(str(path), **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
 
+
+def remove_tree_within(path, seconds=60):
+    """remove_tree, tried again for up to `seconds` while a process still holds a file there open, which Windows won't
+    delete, then the OSError naming what's held. TemporaryDirectory's own cleanup retries such a folder forever on
+    Windows, which hung a whole shard of the suite (#1052)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            remove_tree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
+def command_line(*words, windows=None):
+    """words as one line of shell text, quoted for the shell the loop runs it in: cmd.exe on Windows, sh elsewhere."""
+    windows = os.name == "nt" if windows is None else windows
+    return subprocess.list2cmdline([str(w) for w in words]) if windows else " ".join(shlex.quote(str(w)) for w in words)
 
 def install(folder, name, source):
     """Write the stand-in folder/name from source and make it runnable. The path to run it by: the script itself,

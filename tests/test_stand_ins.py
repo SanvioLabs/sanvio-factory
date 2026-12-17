@@ -93,3 +93,35 @@ class PythonScript(unittest.TestCase):
     def test_a_shell_script_is_not(self):
         for first in ("#!/bin/sh", "#!/usr/bin/env bash", "echo hi"):
             self.assertFalse(stand_ins.python_script(first + "\n"), first)
+
+
+class RemoveTreeWithin(unittest.TestCase):
+    """remove_tree_within() gives up after its deadline with the error, rather than retrying forever (#1052)."""
+
+    def test_a_folder_that_goes_is_removed(self):
+        tmp = tempfile.mkdtemp()
+        (Path(tmp) / "f.txt").write_text("x", encoding="utf-8")
+        stand_ins.remove_tree_within(tmp, seconds=1)
+        self.assertFalse(Path(tmp).exists())
+
+    def test_one_already_gone_is_fine(self):
+        stand_ins.remove_tree_within(Path(tempfile.gettempdir()) / "no-such-folder-1052", seconds=1)
+
+    def test_a_held_file_fails_with_the_error_once_the_time_is_up(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(stand_ins.remove_tree, tmp)
+        with mock.patch.object(stand_ins, "remove_tree", side_effect=PermissionError("held")) as tried, \
+                mock.patch.object(stand_ins.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                stand_ins.remove_tree_within(tmp, seconds=0)
+        self.assertEqual(tried.call_count, 1)
+
+
+class CommandLine(unittest.TestCase):
+    """command_line() quotes for the shell the loop runs a command in: cmd.exe on Windows, sh elsewhere."""
+
+    def test_sh_gets_single_quotes(self):
+        self.assertEqual(stand_ins.command_line("/a b/python", "x", windows=False), "'/a b/python' x")
+
+    def test_cmd_gets_double_quotes(self):
+        self.assertEqual(stand_ins.command_line(r"C:\a b\python.exe", "x", windows=True), r'"C:\a b\python.exe" x')
