@@ -42,6 +42,34 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-16: The loop answers outside review agents' findings on its own pull requests
+
+With the new machine key `outside_review_logins` set, [`scripts/loop.py`](scripts/loop.py) triages the line comments those
+bot logins leave on its own open pull requests when no round is working, at most once an hour a pull request, so a
+pull request doesn't wait on a person for findings the team accepts. One reader per pull request, held as the review
+of a stranger's pull request is, applies the
+[`respond-to-review`](skills/respond-to-review/SKILL.md) skill's severity and worth rules, read from the factory's own
+copy, against the threshold on the base branch. A finding to fix goes to the next round's plan as quoted evidence,
+once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>
+Finding text <hash>.`, and only a reply carries the reader's words onto GitHub. A finding that states critical or high,
+in those words or as a blocker, major, P0 or P1, is never judged below it and never accepted as is. The rest, and any
+finding no reader could judge, are listed on one comment from the loop for a person, and `loop.py review` won't
+auto-merge while any thread those agents started is unresolved, unless the loop accepted it and it hasn't been edited
+since. A finding that quotes a key's shape, or a worktree holding an ignored file named like a credential's, goes to a
+person with no reader. The loop never resolves a thread, approves or files an exception. Empty, which is
+the default, changes nothing and asks GitHub nothing more. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Answering a review
+yourself*) has the detail.
+
+**Needs:** 2026-12-16: respond-to-review triages findings by severity and worth
+
+**Controls:** AC-5, CM-3
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/aws-review-agents.md`](docs/aws-review-agents.md), `CHANGELOG.md`.
+
+**Do:** to have the loop answer your review agents, set `outside_review_logins` in the factory's `loop.json` to the
+logins they comment as, with `[bot]` on the end (`review-agent[bot]`). If your repository requires conversation resolution before merging, a person still resolves
+the threads the loop replied to.
+
 ## 2026-12-16: The whole suite runs on Windows in CI
 
 CI has a new job, `suite on windows (python 3.13)`, that runs every test on `windows-latest` on each pull request and push to `main`. [`scripts/windows_suite.py`](scripts/windows_suite.py) runs it in pieces, each module, and a large one by class, as a process of its own with 25 minutes each, four at a time, so a test that hangs costs only its own piece, and a minute before its limit a piece writes every thread's stack to its output, so the hang says where it is. The job doesn't block a merge yet: when tests fail it still passes, and its run summary lists each piece's result, where a piece that timed out stopped, and the failures grouped by the last line of their traceback, with each piece's output kept as an artifact for 30 days. It measures what #1052 fixes, so the starter passes on Windows itself and a copy there no longer needs its own skip list. The existing `loop on windows` job is unchanged.
