@@ -1780,16 +1780,29 @@ elif args[:2] == ["issue", "edit"] and "--remove-label" in args and os.path.exis
     # Off the listed issue too, as on GitHub, so a loop that keeps polling doesn't take it again.
     # Only when a test sets labels-follow. Locked and replaced whole: two workers can edit at once
     # while the loop reads the list.
-    import fcntl, json
+    # Windows has no fcntl: msvcrt locks there, and a replace waits out a reader that has the file open.
+    import json, time
     path = os.path.join(state, "issues.json")
     with open(os.path.join(state, "issues.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        listed = json.load(open(path))
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        with open(path) as f:
+            listed = json.load(f)
         for i in listed:
             if i["number"] == int(args[2]):
                 i["labels"] = [l for l in i["labels"] if l["name"] != args[args.index("--remove-label") + 1]]
-        open(path + ".part", "w").write(json.dumps(listed))
-        os.replace(path + ".part", path)
+        with open(path + ".part", "w") as f:
+            f.write(json.dumps(listed))
+        for tries in range(100):
+            try:
+                os.replace(path + ".part", path)
+                break
+            except PermissionError:
+                time.sleep(0.05)
 elif args[:2] == ["issue", "view"] and "--json" in args and "labels" in args[args.index("--json") + 1].split(","):
     # The issue's labels as issues.json lists them, none for one it doesn't. issue-labels-fail fails it.
     import json
