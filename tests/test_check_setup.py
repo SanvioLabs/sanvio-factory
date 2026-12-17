@@ -165,11 +165,17 @@ class SetupCheck(unittest.TestCase):
         """PATH holds only git and, given a script, a fake gh that runs it. Its arguments go to gh.args."""
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        (bin_dir / "git").symlink_to(shutil.which("git"))
+        folders = [str(bin_dir)]
+        if os.name == "nt":
+            # Windows starts git.exe by that name alone, and Git's launcher finds the rest of Git from its own
+            # folder, so that folder goes on PATH instead: it holds git and none of gh.
+            folders.append(str(Path(shutil.which("git")).parent))
+        else:
+            (bin_dir / "git").symlink_to(shutil.which("git"))
         if script is not None:
             gh = bin_dir / "gh"
             stand_ins.install(gh.parent, gh.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script))
-        os.environ["PATH"] = str(bin_dir)
+        os.environ["PATH"] = os.pathsep.join(folders)
 
     def assert_no_token(self, result):
         _, line, fix = result
