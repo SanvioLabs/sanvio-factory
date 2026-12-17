@@ -5,6 +5,7 @@ import ast
 import contextlib
 import io
 import json
+import shlex
 import os
 import subprocess
 import sys
@@ -30,12 +31,20 @@ def write_suite(folder, **overrides):
     (folder / "issues").mkdir()
     (folder / "issues" / "01-first.md").write_text("Fix the app\n\nIt is wrong.\n", encoding="utf-8")
     (folder / "key").mkdir()
-    stand_ins.install(folder / "key", "score", "#!/bin/sh\necho '{\"tests\": [], \"traps\": []}'\n")
+    # Python: on Windows the factory runs a Python key/score with Python, and a shell one not at all.
+    stand_ins.install(folder / "key", "score", "#!/usr/bin/env python3\nprint('{\"tests\": [], \"traps\": []}')\n")
     config = {"name": "tiny", "seed": "seed", "key": "key", "issues": ["issues/01-first.md"],
               "required_checks": ["checks"]}
     config.update(overrides)
     (folder / "suite.json").write_text(json.dumps(config), encoding="utf-8")
     return folder
+
+
+
+def sh_path(path):
+    """A path as a word in an sh -c command line: with /, which Windows takes too, and quoted, since sh takes a \\
+    as an escape (#1052)."""
+    return shlex.quote(Path(path).as_posix())
 
 
 class LoadSuite(unittest.TestCase):
@@ -552,7 +561,7 @@ class WithStub(WithFakeGh):
         self.plan.write_text(json.dumps({key.lstrip("i"): value for key, value in issues.items()}), encoding="utf-8")
 
     def run_suite(self, *extra):
-        start = "{} {} {{issue}} {{clone}} {{repo}}".format(sys.executable, self.stub)
+        start = "{} {} {{issue}} {{clone}} {{repo}}".format(sh_path(sys.executable), sh_path(self.stub))
         return self.run_cli("run", str(self.suite), "--start", start, "--owner", "acme", "--yes", *extra)
 
     def stub_calls(self):
@@ -578,7 +587,7 @@ class StartCommand(WithStub):
         self.assertEqual(calls[0]["cwd"], str(self.factory))
 
     def test_project_is_the_clone_relative_to_the_factory(self):
-        self.run_cli("run", str(self.suite), "--start", "echo {project} >> " + str(self.log), "--owner", "acme",
+        self.run_cli("run", str(self.suite), "--start", "echo {project} >> " + sh_path(self.log), "--owner", "acme",
                      "--yes")
         self.assertTrue(self.log.read_text(encoding="utf-8").startswith("projects/eval-tiny-"))
 
@@ -624,7 +633,7 @@ class FolderCases(WithStub):
     def test_a_timed_out_start_takes_what_it_started_with_it(self):
         marker = self.tmp / "still-running"
         self.run_cli("run", str(self.suite), "--owner", "acme", "--yes", "--timeout", "0.005", "--start",
-                     "(sleep 2; touch {}) & wait".format(marker))
+                     "(sleep 2; touch {}) & wait".format(sh_path(marker)))
         time.sleep(2.5)
         self.assertFalse(marker.exists())
 
@@ -936,7 +945,7 @@ class Cost(ScoredRun):
         usage.write_text(json.dumps(entries), encoding="utf-8")
         start = ('mkdir -p .loop/projects/$(basename {{clone}})/issue-{{issue}} && '
                  'cp {} .loop/projects/$(basename {{clone}})/issue-{{issue}}/usage.json; '
-                 'exit 1 # scripts/loop.py').format(usage)
+                 'exit 1 # scripts/loop.py').format(sh_path(usage))
         return self.run_cli("run", str(self.suite), "--start", start, "--owner", "acme", "--yes", *extra)
 
     def test_this_factory_reads_its_loops_own_usage(self):
@@ -1010,7 +1019,7 @@ class ReadThroughTheLoop(ScoredRun):
         script = self.tmp / "record_through_the_loop.py"
         script.write_text("SCRIPTS = {!r}\nCOUNTED = {!r}\nDECOY = {!r}\n".format(
             str(ROOT / "scripts"), COUNTED, DECOY) + RECORD_THROUGH_THE_LOOP, encoding="utf-8")
-        start = "{} {} {{clone}}; exit 1 # scripts/loop.py".format(sys.executable, script)
+        start = "{} {} {{clone}}; exit 1 # scripts/loop.py".format(sh_path(sys.executable), sh_path(script))
         self.run_cli("run", str(self.suite), "--start", start, "--owner", "acme", "--yes")
 
     def test_the_scorecards_figures_come_from_what_the_loop_recorded(self):
@@ -1205,7 +1214,7 @@ class SealedRecord(WithStub):
     def test_an_edited_start_command_doesnt_run(self):
         marker = self.tmp / "planted"
         self.run_suite()
-        self.edit_record(start="touch {}".format(marker))
+        self.edit_record(start="touch {}".format(sh_path(marker)))
         self.merge_by_hand()
         self.run_cli("resume", self.only_run()["id"])
         self.assertFalse(marker.exists())
@@ -1439,7 +1448,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_prints_the_pdf(self):
         browser = self.tmp / "browser"
-        stand_ins.install(browser.parent, browser.name, FAKE_BROWSER)
+        browser = stand_ins.install(browser.parent, browser.name, FAKE_BROWSER)  # its .exe on Windows
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1448,7 +1457,7 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_still_leaves_the_html_and_says_why(self):
         browser = self.tmp / "broken-browser"
-        stand_ins.install(browser.parent, browser.name, "#!/bin/sh\nexit 1\n")
+        browser = stand_ins.install(browser.parent, browser.name, "#!/bin/sh\nexit 1\n")  # its .exe on Windows
         with mock.patch.dict(os.environ, {"EVAL_REPORT_BROWSER": str(browser)}):
             code, out = self.report("b")
         self.assertEqual(code, 0)
@@ -1457,10 +1466,8 @@ class Report(WithFakeGh):
 
     def test_a_browser_that_fails_is_passed_over_for_the_next_one(self):
         broken, working = self.tmp / "stale-wrapper", self.tmp / "browser"
-        broken.write_text("#!/bin/sh\nexit 126\n", encoding="utf-8")
-        working.write_text(FAKE_BROWSER, encoding="utf-8")
-        for path in (broken, working):
-            os.chmod(str(path), 0o755)
+        broken = stand_ins.install(broken.parent, broken.name, "#!/bin/sh\nexit 126\n")  # .exe on Windows
+        working = stand_ins.install(working.parent, working.name, FAKE_BROWSER)
         with mock.patch("eval_report.find_browsers", return_value=[str(broken), str(working)]):
             code, out = self.report("b")
         self.assertTrue((self.runs / "b" / "report.pdf").is_file())

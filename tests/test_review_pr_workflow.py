@@ -121,7 +121,7 @@ def fake_gh(folder, comments=()):
     bin_dir.mkdir()
     stand_ins.install(bin_dir, "gh", FAKE_GH)
     (Path(folder) / "comments.json").write_text(json.dumps(list(comments)), encoding="utf-8")
-    return "{}:{}".format(bin_dir, os.environ["PATH"])
+    return os.pathsep.join([str(bin_dir), os.environ["PATH"]])
 
 
 def comment(number, login, body):

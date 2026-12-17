@@ -146,7 +146,11 @@ class Factory(unittest.TestCase):
     def gh(self, prs):
         """Make gh print prs as gh pr list --json would."""
         write(self.bin, "prs.json", prs)
-        fake_gh(self.bin, 'cat "{}"'.format(self.bin / "prs.json"))
+        # Python, not cat: on Windows the stand-in's PATH has Git's cmd folder, which holds no cat (#1052).
+        self.bin.mkdir(parents=True, exist_ok=True)
+        stand_ins.install(self.bin, "gh", "#!/usr/bin/env python3\nimport sys\n"
+                                          "sys.stdout.write(open({!r}, encoding='utf-8').read())\n".format(
+                                              str(self.bin / "prs.json")))
 
     def answer_gh(self):
         """Put GH in place of the gh that fails, answering from files in self.bin and logging each call there."""
@@ -546,7 +550,7 @@ class StaleEvals(GitHarness):
         self.assertEqual(found, {"stale": False, "changed": [], "newest_change": None})
 
     def test_without_git_stale_is_null(self):
-        shutil.rmtree(self.root / ".git")
+        stand_ins.remove_tree(self.root / ".git")  # git's objects are read-only, which Windows won't delete
         self.assertEqual(self.stale(), {"stale": None, "changed": [], "newest_change": None, "why": "no git"})
 
 
@@ -2229,6 +2233,7 @@ class Sample(GitHarness):
         (self.root / ".sanvio" / dashboard_data.CACHE).unlink(missing_ok=True)
         return self.build()
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "it sets the machine's time zone with time.tzset, which Windows doesn't have")
     def test_the_sample_is_what_build_prints(self):
         if os.environ.get("UPDATE_SAMPLE"):
             with zone("UTC"):

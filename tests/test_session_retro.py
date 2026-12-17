@@ -131,6 +131,7 @@ class Capture(Base):
         self.assertEqual(session_retro.listed(self.folder), [SESSION])
         self.assertIn('"r4"', (self.folder / (SESSION + ".jsonl")).read_text(encoding="utf-8"))
 
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits: Windows keeps them in ACLs, which this doesn't set")
     def test_the_copy_and_its_folder_are_readable_by_their_owner_alone(self):
         with mock.patch.dict(os.environ, {"SANVIO_RETRO": "on"}):
             session_retro.capture(self.root, self.event(self.log(CORRECTED)))
@@ -340,7 +341,8 @@ class Classify(Kept):
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", kwargs["env"])
         reply = self.folder / (SESSION + ".reply.txt")
         self.assertIn("ABSENT", reply.read_text(encoding="utf-8"))
-        self.assertEqual(stat.S_IMODE(reply.stat().st_mode), 0o600)
+        if os.name != "nt":  # POSIX permission bits: Windows keeps them in ACLs
+            self.assertEqual(stat.S_IMODE(reply.stat().st_mode), 0o600)
         self.assertIn("1 FINDING line", out.getvalue())
         self.assertEqual(session_retro.record(self.root, SESSION, out=io.StringIO()), 0)
         self.assertIn("- ABSENT", (self.root / ".loop" / "lessons.md").read_text(encoding="utf-8"))

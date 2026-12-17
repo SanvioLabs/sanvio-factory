@@ -164,7 +164,8 @@ out = OUT
 work = re.search(r"The change to review is the diff in (\S+?\.patch)\. Read it", prompt).group(1)
 tree = re.search(r"after the change is in (\S+?); it has no history", prompt).group(1)
 shutil.copy(work, os.path.join(out, "work.patch"))
-listing = sorted(os.path.relpath(os.path.join(d, n), tree) for d, ds, fs in os.walk(tree) for n in ds + fs)
+listing = sorted(os.path.relpath(os.path.join(d, n), tree).replace(os.sep, "/") for d, ds, fs in os.walk(tree)
+                 for n in ds + fs)
 json.dump({"work": work, "tree": tree, "cwd": os.getcwd(), "top": sorted(os.listdir(os.path.dirname(tree))),
            "listing": listing, "app": open(os.path.join(tree, "app.py")).read()},
           open(os.path.join(out, "seen.json"), "w"))

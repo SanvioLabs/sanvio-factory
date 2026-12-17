@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests"""
+import os
 import re
 import shutil
 import subprocess
@@ -138,7 +139,7 @@ class WorkflowsView(unittest.TestCase):
         self.assertEqual(ran.stdout.splitlines(), self.expected())
 
     def test_the_script_names_the_broken_manifest_on_stderr(self):
-        self.assertIn("broken/workflow.json", self.listed().stderr)
+        self.assertIn(os.path.join("broken", "workflow.json"), self.listed().stderr)
 
     def test_each_fixture_is_word_for_word_in_the_mod_test(self):
         text = WORKFLOWS_TEST.read_text(encoding="utf-8")

@@ -42,9 +42,9 @@ class StandIns(unittest.TestCase):
             wrapper = stand_ins.shell_wrapper(path, "#!/bin/sh\nread line\necho \"$line $1\"\nexit 4\n", shell)
             self.assertTrue(wrapper.startswith(stand_ins.PYTHON_SHEBANGS))
             path.write_text(wrapper, encoding="utf-8")
-            done = subprocess.run([sys.executable, str(path), "arg"], input="from stdin\n", capture_output=True,
-                                  text=True, encoding="utf-8")
-        self.assertEqual((done.returncode, done.stdout.strip()), (4, "from stdin arg"))
+            # Bytes: a text-mode pipe on Windows would send \r\n, which sh's read keeps.
+            done = subprocess.run([sys.executable, str(path), "arg"], input=b"from stdin\n", capture_output=True)
+        self.assertEqual((done.returncode, done.stdout.decode("utf-8").strip()), (4, "from stdin arg"))
 
 
 class WindowsBash(unittest.TestCase):

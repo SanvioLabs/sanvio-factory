@@ -46,6 +46,15 @@ def essentials(environ=None, windows=None):
     return {key: environ[key] for key in WINDOWS_ESSENTIALS if key in environ} if windows else {}
 
 
+def remove_tree(path):
+    """shutil.rmtree, making each read-only file writable first: git makes its objects read-only, and Windows won't
+    delete a read-only file."""
+    def writable(func, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+    shutil.rmtree(str(path), **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+
+
 def install(folder, name, source):
     """Write the stand-in folder/name from source and make it runnable. The path to run it by: the script itself,
     or on Windows the .exe beside it. A name on PATH finds either."""

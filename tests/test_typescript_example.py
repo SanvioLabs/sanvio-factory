@@ -55,7 +55,8 @@ class TypeScriptExample(unittest.TestCase):
         shutil.copytree(EXAMPLE, self.copy, ignore=shutil.ignore_patterns("node_modules"))
 
     def npm_test(self):
-        return subprocess.run(["npm", "test"], cwd=self.copy, capture_output=True, text=True, timeout=120, encoding="utf-8")
+        # By its path: on Windows npm is npm.cmd, which a bare name doesn't find.
+        return subprocess.run([shutil.which("npm") or "npm", "test"], cwd=self.copy, capture_output=True, text=True, timeout=120, encoding="utf-8")
 
     def test_the_tests_pass_as_shipped(self):
         result = self.npm_test()

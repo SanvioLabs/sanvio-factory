@@ -89,7 +89,8 @@ class Guard(unittest.TestCase):
         with mock.patch.object(guard, "on_windows", return_value=True):
             self.assertEqual(guard.glob_prefixes(r"C:\work\other/**", ""), [("C:/work/other", ["**"])])
         # Elsewhere a backslash stays an escape, never the end of a folder.
-        self.assertEqual(guard.glob_prefixes(r"a\*b/*", ""), [("", ["a*b", "*"])])
+        with mock.patch.object(guard, "on_windows", return_value=False):
+            self.assertEqual(guard.glob_prefixes(r"a\*b/*", ""), [("", ["a*b", "*"])])
 
     def test_on_windows_a_path_from_slash_with_no_drive_lands_in_git_s_folder_or_the_drive_root(self):
         here = os.path.abspath(os.sep)

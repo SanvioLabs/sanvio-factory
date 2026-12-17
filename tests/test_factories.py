@@ -383,7 +383,8 @@ class Commits(unittest.TestCase):
         folder = self.root / "factories" / "build-team"
         ran = self.root / "the-factory-s-filter-ran"
         shared = self.root / "shared.gitconfig"
-        shared.write_text('[filter "x"]\n\tclean = touch {}; cat\n'.format(ran), encoding="utf-8")
+        # With /: git reads a \\ in a config value as an escape.
+        shared.write_text('[filter "x"]\n\tclean = touch {}; cat\n'.format(ran.as_posix()), encoding="utf-8")
         subprocess.run(["git", "-C", str(folder), "config", "include.path", str(shared)], check=True)
         (folder / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
         (folder / "README.md").write_text("changed", encoding="utf-8")
@@ -2553,9 +2554,9 @@ class Checks(Reviewing):
                 log = bin_ / "log"
                 log.write_text("", encoding="utf-8")
                 stand_ins.install(bin_, "gh", '#!/bin/sh\nif [ "$2" = view ]; then echo {}; else echo "$@" >> {}; fi\n'
-                                         .format(base, log))
+                                         .format(base, shlex.quote(log.as_posix())))
                 done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False,
-                                      env=dict(os.environ, PATH=str(bin_) + ":" + os.environ["PATH"]), encoding="utf-8")
+                                      env=dict(os.environ, PATH=str(bin_) + os.pathsep + os.environ["PATH"]), encoding="utf-8")
                 self.assertEqual(log.read_text(encoding="utf-8").split(), ["pr", "merge", "31", "-R", "o/r",
                                                           "--match-head-commit", self.head] if merged else [])
                 # Before T074 a moved base exited 1 and said nothing (review after Phase 12).
@@ -4018,7 +4019,7 @@ class Records(Running):
 
     def test_without_file_locks_each_command_refuses_in_one_line(self):
         self.linked()
-        with mock.patch.dict(sys.modules, {"fcntl": None}):
+        with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": None}):
             for command in (("status",), ("cancel", self.record()["run"])):
                 with self.subTest(command=command):
                     code, out, err = self.run_cli(*command)
@@ -4029,7 +4030,7 @@ class Records(Running):
     def test_without_file_locks_dispatch_refuses_before_reading_anything(self):
         # Before T062 dispatch added the label and wrote a record nothing could then watch (review after Phase 9).
         calls = len(self.calls())
-        with mock.patch.dict(sys.modules, {"fcntl": None}):
+        with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": None}):
             code, out, err = self.run_cli("dispatch", "14", "--repo", "o/r", "--yes")
         self.assertEqual(code, 1)
         self.assertIn("file lock", err)

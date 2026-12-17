@@ -250,7 +250,7 @@ class PreCommitHook(unittest.TestCase):
                 self.assertNotEqual(code, 0, out)
                 self.assertIn("company/ is a repo of its own", out)
                 self.git("rm", "-q", "--cached", name)
-                shutil.rmtree(company)  # on macOS, Company/ and company/ are one folder
+                stand_ins.remove_tree(company)  # on macOS and Windows, Company/ and company/ are one folder
 
     def test_a_commit_without_the_company_record_never_asks_github(self):
         env, log = self.fake_gh("PUBLIC")
@@ -278,6 +278,7 @@ class PreCommitHook(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn("BLOCKED: new.txt contains", out)
 
+    @unittest.skipIf(os.name == "nt", "Windows allows no \" in a file name")
     def test_a_name_git_quotes_is_blocked_unread(self):
         self.stage('q"x.txt', "key = " + FAKE_KEY + "\n")
         code, out = self.commit()
@@ -285,6 +286,7 @@ class PreCommitHook(unittest.TestCase):
         self.assertIn("could not be read for scanning", out)
         self.assertIn("q", out)
 
+    @unittest.skipIf(os.name == "nt", "git on Windows stores a link as a file unless core.symlinks is set")
     def test_a_secret_in_a_symlink_turned_file_is_blocked(self):
         os.symlink("target.txt", self.root / "link")
         self.assertEqual(self.git("add", "link").returncode, 0)
@@ -296,6 +298,7 @@ class PreCommitHook(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn("BLOCKED: link contains", out)
 
+    @unittest.skipIf(os.name == "nt", "Windows allows no : in a file name")
     def test_a_secret_in_a_name_with_a_colon_is_blocked(self):
         self.stage("0:x.txt", "key = " + FAKE_KEY + "\n")
         code, out = self.commit()

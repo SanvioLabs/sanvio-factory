@@ -104,11 +104,13 @@ class Verdicts(unittest.TestCase):
             self.assertIn(tool, why)
 
     def test_writes_to_where_goose_finds_plugins_and_settings_are_refused(self):
-        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": "/elsewhere/home"}):
+        # Drive and all: on Windows a path from / with no drive lands on whichever drive is current.
+        elsewhere = os.path.abspath(os.path.join(os.sep, "elsewhere", "home"))
+        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": elsewhere}):
             for refused in (event("write", path=".agents/plugins/x/hooks/hooks.json", content="{}"),
                             event("write", path="/repo/.config/goose/settings.json", content="{}"),
                             event("edit", path="/repo/.config/goose/settings.local.json", before="a", after="b"),
-                            event("write", path="/elsewhere/home/config/config.yaml", content=""),
+                            event("write", path=os.path.join(elsewhere, "config", "config.yaml"), content=""),
                             # The Mac's disk takes any case for the same folder.
                             event("write", path="/repo/.Agents/plugins/x.json", content="")):
                 refused_, why = goose_guard.verdict(refused, shell=SHELL)

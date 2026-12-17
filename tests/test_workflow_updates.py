@@ -146,8 +146,12 @@ class Fixture(unittest.TestCase):
         bin_dir, log = self.tmp / "bin", self.tmp / "git-calls.log"
         bin_dir.mkdir()
         wrapper = bin_dir / "git"
-        stand_ins.install(wrapper.parent, wrapper.name, "#!/bin/sh\nprintf '%s\\037' \"$@\" >> '{}'\nprintf '\\n' >> '{}'\nexec '{}' \"$@\"\n"
-                           .format(log, log, real))
+        # Python, not sh: Git bash would re-read each argument on its way to git.exe, as origin/main^{commit}.
+        stand_ins.install(wrapper.parent, wrapper.name, (
+            "#!/usr/bin/env python3\nimport subprocess, sys\n"
+            "with open({log!r}, 'a', encoding='utf-8', newline='\\n') as out:\n"
+            "    out.write(''.join(arg + '\\x1f' for arg in sys.argv[1:]) + '\\n')\n"
+            "sys.exit(subprocess.call([{real!r}] + sys.argv[1:]))\n").format(log=str(log), real=real))
         return str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), log
 
     def calls(self, log):

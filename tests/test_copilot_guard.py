@@ -107,13 +107,15 @@ class Verdicts(unittest.TestCase):
 
     def test_writes_to_where_copilot_finds_hooks_and_settings_are_refused(self):
         home = os.path.expanduser("~")
-        with mock.patch.dict(os.environ, {"COPILOT_HOME": "/elsewhere/home"}):
+        # Drive and all: on Windows a path from / with no drive lands on whichever drive is current.
+        elsewhere = os.path.abspath(os.path.join(os.sep, "elsewhere", "home"))
+        with mock.patch.dict(os.environ, {"COPILOT_HOME": elsewhere}):
             for refused in (event("Write", path="/repo/.github/hooks/x.json", file_text="{}"),
                             event("Write", path=".github/copilot/settings.json", file_text="{}"),
                             event("Edit", path="/repo/.claude/settings.json", old_str="a", new_str="b"),
                             event("Write", path="/repo/.claude/settings.local.json", file_text="{}"),
                             event("Write", path=os.path.join(home, ".copilot", "hooks", "x.json"), file_text=""),
-                            event("Write", path="/elsewhere/home/hooks/guard.json", file_text=""),
+                            event("Write", path=os.path.join(elsewhere, "hooks", "guard.json"), file_text=""),
                             # The Mac's disk takes any case for the same folder.
                             event("Write", path="/repo/.GitHub/Hooks/x.json", file_text="")):
                 refused_, why = copilot_guard.verdict(refused, shell=SHELL)
