@@ -650,7 +650,7 @@ class Draft(Drafted):
         self.git("checkout", "-q", "main")
         self.git("branch", "-q", "-D", branch())
         agent = self.tmp / "fake-agent"
-        stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable))
+        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable))  # its .exe on Windows
         self.log = self.tmp / "agent.json"
         self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
 
@@ -1036,6 +1036,8 @@ class Held(Drafted):
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 folder = os.path.dirname(os.path.abspath(__file__))
+if folder.lower().endswith(".exe"):  # on Windows it runs from inside its .exe, as gh.exe\\__main__.py
+    folder = os.path.dirname(folder)
 with open(os.path.join(folder, "gh.log"), "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
 args = sys.argv[1:]

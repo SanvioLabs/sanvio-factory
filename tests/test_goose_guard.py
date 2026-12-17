@@ -251,7 +251,7 @@ class Main(unittest.TestCase):
     def test_with_no_sigalrm_as_on_windows_the_deadline_still_holds(self):
         stdin = json.dumps(event("write", path="a.txt", content=""))
         code = ("import signal, sys, time; sys.argv = ['goose_guard.py']; sys.path.insert(0, {!r}); import goose_guard; "
-                "del signal.SIGALRM; goose_guard.DEADLINE = 1; goose_guard.verdict = lambda *a: time.sleep(10); "
+                "signal.__dict__.pop('SIGALRM', None); goose_guard.DEADLINE = 1; goose_guard.verdict = lambda *a: time.sleep(10); "
                 "sys.exit(goose_guard.main())").format(str(HOOKS))
         done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
                               timeout=30, encoding="utf-8")
@@ -261,7 +261,7 @@ class Main(unittest.TestCase):
     def test_with_no_sigalrm_an_allowed_call_is_answered_once_and_the_timer_cancelled(self):
         stdin = json.dumps(event("write", path="a.txt", content=""))
         code = ("import signal, sys, time; sys.argv = ['goose_guard.py']; sys.path.insert(0, {!r}); import goose_guard; "
-                "del signal.SIGALRM; goose_guard.DEADLINE = 1; code = goose_guard.main(); time.sleep(2); sys.exit(code)"
+                "signal.__dict__.pop('SIGALRM', None); goose_guard.DEADLINE = 1; code = goose_guard.main(); time.sleep(2); sys.exit(code)"
                 ).format(str(HOOKS))
         done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
                               timeout=30, encoding="utf-8")

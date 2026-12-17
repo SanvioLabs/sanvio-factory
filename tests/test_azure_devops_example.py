@@ -66,8 +66,8 @@ class Example(unittest.TestCase):
         (self.root / "company").mkdir()
         (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
         az = self.root / "az"
-        stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n")
-        status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(az))
+        run = stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n")  # on Windows, its .exe
+        status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(run))
         self.assertEqual(status, "PASS", (line, fix))
 
     def test_the_row_the_readme_shows_clears_the_project_its_ask_names(self):
