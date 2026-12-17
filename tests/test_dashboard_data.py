@@ -27,7 +27,11 @@ TODAY = datetime.date(2026, 10, 27)
 SINCE = "2026-10-15"
 LEAK = "sentinel-zq7"  # put in every field the output must never carry
 NOW = datetime.datetime(2026, 10, 27, 12, 0, tzinfo=datetime.timezone.utc)
-SYSTEM_PATH = "/usr/bin:/bin"  # for the fake gh's own commands; the real gh isn't on it
+# For the fake gh's own commands; the real gh isn't on it. On Windows, Git's own folder, which holds git and no gh,
+# and the system folder.
+SYSTEM_PATH = "/usr/bin:/bin" if os.name != "nt" else os.pathsep.join(
+    [str(Path(shutil.which("git") or "git").parent), os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                                                                   "System32")])
 # A real run of build(), kept in the dashboard mod for its tests to draw. Sample checks it and rewrites it.
 SAMPLE = ROOT / "examples" / "mods" / "factory-dashboard" / "hooks" / "sample.ts"
 UPDATE_SAMPLE = "UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample"
