@@ -100,7 +100,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import names  # noqa: E402 (beside this file: the state and home folders)
@@ -1939,12 +1939,22 @@ def path_matches(path, globs):
     return False
 
 
+def program(word):
+    """The name of the program a command's first word runs, as the loop tells agents apart: on Windows, without the
+    case Windows ignores or the .exe, .cmd or .bat it runs a program by, so claude.exe and npm's claude.cmd are
+    claude."""
+    if not on_windows():
+        return Path(word).name
+    name = PureWindowsPath(word).name.lower()
+    return name.rsplit(".", 1)[0] if name.endswith((".exe", ".cmd", ".bat")) else name
+
+
 def confined(cmd, tools=None):
     """A claude command held to UNTRUSTED_CLAUDE, whatever tools or permissions it was given; None if
     the command isn't claude itself, since only claude's flags are known to confine it.
     tools, a string, replaces UNTRUSTED_CLAUDE's Read,Grep,Glob as the one --tools value: "" gives none of
     Claude Code's built-in tools, as the evaluator has (#788). Every --tools the command had goes either way."""
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or program(cmd[0]) != "claude":
         return None
     out, skip = [], False
     for word in cmd:
@@ -3921,10 +3931,10 @@ def sandbox_problem(cfg, platform=None, which=None):
         if missing:
             return "Claude Code's sandbox needs bwrap and socat on Linux, and {} isn't installed".format(
                 " and ".join(missing))
-    if named(cfg["agent"])[0] != "claude" and Path(shlex.split(cfg["agent"])[0]).name != "claude":
+    if named(cfg["agent"])[0] != "claude" and program(shlex.split(cfg["agent"])[0]) != "claude":
         return "only a claude build agent runs in Claude Code's sandbox"
     tester = cfg.get("tester_agent")
-    if tester and named(tester)[0] != "claude" and Path(shlex.split(tester)[0]).name != "claude":
+    if tester and named(tester)[0] != "claude" and program(shlex.split(tester)[0]) != "claude":
         return "only a claude tester agent runs in Claude Code's sandbox"
     return None
 
@@ -5273,7 +5283,7 @@ def reports_usage(cmd):
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "json"
     if cmd and Path(cmd[0]).name == "goose":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "stream-json"
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or program(cmd[0]) != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
 
@@ -8823,7 +8833,7 @@ class Loop:
                     cmd = None
                 if named(value)[0] == "ollama":
                     continue
-                if not cmd or Path(cmd[0]).name != "claude":
+                if not cmd or program(cmd[0]) != "claude":
                     return ("{} gives {} {}, which no sandbox holds; with the token every role is claude, or ollama, "
                             "which runs no tools").format(whose, role, marked(value, cap=100))
                 if own_settings(cmd):
@@ -9233,7 +9243,7 @@ class Loop:
         if cmd is None:
             return None
         guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode", "copilot", "goose")
-        if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
+        if not guarded and (not self.caller() or program(cmd[0]) != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -9259,7 +9269,7 @@ class Loop:
         if cmd is None:
             return None, "{} can't run: {}".format(which, why)
         name = named(roles[which])[0]
-        claude = Path(cmd[0]).name == "claude"
+        claude = program(cmd[0]) == "claude"
         plugins = self.plugin_settings(checkout) if claude and not own_settings(cmd) else {}
         held = confined(cmd, tools)
         if (untrusted or confine) and held is not None:
@@ -9356,7 +9366,7 @@ class Loop:
         if settings:
             cmd = cmd + ["--settings", json.dumps(settings)]
         cmd = cmd + sources
-        if which == "agent" and self.builder_runs_tests() and Path(cmd[0]).name == "claude":
+        if which == "agent" and self.builder_runs_tests() and program(cmd[0]) == "claude":
             # The project's own test command and nothing else: the rest of Bash stays as it was.
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
@@ -9615,9 +9625,9 @@ class Loop:
         model = configured_model(self.role_cfg(), which)
         # Unless the command already chose a format: that's kept as written, and usage is read only if
         # it's json or stream-json.
-        if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
+        if program(cmd[0]) == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
-        streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
+        streaming = program(cmd[0]) == "claude" and output_format(cmd) == "stream-json"
         opencode = Path(cmd[0]).name == "opencode" and "--format" in cmd[:-1] and \
             cmd[cmd.index("--format") + 1] == "json"
         steps = []  # opencode: each step_finish's usage
@@ -12438,7 +12448,7 @@ class Loop:
                 cmd = command(self.cfg, which)[0]
             except ValueError:  # a command line shlex can't split; it can't run either
                 continue
-            if not cmd or Path(cmd[0]).name != "claude":
+            if not cmd or program(cmd[0]) != "claude":
                 continue
             claudes.append(cmd)
             if own_settings(cmd):

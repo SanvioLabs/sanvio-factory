@@ -215,6 +215,23 @@ class AgentStart(Folder):
         self.assertNotIn("creationflags", kwargs)
 
 
+class ProgramName(unittest.TestCase):
+    """On Windows claude runs as claude.exe, or as npm's claude.cmd, and is still the claude the loop confines."""
+
+    def test_on_windows_claude_exe_and_claude_cmd_are_claude_in_any_case(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            for word in (r"C:\Tools\claude.exe", "claude.cmd", "CLAUDE.EXE", "claude.bat", "claude"):
+                self.assertEqual(loop.program(word), "claude", word)
+            self.assertEqual(loop.program("claude.py"), "claude.py")
+            self.assertEqual(loop.confined(["claude.exe", "-p"])[:2], ["claude.exe", "-p"])
+
+    def test_elsewhere_the_name_is_taken_as_it_is(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.program("/usr/local/bin/claude"), "claude")
+            self.assertEqual(loop.program("claude.exe"), "claude.exe")
+            self.assertIsNone(loop.confined(["claude.exe", "-p"]))
+
+
 class KillTree(unittest.TestCase):
     def test_on_windows_taskkill_ends_the_tree_and_killpg_is_never_called(self):
         proc = types.SimpleNamespace(pid=4242)
