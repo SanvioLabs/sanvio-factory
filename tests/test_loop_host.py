@@ -341,7 +341,7 @@ class OwnBackendTracker(loop.GitHubTracker):
         self.state = state
 
     def gh(self, *args, stdin=None, timeout=None):
-        return self.loop.sh(["gh", *args], cwd=self.loop.repo, stdin=stdin, timeout=timeout,
+        return self.loop.sh(loop.gh_argv(list(args)), cwd=self.loop.repo, stdin=stdin, timeout=timeout,
                             env=dict(os.environ, LOOP_TEST_STATE=str(self.state)))
 
 

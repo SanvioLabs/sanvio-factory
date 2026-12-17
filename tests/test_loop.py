@@ -2211,6 +2211,26 @@ def stopped_at(step, nth, worked=False):
     return agent
 
 
+def skip_named_agents_on_windows(cfg):
+    """Skip the test on Windows when cfg starts an agent by its name, claude or codex or another the loop knows, as
+    an agent, a reader or reviewer, a model rule's, on_fail's or a project's: its stand-in can't be found by name
+    there, and stand_ins keeps the real one off PATH (#1052). A command line naming a program by its path runs."""
+    known = {"kiro-cli" if name == "kiro" else name for name in loop.AGENT_NAMES} | {"kiro"}
+
+    def named(value, key=""):
+        if isinstance(value, dict):
+            return any(named(v, k) for k, v in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(named(v, key) for v in value)
+        if not (isinstance(value, str) and key.endswith("agent")):
+            return False
+        name = loop.command_name(value) or ""
+        return name.split(":", 1)[0].lower() in known
+    found = next((value for key, value in cfg.items() if named(value, key)), None)
+    if found is not None:
+        stand_ins.skip_on_windows("an agent started by name")
+
+
 class TestAPass(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2289,6 +2309,7 @@ class TestAPass(unittest.TestCase):
         return [chunk.split("--body ", 1)[1] for chunk in text.split("issue comment ")[1:]]
 
     def go(self, **kwargs):
+        skip_named_agents_on_windows(self.cfg)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return loop.Loop(self.work, self.cfg).run(once=True, **kwargs)
 
@@ -7515,6 +7536,7 @@ class TestAPass(unittest.TestCase):
     def go_workers(self, workers=2, sleep=None):
         """A run without --once, with `workers` workers. The first idle poll stops it, unless sleep
         says what an idle poll does."""
+        skip_named_agents_on_windows(self.cfg)
         self.cfg["max_workers"] = workers
         (self.state / "labels-follow").write_text("", encoding="utf-8")  # a finished issue leaves the ready list
         def stop(seconds):
@@ -22426,7 +22448,6 @@ class TestModelRules(unittest.TestCase):
         return [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "MODELS"]
 
     def test_the_matched_rules_roles_run_on_its_models_and_the_rest_keep_the_projects(self):
-        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [DOCS]
         self.assertEqual(self.go(), 0)
@@ -22442,7 +22463,6 @@ class TestModelRules(unittest.TestCase):
             self.assertIn(row, body)
 
     def test_the_first_rule_whose_labels_are_all_on_the_issue_wins(self):
-        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [
             {"name": "both", "labels": ["documentation", "security"], "agent": "codex:both-model"},
@@ -22462,7 +22482,6 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(self.models(), [("plan", None), ("build", None), ("review", None)])
 
     def test_a_relabel_after_pickup_changes_no_later_rounds_models(self):
-        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         self.label(12, "documentation")
         self.cfg["model_rules"] = [{"name": "security", "labels": ["security"], "agent": "codex:security-model"}, DOCS]
         (self.state / "fix-once").write_text("", encoding="utf-8")  # round 1's review says FIX, so there's a round 2
@@ -22577,7 +22596,6 @@ class TestModelRules(unittest.TestCase):
         self.assertEqual(self.models_lines(), [])
 
     def test_the_history_line_names_the_rule_and_each_roles_model_and_a_v2_reader_still_reads_it(self):
-        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         import dashboard_data
         self.label(12, "documentation")
         self.cfg["model_rules"] = [DOCS]
@@ -22603,7 +22621,6 @@ class TestModelRules(unittest.TestCase):
                                           "review_agent": "project-model", "step_back_agent": None})
 
     def test_two_issues_at_once_keep_their_own_models(self):
-        stand_ins.skip_on_windows("codex")  # its rules start codex by name
         (self.state / "issues.json").write_text(json.dumps([issue(12, labels=("loop-ready", "documentation")),
                                                             issue(13)]), encoding="utf-8")
         self.cfg["model_rules"] = [DOCS]
@@ -26471,3 +26488,21 @@ class TestCallerProxy(unittest.TestCase):
         code, out, _ = self.live(direct % ("127.0.0.1", self.proxy.port), False)
         self.assertNotEqual(code, 0, out)
         self.assertIn("Operation not permitted", out)
+
+
+class SkipNamedAgentsOnWindows(unittest.TestCase):
+    """skip_named_agents_on_windows() finds an agent named wherever a config's agent settings go, and nowhere else."""
+
+    def test_an_agent_named_anywhere_an_agent_goes_skips_on_windows(self):
+        for cfg in ({"agent": "claude -p --permission-mode acceptEdits"}, {"reader_agent": "claude:m"},
+                    {"on_fail": {"agent": "codex:m"}}, {"model_rules": [{"name": "r", "review_agent": "codex"}]},
+                    {"step_back_agent": "SOME=1 ollama:qwen3:8b"}, {"projects": {"app": {"agent": "kiro"}}}):
+            with self.subTest(cfg=cfg), mock.patch("os.name", "nt"), self.assertRaises(unittest.SkipTest):
+                skip_named_agents_on_windows(cfg)
+
+    def test_a_path_other_settings_and_other_systems_run(self):
+        with mock.patch("os.name", "nt"):
+            skip_named_agents_on_windows({"agent": "{} /tmp/bin/claude".format(sys.executable), "reader_agent": "",
+                                          "test_command": "codex --version", "ready_label": "claude"})
+        with mock.patch("os.name", "posix"):
+            skip_named_agents_on_windows({"agent": "claude -p"})
