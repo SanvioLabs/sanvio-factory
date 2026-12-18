@@ -7527,6 +7527,7 @@ class TestAPass(unittest.TestCase):
 
     def run_issue_flag(self):
         """A run with --issue 12 and no --once. Sleeping means it went on polling, so that fails at once."""
+        sh_on_windows(self.cfg, self.state)
         with no_loop_sleep("polled"), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return loop.Loop(self.work, self.cfg).run(once=False, only=12)
