@@ -2417,8 +2417,7 @@ class TestAPass(unittest.TestCase):
         self.cfg["state_sink_command"] = shlex.quote(str(Path(self.tmp.name) / "no-such-sink"))
         self.go()
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
-        # cmd.exe, the loop's shell on Windows, exits 1 for a command it can't find, where sh exits 127.
-        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit {}".format(1 if os.name == "nt" else 127)])
+        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit 127"])
 
     def test_a_sink_that_runs_too_long_is_stopped_with_one_warn_and_the_run_carries_on(self):
         use_sink(self, self.tmp.name)
