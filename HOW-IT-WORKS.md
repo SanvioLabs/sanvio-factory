@@ -990,6 +990,21 @@ forking so fast that each process `ps` lists has exited before the script looks
 at it, or one it handed to launchd or `open`, as a dev server that opens a
 browser does, isn't found.
 
+**A loop killed outright.** `kill -9`, a crash or a power cut stops the loop
+before it can end its agents, which run in sessions of their own, so a build
+agent would carry on editing the issue's checkout with nobody watching. While
+each agent runs, the loop records it in `.loop/agent-<pid>.json`: its pid,
+start time and command line, and the same for the loop itself. The next `run`
+or `run-one` in this clone, before it takes any issue, ends each agent whose
+loop is no longer running, with everything in its session, and logs a
+`CLEANUP` line naming it and its checkout. It ends one only while its pid still
+runs with the start time and command line recorded, so a pid the system has
+since given to another program is left alone. An agent whose loop is still
+running, as `review --pr`'s are when a `run` starts beside it, is that loop's.
+A dry run ends nothing. On Windows, where `ps` can't read a process's start
+time, nothing is recorded, and an agent a killed loop left has to be ended by
+hand.
+
 The script checks the app only on this machine, never against a deployed
 environment. `app_url` has to be `http` or `https` on `localhost` or a
 loopback address (`127.0.0.0/8` or `::1`). That holds the URL the script
@@ -1923,8 +1938,10 @@ run changed that row, so an earlier run's row never counts.
 Two things work differently from `run`:
 
 - A Ctrl-C or a SIGTERM ends `run-one` but doesn't stop the agents it started,
-  which run in sessions of their own. `run` stops them. In a container they go
-  when it stops; on your own machine, check that none is still running.
+  which run in sessions of their own. `run` stops them. The next `run` or
+  `run-one` in this clone ends any it left, as it does for a loop killed
+  outright (*A loop killed outright* below has how). In a container they go
+  when it stops.
 - A `.loop/STOP` left by an earlier `loop.py stop` stops it before its first
   round, with exit 1. `run` deletes an old one when it starts; `run-one` leaves
   it.
