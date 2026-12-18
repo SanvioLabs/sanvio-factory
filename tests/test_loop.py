@@ -4258,6 +4258,51 @@ class TestAPass(unittest.TestCase):
         remote = git(self.work, "ls-remote", "origin", "loop/issue-12").stdout
         self.assertIn("refs/heads/loop/issue-12", remote)
 
+    # -- an empty test_command skips the loop's tests --
+
+    def test_an_empty_test_command_skips_the_tests_and_everything_says_the_change_is_untested(self):
+        for blank in ("", "   "):
+            with self.subTest(test_command=blank):
+                self.tearDown()
+                self.setUp()
+                self.cfg["test_command"] = blank
+                self.assertEqual(self.go(), 0)
+                validate = [l for l in self.lines() if l.split()[2] == "VALIDATE"]
+                self.assertTrue(validate[-1].endswith("round 1 tests skipped review PASS"), validate)
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], row["tests"]), ("pr", "skipped"))
+                folder = self.work / ".loop" / "issue-12"
+                self.assertEqual((folder / "test-output.txt").read_text(), loop.NO_TESTS_OUTPUT)
+                review = (self.state / "review-prompt").read_text()
+                self.assertIn("No tests ran", review)
+                self.assertNotIn("the tests exited", review)
+                text = (self.state / "gh-calls").read_text()
+                self.assertIn(loop.UNTESTED, text)
+                self.assertIn("no tests ran, and only the review passed", self.comments()[-1])
+        self.tearDown()
+        self.setUp()
+
+    def test_with_the_tests_skipped_the_build_is_not_told_the_loop_runs_them(self):
+        self.cfg["test_command"] = ""
+        self.go()
+        build = (self.state / "build-prompt").read_text()
+        self.assertNotIn("the loop runs it", build)
+        self.assertIn("No tests run for this project", build)
+
+    def test_with_the_tests_skipped_a_review_fix_still_blocks(self):
+        self.cfg["test_command"] = ""
+        (self.state / "verdict").write_text("FIX")
+        self.go()
+        self.assertEqual(self.lines()[-1].split()[2], "BLOCKED")
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+        self.assertEqual(self.status()["issues"][0]["tests"], "skipped")
+
+    def test_test_first_with_an_empty_test_command_is_an_error_and_nothing_is_taken(self):
+        self.cfg.update(test_command="", test_first=True, test_paths=["tests/**"])
+        self.assertEqual(self.go(), 1)
+        self.assertIn("ERROR test_first in loop.json is on and test_command is empty", "\n".join(self.lines()))
+        self.assert_nothing_taken()
+
     def test_each_round_commits_under_the_issue_title(self):
         self.go()
         subject, body = git(self.origin, "log", "-1", "--format=%s%n%b", "loop/issue-12").stdout.split("\n", 1)
@@ -7219,6 +7264,17 @@ class TestAPass(unittest.TestCase):
         self.assertIn("keep both `CHANGELOG.md` entries", comments[0])
         self.assertIn("The tests passed", comments[0])
         self.assertNotIn("re-dated", comments[0])  # the branch's entry is the newer, so it keeps its date
+
+    def test_with_the_tests_skipped_the_changelog_merge_is_pushed_and_its_comment_says_untested(self):
+        tree, before = self.changelog_conflict()
+        self.cfg["test_command"] = ""
+        self.go()
+        self.assertNotEqual(git(self.origin, "rev-parse", "loop/issue-12").stdout.strip(), before)
+        self.assertEqual(self.update_lines(), ["merged main, kept both CHANGELOG.md entries, untested"])
+        comments = self.pr_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("No tests ran: test_command is empty", comments[0])
+        self.assertNotIn("The tests passed", comments[0])
 
     def test_a_branch_entry_older_than_the_bases_newest_takes_the_day_of_the_merge(self):
         do = "**Do:** nothing.\n\n"
@@ -19313,6 +19369,11 @@ class TestCallerOutsideCallerMode(unittest.TestCase):
 
 
 class TestCallerKeys(unittest.TestCase):
+    def test_a_caller_project_still_needs_a_test_command_even_set_empty(self):
+        for blank in ("", "  ", None):
+            cfg = {"caller": True, "test_command": blank}
+            self.assertEqual(loop.caller_config_problem(cfg)[0], "test_command", blank)
+
     """caller, accept_label, acceptors and account_tier are machine keys, and a caller project's labels come from
     the factory's loop.json alone (SEC-004)."""
 
@@ -19399,6 +19460,11 @@ class TestCallerKeys(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertIsNone(loop.project_root(site, root=self.harness))
         self.assertIn("doesn't set test_command", err.getvalue())
+        (site / "loop.json").write_text(json.dumps({"test_command": ""}))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(loop.project_root(site, root=self.harness), site.resolve())
+        self.assertEqual(err.getvalue(), "")
+        (site / "loop.json").write_text(json.dumps({}))
         (site / "loop.json").write_text(json.dumps({"test_command": PROJECT_TESTS}))
         self.harness_config({"projects": {"site": dict(commands)}})
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -21418,6 +21484,13 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
                 self.assertEqual((merged["sha"], merged["base"], merged["state"]), (sha, "main", "merged"))
                 self.go()  # GitHub's list can still name it on the next poll: it isn't merged twice
                 self.assertEqual(len(self.merges()), 1)
+
+    def test_with_the_tests_skipped_nothing_is_merged(self):
+        self.cfg["test_command"] = ""
+        sha = self.graded()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), ["MERGE #7 {} not merged: test_command is empty, so the loop's pull "
+                                              "requests are untested".format(sha[:7])])
 
     def test_min_grade_is_the_least_grade_merged(self):
         (self.state / "review-tail").write_text("VERDICT: ready with nits")

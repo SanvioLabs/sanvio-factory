@@ -2600,6 +2600,12 @@ class LoopRules(Factory):
         # 1, 5, 7 and 8 passed their first round; 2's tests failed and 10's review said FIX.
         self.assertEqual((found["runs"], found["first_round_pass"], found["stepped_up"]), (6, 0.67, 1))
 
+    def test_a_first_round_with_its_tests_skipped_and_a_pass_counts_as_passed(self):
+        self.harness += [ruled("bare", finished(7, "2026-10-24T10:00:00", tests=("skipped",), verdicts=("PASS",))),
+                         ruled("bare", finished(8, "2026-10-24T11:00:00", tests=("skipped",), verdicts=("FIX",)))]
+        self.fill_rules()
+        self.assertEqual(self.row("bare")["first_round_pass"], 0.5)
+
     def test_a_merge_for_an_issue_with_no_run_in_the_period_counts_nowhere(self):
         self.assertEqual(sum(r["merged"] for r in self.rules()["rules"]), 3)
 

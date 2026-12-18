@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-17: An empty test_command skips the loop's tests
+
+`"test_command": ""` in a [`loop.json`](loop.json) now runs no tests, so a team can start the loop before its project has tests, or without waiting on a slow suite. A round then passes on the reviewer alone, and the reviewer is told no tests ran. The change is marked untested in the log (`tests skipped`), `status.json` and `.loop/history.jsonl` (`skipped`), the pull request (an *Untested* line in place of its Tests section) and the issue comment. A project's own `loop.json` may now set it empty; one with no `test_command` at all is still refused, since the default tests the factory, not the project. `auto_merge` merges nothing while it's empty, `test_first` is refused at `run`, and a caller project still has to set one. Tests stay on by default.
+
+**Needs:** 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-11: The loop works a project on Azure Repos; 2026-11-29: A failing run moves up to a stronger model once; 2026-11-23: The loop's review blocks on review-pr's list; 2026-11-17: The loop holds a checkout to its control register; 2026-11-17: A caller's commands are the factory's
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), `CHANGELOG.md`.
+
+**Do:** nothing. Set `"test_command": ""` only where you want the reviewer to be the only check.
+
 ## 2026-12-17: A Windows path in an agent's command line keeps its backslashes
 
 On Windows, a command line in [`loop.json`](loop.json), such as `"agent": "\"C:\\Program Files\\Claude\\claude.exe\" -p"`, is now split the way Windows reads it: the backslashes stay, and the quotes around a word come off. Before, it was split by POSIX rules, which read each backslash as an escape, so `C:\tools\claude.exe` became `C:toolsclaude.exe` and the agent couldn't start. The same goes for `claim_command`. And `claude.exe` or `claude.cmd` is now recognised as claude on Windows, so it gets claude's guard, settings, output format and account check, where before it was treated as some other tool. Nothing changes on macOS or Linux.
@@ -82,7 +92,7 @@ A reviewer that exited non-zero counted as FIX, so a round whose tests had passe
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. An issue blocked this way needs its reviewer looked at, then put it back.
 
@@ -129,7 +139,7 @@ The loop commits a round with git hooks off, so [`.githooks/pre-commit`](.githoo
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. If an issue blocks on this, take the record out of its worktree's index, reset `loop/issue-N` to the base, then put the issue back.
 
@@ -184,7 +194,7 @@ Before the context reader and Shape, a reader now checks every ticket against it
 
 **Needs:** 2026-12-04: A plan that contradicts itself stops before the build; 2026-12-05: Every streaming Claude agent stops at the issue's token cap; 2026-12-13: A reviewer's plan conflict is checked before it blocks
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing.
 
@@ -194,7 +204,7 @@ A `Depends on #N` that names a pull request no longer blocks the ticket as "isn'
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), `CHANGELOG.md`.
 
 **Do:** nothing. To depend on another repo, the loop's token needs read access to it.
 
@@ -234,7 +244,7 @@ Files: [`examples/usage-store/queries/nodes-boxes.sql`](examples/usage-store/que
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if a project's tests write one of these files, such as a test that sets up a shell profile or a `.mcp.json`, point it at a temporary folder instead; under the sandbox the write now fails with `Operation not permitted`.
 
@@ -244,7 +254,7 @@ When `run` starts, each `network_allow` entry that anyone can register a host un
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if `loop.log` warns about an entry, replace it with the exact hosts you need under it, such as `myorg.github.io` for `github.io`.
 
@@ -254,7 +264,7 @@ A caller project's `setup_command` now reaches the network only through a proxy 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** for a caller project, check its tests don't need the network: a test that fetches anything, or that starts a local server and connects to it, now fails under `test_command`. Move what needs fetching into `setup_command`, and make sure `network_allow` lists each registry setup uses; the `NET` lines name any it was refused.
 
@@ -302,7 +312,7 @@ A review's `CONFLICT:` line no longer blocks the issue on its own. The plan chec
 **Needs:** 2026-12-04: Reviewer flags a self-contradicting plan; 2026-12-04: A plan that contradicts itself stops before the build
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. Restart a running loop to use it.
 
@@ -370,7 +380,7 @@ A rule in `model_rules`, and a rule's or the machine's `on_fail`, can now set `s
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
 
 **Do:** nothing. To use it, add `step_back_agent` to a rule in the factory's `loop.json`.
 
@@ -400,7 +410,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/copilot_guard.py`](
 
 **Needs:** 2026-12-05: Every streaming Claude agent stops at the issue's token cap; 2026-12-03: Run one named issue with run-one
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`README.md`](README.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`README.md`](README.md), `CHANGELOG.md`.
 
 **Do:** nothing. To cap an issue's spend, set `max_issue_cost_usd` to a number of dollars above 0 in the factory's `loop.json`.
 
@@ -737,7 +747,7 @@ Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/standup/
 
 **Controls:** AC-5, SA-9
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless a project holds a customer's confidential information: then set `"confidential_data": true` for it in the factory's `loop.json` and start the loop where each agent's commercial login is, such as `CLAUDE_CONFIG_DIR=~/.claude-team`.
 
@@ -769,7 +779,7 @@ With `context_connector` set, the plan check now gets the context reader's defin
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/008-context-connector/SPEC.md`](docs/specs/008-context-connector/SPEC.md), [`docs/specs/008-context-connector/TASKS.md`](docs/specs/008-context-connector/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -811,7 +821,7 @@ A new machine key in the factory's `loop.json`, `state_sink_command`, is a comma
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, or set `state_sink_command` in the factory's `loop.json` to send each issue run's state off the machine. Restart the loop to take it.
 
@@ -833,7 +843,7 @@ A new `claim_command` in `loop.json`, empty by default, is asked once per issue 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless several machines share a repo; then set claim_command in loop.json
 
@@ -845,7 +855,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing. A run near its cap now ends closer to it, so an issue that used to finish just over `max_issue_tokens` may block instead; raise the cap if that happens often.
 
@@ -901,7 +911,7 @@ On every round, from the first, the loop's reviewer writes a `CONFLICT:` line qu
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which statement holds: take `loop:blocked` off and put `loop-ready` back.
 
@@ -973,7 +983,7 @@ With `auto_merge` on, `loop.py review` no longer merges a pull request that chan
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless `auto_merge` is on. If it is, add `"hold_paths"` for any paths a person should always merge, and expect any pull request on a base with `security/VERSION` that touches `security/`, workflows or `CODEOWNERS` to wait for you.
 
@@ -983,7 +993,7 @@ After Shape, a reader now checks every plan against itself: a step against the p
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -995,7 +1005,7 @@ Outside caller mode, every agent the loop starts, the build, the tester and the 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless a project's tests, run by a build agent in its own shell, check for uncommitted changes inside a submodule: the agent's git won't show them, so run those tests through `test_command`, which the loop runs without these settings.
 
@@ -1005,7 +1015,7 @@ From round 2, the loop's reviewer gets its own review of the round before, quote
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. An issue blocked this way goes back on the loop once you've said in the ticket which finding holds: take `loop:blocked` off and put `loop-ready` back.
 
@@ -1015,7 +1025,7 @@ In the default sandbox, a project's `test_command`, `generate_command` and `setu
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if a project's `setup_command` starts a server or daemon that its `test_command` uses, move the start into `test_command`: the loop now ends it when `setup_command` returns.
 
@@ -1055,7 +1065,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/kiro_guard.py`](.cl
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing to take it. To run one issue in a container, use `python3 scripts/loop.py run-one --issue N`.
 
@@ -1065,7 +1075,7 @@ A caller project's commands could read every `sysctl`, process listings included
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless a caller project's tests read a `sysctl` or use a semaphore off these lists: a failing command's output names what was refused.
 
@@ -1115,7 +1125,7 @@ Measured on Claude Code 2.1.336: the sandbox block the loop passes a caller proj
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -1125,7 +1135,7 @@ Claude Code's sandbox lets a shell send Apple events and Launch Services open re
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless an agent of the loop's needs Apple events, which it now can't have. Restart the loop to take it.
 
@@ -1159,7 +1169,7 @@ A process that a caller project's build or tester agent's shell starts with `set
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. A caller project's loop picks it up when it restarts.
 
@@ -1167,7 +1177,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 With `step_back` on, when the reviews of two rounds in a row say FIX, the step-back reader runs once more before the next build, once a run. It gets the ticket, the plan, the branch's diff and both reviews, answers whether the approach itself is the problem in `.loop/issue-N/step-back-round-<round>.md`, and ends `VERDICT: CONTINUE` or `VERDICT: REPLAN`. A REPLAN plans again with the answer as evidence, keeping the plan so far as `plan-<round>.md`; the branch keeps its work and the next build is told it may undo what the new plan doesn't need. A run replans for a step-back once in total. Its `STEPBACK` line names the round, its history entry is `{"at": <round>, "verdict": ...}`, and the pull request quotes it after the plan-time one. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. It runs wherever `step_back` is already on.
 
@@ -1177,7 +1187,7 @@ A process a caller project's `test_command`, `setup_command` or `generate_comman
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. A caller project's loop picks it up when it restarts.
 
@@ -1185,7 +1195,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 With `step_back: true` in the factory's `loop.json`, a second reader steps back from each issue's plan after Shape and before the first build. It answers five questions in `.loop/issue-N/step-back.md` (problem or symptom, what the repo already has, what it touches outside the Scope, another approach, what a person would ask) and ends `VERDICT: PROCEED` or `VERDICT: REPLAN`. A REPLAN plans once more with the answer as evidence, keeping the first plan as `plan-1.md`. The answer reaches the build and review prompts as quoted notes, and the pull request gets a `## Step back` section. It never blocks an issue: a step-back that fails, gives no verdict or goes over the budget is logged and the run goes on. `step_back_agent` names the reader, `reader_agent` when empty. `loop.log` gets a `STEPBACK` line, its usage is under `step-back`, and each `.loop/history.jsonl` line gains `step_back`. Off by default. [SPEC-006](docs/specs/006-step-back/SPEC.md) has the design.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. To try it, set `"step_back": true` in your factory's `loop.json` and restart the loop.
 
@@ -1197,7 +1207,7 @@ A caller project's `test_command`, `generate_command` and `setup_command` now ru
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing, unless a caller's tests need a macOS service or operation off the list: they now fail. Read the lines after `the sandbox refused this command` at the end of the issue's `test-output.txt`, or `setup-output.txt`, and open an issue naming what it was refused.
 
@@ -1219,7 +1229,7 @@ A model rule in `loop.json` can carry `on_fail`, the roles its issues move up to
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless you want it: add `on_fail` to a rule or to the factory's `loop.json` (*Moving up after a failed round* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
 
@@ -1231,7 +1241,7 @@ A repository a command or a build leaves in an issue's worktree, staged as a sub
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing. A project whose build changes files inside a submodule should commit them in the submodule, so the loop stages its new commit.
 
@@ -1243,7 +1253,7 @@ A `model_rules` rule can now match on where a change lands and how big it is, no
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless you want path or size rules: add them to `model_rules` in the factory's `loop.json` (*Models by label, path and size* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)), important paths first, and restart your loops.
 
@@ -1285,7 +1295,7 @@ A new `model_rules` key in the factory's `loop.json` picks each issue's models f
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/model-selection.md`](steering/model-selection.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless you want rules: add `model_rules` to the factory's `loop.json` (*Models by label* in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)) and restart your loops.
 
@@ -1357,7 +1367,7 @@ In the default sandbox, a `test_command`, `generate_command`, `setup_command` or
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** pull it and restart your loops. A project command that writes another checkout, rewrites its worktree's git files, or runs `git worktree add` on the loop's clone now fails with `Operation not permitted`; tests that make worktrees of a repository of their own are unaffected.
 
@@ -1369,7 +1379,7 @@ Under `sandbox_strict`, the loop now looks for a `.git` anywhere below the workt
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** pull it and restart your loops. With `sandbox_strict` on, a worktree holding a nested `.git`, such as a test that makes a repository and moves it in, now blocks its issue and stops the loop's git in that project until a person looks at the clone and its worktrees and deletes `git-tampered` in the project's state folder.
 
@@ -1381,7 +1391,7 @@ Under `sandbox_strict`, while `git-tampered` is in a project's state folder, `ru
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing; sandbox_strict is off unless you turned it on.
 
@@ -1414,7 +1424,7 @@ After a caller's command or a `sandbox_strict` one ends, the loop now kills the 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless an issue's step fails with code 125 and an `ERROR` line saying its session couldn't be confirmed empty: look at what that command left running, end it, then stop and start the loop so its git runs in that worktree again.
 
@@ -1426,7 +1436,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a caller project's `worktree_dir` is on an external or older disk formatted HFS+ or ExFAT: move it to an APFS disk, or `run` won't start that project.
 
@@ -1438,7 +1448,7 @@ In the default sandbox, a project's `test_command`, `generate_command`, `setup_c
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a project's command writes one of those paths under the factory on purpose, such as a test that runs `git config` in the factory's own worktree: it now gets Operation not permitted. A `sandbox_allow` naming `.claude/settings.local.json` now lets it be read, not written. Pull it and restart your loops.
 
@@ -1469,7 +1479,7 @@ Under `sandbox_strict`, a project's `test_command`, `generate_command`, `setup_c
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a strict project's commands use `open`, `launchctl`, tmux, the keychain or preference writes: they now fail there. Pull it and restart your loops.
 
@@ -1479,7 +1489,7 @@ The loop's own state folder, `.loop/` under the factory's root, is now denied to
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a project's test, setup, generate or app command reads or writes .loop/ on purpose; that command now gets Operation not permitted.
 
@@ -1491,7 +1501,7 @@ With `app_browser_command` set, the evaluator now runs with `--tools ""`, so it 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. After you update, run one evaluator with a real `claude` and check that `--restricted --tools ""` still loads the browser server and its tools.
 
@@ -1503,7 +1513,7 @@ With `app_browser_command` set, an issue with no `## Acceptance Criteria` sectio
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing. With `app_browser_command` set, an issue with no `## Acceptance Criteria` is now blocked when the loop takes it; add the section and put the ready label back.
 
@@ -1527,7 +1537,7 @@ When the evaluator's session ends, in a project that isn't a caller, the only ki
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1555,7 +1565,7 @@ With `app_browser_command` set, the pull request the loop opens carries the eval
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1623,7 +1633,7 @@ A new key, `app_browser_command`, names an installed Playwright MCP server, such
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** to turn it on, install the server and its browser (`npm i -g @playwright/mcp`, then `npx playwright install chromium`), and set `"app_browser_command": "playwright-mcp"` beside a project's `app_command` and `app_url` under `"projects"` in the factory's `loop.json`. Use the installed command, never `npx @playwright/mcp`.
 
@@ -1694,7 +1704,7 @@ Under `sandbox_strict`, a project's `test_command`, `generate_command` and `setu
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing unless a project with `sandbox_strict` on has a test or build that makes a git repository inside its worktree. That now fails with `Operation not permitted`, so make it under `$TMPDIR` instead.
 
@@ -1716,7 +1726,7 @@ Under `sandbox_strict`, a project's `test_command`, `setup_command` and `generat
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1728,7 +1738,7 @@ Under `sandbox_strict`, a worktree index the loop refuses now writes `git-tamper
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1748,7 +1758,7 @@ Under `sandbox_strict`, before any git of the loop's that reads or writes a work
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1802,7 +1812,7 @@ Every `claude` agent the loop starts turns off each plugin the factory's [`.clau
 
 **Controls:** AC-5, SA-9
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), `CHANGELOG.md`.
 
 **Do:** restart a running loop, so its agents start with the new settings.
 
@@ -1812,7 +1822,7 @@ When GitHub doesn't take a block's label changes or its comment, the loop now tr
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** if the loop is running, run python3 scripts/loop.py stop, then start it again.
 
@@ -1824,7 +1834,7 @@ Where Claude Code's sandbox can't start, a caller project's `ERROR` line now say
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** restart a running loop to take it.
 
@@ -1846,7 +1856,7 @@ A loop pull request's Tests section now leads with how many tests passed, failed
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing
 
@@ -1858,7 +1868,7 @@ When a bug's first build ends its reply with `Diagnosis unresolved:`, the loop n
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** Nothing. If the loop is running, restart it so it runs this version: `python3 scripts/loop.py stop`, then start it as you did.
 
@@ -1878,7 +1888,7 @@ With `network_allow` set, `run`, `--dry-run` included, now checks before it take
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** On a machine whose loop now stops with this `ERROR`, set `network_allow` to `null` in `loop.json`, which leaves containment to the outer sandbox or container, then restart the loop.
 
@@ -1890,7 +1900,7 @@ Before it takes anything, `run`, `--dry-run`, `--once` and `--issue` included, l
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), `CHANGELOG.md`.
 
 **Do:** A copy or project without the two labels now has to create them, with the `gh label create` command the `ERROR` line names, before `run` takes anything. If the loop is running, restart it so it runs this version: `python3 scripts/loop.py stop`, then start it as you did.
 
@@ -1932,7 +1942,7 @@ On an issue labelled `bug`, the loop's planner now writes a `## Diagnosis` secti
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** Nothing. To use it, label a bug's issue `bug` before you put it on the loop. If the loop is running, restart it so it runs this version: `python3 scripts/loop.py stop`, then start it as you did.
 
@@ -1964,7 +1974,7 @@ Under `sandbox_strict`, a project's `test_command`, `generate_command` and `setu
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** Nothing, unless a strict project's own commits relied on its git hooks: the loop's commits there now skip them.
 
@@ -2040,7 +2050,7 @@ A project with `sandbox_strict` on no longer runs its `test_command`, `generate_
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** a project with `sandbox_strict` on now needs the sandbox to start, or the loop stops: run its loop on a Mac with `sandbox_commands` true, outside any other sandbox.
 
@@ -2052,7 +2062,7 @@ A project's `sandbox_allow` of `.gitconfig` now also points `GIT_CONFIG_GLOBAL` 
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless a project's `sandbox_allow` names `.gitconfig` or `.config/git`: its commands now get that git config.
 
@@ -2064,7 +2074,7 @@ A new machine key, `sandbox_strict`, turns on a deny-by-default sandbox for writ
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing unless you want it. To try it, set `"sandbox_strict": true` under `"projects"` for one project in the factory's `loop.json`. First, list in `sandbox_write_allow` the caches its commands write outside the worktree, for example `"sandbox_write_allow": ["~/.npm", "~/.cache/uv"]`. Leave `sandbox_network` at `"any"` until you know what its `setup_command` fetches.
 
@@ -2124,7 +2134,7 @@ A new machine key, `sandbox_allow`, lets a project's `test_command`, `generate_c
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/decisions.md`](steering/decisions.md), [`tests/test_steering.py`](tests/test_steering.py), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/decisions.md`](steering/decisions.md), [`tests/test_steering.py`](tests/test_steering.py), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless a project's commands need `~/.npmrc` or another denied path: add `"sandbox_allow": [".npmrc"]` under its `"projects"` entry in the factory's `loop.json`.
 
@@ -2136,7 +2146,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if the loop now stops with an `agent_env` or `sandbox_commands` `ERROR`, fix that value in the factory's `loop.json`. If it warns about a provider setting your agents need, add its name to `agent_env`.
 
@@ -2274,7 +2284,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`.claude/hooks/guard.py`](.claude/
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if a caller project's `reader_agent` or `review_agent` is `codex` or another command, set it to `claude` or a text-only `ollama:<model>` in its entry under `"projects"` in the factory's `loop.json`. Until you do, `run` refuses it.
 
@@ -2286,7 +2296,7 @@ A caller project's `test_command`, `setup_command` and `generate_command` now wr
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing for a project that isn't a caller. A caller's tests that need a terminal, the keychain or a socket outside their own folders now fail; that's the change. For a caller project whose commands need a tool outside the default folders, add its folder to `caller_read_allow`, and anything they must write outside the worktree to `caller_write_allow`, in its entry under `"projects"` in the factory's `loop.json`.
 
@@ -2390,7 +2400,7 @@ A caller project's `test_command`, `setup_command`, `generate_command`, `test_ti
 
 **Needs:** 2026-11-16: A caller's build is held to its worktree; 2026-11-13: Caller projects hold outside work for a person; 2026-11-12: The loop's own commands run in a sandbox on a Mac
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if a project under `"projects"` in your `loop.json` has `"caller": true`, copy its `test_command`, and any `setup_command`, `generate_command`, `test_timeout` and `base` it needs, from its own `loop.json` into that entry, and check `sandbox_commands` isn't `false` for it. Until you do, `run` refuses it.
 
@@ -2512,7 +2522,7 @@ Files: [`examples/mods/factory-floor/hooks/pane.test.ts`](examples/mods/factory-
 
 While it's idle, the loop now looks up each blocked issue on GitHub and marks its row `skipped`, with the note `issue closed while blocked` and a `CLEANUP` line in the log, once the issue is closed, for example after a person merges the loop's commit by hand. An issue still open is looked up again after an hour, a failed lookup leaves the row blocked, and the `loop:blocked` label stays on the issue.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -2554,7 +2564,7 @@ The loop now stops a `claude` build or tester that streams its events (the defau
 
 **Needs:** 2026-10-22: Loop token budget per issue; 2026-10-22: Loop records each issue's usage
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing
 
@@ -2622,7 +2632,7 @@ When the loop merges its base into a pull request to keep both sets of [`CHANGEL
 
 **Needs:** 2026-10-31: Loop merges CHANGELOG.md conflicts
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -2824,7 +2834,7 @@ The sandbox around `test_command`, `generate_command` and `setup_command` now de
 
 **Needs:** 2026-11-12: The loop's own commands run in a sandbox on a Mac
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** restart the loop. A project whose tests rely on `~/.gitconfig`, say for `user.name` when they commit, sets it in the tests' own setup or through `GIT_AUTHOR_NAME` and `GIT_COMMITTER_NAME`.
 
@@ -2834,7 +2844,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Needs:** 2026-11-08: The docs and pictures call it Sanvio Factory; 2026-10-23: Project loop.json sets project keys only; 2026-10-15: The loop works several issues at once; 2026-10-14: The loop checks whose issue it builds from
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/003-factory-interface/TASKS.md`](docs/specs/003-factory-interface/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/003-factory-interface/TASKS.md`](docs/specs/003-factory-interface/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -2844,7 +2854,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Needs:** 2026-11-12: The loop's own commands run in a sandbox on a Mac
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** if a project's own `loop.json` sets `"sandbox_commands": false`, take it out and put it in the factory's `loop.json` as `"projects": {"<folder>": {"sandbox_commands": false}}`, or the loop refuses that project. Then restart the loop.
 
@@ -2870,7 +2880,7 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`tests/test_re
 
 **Needs:** 2026-11-08: The loop takes a round on an open pull request; 2026-10-31: Loop merges CHANGELOG.md conflicts; 2026-10-15: The loop works several issues at once
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`factories/README.md`](factories/README.md), [`docs/specs/003-factory-interface/TASKS.md`](docs/specs/003-factory-interface/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`factories/README.md`](factories/README.md), [`docs/specs/003-factory-interface/TASKS.md`](docs/specs/003-factory-interface/TASKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
@@ -2912,7 +2922,7 @@ A merge GitHub refuses is now tried again on the same head and base once the pul
 
 **Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-11-09: Review pull requests that carry a label
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing.
 
@@ -3009,7 +3019,7 @@ value other than `true` or `false` stops the run with an `ERROR` line before any
 
 **Needs:** 2026-11-11: The loop's agents get no tokens, and the guard fails closed for them; 2026-10-31: Loop merges CHANGELOG.md conflicts; 2026-10-31: Tests written first; 2026-10-30: Loop setup command; 2026-10-30: Generated files in the loop's commit; 2026-10-14: The loop checks whose issue it builds from
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** a project whose tests need one of the denied paths sets `"sandbox_commands": false` in its
 `loop.json`. For the factory's own tests, set it in the factory's `loop.json`.
@@ -3534,7 +3544,7 @@ keys. A project's own `loop.json` that sets one is refused.
 
 **Needs:** 2026-10-13: loop.py review
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. To use it, set `review_label` in the factory's `loop.json`,
 plus `label_own_prs: true` if you want the loop's own pull requests labelled,
@@ -3686,7 +3696,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 A new loop setting, `builder_runs_tests`, off by default. Turned on, a `claude` build agent may run the project's `test_command` inside its round and is asked to fix what fails before it finishes, instead of learning about a failure only in the next round. Nothing else it may run changes, and the loop still runs the tests and the review after it. On a local model it took fewer rounds and about a quarter less time for the same eval scores.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing. To try it, add `"builder_runs_tests": true` to `loop.json`.
 
@@ -3908,7 +3918,7 @@ Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_da
 ## 2026-11-02: Time per step
 
 Each issue's row in `.loop/status.json` now records how long the current run spent on each step: `step_started` says when the current step began, and `step_seconds` holds the whole seconds per step, with rounds summed. It covers the current run only, and `loop.log` and `.loop/history.jsonl` are unchanged.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
 
 **Do:** nothing. A running loop picks it up when it's next started.
 
@@ -3971,7 +3981,7 @@ Files: [`examples/mods/loop-pane/hooks/logic.ts`](examples/mods/loop-pane/hooks/
 ## 2026-10-31: Loop merges CHANGELOG.md conflicts
 
 When a loop pull request stops merging only because `CHANGELOG.md` gained entries on its base, the idle loop merges the base in, keeps both sets of entries with the branch's on top, runs the tests, and pushes the merge if they pass, without a force. Any other conflict, an edited entry, a commit the loop didn't push or a worktree with changes logs an `UPDATE kept:` line and changes nothing. Failing tests push nothing and get one comment on the pull request, and each commit of the base is tried once per issue.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** restart the loop to use it: `python3 scripts/loop.py stop`, then start it again. It needs git 2.38 or later.
 
@@ -3999,14 +4009,14 @@ Files: [`examples/mods/loop-pane/hooks/register.tsx`](examples/mods/loop-pane/ho
 ## 2026-10-31: Tester writes new files only
 
 With `test_first` on, the tester may only add new files: [`scripts/loop.py`](scripts/loop.py) blocks the issue if it changes or deletes a file that already existed. The planner now leaves those tests out of its plan, and the build can change any existing test file.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing.
 
 ## 2026-10-31: Tests written first
 
 With `test_first` on, a separate agent writes failing tests after the planner and before round 1, in a commit of their own, and the build has to make them pass without changing them. [`scripts/loop.py`](scripts/loop.py) blocks the issue if the tester changes nothing, changes a path outside `test_paths` or a lockfile, or its tests already pass, and if a build changes or deletes one of its files.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing to leave it off. To turn it on, set "test_first": true in loop.json.
 
@@ -4034,21 +4044,21 @@ Files: [`skills/check-starter/SKILL.md`](skills/check-starter/SKILL.md), [`skill
 ## 2026-10-30: Loop plans carry the ticket's exact content
 
 The loop's planner is now told that the build agent gets only the plan, so what a ticket gives exactly, such as a table's rows, paths, command text or required wording, goes in the plan word for word and marked as content. The 40-line limit now covers only the planner's own words. The ticket's wording now reaches the agent that writes files, as the planner's copy, with no cap on its length.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** a running loop needs `python3 scripts/loop.py stop`, then starting again, to pick this up.
 
 ## 2026-10-30: Loop setup command
 
 `setup_command`, in the harness's `loop.json` or a project's own, runs once per worktree before the planner, such as `npm ci`, with the same environment and timeout as `test_command`. If it fails or times out, the issue blocks and its output stays on this machine, in `.loop/issue-N/setup-output.txt`. If it leaves anything git would commit, the issue blocks and the comment names the paths. On a branch that already has the loop's commits and no record of setup, it doesn't run. Empty, the default, runs nothing. It runs with no approval, so use a locked install.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** nothing, unless a project wants its packages installed before the agents start: then set `setup_command`. A running loop needs `python3 scripts/loop.py stop`, then starting again, to pick this up.
 
 ## 2026-10-30: Loop holds tickets that name the same file
 
 With `max_workers` above 1, the loop no longer starts an issue whose ticket names, in backticks under Scope **In**, a file or folder that a running issue's ticket named. `CHANGELOG.md` doesn't count, since nearly every ticket names it. It logs `#13 HELD waits on #12 for src/app/main.py` once, shows `waiting_on` and `held_path` on the issue's queue row, and starts it once that worker ends. Ready issues that don't overlap still start, and a `--dry-run` with more than one worker prints a `HELD` line for each issue that overlaps its pick. A ticket that names no path runs as it did. The loop only knows what tickets name, not what else an agent edits.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`steering/tickets.md`](steering/tickets.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** name exact files in backticks in a ticket's Scope **In**, with folders as `dir/` or `a/b`. A running loop needs `python3 scripts/loop.py stop`, then starting again, to pick this up.
 
@@ -4111,7 +4121,7 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/check_mod_versions.py`](s
 ## 2026-10-30: Dependencies met on a non-default base
 
 A dependency now counts as met when a merged pull request into `base` says in its body that it closes it, because GitHub fills in the closing references only for the default branch. The loop reads the 200 most recently opened pull requests merged into `base`, so an older dependency is refused until someone takes the `Depends on` line out.
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 **Do:** restart a running loop (`python3 scripts/loop.py stop`, then start it again) to use it.
 
@@ -4478,7 +4488,7 @@ in your `loop.json` names `--output-format`, the loop keeps your format, and you
 Take the flag out to get them. One that names `stream-json` also needs `--verbose`, or `claude`
 exits at once with `requires --verbose`.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
 
 **Do:** if a loop is running, stop it the way [`skills/loop-control/`](skills/loop-control/) (*Stop it*) says, so no issue
 is picked straight back up, then start it again. A running loop keeps the old code until then.
@@ -4728,7 +4738,7 @@ ended, its outcome, rounds, each round's test result and verdict, its tokens and
 agent and reviewer ran. Numbers and labels only, no titles or review text, and lines are never
 changed. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) says what each key holds.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md).
 
 **Do:** nothing. The file starts with the next run that ends.
 
@@ -4965,7 +4975,7 @@ overshoot. Relabelling the issue starts a fresh budget. Only runs that report
 tokens count, and the loop warns at start-up about each agent that doesn't. The
 default is `0`, no budget, so nothing changes until you set it.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
 
 **Do:** nothing. To use it, set `max_issue_tokens` in `loop.json`. Pick the number from what your
 issues already use, which `python3 scripts/token_report.py` shows: cache reads count, and they are most of
@@ -4983,7 +4993,7 @@ blocks if git can't list them. A team that lets the agent install sets `"allow_l
 `ERROR` when `run` starts. A manifest edited alone isn't caught, so `uv` and
 `cargo` test commands should pass `--locked`.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
 
 **Do:** nothing, unless your loop lets the agent install: then set
 `"allow_lockfile_changes": true` in its `loop.json`.
@@ -4997,7 +5007,7 @@ and the review again up to `max_rounds`. This reverses the fourth criterion of
 base is still blocked as before, and a resumed branch's first round still goes
 to review.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`CHANGELOG.md`](CHANGELOG.md)
 
 **Do:** nothing.
 
@@ -5010,7 +5020,7 @@ table on the pull request, and in one sentence on a block comment. A run that
 reports nothing is `null` and "not reported", never 0. The dollar figure is
 Claude Code's estimate at API prices.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`CHANGELOG.md`](CHANGELOG.md)
 
 **Do:** nothing. A tool that reads `loop.log` line by line will now see `USAGE` lines.
 
@@ -5041,7 +5051,7 @@ outside [`projects/`](projects/), one that isn't its own clone, a clone off GitH
 `loop.json` without `test_command` gets one `ERROR` line, and the loop exits 1
 before it takes anything.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md),
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md),
 [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
 
 **Do:** nothing. Without `--project` the loop works the harness, as before. To
@@ -5176,7 +5186,7 @@ when [`scripts/loop.py`](scripts/loop.py) has changed on disk since it started, 
 doesn't leave it quietly running the old code. It only logs: it doesn't stop or
 reload itself.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** stop the loop and start it again after pulling a change to [`scripts/loop.py`](scripts/loop.py).
 
@@ -5213,7 +5223,7 @@ agents' text can't ping anyone. A description that would pass GitHub's limit
 cuts the plan first, then the review, and says where the full file is. Before
 this, it said `Closes #N` and pointed at `.loop/` on the machine that ran it.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing.
 
@@ -5241,7 +5251,7 @@ job stops the run before it takes an issue. In `loop.py review`, an
 Anything a planner edits is now thrown away, as a reviewer's edits already
 were. Command lines work as before.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing.
 
@@ -5294,7 +5304,7 @@ closed counts as met, as before. One closed by hand, so its work never reached
 the base branch, now blocks the issue that depends on it straight away, with a
 comment saying how to unblock it, instead of failing round after round.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing.
 
@@ -5394,7 +5404,7 @@ same way `reader_agent` is, and for `review` it has to be `claude`. Planning
 stays with `reader_agent`. Empty, the default, means `reader_agent` reviews as
 before.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing.
 
@@ -5507,7 +5517,7 @@ Every worker runs its own agent sessions, so usage grows with the number of
 workers. Closing the loop's terminal or tmux session, or a `kill`, now ends the
 run as a Ctrl-C does: its agents are stopped, not left working.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`README.md`](README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`README.md`](README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
 
 **Do:** restart a running loop to pick it up. To work more than one issue at
 once, set `"max_workers"` in `loop.json`.
@@ -5586,7 +5596,7 @@ kept and logged once as `KEPT`. An open pull request, a blocked issue, or a
 pull request GitHub can't be asked about leaves everything as it was. Remote branches, `review-pr-N` checkouts and
 `.loop/issue-N/` stay.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** nothing
 
@@ -5705,7 +5715,7 @@ stranger's checkout. The posted comment opens with a line saying an agent
 wrote it from the pull request's own text, and an `@` in the report no longer
 mentions anyone. The issue loop still takes any agent command.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)
 
 **Do:** if `loop.json` sets `reader_agent` to anything but a `claude` command,
 review mode stops reviewing: point it at `claude`, or run review elsewhere.
@@ -5839,7 +5849,7 @@ once, the agent can read the checkout and nothing else, and it never
 approves, merges or pushes. It shares the loop's lock, log, status file and
 stop file.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md)
 
 **Do:** nothing, or start `loop.py review` on the machine the loop runs on, in a clone of its own if `run` is working the first.
 

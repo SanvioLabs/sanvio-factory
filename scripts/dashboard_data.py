@@ -182,8 +182,8 @@
                      have one, to 4 places, null when none has; cost_left_out, how many of its runs have no cost,
                      so a cost that leaves runs out says so; cost_per_merged_pr, cost_usd over merged to 4
                      places, null when merged is 0 or cost_usd is null; first_round_pass, the share of runs whose
-                     first test and first verdict are "passed" and "PASS", to 2 places; and stepped_up, how many
-                     runs have a whole number for stepped_up_at. The section's own cost_left_out counts the runs,
+                     first test is "passed", or "skipped" with an empty test_command, and first verdict "PASS", to
+                     2 places; and stepped_up, how many runs have a whole number for stepped_up_at. The section's own cost_left_out counts the runs,
                      under any rule, with no cost. It reads the same gh list loop_rework does, asked for once. Why
                      values: "no run history", "unreadable", and "gh failed", never a merged count that leaves
                      pull requests out. It prints rule names and counts, no title, branch name or login
@@ -1237,7 +1237,8 @@ def loop_rules(root, since, prs):
         won = sum(1 for issue, last in latest.items() if last == name and issue in merged)
         priced = [cost for cost in (number(line.get("cost_usd")) for line in mine) if cost is not None]
         cost = round(sum(priced), 4) if priced else None
-        passed = sum(1 for line in mine if first(line.get("tests")) == "passed" and first(line.get("verdicts")) == "PASS")
+        passed = sum(1 for line in mine
+                     if first(line.get("tests")) in ("passed", "skipped") and first(line.get("verdicts")) == "PASS")
         rows.append({"rule": name, "runs": len(mine), "issues": len(issues), "merged": won, "cost_usd": cost,
                      "cost_left_out": len(mine) - len(priced),
                      "cost_per_merged_pr": round(cost / won, 4) if won and cost is not None else None,
