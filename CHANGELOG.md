@@ -48,13 +48,23 @@ The whole suite now runs on Windows. Text is read and written as UTF-8, paths co
 
 Fixes for Windows itself. In [`.claude/hooks/guard.py`](.claude/hooks/guard.py): a loop agent's shell command naming the factory's private folders by a drive path (`C:\...` or `/c/...`) is now refused there, as it already was on macOS and Linux, and a held build may name Git bash's `/dev/null` and `/tmp`, which it refused. In [`scripts/loop.py`](scripts/loop.py), a command the loop runs with a time limit, such as `test_command`, a state sink or `claim_command`, now has its whole process tree ended when the limit passes; on Windows only `cmd.exe` was ended and the loop then waited on its children, so the limit wasn't kept. And the unattended marker refuses a link already at its path on Windows too, where creating the file followed a dangling link and made its target. [`examples/eval-adapters/label-and-wait.py`](examples/eval-adapters/label-and-wait.py) starts `gh` through `SANVIO_GH_STANDIN` too. And [`scripts/windows_suite.py`](scripts/windows_suite.py) runs a test class of more than 150 tests in pieces of its own by test name, since `test_loop`'s `TestAPass` alone ran past a piece's timeout on Windows.
 
-**Needs:** 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN; 2026-12-17: The Windows suite's summary shows on Windows; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-16: The whole suite runs on Windows in CI
+**Needs:** 2026-12-17: A Windows path in an agent's command line keeps its backslashes; 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN; 2026-12-17: The Windows suite's summary shows on Windows; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-16: The whole suite runs on Windows in CI
 
 **Controls:** AC-5, AU-9, CM-3, SA-9
 
 Files: [`tests/stand_ins.py`](tests/stand_ins.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/windows_suite.py`](scripts/windows_suite.py), [`tests/test_stand_ins.py`](tests/test_stand_ins.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`examples/eval-adapters/label-and-wait.py`](examples/eval-adapters/label-and-wait.py), the scripts under [`scripts/`](scripts/) and the tests under [`tests/`](tests/) that read or write text or start a program, `CHANGELOG.md`.
 
 **Do:** if your copy skips starter tests on Windows with a list of its own, delete it once this is in. A test of your own that installs a stand-in `gh` passes its test: `stand_ins.install(folder, "gh", source, test=self)`.
+
+## 2026-12-17: A Windows path in an agent's command line keeps its backslashes
+
+On Windows, a command line in [`loop.json`](loop.json), such as `"agent": "\"C:\\Program Files\\Claude\\claude.exe\" -p"`, is now split the way Windows reads it: the backslashes stay, and the quotes around a word come off. Before, it was split by POSIX rules, which read each backslash as an escape, so `C:\tools\claude.exe` became `C:toolsclaude.exe` and the agent couldn't start. The same goes for `claim_command`. And `claude.exe` or `claude.cmd` is now recognised as claude on Windows, so it gets claude's guard, settings, output format and account check, where before it was treated as some other tool. Nothing changes on macOS or Linux.
+
+**Needs:** 2026-11-11: The loop's files and guard on Windows; 2026-12-05: A project can be marked confidential
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
+
+**Do:** nothing. On Windows, a `claude` installed with npm still has to be named `claude.cmd` in a command line: Windows finds a bare name only when it's an `.exe`.
 
 ## 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN
 

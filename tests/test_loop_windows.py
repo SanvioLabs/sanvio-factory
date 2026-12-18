@@ -215,23 +215,6 @@ class AgentStart(Folder):
         self.assertNotIn("creationflags", kwargs)
 
 
-class ProgramName(unittest.TestCase):
-    """On Windows claude runs as claude.exe, or as npm's claude.cmd, and is still the claude the loop confines."""
-
-    def test_on_windows_claude_exe_and_claude_cmd_are_claude_in_any_case(self):
-        with mock.patch.object(loop, "on_windows", return_value=True):
-            for word in (r"C:\Tools\claude.exe", "claude.cmd", "CLAUDE.EXE", "claude.bat", "claude"):
-                self.assertEqual(loop.program(word), "claude", word)
-            self.assertEqual(loop.program("claude.py"), "claude.py")
-            self.assertEqual(loop.confined(["claude.exe", "-p"])[:2], ["claude.exe", "-p"])
-
-    def test_elsewhere_the_name_is_taken_as_it_is(self):
-        with mock.patch.object(loop, "on_windows", return_value=False):
-            self.assertEqual(loop.program("/usr/local/bin/claude"), "claude")
-            self.assertEqual(loop.program("claude.exe"), "claude.exe")
-            self.assertIsNone(loop.confined(["claude.exe", "-p"]))
-
-
 class KillTree(unittest.TestCase):
     def test_on_windows_taskkill_ends_the_tree_and_killpg_is_never_called(self):
         proc = types.SimpleNamespace(pid=4242)
@@ -731,26 +714,43 @@ class RealWindows(unittest.TestCase):
                 child.kill()
 
 
+
+class Commands(unittest.TestCase):
+    """A command line from loop.json, split and named the way Windows runs it (#1063)."""
+
+    def test_on_windows_a_command_keeps_its_backslashes_and_loses_its_quotes(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertEqual(loop.split_command('"C:\\Program Files\\Claude\\claude.exe" -p --model x'),
+                             ["C:\\Program Files\\Claude\\claude.exe", "-p", "--model", "x"])
+            self.assertEqual(loop.split_command("C:\\tools\\agent.exe -p"), ["C:\\tools\\agent.exe", "-p"])
+
+    def test_on_posix_a_command_splits_as_a_shell_would(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.split_command("claude -p --allowedTools 'Bash(git diff:*)'"),
+                             ["claude", "-p", "--allowedTools", "Bash(git diff:*)"])
+
+    def test_on_windows_claude_exe_and_claude_cmd_are_claude(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            for word in ("claude", "claude.exe", "C:\\bin\\Claude.EXE", "C:\\npm\\claude.cmd"):
+                self.assertEqual(loop.tool_name(word), "claude", word)
+            self.assertEqual(loop.tool_name("C:\\bin\\claude.py"), "claude.py")
+            self.assertEqual(loop.tool_name("git.exe"), "git")
+
+    def test_on_posix_a_name_is_its_last_path_part_as_it_was(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.tool_name("/usr/local/bin/claude"), "claude")
+            self.assertEqual(loop.tool_name("claude.exe"), "claude.exe")
+
+    def test_a_windows_command_line_agent_is_run_as_written(self):
+        cfg = dict(loop.DEFAULTS, agent='"C:\\Program Files\\Claude\\claude.exe" -p')
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            argv, why = loop.command(cfg, "agent")
+            self.assertIsNone(why)
+            self.assertEqual(argv, ["C:\\Program Files\\Claude\\claude.exe", "-p"])
+            self.assertEqual(loop.command_name(cfg["agent"]), "claude")
+
 if __name__ == "__main__":
     unittest.main()
-
-
-class SplitCommand(unittest.TestCase):
-    """A command line in loop.json keeps the \\ of a Windows path on Windows, and splits as POSIX does elsewhere."""
-
-    def test_a_windows_path_keeps_its_backslashes(self):
-        line = r"C:\hostedtoolcache\Python\python.exe D:\a\bin\agent --flag"
-        self.assertEqual(loop.split_command(line, windows=True),
-                         [r"C:\hostedtoolcache\Python\python.exe", r"D:\a\bin\agent", "--flag"])
-        self.assertEqual(loop.program(loop.split_command(r"C:\Users\me\bin\claude.exe -p", windows=True)[0])
-                         if os.name == "nt" else "claude", "claude")
-
-    def test_a_quoted_path_with_a_space_is_one_word(self):
-        self.assertEqual(loop.split_command(r'"C:\Program Files\x\claude.exe" -p', windows=True),
-                         [r"C:\Program Files\x\claude.exe", "-p"])
-
-    def test_elsewhere_it_splits_as_a_posix_shell_does(self):
-        self.assertEqual(loop.split_command(r"echo a\ b 'c d'", windows=False), ["echo", "a b", "c d"])
 
 
 class TokenCommandOnWindows(unittest.TestCase):
