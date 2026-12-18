@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -77,6 +78,37 @@ def clone_status_folder():
     out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                          cwd=ROOT, capture_output=True, text=True, check=True, encoding="utf-8")
     return Path(out.stdout.strip()).parent / ".sanvio" / "tests"
+
+
+class ReplaceRetries(unittest.TestCase):
+    """The status file's replace is tried again after a PermissionError, as Windows gives one while it's open."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import run_tests
+        self.run_tests = run_tests
+
+    def test_a_replace_refused_once_is_tried_again(self):
+        slept = []
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=[PermissionError(13, "in use"), None]) as rep:
+            self.run_tests.replace("a", "b", sleep=slept.append)
+        self.assertEqual(rep.call_count, 2)
+        self.assertEqual(slept, [self.run_tests.REPLACE_WAIT])
+
+    def test_a_replace_refused_every_time_raises_after_the_last_try(self):
+        slept = []
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=PermissionError(13, "in use")) as rep:
+            with self.assertRaises(PermissionError):
+                self.run_tests.replace("a", "b", sleep=slept.append)
+        self.assertEqual(rep.call_count, self.run_tests.REPLACE_TRIES)
+        self.assertEqual(len(slept), self.run_tests.REPLACE_TRIES - 1)
+
+    def test_another_error_is_raised_at_once(self):
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=FileNotFoundError(2, "gone")) as rep:
+            with self.assertRaises(FileNotFoundError):
+                self.run_tests.replace("a", "b", sleep=lambda _: None)
+        self.assertEqual(rep.call_count, 1)
 
 
 class RunTests(unittest.TestCase):
@@ -233,6 +265,8 @@ class RunTests(unittest.TestCase):
                 try:
                     text = path.read_text(encoding="utf-8")
                 except FileNotFoundError:
+                    continue
+                except PermissionError:  # Windows, as the next status is swapped in: not readable for that moment
                     continue
                 status = json.loads(text)  # a half-written file fails here
                 if status["state"] == "running" and status["ran"] == 1:

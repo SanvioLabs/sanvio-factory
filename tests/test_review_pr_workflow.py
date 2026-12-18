@@ -513,6 +513,8 @@ class TheAgentsCommentsStayApart(unittest.TestCase):
 
     def fetch(self, comments, names, head="abc123"):
         """Run the grade job's fetch over `comments`. Returns its result, the reports and the kept comments."""
+        # The fetch starts gh from Python, which on Windows finds only a gh.exe: the real one, never the stand-in.
+        stand_ins.skip_on_windows("gh")
         with tempfile.TemporaryDirectory() as tmp:
             path = fake_gh(tmp, comments, test=self)
             result = run_script(reusable_step(self.FETCH), tmp, PATH=path, FAKE=tmp, RUNNER_TEMP=tmp, REPO="o/r",

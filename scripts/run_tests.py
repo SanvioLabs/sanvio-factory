@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 
 KEEP_DAYS = 30
@@ -86,6 +87,24 @@ def prune(folder, days=KEEP_DAYS):
             continue
 
 
+# On Windows, replacing a file another process has open fails for that moment, as when the factory-floor pane reads
+# this run's status as it's swapped in, so a replace is tried a few times before the run gives up its status file.
+REPLACE_TRIES = 5
+REPLACE_WAIT = 0.05
+
+
+def replace(source, target, sleep=time.sleep):
+    """os.replace, tried again after a PermissionError, up to REPLACE_TRIES times in all."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            sleep(REPLACE_WAIT)
+
+
 class Status:
     """One run's status file. After a failed write it stops trying and says so once."""
 
@@ -133,7 +152,7 @@ class Status:
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.data, f, indent=2)
-                os.replace(tmp, self.path)
+                replace(tmp, self.path)
             except OSError as e:
                 try:
                     os.remove(tmp)
