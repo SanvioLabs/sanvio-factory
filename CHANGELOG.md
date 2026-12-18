@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: The changelog entry is part of every change, whatever the ticket's Scope says
+
+[`AGENTS.md`](AGENTS.md) now says that a change's `CHANGELOG.md` entry, and a folder README's row for a file it adds, are always in scope: a ticket's **Out** can't rule them out, and its **In** doesn't name them, since naming `CHANGELOG.md` would hold the ticket behind every running issue. Before, a ticket saying "every other file is out" and the rule asking for a changelog entry disagreed, and the agent picked one. [`steering/tickets.md`](steering/tickets.md) and the loop-task issue template say the same.
+
+Files: [`AGENTS.md`](AGENTS.md), [`steering/tickets.md`](steering/tickets.md), [`.github/ISSUE_TEMPLATE/loop-task.md`](.github/ISSUE_TEMPLATE/loop-task.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: The Windows suite is a required check
 
 The `suite on windows` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) now fails when a test fails, where before it stayed green and only listed the failures, and it's a required check on `main`, so a pull request, a loop's included, can't merge while the suite fails on Windows. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) has a section, *On Windows*, on what the factory needs there, what doesn't run there and what happens instead.
