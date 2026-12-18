@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: Text files check out with LF on Windows
+
+A clone made with Git for Windows' `core.autocrlf=true` wrote every text file with CRLF, so `sh` stopped on [`.claude/hooks/python.sh`](.claude/hooks/python.sh) and [`.githooks/pre-commit`](.githooks/pre-commit) with `syntax error near unexpected token 'in'`, and git in the dev container listed hundreds of files as changed. A new [`.gitattributes`](.gitattributes) holds `* text=auto eol=lf`, so text files check out with LF whatever `core.autocrlf` says, and binary files are left as they are. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)'s *On Windows* says so.
+
+Files: [`.gitattributes`](.gitattributes), [`tests/test_line_endings.py`](tests/test_line_endings.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** in an existing Windows clone, commit or stash any work of your own, then run `git rm --cached -r -q .` and `git reset --hard`. Elsewhere, nothing.
+
 ## 2026-12-18: The factory dashboard starts a Python that works on Windows
 
 On Windows the factory dashboard ran `python3`, which there is usually the Microsoft Store's alias, so the pane said `Last refresh: the script exited 49`. It now tries `python`, then `python3`, then `py -3` on each read, the same rule as [`.claude/hooks/python.sh`](.claude/hooks/python.sh), and runs [`scripts/dashboard_data.py`](scripts/dashboard_data.py) with the first that is Python 3.9 or newer. With none, the pane says no Python 3.9 or newer was found and to run `python scripts/check_setup.py`. Its hints name `python` there too. Elsewhere it runs `python3` as before.

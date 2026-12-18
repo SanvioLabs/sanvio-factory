@@ -2119,6 +2119,16 @@ every tool call rather than letting it through unchecked.
 `python scripts/check_setup.py` has a `hooks' python` line that says which
 Python the hooks use, or fails.
 
+Text files check out with LF endings on Windows too, whatever `core.autocrlf`
+says: [`.gitattributes`](.gitattributes) sets `* text=auto eol=lf`, and git
+leaves files it finds binary as they are. Git for Windows sets
+`core.autocrlf=true` for the whole machine, which otherwise writes every text
+file with CRLF, and `sh` stops on the shell scripts' CRLF lines, in Git's bash
+and in the Linux dev container alike. A clone made before this rule keeps its
+CRLF files until they're checked out again: once you've pulled the change,
+commit or stash any work of your own, then run `git rm --cached -r -q .` and
+`git reset --hard`.
+
 The loop runs its configured commands, such as `test_command`, in `cmd.exe` on
 Windows, so write them for `cmd.exe`, or run a script with Git's bash. A time
 limit ends everything a command started, not `cmd.exe` alone. Its sessions run
