@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-17: A Windows path in an agent's command line keeps its backslashes
+
+On Windows, a command line in [`loop.json`](loop.json), such as `"agent": "\"C:\\Program Files\\Claude\\claude.exe\" -p"`, is now split the way Windows reads it: the backslashes stay, and the quotes around a word come off. Before, it was split by POSIX rules, which read each backslash as an escape, so `C:\tools\claude.exe` became `C:toolsclaude.exe` and the agent couldn't start. The same goes for `claim_command`. And `claude.exe` or `claude.cmd` is now recognised as claude on Windows, so it gets claude's guard, settings, output format and account check, where before it was treated as some other tool. Nothing changes on macOS or Linux.
+
+**Needs:** 2026-11-11: The loop's files and guard on Windows; 2026-12-05: A project can be marked confidential
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
+
+**Do:** nothing. On Windows, a `claude` installed with npm still has to be named `claude.cmd` in a command line: Windows finds a bare name only when it's an `.exe`.
+
 ## 2026-12-17: A test can stand in for gh with SANVIO_GH_STANDIN
 
 Every `gh` call the scripts in [`scripts/`](scripts/) make now gets its program from one place, `gh_argv()` in [`scripts/loop.py`](scripts/loop.py). Set `SANVIO_GH_STANDIN` to a Python file and each call runs that file on the same Python, with the arguments, environment, working folder, stdin and timeout it always had, so a stand-in for `gh` can work on Windows, where a script named `gh` on `PATH` isn't found. With it unset or empty they run `gh` as before. A file that isn't there fails the call and never falls back to the real `gh`, and [`scripts/check_setup.py`](scripts/check_setup.py) counts `gh` as installed when the file exists. It's for tests and carries the same trust as `PATH`: whoever sets it picks what runs as you. A test now fails if a script starts `gh` any other way. The tests' own stand-ins don't use it yet.

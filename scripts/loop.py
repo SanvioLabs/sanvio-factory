@@ -745,6 +745,31 @@ def on_windows():
     return os.name == "nt"
 
 
+def split_command(text):
+    """A command line from loop.json as a list. On Windows a backslash is part of a path, not an escape, so
+    the line splits without POSIX rules and each word loses the quotes around it: under shlex's POSIX rules,
+    C:\\tools\\claude.exe would become C:toolsclaude.exe."""
+    if not on_windows():
+        return shlex.split(text)
+    words = shlex.split(text, posix=False)
+    return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+
+
+# What Windows runs a bare name as, so claude.exe and claude.cmd are both claude.
+WINDOWS_RUNNABLE = (".exe", ".cmd", ".bat", ".com")
+
+
+def tool_name(word):
+    """The program a command's first word runs, by name: the last part of its path. On Windows, read as a
+    Windows path, in lower case and without .exe, .cmd, .bat or .com, so C:\\bin\\Claude.EXE is claude, as it
+    is everywhere else, and gets claude's guard, settings and output format."""
+    if not on_windows():
+        return Path(word).name
+    from pathlib import PureWindowsPath
+    stem, ext = os.path.splitext(PureWindowsPath(word).name.lower())
+    return stem if ext in WINDOWS_RUNNABLE else stem + ext
+
+
 def multiplexer():
     """The terminal multiplexer the loop's session and issue windows run in: psmux on Windows when it's
     installed, tmux everywhere else. The bare name, as tmux has always been called."""
@@ -1947,7 +1972,7 @@ def confined(cmd, tools=None):
     the command isn't claude itself, since only claude's flags are known to confine it.
     tools, a string, replaces UNTRUSTED_CLAUDE's Read,Grep,Glob as the one --tools value: "" gives none of
     Claude Code's built-in tools, as the evaluator has (#788). Every --tools the command had goes either way."""
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or tool_name(cmd[0]) != "claude":
         return None
     out, skip = [], False
     for word in cmd:
@@ -2195,10 +2220,10 @@ def command_name(value):
     name = named(value)[0]
     if name:
         return name
-    words = shlex.split(value or "")
+    words = split_command(value or "")
     while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words = words[1:]
-    return os.path.basename(words[0]) if words else None
+    return tool_name(words[0]) if words else None
 
 
 def command(cfg, which):
@@ -2210,7 +2235,7 @@ def command(cfg, which):
     """
     name, model = named(cfg[which])
     if name is None:
-        return shlex.split(cfg[which]), None
+        return split_command(cfg[which]), None
     build = which in ("agent", "tester_agent")
     if name == "claude":
         argv = ["claude", "-p"] + (["--permission-mode", "acceptEdits"] if build else [])
@@ -2356,7 +2381,7 @@ def opencode_session_env(env, extra):
 
 def kiro_agent_name(cmd):
     """The agent a named kiro session runs as, when kiro_agent() wrote it, else None."""
-    if not cmd or Path(cmd[0]).name != "kiro-cli" or "--agent" not in cmd:
+    if not cmd or tool_name(cmd[0]) != "kiro-cli" or "--agent" not in cmd:
         return None
     at = cmd.index("--agent") + 1
     name = cmd[at] if at < len(cmd) else ""
@@ -3963,10 +3988,10 @@ def sandbox_problem(cfg, platform=None, which=None):
         if missing:
             return "Claude Code's sandbox needs bwrap and socat on Linux, and {} isn't installed".format(
                 " and ".join(missing))
-    if named(cfg["agent"])[0] != "claude" and Path(shlex.split(cfg["agent"])[0]).name != "claude":
+    if named(cfg["agent"])[0] != "claude" and tool_name(split_command(cfg["agent"])[0]) != "claude":
         return "only a claude build agent runs in Claude Code's sandbox"
     tester = cfg.get("tester_agent")
-    if tester and named(tester)[0] != "claude" and Path(shlex.split(tester)[0]).name != "claude":
+    if tester and named(tester)[0] != "claude" and tool_name(split_command(tester)[0]) != "claude":
         return "only a claude tester agent runs in Claude Code's sandbox"
     return None
 
@@ -4042,7 +4067,7 @@ def account_problem(argv, env, run=None):
     told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
     word, ever reaches the message: never an account, an email or a key."""
     run = run or subprocess.run
-    tool = Path(argv[0]).name
+    tool = tool_name(argv[0])
 
     def ask(words):
         try:
@@ -4119,7 +4144,7 @@ def confidential_problem(cfg, environ, run=None):
     env = env_for_agents(environ, cfg.get("agent_env") or ())
     asked = {}
     for which, argv in agent_commands(cfg):
-        tool = Path(argv[0]).name
+        tool = tool_name(argv[0])
         key = (tool, tuple(argv[2:3])) if tool == "ollama" else tool
         if key not in asked:
             asked[key] = account_problem(argv, env, run)
@@ -5309,13 +5334,13 @@ def reports_usage(cmd):
     """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
     or a named opencode, which always runs with --format json (#960), or a named copilot, whose usage file stream()
     reads once the run ends (#985), or a named goose, whose stream ends with its usage (#987)."""
-    if cmd and Path(cmd[0]).name == "opencode":
+    if cmd and tool_name(cmd[0]) == "opencode":
         return "--format" in cmd[:-1] and cmd[cmd.index("--format") + 1] == "json"
-    if cmd and Path(cmd[0]).name == "copilot":
+    if cmd and tool_name(cmd[0]) == "copilot":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "json"
-    if cmd and Path(cmd[0]).name == "goose":
+    if cmd and tool_name(cmd[0]) == "goose":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "stream-json"
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or tool_name(cmd[0]) != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
 
@@ -8376,14 +8401,14 @@ class Loop:
         couldn't be confirmed empty, or naming a path there, as git -C or git worktree remove from the clone does, no
         git runs at all, in any mode (#765). In any other project a git command gets SUBMODULE_SAFE before its
         subcommand and SUBMODULE_FLAGS after it, so it never runs fsmonitor or looks inside a submodule (#822)."""
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git":
             held = self.unconfirmed_under(cwd) or next(
                 (top for top in (self.unconfirmed_under(arg) for arg in cmd[1:] if os.path.isabs(str(arg))) if top),
                 None)
             if held:
                 return 1, ("refused: a command's session in {} couldn't be confirmed empty, so the loop runs no git "
                            "there").format(held)
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.caller():
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.caller():
             marked = self.marked_refusal()
             if marked:
                 return 1, marked
@@ -8401,7 +8426,7 @@ class Loop:
                 if why:
                     self.mark_tampered("the worktree's index: " + why)
                     return 1, "refused: the worktree's index {}, so the loop runs no git there".format(why)
-        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.strict_git():
+        elif not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.strict_git():
             # Before anything else, in the clone as in a worktree: a bad index found once stops all of it (#755).
             marked = self.marked_refusal()
             if marked:
@@ -8428,7 +8453,7 @@ class Loop:
             if at is not None and args[at] in CALLER_GIT_FLAGS:
                 args[at + 1:at + 1] = CALLER_GIT_FLAGS[args[at]]
             cmd = [cmd[0], *CALLER_GIT_SAFE, *args]
-        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+        elif not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git":
             # #822: a repository a command or a build left in a worktree is never looked inside.
             args = list(cmd[1:])
             at = git_subcommand(args)
@@ -8436,7 +8461,7 @@ class Loop:
                 args[at + 1:at + 1] = SUBMODULE_FLAGS[args[at]]
             cmd = [cmd[0], *SUBMODULE_SAFE, *args]
         fds = ()
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.token_command():
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.token_command():
             # No git of the loop's fetches anything on its own: an LFS smudge or a partial clone's lazy fetch would go
             # on the machine's own login (#872).
             env = dict(os.environ if env is None else env, GIT_LFS_SKIP_SMUDGE="1", GIT_NO_LAZY_FETCH="1")
@@ -8865,7 +8890,7 @@ class Loop:
                     cmd = None
                 if named(value)[0] == "ollama":
                     continue
-                if not cmd or Path(cmd[0]).name != "claude":
+                if not cmd or tool_name(cmd[0]) != "claude":
                     return ("{} gives {} {}, which no sandbox holds; with the token every role is claude, or ollama, "
                             "which runs no tools").format(whose, role, marked(value, cap=100))
                 if own_settings(cmd):
@@ -9275,7 +9300,7 @@ class Loop:
         if cmd is None:
             return None
         guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode", "copilot", "goose")
-        if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
+        if not guarded and (not self.caller() or tool_name(cmd[0]) != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -9301,7 +9326,7 @@ class Loop:
         if cmd is None:
             return None, "{} can't run: {}".format(which, why)
         name = named(roles[which])[0]
-        claude = Path(cmd[0]).name == "claude"
+        claude = tool_name(cmd[0]) == "claude"
         plugins = self.plugin_settings(checkout) if claude and not own_settings(cmd) else {}
         held = confined(cmd, tools)
         if (untrusted or confine) and held is not None:
@@ -9409,7 +9434,7 @@ class Loop:
         if settings:
             cmd = cmd + ["--settings", json.dumps(settings)]
         cmd = cmd + sources
-        if which == "agent" and self.builder_runs_tests() and Path(cmd[0]).name == "claude":
+        if which == "agent" and self.builder_runs_tests() and tool_name(cmd[0]) == "claude":
             # The project's own test command and nothing else: the rest of Bash stays as it was.
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
@@ -9668,17 +9693,17 @@ class Loop:
         model = configured_model(self.role_cfg(), which)
         # Unless the command already chose a format: that's kept as written, and usage is read only if
         # it's json or stream-json.
-        if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
+        if tool_name(cmd[0]) == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
-        streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
-        opencode = Path(cmd[0]).name == "opencode" and "--format" in cmd[:-1] and \
+        streaming = tool_name(cmd[0]) == "claude" and output_format(cmd) == "stream-json"
+        opencode = tool_name(cmd[0]) == "opencode" and "--format" in cmd[:-1] and \
             cmd[cmd.index("--format") + 1] == "json"
         steps = []  # opencode: each step_finish's usage
-        copilot = Path(cmd[0]).name == "copilot" and "--output-format" in cmd[:-1] and \
+        copilot = tool_name(cmd[0]) == "copilot" and "--output-format" in cmd[:-1] and \
             cmd[cmd.index("--output-format") + 1] == "json"
         usage_file = cmd[cmd.index("--usage-output-file") + 1] if copilot and "--usage-output-file" in cmd[:-1] \
             else None
-        goose = Path(cmd[0]).name == "goose" and "--output-format" in cmd[:-1] and \
+        goose = tool_name(cmd[0]) == "goose" and "--output-format" in cmd[:-1] and \
             cmd[cmd.index("--output-format") + 1] == "stream-json"
         midline = False  # goose: the log's last write was a piece of a reply with no newline yet
         try:
@@ -10662,7 +10687,7 @@ class Loop:
             reason = "claim refused: could not name the repo, so claim_command didn't run"
         else:
             try:
-                done = subprocess.run(shlex.split(command) + [repo, str(number)], cwd=str(self.root),
+                done = subprocess.run(split_command(command) + [repo, str(number)], cwd=str(self.root),
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
                                       env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
             except subprocess.TimeoutExpired:
@@ -12531,7 +12556,7 @@ class Loop:
                 cmd = command(self.cfg, which)[0]
             except ValueError:  # a command line shlex can't split; it can't run either
                 continue
-            if not cmd or Path(cmd[0]).name != "claude":
+            if not cmd or tool_name(cmd[0]) != "claude":
                 continue
             claudes.append(cmd)
             if own_settings(cmd):
