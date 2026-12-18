@@ -13389,6 +13389,7 @@ class TestProject(unittest.TestCase):
     """--project: a clone under the harness's projects/, worked from the harness."""
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # loop.json names the agent claude, which the loop starts by name
         self.tmp = tempfile.TemporaryDirectory()
         tmp = Path(self.tmp.name)
         self.state = tmp / "state"
