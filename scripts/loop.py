@@ -60,7 +60,7 @@ issue-N, that follows its agent.log and closes when the issue ends. An issue who
 path a running issue's Scope names waits for it, with a HELD line in the log.
 
 --project projects/<name> works a clone under projects/ instead of this repo: its GitHub repo's
-issues and pull requests, its loop.json, which has to set test_command, and its checkouts under
+issues and pull requests, its loop.json, which has to set test_command ("" runs none), and its checkouts under
 ~/.sanvio-loop/<factory>/<name>/. Its state stays in this repo, in .loop/projects/<name>/. The
 agents get the harness's rules in their prompts, and a claude build agent the harness's guard.
 Standard library only; needs git and the gh CLI, signed in.
@@ -157,7 +157,9 @@ DEFAULTS = {
     # sandbox, for CLAIM_TIMEOUT seconds at most. Its owner releases the claim. Empty asks nothing. A machine
     # key: a clone anyone can push to mustn't choose what runs here.
     "claim_command": "",
-    # Run by this script, never by the agent, so the agent can't grade its own work.
+    # Run by this script, never by the agent, so the agent can't grade its own work. Empty runs no tests: a round
+    # passes on the review alone, the log, status.json, the pull request and its comment say it's untested, and
+    # auto_merge merges nothing. test_first needs it set, and so does a caller project.
     "test_command": "python3 -m unittest discover -s tests",
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
     # For files the build agent can't make itself. Empty means nothing runs.
@@ -1780,7 +1782,8 @@ def project_root(path, root=None):
     line on stderr saying why.
 
     It has to be a folder directly under this repo's projects/, a git clone of its own with a GitHub or Azure
-    Repos origin, and its loop.json has to set test_command: the default tests this repo, not the project.
+    Repos origin, and its loop.json has to set test_command: the default tests this repo, not the project. Set
+    to "", it runs no tests.
     """
     projects = Path(root or ROOT).resolve() / "projects"
     folder = Path(path).expanduser().resolve()
@@ -1828,8 +1831,10 @@ def project_root(path, root=None):
     if not isinstance(cfg, dict):
         return refuse("its loop.json isn't a JSON object")
     caller = is_caller(harness, entries.get(folder.name, {}))
-    if not caller and (not isinstance(cfg.get("test_command"), str) or not cfg["test_command"].strip()):
-        return refuse("its loop.json doesn't set test_command, the command that tests the project")
+    # Absent is refused, since the default tests this repo, not the project. Set empty, it skips the tests.
+    if not caller and not isinstance(cfg.get("test_command"), str):
+        return refuse("its loop.json doesn't set test_command, the command that tests the project, or \"\" "
+                      "to run no tests")
     machine = sorted(set(cfg) & MACHINE_KEYS)
     if machine:
         return refuse('its loop.json sets {}, which only the factory\'s loop.json may set; move it there under '
@@ -4592,7 +4597,7 @@ def diagnosis_steps(plan, last_code=None, bug=False, fresh=False, test_command="
 
 
 def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed=(), test_command="",
-                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context=""):
+                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context="", tested=True):
     """Everything goes in the prompt: an agent in a worktree can't read the loop's own folder.
 
     fixed is the files a separate agent's tests are in, when one wrote them first. test_command is set
@@ -4600,7 +4605,8 @@ def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed
     to a bug whose plan has a ## Diagnosis: diagnosis_steps() says what they add. evaluation is the last
     round's evaluation.md, the evaluator's report on the running app (#757), under its own heading. step_back is
     step_back_note()'s section for the step-back's answer (#833), last, or "" to add nothing. context is the context
-    reader's report (SPEC-008), quoted by context_note() after the plan, or "" to add nothing.
+    reader's report (SPEC-008), quoted by context_note() after the plan, or "" to add nothing. tested is False when
+    test_command is empty, so the build isn't told the loop runs the tests.
     """
     held = (" A separate agent already wrote these tests, and they are fixed: {}. Don't change or delete them. "
             "The job is to make them pass. You may add other test files.".format(", ".join(fixed))) if fixed else ""
@@ -4615,7 +4621,8 @@ def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed
              diagnosis=diagnosis_steps(plan, last_code, bug, fresh, test_command),
              run_tests=("Run the tests with `{}` before you finish, and fix what fails: the loop runs them "
                         "again after you.".format(test_command) if test_command
-                        else "Don't run the test suite: the loop runs it."),
+                        else "Don't run the test suite: the loop runs it." if tested
+                        else "No tests run for this project: a reviewer reads your diff and is the only check."),
              generate=generated(generate, "Don't run it, and don't write its files by hand."))
     prompt += context_note(context)
     if review or tests or evaluation.strip():
@@ -4768,6 +4775,16 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
             "did.".format(", ".join(fixed))) if fixed else ""
     # With tests written first, working around them is a reason for FIX too, so the list says so.
     worked = ", the build worked around the tests a separate agent wrote first" if fixed else ""
+    # code None: test_command is empty, so no tests ran (the loop refuses test_first then, so fixed is empty). The
+    # reviewer is the only check, and with no tests to run a missing test is a problem to list, not a reason for FIX.
+    if code is None:
+        below = ("Below are the plan and the diff. No tests ran: test_command is empty in this factory's loop.json, "
+                 "so you are the only check, and a requirement with no test is not a reason for FIX.")
+        fix_tests, test_output = "", ""
+    else:
+        below = "Below are the plan, the diff, and the test output (the tests exited {}).".format(code)
+        fix_tests = "the tests didn't exit 0, a requirement in the plan has no test{}, or ".format(worked)
+        test_output = "\nTEST OUTPUT:\n{}\n".format(tail(tests))
     entries = review_list()
     # Through a placeholder, so a brace in the skill can't break format().
     listing = ("What blocks a change and what is a nit, from skills/review-pr/SKILL.md step 5:\n"
@@ -4781,7 +4798,7 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
         "A record skipped, a default such as 0 or an empty string put in, or a count kept and the run carried "
         "on, when required data on a path that records, totals or shows money is missing or blank, in code the "
         "diff neither changes nor newly calls, is a problem to list and doesn't make the verdict FIX.\n"
-        "Below are the plan, the diff, and the test output (the tests exited {code}). Say "
+        "{below} Say "
         "whether the change does what the plan asks, and list the problems that matter, "
         "most important first, one line each.\n"
         "If the change adds a value to a state, status or kind, such as a new status, "
@@ -4804,11 +4821,12 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
         "around tests written before it), real-cost (a problem that would cost something real). On a PASS "
         "the line is REASONS: none.\n"
         "Your last line must be exactly VERDICT: PASS or VERDICT: FIX. Say VERDICT: FIX only for one of "
-        "these: the tests didn't exit 0, a requirement in the plan has no test{worked}, or a finding of a Blocks "
+        "these: {fix_tests}a finding of a Blocks "
         "entry above not marked (loop lists). Otherwise say VERDICT: PASS. A departure from the plan that changes no requirement's outcome is a "
         "problem to list, not a reason for FIX.{generate}{held}\n\n"
-        "PLAN:\n{plan}\n\nDIFF:\n{diff}\n{controls}\nTEST OUTPUT:\n{tests}\n"
-    ).format(code=code, plan=plan.strip(), diff=tail(diff, 60_000), tests=tail(tests), held=held, worked=worked,
+        "PLAN:\n{plan}\n\nDIFF:\n{diff}\n{controls}{test_output}"
+    ).format(below=below, fix_tests=fix_tests, test_output=test_output, plan=plan.strip(), diff=tail(diff, 60_000),
+             held=held,
              controls=controls, listing=listing,
              generate=generated(generate, "Its files in the diff aren't outside the plan, and don't ask for it to be "
                                           "run by hand.")) + context_note(context) + step_back + previous_review(previous)
@@ -5551,10 +5569,11 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
         # List items, so the lines don't run together into one paragraph on GitHub.
         counts = "\n".join("- " + summary for summary in test_counts(tests)) or NO_TEST_COUNTS
         shown = "{}\n\n{}".format(counts, shown)
+    tested = bool((test_command or "").strip())
     head = ("Closes #{n}.\n\nOpened by the loop after {r} round{s}. {who}\n\n"
-            "## Files\n\n{files}\n\n## Tests\n\n`{cmd}`\n\n{shown}\n\n").format(
+            "## Files\n\n{files}\n\n## Tests\n\n{tests}\n\n").format(
         n=number, r=rounds, s="" if rounds == 1 else "s", who=who_merges(merges, "The loop doesn't merge."),
-        files=files, cmd=test_command, shown=shown)
+        files=files, tests="`{}`\n\n{}".format(test_command, shown) if tested else "**{}**".format(UNTESTED))
     if tests_first:
         head += ("## Tests written first\n\nA separate agent wrote these tests first, before the build started, "
                  "and the build could not change them:\n\n{}\n\n").format(
@@ -6037,6 +6056,12 @@ def agent_rows(out):
     return "\n".join(kept)
 
 
+# What a round with an empty test_command saves as its test output, and what its pull request says instead of a
+# Tests section.
+NO_TESTS_OUTPUT = "No tests ran: test_command is empty.\n"
+UNTESTED = "Untested: test_command is empty, so no tests ran and only the reviewer checked this change."
+
+
 def who_merges(min_grade, off):
     """What the loop's pull request and its issue say about merging it: off while auto_merge is off, when
     min_grade is None; else that review may merge it, at min_grade."""
@@ -6046,10 +6071,12 @@ def who_merges(min_grade, off):
             "passes.").format(min_grade)
 
 
-def pr_comment(url, rounds, updated=False, merges=None):
-    """The issue's comment on its pull request. merges is as pr_body's."""
-    return "The loop {} {} after {} round{}: the tests and the review passed. {}".format(
+def pr_comment(url, rounds, updated=False, merges=None, tested=True):
+    """The issue's comment on its pull request. merges is as pr_body's. tested is False when test_command is
+    empty and no tests ran."""
+    return "The loop {} {} after {} round{}: {}. {}".format(
         "updated" if updated else "opened", url, rounds, "" if rounds == 1 else "s",
+        "the tests and the review passed" if tested else "no tests ran, and only the review passed",
         who_merges(merges, "It doesn't merge; a person does."))
 
 
@@ -9656,6 +9683,10 @@ class Loop:
             # model "not found".
         return env
 
+    def tested(self):
+        """Whether the loop runs test_command: set to something other than blanks. Empty skips the tests."""
+        return bool(str(self.cfg.get("test_command") or "").strip())
+
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
@@ -11382,7 +11413,7 @@ class Loop:
                                                           last_code=last_code, bug=bug, fresh=fresh,
                                                           evaluation=last_evaluation,
                                                           step_back=noted + round_noted,
-                                                          context=self.context_text(number)),
+                                                          context=self.context_text(number), tested=self.tested()),
                                     tree, number=number, step="build", round_no=round_no)
             if code == OVER_BUDGET:
                 return self.stop_over_budget(number, tree, "build", round_no)
@@ -11502,7 +11533,11 @@ class Loop:
 
             # VALIDATE's tests part: the test command, the HEAD check after it and the register check.
             tests_started = clock()
-            tcode, tout = self.own_command(self.cfg["test_command"], tree)
+            # An empty test_command runs nothing: tcode None says no tests ran, and the round passes on the review.
+            if self.tested():
+                tcode, tout = self.own_command(self.cfg["test_command"], tree)
+            else:
+                tcode, tout = None, NO_TESTS_OUTPUT
             if reviewed is not None and self.git("rev-parse", "HEAD", cwd=tree)[1].strip() != reviewed:
                 self.add_part(number, "tests", clock() - tests_started)
                 # A caller's tests committed or moved the branch: what would be pushed isn't what was reviewed.
@@ -11516,7 +11551,7 @@ class Loop:
                 check_code, check_out = register
                 tout = "{}{}register check (scripts/controls.py check) exited {}:\n{}".format(
                     tout, "\n" if tout and not tout.endswith("\n") else "", check_code, check_out)
-                if tcode == 0 and check_code != 0:
+                if tcode in (0, None) and check_code != 0:
                     tcode = check_code
             self.add_part(number, "tests", clock() - tests_started)
             last_code = tcode  # for the next round's build prompt: held here, never read from test-output.txt
@@ -11546,7 +11581,7 @@ class Loop:
             # refused or couldn't start, or a second failure, goes to a person. Red tests keep their FIX: the next
             # build has their output to work from. Before review.md and the round's lists, so nothing records a
             # verdict it never gave.
-            if tcode == 0 and rcode != 0:
+            if tcode in (0, None) and rcode != 0:
                 if rcode not in NO_REVIEW_RETRY:
                     ncode, now = self.git("rev-parse", "HEAD", cwd=tree)
                     scode, left = self.git("status", "--porcelain", cwd=tree)
@@ -11590,10 +11625,11 @@ class Loop:
             else:
                 tests_changed = any(path_matches(p, paths) for p in mout.split("\0") if p)
 
-            passed = tcode == 0 and verdict == "PASS"
+            passed = tcode in (0, None) and verdict == "PASS"
+            ran = "passed" if tcode == 0 else "skipped" if tcode is None else "failed"
             self.log("VALIDATE", "round {} tests {} review {}".format(
-                round_no, "passed" if tcode == 0 else "failed ({})".format(tcode), verdict), number)
-            self.rounds[number]["tests"].append("passed" if tcode == 0 else "failed")
+                round_no, ran if ran != "failed" else "failed ({})".format(tcode), verdict), number)
+            self.rounds[number]["tests"].append(ran)
             self.rounds[number]["verdicts"].append(verdict)
             self.rounds[number].setdefault("review_rules", []).append(review_rule)
             self.rounds[number]["fix_reasons"].append(reasons)
@@ -11603,8 +11639,8 @@ class Loop:
             if reversed_:
                 self.rounds[number].setdefault("reversals", []).append((round_no, reversed_))
             self.rounds[number].setdefault("round_ends", []).append(now_stamp())
-            self.outcomes[number][round_no] = {"tests": "passed" if tcode == 0 else "failed", "verdict": verdict}
-            self.mark(number, tests="passed" if tcode == 0 else "failed ({})".format(tcode), review=verdict)
+            self.outcomes[number][round_no] = {"tests": ran, "verdict": verdict}
+            self.mark(number, tests=ran if ran != "failed" else "failed ({})".format(tcode), review=verdict)
             # A plan the review says disagrees with itself is checked before anything else (#899, #949): another
             # build would only pick one side, and a pull request would carry the pick. A check that finds it
             # consistent lets the round go on; one that agrees replans once, and the next round builds the new plan.
@@ -11674,8 +11710,8 @@ class Loop:
                 return self.scale(issue, branch, round_no, problems, fixed, reviewed=reviewed)
             # Only the tests and the review count: an app that didn't answer and an evaluator's FIX went on above.
             # The tests run first, so a round where both failed counts as the tests'.
-            if failed is None and (tcode != 0 or verdict == "FIX"):
-                failed = (round_no, "tests failed" if tcode != 0 else "review FIX")
+            if failed is None and (tcode not in (0, None) or verdict == "FIX"):
+                failed = (round_no, "tests failed" if tcode not in (0, None) else "review FIX")
             problems.append("round {}: {}".format(
                 round_no, findings(review) if rcode == 0 else "review did not run"))
 
@@ -11954,7 +11990,8 @@ class Loop:
                     self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
             self.label_pr(reopened["url"], number)
             self.mark(number, state="pr", pr=reopened["url"])
-            self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade()))
+            self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade(),
+                                            tested=self.tested()))
             if problems:
                 self.lesson(number, rounds, problems, passed=True)
             return
@@ -11985,7 +12022,7 @@ class Loop:
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
         self.mark(number, state="pr", pr=url, pr_opened_at=now_stamp())
-        self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
+        self.comment(number, pr_comment(url, rounds, merges=self.merge_grade(), tested=self.tested()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
 
@@ -12358,7 +12395,8 @@ class Loop:
                 return self.update_error(number, out)
             merge = out.strip()
 
-            code, out = self.own_command(self.cfg["test_command"], tree)
+            # An empty test_command runs nothing here either: the merge is pushed untested, and both lines say so.
+            code, out = self.own_command(self.cfg["test_command"], tree) if self.tested() else (0, NO_TESTS_OUTPUT)
             # From here each line can appear only once for this commit of the base, so plain log() will do.
             self.mark(number, update_tried=target)
             folder = self.dir / "issue-{}".format(number)
@@ -12392,11 +12430,14 @@ class Loop:
             code, out = self.git(*NO_HOOKS, "branch", "-f", branch, merge)
             if code != 0:
                 self.log("ERROR", UPDATE_FAILED + out.strip()[:200], number)
-            self.log("UPDATE", "merged {}, kept both CHANGELOG.md entries".format(base), number)
+            self.log("UPDATE", "merged {}, kept both CHANGELOG.md entries{}".format(
+                base, "" if self.tested() else ", untested"), number)
             redated = "".join(" It re-dated `{}` from {} to {}, so the log stays newest first.".format(
                 safe_to_post(name), old, new) for name, old, new in changes)
             self.comment_on_pr(row, "The loop merged `{}` into this branch to keep both `CHANGELOG.md` entries, "
-                                    "this one on top. The tests passed.{}".format(base, redated))
+                                    "this one on top. {}{}".format(
+                                        base, "The tests passed." if self.tested() else NO_TESTS_OUTPUT.strip(),
+                                        redated))
         finally:
             if self.merging(tree):
                 self.git(*NO_HOOKS, "merge", "--abort", cwd=tree)
@@ -12811,6 +12852,11 @@ class Loop:
             if why:
                 self.log("ERROR", "step_back_agent in loop.json: {}, so no issue is taken".format(why)[:300])
                 return 1
+        # The tester's tests are proven to fail by running test_command, so with none there's nothing to prove them.
+        if test_first and not self.tested():
+            self.log("ERROR", "test_first in loop.json is on and test_command is empty, so the tester's tests "
+                     "couldn't be run: set test_command or turn test_first off. No issue is taken")
+            return 1
         paths = self.cfg.get("test_paths")
         if test_first and not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):
             self.log("ERROR", "test_paths in loop.json: {} isn't a non-empty list of strings, "
@@ -13590,6 +13636,9 @@ class Loop:
 
         if pr.get("isDraft"):
             return hold("it's a draft")
+        # The loop's own pull requests carry no test run while test_command is empty, so none is merged unseen.
+        if not self.tested():
+            return hold("test_command is empty, so the loop's pull requests are untested")
         grade = row.get("grade") if row.get("state") == "posted" else None
         if grade == "pending":
             return hold("its grade is pending")
