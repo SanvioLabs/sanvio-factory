@@ -25,11 +25,15 @@ const PANE = {
 } as const
 
 // Stands in for the pane's last read, and for writes to it, so a press can be watched.
-function seed(on: On, seen: Seen | null): { now: () => Seen | null } {
+// range, where given, answers the range read too: the runner takes one state.get hook a test.
+function seed(on: On, seen: Seen | null, range?: () => number): { now: () => Seen | null } {
   let value = seen
   let version = 1
-  on('state.get', async (_$, e, next) =>
-    e.plugin === 'factory-dashboard' && e.key === 'seen' ? { value: { value, version } } : next(e))
+  on('state.get', async (_$, e, next) => {
+    if (e.plugin === 'factory-dashboard' && e.key === 'seen') return { value: { value, version } }
+    if (range && e.plugin === 'factory-dashboard' && e.key === 'range') return { value: { value: range(), version: 1 } }
+    return next(e)
+  })
   on('state.set', async (_$, e, next) => {
     if (e.plugin !== 'factory-dashboard' || e.key !== 'seen') return next(e)
     value = e.value as Seen
@@ -435,15 +439,11 @@ group('the Python it starts', () => {
   })
   test('on Windows with no Python, a range picked during the read runs nothing after it', async ($, on) => {
     const ran = machine(on, 'windows', {})
-    // The range read changes on every read once the probes have answered, as if a range were picked
-    // between the read's two looks at it, so only the no-Python check keeps the loop from running.
+    // Once the probes have answered, the range read changes twice, as if ranges were picked between the
+    // read's looks at it, then holds, so a read loop without the no-Python check runs the script and ends
+    // rather than hanging.
     let reads = 0
-    on('state.get', async (_$, e, next) => {
-      if (e.plugin !== 'factory-dashboard' || e.key !== 'range') return next(e)
-      const value = ran.length < 3 ? 14 : 30 + reads++
-      return { value: { value, version: 1 } }
-    })
-    const state = seed(on, SEEN())
+    const state = seed(on, SEEN(), () => (ran.length < 3 ? 14 : 30 + Math.min(reads++, 2)))
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'refresh' })
     await settle()
