@@ -5611,9 +5611,9 @@ class TestAPass(unittest.TestCase):
     def test_a_company_record_a_merge_adds_that_reaches_the_tip_is_held_before_the_push(self):
         self.ignore_company()
         # After the round's check of the index, as the test command runs: only the check of the push sees it.
-        self.cfg["test_command"] = ("test -f feature.txt && (test -f company/x.md || ({} && mkdir -p company && "
-                                    "echo x > company/x.md && git add -f company/x.md && git commit -q -m merge))"
-                                    ).format(self.COMPANY_MERGE)
+        self.cfg["test_command"] = sh_command(("test -f feature.txt && (test -f company/x.md || ({} && mkdir -p company "
+                                               "&& echo x > company/x.md && git add -f company/x.md && "
+                                               "git commit -q -m merge))").format(self.COMPANY_MERGE))
         self.go()
         self.assert_held_before_the_push("company/x.md")
 
@@ -7236,8 +7236,9 @@ class TestAPass(unittest.TestCase):
         # A replace ref in the clone swaps the pushed commit for one whose tree also holds a record, so the merge's
         # checkout reads it and the merge commit carries it, though neither real parent has it (#1022).
         tree, before = self.changelog_conflict()
-        run = lambda *args, **kw: subprocess.run(["git", *args], cwd=self.work, capture_output=True, text=True,
-                                                 check=True, **kw).stdout.strip()
+        def run(*args, input=None):  # bytes in, so Windows' text mode puts no \r in a name (#1052)
+            return subprocess.run(["git", *args], cwd=self.work, capture_output=True, check=True,
+                                  input=None if input is None else input.encode("utf-8")).stdout.decode("utf-8").strip()
         blob = run("hash-object", "-w", "--stdin", input="a record\n")
         inner = run("mktree", input="100644 blob {}\tx.md\n".format(blob))
         entries = run("ls-tree", before + "^{tree}") + "\n040000 tree {}\tcompany\n".format(inner)
@@ -8193,6 +8194,8 @@ class TestAPass(unittest.TestCase):
         return [(self.cfg["setup_command"], True), (test, False), (self.cfg["generate_command"], False), (test, False)]
 
     def test_on_a_mac_setup_generate_and_both_test_runs_go_through_the_sandbox_and_nothing_else_does(self):
+        if os.name == "nt":
+            self.skipTest("sandbox-exec is macOS's, and the commands it wraps are written for sh")
         expected = self.every_own_command()
         self.cfg["sandbox_commands"] = True
         code, calls, popens = self.sandboxed_run()
@@ -12162,6 +12165,15 @@ def py_command(code):
     code holds no double quote and no %, which cmd.exe would read (#1052)."""
     assert '"' not in code and "%" not in code, code
     return '"{}" -c "import os, sys, time; {}"'.format(sys.executable, code)
+
+
+def sh_command(script):
+    """A command line that runs the sh script: as it is, or on Windows, where the loop runs it in cmd.exe, through
+    Git's bash. The script holds no double quote and no %, which cmd.exe would read (#1052)."""
+    if os.name != "nt":
+        return script
+    assert '"' not in script and "%" not in script, script
+    return '"{}" -c "{}"'.format(stand_ins.bash(), script)
 
 
 class TestRoundOnOpenPullRequest(unittest.TestCase):
