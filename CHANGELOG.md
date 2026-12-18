@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: A loop killed outright no longer leaves its agent running
+
+A loop stopped by `kill -9`, a crash or a power cut couldn't end the agents it was running, which work in sessions of their own, so a build agent carried on editing the issue's checkout with nobody watching. Now each running agent is recorded in `.loop/agent-<pid>.json`, and the next `run` or `run-one` ends any whose loop is gone, with everything in its session, before taking an issue, and logs a `CLEANUP` line. It ends one only while the pid still runs with the start time and command line recorded, and leaves alone an agent whose loop is still running. The same covers the agents a `run-one` stopped by Ctrl-C leaves. Not on Windows, where `ps` can't read a process's start time.
+
+**Needs:** 2026-12-03: Run one named issue with run-one; 2026-12-12: The loop's forge is a tracker and a code host
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: The changelog entry is part of every change, whatever the ticket's Scope says
 
 [`AGENTS.md`](AGENTS.md) now says that a change's `CHANGELOG.md` entry, and a folder README's row for a file it adds, are always in scope: a ticket's **Out** can't rule them out, and its **In** doesn't name them, since naming `CHANGELOG.md` would hold the ticket behind every running issue. Before, a ticket saying "every other file is out" and the rule asking for a changelog entry disagreed, and the agent picked one. [`steering/tickets.md`](steering/tickets.md) and the loop-task issue template say the same.

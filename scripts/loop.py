@@ -7031,6 +7031,7 @@ class Loop:
         self.picked = threading.local()
         self.ticketed = set()  # issues whose process() wrote ticket.md, so worker() runs the sink's done for them
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
+        self.owner_seen = None  # this loop's (start time, command line), read once, for note_agent()'s records
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
         # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
         # git of the loop's runs there or below it until this process exits, as what it left may still run (#765).
@@ -8345,6 +8346,58 @@ class Loop:
             for name in (path, path + ".pid"):
                 with contextlib.suppress(OSError):
                     os.unlink(name)
+
+    def note_agent(self, proc, which, number, cwd):
+        """Record proc, an agent stream() just started in a session of its own, as .loop/agent-<pid>.json: its
+        pid, start time and command line as process_seen() reads them, and the same for this loop. A loop
+        killed outright can't end the agent, and the record is what end_left_agents() finds it by on the next
+        start. Returns the record's path, which stream() removes once the agent ends, or None where ps can't
+        read the process, as on Windows, so nothing could confirm it later."""
+        seen = process_seen(proc.pid)
+        if self.owner_seen is None:
+            self.owner_seen = process_seen(os.getpid()) or False
+        if not seen or not self.owner_seen:
+            return None
+        path = self.dir / "agent-{}.json".format(proc.pid)
+        try:
+            path.write_text(json.dumps({"pid": proc.pid, "started": seen[0], "command": seen[1], "which": which,
+                                        "issue": number, "cwd": str(cwd), "owner": os.getpid(),
+                                        "owner_started": self.owner_seen[0]}), encoding="utf-8")
+        except OSError:
+            return None
+        return path
+
+    def end_left_agents(self):
+        """End each agent a loop in this clone was running when it was killed outright, and everything in its
+        session, then remove its record. Run before any issue, by run and run-one. A record whose loop is still
+        running is that loop's, as review --pr's are while a run starts beside it, and stays. An agent is ended
+        only while its pid runs with the start time and command line its record names, so a pid the system has
+        since given to another process is left alone; either way the record goes."""
+        try:
+            names = sorted(os.listdir(str(self.dir)))
+        except OSError:
+            return
+        for name in names:
+            if not (name.startswith("agent-") and name.endswith(".json")):
+                continue
+            path = self.dir / name
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                pid, owner = int(record["pid"]), int(record["owner"])
+                started, command, owner_started = record["started"], record["command"], record["owner_started"]
+            except (OSError, ValueError, TypeError, KeyError):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                continue
+            owner_seen = process_seen(owner)
+            if owner_seen and owner_seen[0] == owner_started:
+                continue  # its loop still runs, and ends its own agents
+            if pid > 1 and started and process_seen(pid) == (started, command):
+                end_session(pid)
+                self.log("CLEANUP", "ended the {} a stopped loop left running in {} (pid {})".format(
+                    record.get("which") or "agent", record.get("cwd") or "?", pid), record.get("issue"))
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     def end_left_streams(self):
         """Ends each log stream a loop in this clone left running when it was killed before its refusals() ended
@@ -9836,6 +9889,7 @@ class Loop:
             threading.Thread(target=look, daemon=True).start()
         with proc:
             self.agents.add(proc)
+            noted = self.note_agent(proc, which, number, cwd)
             if self.interrupted.is_set():
                 expire()  # started as a Ctrl-C was ending the others: it goes too
             threading.Thread(target=feed, daemon=True).start()
@@ -9998,6 +10052,9 @@ class Loop:
                 done_looking.set()
                 timer.cancel()
                 self.agents.discard(proc)
+                if noted is not None:
+                    with contextlib.suppress(OSError):
+                        noted.unlink()
                 try:
                     self.record_usage(number, step, round_no, usage, model, session, stopped=stopped)
                 except OSError as err:
@@ -12731,7 +12788,7 @@ class Loop:
             self.log("ERROR", why, number)
             return 1
 
-        if self.checked() or self.preflight(forget=False):
+        if self.checked() or self.preflight(forget=False, end_left=True):
             return 1
 
         # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
@@ -12785,11 +12842,12 @@ class Loop:
             return 3 if OVER_BUDGET_NOTE.match(str(found.get("note") or "")) else 2
         return 1
 
-    def preflight(self, forget=True):
+    def preflight(self, forget=True, end_left=False):
         """What work() checks before it takes any issue, and run-one before its one: 1 with an ERROR line for the
         first thing that stops it, else None, with a WARN line for each thing worth saying. forget is False for
         run --dry-run, which changes nothing, and for run-one, which leaves other issues' rows and folders as they
-        are."""
+        are. end_left, which run-one sets, still ends the agents a killed loop left (end_left_agents()): one may be
+        editing the checkout it's about to build in."""
         self.started_with = fingerprint()
         # The loop's review sorts findings by this list, so without it nothing is taken. Here, not in
         # start_checks(): the review watcher and review --pr start as they did.
@@ -12800,6 +12858,8 @@ class Loop:
         if forget:
             self.forget_old_issues()
             self.end_left_streams()
+        if forget or end_left:
+            self.end_left_agents()
         test_first = self.cfg.get("test_first") is True
         agents = ("agent", "reader_agent", self.reviewer()) + ((self.tester(),) if test_first else ())
         # An agent that can't do its job is found before any issue is taken, not one blocked issue later.
