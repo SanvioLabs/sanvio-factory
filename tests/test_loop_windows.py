@@ -714,5 +714,40 @@ class RealWindows(unittest.TestCase):
                 child.kill()
 
 
+
+class Commands(unittest.TestCase):
+    """A command line from loop.json, split and named the way Windows runs it (#1063)."""
+
+    def test_on_windows_a_command_keeps_its_backslashes_and_loses_its_quotes(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertEqual(loop.split_command('"C:\\Program Files\\Claude\\claude.exe" -p --model x'),
+                             ["C:\\Program Files\\Claude\\claude.exe", "-p", "--model", "x"])
+            self.assertEqual(loop.split_command("C:\\tools\\agent.exe -p"), ["C:\\tools\\agent.exe", "-p"])
+
+    def test_on_posix_a_command_splits_as_a_shell_would(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.split_command("claude -p --allowedTools 'Bash(git diff:*)'"),
+                             ["claude", "-p", "--allowedTools", "Bash(git diff:*)"])
+
+    def test_on_windows_claude_exe_and_claude_cmd_are_claude(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            for word in ("claude", "claude.exe", "C:\\bin\\Claude.EXE", "C:\\npm\\claude.cmd"):
+                self.assertEqual(loop.tool_name(word), "claude", word)
+            self.assertEqual(loop.tool_name("C:\\bin\\claude.py"), "claude.py")
+            self.assertEqual(loop.tool_name("git.exe"), "git")
+
+    def test_on_posix_a_name_is_its_last_path_part_as_it_was(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.tool_name("/usr/local/bin/claude"), "claude")
+            self.assertEqual(loop.tool_name("claude.exe"), "claude.exe")
+
+    def test_a_windows_command_line_agent_is_run_as_written(self):
+        cfg = dict(loop.DEFAULTS, agent='"C:\\Program Files\\Claude\\claude.exe" -p')
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            argv, why = loop.command(cfg, "agent")
+            self.assertIsNone(why)
+            self.assertEqual(argv, ["C:\\Program Files\\Claude\\claude.exe", "-p"])
+            self.assertEqual(loop.command_name(cfg["agent"]), "claude")
+
 if __name__ == "__main__":
     unittest.main()
