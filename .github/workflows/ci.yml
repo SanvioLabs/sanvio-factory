@@ -79,10 +79,8 @@ jobs:
       - name: The loop's Windows tests
         run: python -m unittest tests.test_loop_windows
 
-  # The whole suite on Windows (#1051), to list what fails there before #1052 fixes it by cause. It never
-  # blocks a merge: the test step carries on when tests fail, so the job stays green and the loop's grade
-  # and a merge that waits for green checks aren't held, and the failures go to the run's summary instead.
-  # Not a required check. #1052 drops the carry-on and makes it required once the suite passes.
+  # The whole suite on Windows (#1051, #1052). A required check: a failing test fails the job, and the
+  # failures, grouped by the last line of their traceback, go to the run's summary.
   windows-suite:
     name: suite on windows (python 3.13)
     runs-on: windows-latest
@@ -98,7 +96,6 @@ jobs:
       # so a test that hangs costs only its own piece and every other piece prints its tracebacks. The summary
       # groups the failures by the last line of their traceback.
       - name: The whole suite, by piece
-        continue-on-error: true
         timeout-minutes: 70
         shell: bash
         run: python scripts/windows_suite.py --out windows-suite --timeout 1500 --jobs 4 >> "$GITHUB_STEP_SUMMARY"

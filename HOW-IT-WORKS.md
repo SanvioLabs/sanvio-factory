@@ -2089,6 +2089,44 @@ then test one change against it with `eval_factory.py --repeat 3`
   where the next session reads them. A correction you only said out loud
   hasn't happened.
 
+## On Windows
+
+The factory runs on Windows, with two things installed first: Git for Windows,
+whose bash runs the Claude Code hooks and the tests' shell lines, and Python
+3.9 or newer. Clone with `git clone -c core.symlinks=true`, as the README says.
+On Windows, python.org's Python installs no `python3`, and `python3` is then
+usually the Microsoft Store's alias, which runs nothing. So every hook starts
+its script through [`.claude/hooks/python.sh`](.claude/hooks/python.sh), which there tries
+`python`, then `python3`, then `py -3`. Where none runs, the guard refuses
+every tool call rather than letting it through unchecked.
+`python scripts/check_setup.py` has a `hooks' python` line that says which
+Python the hooks use, or fails.
+
+The loop runs its configured commands, such as `test_command`, in `cmd.exe` on
+Windows, so write them for `cmd.exe`, or run a script with Git's bash. A time
+limit ends everything a command started, not `cmd.exe` alone. Its sessions run
+in psmux, where it's installed, in place of tmux, as
+[`skills/loop-control/`](skills/loop-control/SKILL.md) says.
+
+What doesn't run on Windows, and what happens instead:
+
+| Feature | On Windows |
+|---|---|
+| `sandbox_commands` | Commands run without a sandbox: `sandbox-exec` is macOS's |
+| `network_allow` | The loop logs an `ERROR` and takes no issue |
+| A caller project | Refused: it runs only in `sandbox-exec` |
+| `github_token_command` | Refused: git can't be handed the token through a pipe there |
+| The app evaluator | Not supported; it runs on macOS and Linux |
+| The context connector | Its server needs `/bin/sh` (#1064) |
+| The factory-dashboard mod | Starts its script as `python3` (#1070) |
+
+The whole test suite runs on Windows in CI as the `suite on windows` job, and a
+pull request can't merge while it fails. A test that needs what Windows lacks
+skips there, with a reason naming it: a stand-in for a program started by name
+(the tests build no `.exe`), `sandbox-exec`, POSIX signals and process groups,
+`time.tzset`, or tmux. [`scripts/windows_suite.py`](scripts/windows_suite.py) runs it the same way
+on your own Windows machine.
+
 ## How much of it is code
 
 Less than the rest. The agents are the tool's own agents, defined in
