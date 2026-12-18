@@ -812,6 +812,27 @@ def kill_tree(proc):
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def run_ending_tree(cmd, timeout=None, input=None, capture_output=False, **kwargs):
+    """subprocess.run, except that on Windows a timeout ends everything the command started, not cmd.exe alone.
+    There run() kills only the process it started, then waits for the output pipes, which a child the command
+    started (Git's sleep.exe under cmd.exe, a test runner's workers) still holds, so the timeout wasn't kept
+    (#1052). Elsewhere it's run() itself."""
+    if not on_windows() or timeout is None:
+        return subprocess.run(cmd, timeout=timeout, input=input, capture_output=capture_output, **kwargs)
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def end_app(proc):
     """End app_up()'s app and everything in its session, before it's reaped (#756): at app_timeout, at a Ctrl-C,
     and once app_up() is done with it. Ending it twice, or one gone already, is the same outcome."""
@@ -8489,9 +8510,9 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            done = subprocess.run(cmd, cwd=str(cwd or self.root), input=stdin, shell=shell, env=env,  # nosec B602
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                                  pass_fds=fds)
+            done = run_ending_tree(cmd, cwd=str(cwd or self.root), input=stdin, shell=shell, env=env,  # nosec B602
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                                   pass_fds=fds)
         except FileNotFoundError:
             return 127, "command not found: {}".format(cmd if shell else cmd[0])
         except subprocess.TimeoutExpired as err:

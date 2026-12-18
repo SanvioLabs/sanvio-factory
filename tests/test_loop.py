@@ -2248,7 +2248,10 @@ def skip_named_agents_on_windows(cfg):
             return any(named(v, key) for v in value)
         if not (isinstance(value, str) and key.endswith("agent")):
             return False
-        name = loop.command_name(value) or ""
+        try:
+            name = loop.command_name(value) or ""
+        except ValueError:  # a command line that doesn't split, as a test of that gives
+            return False
         return name.split(":", 1)[0].lower() in known
     found = next((value for key, value in cfg.items() if named(value, key)), None)
     if found is not None:
@@ -2414,7 +2417,8 @@ class TestAPass(unittest.TestCase):
         self.cfg["state_sink_command"] = shlex.quote(str(Path(self.tmp.name) / "no-such-sink"))
         self.go()
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
-        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit 127"])
+        # cmd.exe, the loop's shell on Windows, exits 1 for a command it can't find, where sh exits 127.
+        self.assertEqual(self.sink_warns(), ["#12 WARN state sink failed: exit {}".format(1 if os.name == "nt" else 127)])
 
     def test_a_sink_that_runs_too_long_is_stopped_with_one_warn_and_the_run_carries_on(self):
         use_sink(self, self.tmp.name)
@@ -26610,3 +26614,38 @@ class ShOnWindows(unittest.TestCase):
         cfg = {"test_command": "echo ran; exit 1"}
         sh_on_windows(cfg, self.folder, windows=False)
         self.assertEqual(cfg, {"test_command": "echo ran; exit 1"})
+
+
+class RunEndingTree(unittest.TestCase):
+    """run_ending_tree() keeps a timeout on Windows by ending what the command started (#1052)."""
+
+    def test_off_windows_it_is_subprocess_run(self):
+        with mock.patch.object(loop, "on_windows", return_value=False), \
+                mock.patch.object(loop.subprocess, "run", return_value="ran") as run:
+            self.assertEqual(loop.run_ending_tree(["x"], timeout=5, input="i", capture_output=True, cwd="c"), "ran")
+        run.assert_called_once_with(["x"], timeout=5, input="i", capture_output=True, cwd="c")
+
+    def test_on_windows_a_timeout_ends_the_tree_and_raises_with_what_it_printed(self):
+        proc = mock.MagicMock()
+        proc.__enter__.return_value = proc
+        proc.args = ["x"]
+        proc.communicate.side_effect = [subprocess.TimeoutExpired(["x"], 5), ("so far", "err")]
+        with mock.patch.object(loop, "on_windows", return_value=True), \
+                mock.patch.object(loop.subprocess, "Popen", return_value=proc) as popen, \
+                mock.patch.object(loop, "kill_tree") as kill:
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                loop.run_ending_tree(["x"], timeout=5, input="i", capture_output=True, text=True)
+        kill.assert_called_once_with(proc)
+        self.assertEqual((raised.exception.output, raised.exception.stderr), ("so far", "err"))
+        self.assertEqual(popen.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.PIPE)
+
+    def test_on_windows_a_command_in_time_returns_as_run_would(self):
+        proc = mock.MagicMock()
+        proc.__enter__.return_value = proc
+        proc.args, proc.returncode = ["x"], 3
+        proc.communicate.return_value = ("out", "err")
+        with mock.patch.object(loop, "on_windows", return_value=True), \
+                mock.patch.object(loop.subprocess, "Popen", return_value=proc):
+            done = loop.run_ending_tree(["x"], timeout=5, capture_output=True)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "out", "err"))
