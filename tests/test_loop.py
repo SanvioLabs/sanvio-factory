@@ -2219,18 +2219,21 @@ def stopped_at(step, nth, worked=False):
 # sh that cmd.exe reads otherwise: ; $ ' && || >& ( and echo, which keeps a space before > in what it writes.
 SH_ONLY = re.compile(r";|\$|&&|\|\||'|>&|\(|\becho\b")
 SHELL_KEYS = ("test_command", "setup_command", "generate_command", "state_sink_command")
+DRIVE_PATH = re.compile(r"\b[A-Za-z]:\\[^\s;&|<>'\"]*")
 
 
 def sh_on_windows(cfg, folder, windows=None):
     """On Windows, where the loop runs its configured commands in cmd.exe, put each of cfg's commands written in sh
     in a script in folder and run that with Git's bash, so a test's sh runs as written. What the loop does with the
-    command is unchanged. A command already starting with a quoted program is left alone (#1052)."""
+    command is unchanged. A command already starting with a quoted program is left alone, and a drive path in one,
+    such as a test's state folder, is written with forward slashes, which bash reads as the path (#1052)."""
     if not ((os.name == "nt") if windows is None else windows):
         return
     for key in SHELL_KEYS:
         value = cfg.get(key)
         if isinstance(value, str) and value and not value.startswith('"') and SH_ONLY.search(value):
             script = Path(folder) / "{}.sh".format(key)
+            value = DRIVE_PATH.sub(lambda found: found.group(0).replace("\\", "/"), value)
             script.write_bytes((value + "\n").encode("utf-8"))
             cfg[key] = '"{}" "{}"'.format(stand_ins.bash(), script)
 
@@ -8234,6 +8237,7 @@ class TestAPass(unittest.TestCase):
         self.setup_counts()
         self.cfg["generate_command"] = "echo made > generated.txt"
         self.tests_go_first()
+        sh_on_windows(self.cfg, self.state)  # as go() will, so what's expected is what the loop is given
         test = self.cfg["test_command"]
         return [(self.cfg["setup_command"], True), (test, False), (self.cfg["generate_command"], False), (test, False)]
 
@@ -26611,6 +26615,21 @@ class ShOnWindows(unittest.TestCase):
         self.assertEqual(cfg["test_command"], '"C:/Git/bin/bash.exe" "{}"'.format(script))
         self.assertEqual(script.read_bytes(), b"echo ran >> out; exit 1\n")
         self.assertEqual((cfg["setup_command"], cfg["generate_command"], cfg["agent"]), ("test -f x", quoted, "x; y"))
+
+    def test_a_drive_path_in_the_script_has_forward_slashes(self):
+        cfg = {"test_command": r"env > C:\Users\me\state\test-env && test -f feature.txt"}
+        with mock.patch.object(stand_ins, "bash", return_value="C:/Git/bin/bash.exe"):
+            sh_on_windows(cfg, self.folder, windows=True)
+        self.assertEqual((self.folder / "test_command.sh").read_bytes(),
+                         b"env > C:/Users/me/state/test-env && test -f feature.txt\n")
+
+    def test_run_twice_it_changes_nothing_more(self):
+        cfg = {"test_command": "echo ran; exit 1"}
+        with mock.patch.object(stand_ins, "bash", return_value="C:/Git/bin/bash.exe"):
+            sh_on_windows(cfg, self.folder, windows=True)
+            once = dict(cfg)
+            sh_on_windows(cfg, self.folder, windows=True)
+        self.assertEqual(cfg, once)
 
     def test_elsewhere_nothing_changes(self):
         cfg = {"test_command": "echo ran; exit 1"}
