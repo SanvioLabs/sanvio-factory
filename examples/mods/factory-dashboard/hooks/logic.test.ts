@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'claude-code/testing'
 
-import { NO_PYTHON, NO_PYTHON_FIX, activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, pickPython, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting, waits } from './logic'
+import { NO_PYTHON, NO_PYTHON_FIX, PROBE, activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, pickPython, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting, waits } from './logic'
 import type { Doc, Seen } from '../types'
 
 // The shape scripts/dashboard_data.py --json prints, with every section filled. The numbers and
@@ -696,7 +696,9 @@ group('the range', () => {
 })
 
 group('the Python', () => {
-  const PROBE = 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+  test("the probe is the hooks' own, from .claude/hooks/python.sh", () => {
+    expect(PROBE).toBe('import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)')
+  })
   // A run that answers each candidate's probe from a table, and records what it was asked.
   const runs = (answers: Record<string, number | null | 'reject'>) => {
     const asked: string[][] = []

@@ -1,7 +1,7 @@
 import { describe as group, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { NO_PYTHON, sinceFor } from './logic'
+import { NO_PYTHON, PROBE, sinceFor } from './logic'
 import type { Doc, Seen } from '../types'
 
 // Made-up numbers and titles, in the shape the script prints.
@@ -336,18 +336,18 @@ group('the Refresh button', () => {
 })
 
 group('the Python it starts', () => {
-  const PROBE = 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
   const SCRIPT_ARGS = () => ['scripts/dashboard_data.py', '--json', '--since', sinceFor(14, Date.now())]
   // A session on `platform` whose version probes answer from `probes`, 49 for any not listed (the Store's
   // alias), and whose script run exits with `script`. On Windows a script run started with a Python whose
   // probe doesn't pass exits as that probe does, so python3 there is the Store's alias, as on the machine
-  // the ticket came from. Records each run's argv and folder.
-  function machine(on: On, platform: string, probes: Record<string, number>, script = 0): { argv: string[]; cwd?: string }[] {
-    const ran: { argv: string[]; cwd?: string }[] = []
+  // the ticket came from. Records each run's argv, folder and time limit.
+  type Ran = { argv: string[]; cwd?: string; timeoutMs?: number }
+  function machine(on: On, platform: string, probes: Record<string, number>, script = 0): Ran[] {
+    const ran: Ran[] = []
     on('session.info', async () => ({ value: { platform } as never }))
     on('process.run', async (_$, e) => {
       const cmd = [...e.argv]
-      ran.push({ argv: cmd, cwd: e.init?.cwd })
+      ran.push({ argv: cmd, cwd: e.init?.cwd, timeoutMs: e.init?.timeoutMs })
       const at = cmd.indexOf('-c')
       const starts = (python: string[]) => probes[python.join(' ')] ?? 49
       const started = platform === 'windows' ? starts(cmd.slice(0, cmd.indexOf('scripts/dashboard_data.py'))) : 0
@@ -361,15 +361,16 @@ group('the Python it starts', () => {
   const settle = async () => {
     for (let i = 0; i < 5; i++) await drain()
   }
-  test('on Windows, Refresh probes python, then runs the script with it in the root', async ($, on) => {
+  test('on Windows, Refresh probes python within 30 seconds, then runs the script with it in the root', async ($, on) => {
     const ran = machine(on, 'windows', { python: 0 })
     const state = seed(on, SEEN({ failedAt: Date.now(), failure: 'the script exited 49' }))
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'refresh' })
     await settle()
+    // A probe is a version check, so it gets 30 seconds; the read keeps the 10 minutes a cold read needs.
     expect(ran).toEqual([
-      { argv: ['python', '-c', PROBE], cwd: '/h/starter' },
-      { argv: ['python', ...SCRIPT_ARGS()], cwd: '/h/starter' },
+      { argv: ['python', '-c', PROBE], cwd: '/h/starter', timeoutMs: 30_000 },
+      { argv: ['python', ...SCRIPT_ARGS()], cwd: '/h/starter', timeoutMs: 600_000 },
     ])
     expect(state.now()?.failure).toBeNull()
     expect(state.now()?.doc).toEqual(DOC)
@@ -394,6 +395,7 @@ group('the Python it starts', () => {
     expect(state.now()?.failure).toBe(NO_PYTHON)
     expect(ran.map(r => r.argv.slice(0, -2).join(' '))).toEqual(['python', 'python3', 'py -3'])
     expect(ran.every(r => r.argv.includes('-c'))).toBe(true)
+    expect(ran.map(r => r.timeoutMs)).toEqual([30_000, 30_000, 30_000])
     const drawn = JSON.stringify(await ui.drawn())
     expect(drawn).toContain('no Python 3.9 or newer was found')
     expect(drawn).toContain('python scripts/check_setup.py')
@@ -406,7 +408,48 @@ group('the Python it starts', () => {
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'refresh' })
     await settle()
-    expect(ran).toEqual([{ argv: ['python3', ...SCRIPT_ARGS()], cwd: '/h/starter' }])
+    expect(ran).toEqual([{ argv: ['python3', ...SCRIPT_ARGS()], cwd: '/h/starter', timeoutMs: 600_000 }])
+    await ui.unmount()
+  })
+  // A doc with no saved evals and no log review yet, so the pane draws both hints.
+  const BARE: Doc = { ...DOC, evals: { value: null, why: 'no saved evals' }, last_review: { value: null, why: 'no review yet' } }
+  // The Evals and Activity sections are found by key, so a pane's height doesn't hide either.
+  test('on Windows the hints under the sections name python', async ($, on) => {
+    machine(on, 'windows', { python: 0 })
+    seed(on, SEEN({ doc: BARE }))
+    const ui = await $.ui.mount(PANE)
+    const drawn = JSON.stringify([await ui.find({ key: 'evals' }), await ui.find({ key: 'activity' })])
+    expect(drawn).toContain('python scripts/eval_agents.py --save saves one')
+    expect(drawn).toContain('python scripts/usage_report.py --review runs one')
+    expect(drawn).not.toContain('python3 scripts/')
+    await ui.unmount()
+  })
+  test('anywhere else the hints under the sections name python3', async ($, on) => {
+    machine(on, 'macos', {})
+    seed(on, SEEN({ doc: BARE }))
+    const ui = await $.ui.mount(PANE)
+    const drawn = JSON.stringify([await ui.find({ key: 'evals' }), await ui.find({ key: 'activity' })])
+    expect(drawn).toContain('python3 scripts/eval_agents.py --save saves one')
+    expect(drawn).toContain('python3 scripts/usage_report.py --review runs one')
+    await ui.unmount()
+  })
+  test('on Windows with no Python, a range picked during the read runs nothing after it', async ($, on) => {
+    const ran = machine(on, 'windows', {})
+    // The range read changes on every read once the probes have answered, as if a range were picked
+    // between the read's two looks at it, so only the no-Python check keeps the loop from running.
+    let reads = 0
+    on('state.get', async (_$, e, next) => {
+      if (e.plugin !== 'factory-dashboard' || e.key !== 'range') return next(e)
+      const value = ran.length < 3 ? 14 : 30 + reads++
+      return { value: { value, version: 1 } }
+    })
+    const state = seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe(NO_PYTHON)
+    expect(ran.length).toBe(3)
+    expect(ran.every(r => r.argv.includes('-c'))).toBe(true)
     await ui.unmount()
   })
 })
