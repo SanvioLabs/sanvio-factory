@@ -8352,7 +8352,10 @@ class Loop:
         pid, start time and command line as process_seen() reads them, and the same for this loop. A loop
         killed outright can't end the agent, and the record is what end_left_agents() finds it by on the next
         start. Returns the record's path, which stream() removes once the agent ends, or None where ps can't
-        read the process, as on Windows, so nothing could confirm it later."""
+        read the process. On Windows it records nothing and runs nothing: ps there, where one is on PATH at all,
+        is Git's, which can't read a start time, so nothing could confirm the agent later."""
+        if on_windows():
+            return None
         seen = process_seen(proc.pid)
         if self.owner_seen is None:
             self.owner_seen = process_seen(os.getpid()) or False

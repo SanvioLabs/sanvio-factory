@@ -191,7 +191,9 @@ class AgentStart(Folder):
         real = subprocess.Popen
 
         def popen(*args, **kwargs):
-            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+            # The loop's own reads: git's of .gitmodules, before the agent (#843), and, off Windows, ps's of the
+            # agent's start time for its record (note_agent()).
+            if Path(args[0][0]).name in ("git", "ps"):
                 return real(*args, **kwargs)
             seen.append(kwargs)
             raise FileNotFoundError()  # stream returns 127 at once, with nothing to stop
@@ -239,6 +241,18 @@ class KillTree(unittest.TestCase):
         self.assertEqual(run.call_count, 0)
 
 
+class LeftAgents(Folder):
+    """A loop killed outright leaves an agent end_left_agents() can't confirm on Windows, so none is recorded."""
+
+    def test_on_windows_no_agent_is_recorded_and_ps_never_runs(self):
+        lp = self.loop()
+        with mock.patch.object(loop, "on_windows", return_value=True), \
+                mock.patch.object(loop, "process_seen") as seen:
+            self.assertIsNone(lp.note_agent(types.SimpleNamespace(pid=4242), "agent", 12, self.root))
+        seen.assert_not_called()
+        self.assertEqual(sorted(lp.dir.glob("agent-*.json")), [])
+
+
 class StopSites(Folder):
     """Both places the loop ends an agent go through kill_tree, with that agent alone."""
 
@@ -247,7 +261,9 @@ class StopSites(Folder):
         real = subprocess.Popen
 
         def popen(*args, **kwargs):
-            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+            # The loop's own reads: git's of .gitmodules, before the agent (#843), and, off Windows, ps's of the
+            # agent's start time for its record (note_agent()).
+            if Path(args[0][0]).name in ("git", "ps"):
                 return real(*args, **kwargs)
             started.append(real(*args, **kwargs))
             return started[-1]
