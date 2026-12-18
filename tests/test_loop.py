@@ -24780,6 +24780,7 @@ class TestContextConnector(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertNotIn(loop.CONTEXT_HEADING, self.prompt(step))
 
+    @unittest.skipIf(os.name == "nt", "the context connector's server runs through /bin/sh, which Windows hasn't got, so it doesn't run there yet")
     def test_the_server_command_runs_through_the_shell_as_written(self):
         # review-spec R04: the command line the loop builds, run by the real /bin/sh: a variable set in front of the
         # server and a && work, the shell starts in the server's own folder, and a secret-like name is unset.
@@ -24986,6 +24987,7 @@ class TestContextConnector(unittest.TestCase):
                       self.prompt("plan"))
         self.assertNotIn("context lookup was tried", self.prompt("build"))
 
+    @unittest.skipIf(os.name == "nt", 'a sandbox-exec profile, which only macOS reads')
     def test_the_server_runs_in_the_sandbox_where_commands_do(self):
         self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
         made = loop.Loop(self.work, self.cfg)
@@ -25038,6 +25040,7 @@ class TestContextConnector(unittest.TestCase):
         with mock.patch.object(loop, "origin", return_value=("SanvioLabs/thing", "", None)):
             self.assertIsNone(made.context_repo_problem())
 
+    @unittest.skipIf(os.name == "nt", 'a sandbox-exec profile, which only macOS reads')
     def test_the_server_s_sandbox_is_strict_and_reaches_no_project(self):
         root = self.work
         self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
