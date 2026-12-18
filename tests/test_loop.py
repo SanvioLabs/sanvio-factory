@@ -13634,7 +13634,7 @@ class TestProject(unittest.TestCase):
     def test_a_project_whose_loop_json_sets_no_test_command_is_refused(self):
         hub = self.on_github("hub")
         for text, why in ((None, "test_command"), ('{"base": "main"}', "test_command"),
-                          ('{"test_command": " "}', "test_command"), ("{not json", "isn't JSON")):
+                          ('{"test_command": null}', "test_command"), ("{not json", "isn't JSON")):
             with self.subTest(text):
                 if text is None:
                     (hub / "loop.json").unlink(missing_ok=True)
@@ -13646,10 +13646,13 @@ class TestProject(unittest.TestCase):
                 self.assertTrue(err.startswith("ERROR "), err)
                 self.assertIn(why, err)
                 built.assert_not_called()
-        (hub / "loop.json").write_text('{"test_command": "npm test"}')
-        code, err, built = self.main("run", "--project", str(hub))
-        self.assertEqual(err, "")
-        built.assert_called_once_with(self.harness, project=hub.resolve())
+        # Set, it's taken. Set empty or blank, it's taken too, and runs no tests.
+        for tests in ("npm test", "", " "):
+            with self.subTest(tests):
+                (hub / "loop.json").write_text(json.dumps({"test_command": tests}))
+                code, err, built = self.main("run", "--project", str(hub))
+                self.assertEqual(err, "")
+                built.assert_called_once_with(self.harness, project=hub.resolve())
         self.assertFalse((self.harness / ".loop").exists())
 
     def test_stop_with_a_project_reaches_that_projects_loop(self):
