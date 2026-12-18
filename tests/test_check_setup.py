@@ -533,6 +533,52 @@ ADO_DATA = """# Where company data lives
 """
 
 
+class HookPython(unittest.TestCase):
+    """check_setup asks .claude/hooks/python.sh which Python the hooks would run on, and fails where there's none."""
+
+    def done(self, code, out=""):
+        return subprocess.CompletedProcess([], code, out, "")
+
+    def test_a_python_the_launcher_finds_passes_and_names_it(self):
+        run = mock.Mock(return_value=self.done(0, "py -3\n"))
+        self.assertEqual(check_setup.check_hook_python(ROOT, run=run, shell="sh"),
+                         ("PASS", "hooks' python: py -3", None))
+        argv = run.call_args[0][0]
+        self.assertEqual(argv, ["sh", str(ROOT / ".claude" / "hooks" / "python.sh"), "--which"])
+
+    def test_no_python_fails_and_says_the_guard_refuses(self):
+        status, line, fix = check_setup.check_hook_python(ROOT, run=mock.Mock(return_value=self.done(1)), shell="sh")
+        self.assertEqual(status, "FAIL")
+        self.assertIn("the guard refuses every tool call", line)
+        self.assertIn("App execution aliases", fix)
+
+    def test_no_sh_or_no_launcher_fails(self):
+        self.assertEqual(check_setup.check_hook_python(ROOT, run=mock.Mock(), shell="")[0], "FAIL")
+        with tempfile.TemporaryDirectory() as tmp:
+            status, line, _ = check_setup.check_hook_python(tmp, run=mock.Mock(), shell="sh")
+        self.assertEqual(status, "FAIL")
+        self.assertIn("python.sh isn't there", line)
+
+    def test_a_launcher_that_cant_start_fails(self):
+        run = mock.Mock(side_effect=OSError(2, "no such file"))
+        self.assertEqual(check_setup.check_hook_python(ROOT, run=run, shell="sh")[0], "FAIL")
+
+    def test_on_windows_the_shell_is_gits_beside_its_exec_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp) / "Git"
+            (top / "bin").mkdir(parents=True)
+            (top / "bin" / "sh.exe").write_bytes(b"")
+            exec_path = str(top / "mingw64" / "libexec" / "git-core")
+            self.assertEqual(check_setup.hook_shell(windows=True, exec_path=exec_path), str(top / "bin" / "sh.exe"))
+            (top / "bin" / "sh.exe").unlink()
+            self.assertIsNone(check_setup.hook_shell(windows=True, exec_path=exec_path))
+        self.assertIsNone(check_setup.hook_shell(windows=True, exec_path=""))
+
+    @unittest.skipUnless(shutil.which("sh") or os.name == "nt", "no sh here")
+    def test_on_this_machine_the_hooks_python_is_found(self):
+        self.assertEqual(check_setup.check_hook_python(ROOT)[0], "PASS")
+
+
 class AzureDevOpsFixture(unittest.TestCase):
     """A root with company/DATA.md clearing fabrikam-example/Website, and a fake az signed in."""
     GOOD = ["-y", "@azure-devops/mcp@2.2.0", "fabrikam-example", "-a", "azcli",
