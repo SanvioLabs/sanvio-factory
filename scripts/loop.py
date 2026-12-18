@@ -7823,6 +7823,10 @@ class Loop:
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
                 # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                # On Windows "x" follows a dangling link and creates its target, so a link is refused first: there
+                # that's a backstop, since a link made between the two isn't seen (#1052).
+                if os.path.lexists(marker):
+                    raise FileExistsError(errno.EEXIST, "something is already at its path", str(marker))
                 with open(marker, "x", encoding="utf-8") as out:
                     out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:

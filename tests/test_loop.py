@@ -2216,6 +2216,25 @@ def stopped_at(step, nth, worked=False):
     return agent
 
 
+# sh that cmd.exe reads otherwise: ; $ ' && || >& ( and echo, which keeps a space before > in what it writes.
+SH_ONLY = re.compile(r";|\$|&&|\|\||'|>&|\(|\becho\b")
+SHELL_KEYS = ("test_command", "setup_command", "generate_command", "state_sink_command")
+
+
+def sh_on_windows(cfg, folder, windows=None):
+    """On Windows, where the loop runs its configured commands in cmd.exe, put each of cfg's commands written in sh
+    in a script in folder and run that with Git's bash, so a test's sh runs as written. What the loop does with the
+    command is unchanged. A command already starting with a quoted program is left alone (#1052)."""
+    if not ((os.name == "nt") if windows is None else windows):
+        return
+    for key in SHELL_KEYS:
+        value = cfg.get(key)
+        if isinstance(value, str) and value and not value.startswith('"') and SH_ONLY.search(value):
+            script = Path(folder) / "{}.sh".format(key)
+            script.write_bytes((value + "\n").encode("utf-8"))
+            cfg[key] = '"{}" "{}"'.format(stand_ins.bash(), script)
+
+
 def skip_named_agents_on_windows(cfg):
     """Skip the test on Windows when cfg starts an agent by its name, claude or codex or another the loop knows, as
     an agent, a reader or reviewer, a model rule's, on_fail's or a project's: its stand-in can't be found by name
@@ -2317,6 +2336,7 @@ class TestAPass(unittest.TestCase):
 
     def go(self, **kwargs):
         skip_named_agents_on_windows(self.cfg)
+        sh_on_windows(self.cfg, self.state)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return loop.Loop(self.work, self.cfg).run(once=True, **kwargs)
 
@@ -2535,7 +2555,7 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(ran, ["1"])
         self.assertEqual(target.read_text(encoding="utf-8"), "theirs\n")
         self.assertTrue(planted[0].is_symlink())
-        self.assertEqual(os.readlink(str(planted[0])), str(target))
+        self.assertEqual(os.readlink(str(planted[0])).replace("\\\\?\\", "", 1), str(target))  # Windows' \\?\ prefix
         self.assert_warned(warned)
 
     def test_a_dangling_link_at_the_markers_path_creates_nothing(self):
@@ -2840,6 +2860,8 @@ class TestAPass(unittest.TestCase):
                          + ["dropped a finding: not in the asked-for shape", "done 1 finding"])
 
     def test_unverified_compares_against_the_cited_records_own_session(self):
+        if os.name == "nt":
+            self.skipTest('its session log names files under a made-up POSIX folder, /work/tree')
         log = loop.session_events(RETRO_LOG, "/work/tree")
         other = {"events": [{"kind": "read", "uuid": "elsewhere", "timestamp": "", "at": 0, "file": "other.md"}],
                  "ids": {"elsewhere": 0}}
@@ -2869,6 +2891,8 @@ class TestAPass(unittest.TestCase):
         self.assertTrue(marked("IGNORED", "rec-0004", "none"))
 
     def test_session_events_keeps_what_it_can_read_and_never_raises(self):
+        if os.name == "nt":
+            self.skipTest('its session log names files under a made-up POSIX folder, /work/tree')
         found = loop.session_events(RETRO_LOG, "/work/tree")
         self.assertEqual([(e["kind"], e["uuid"], e["file"]) for e in found["events"]], [
             ("injected", "rec-0002", "steering/building-and-testing.md"), ("injected", "rec-0003", None),
@@ -5231,7 +5255,9 @@ class TestAPass(unittest.TestCase):
         self.go()
         errors = [l for l in self.lines() if l.split()[2] == "ERROR"]
         self.assertEqual(len(errors), 1)
-        self.assertTrue(errors[0].endswith("#12 ERROR could not write history.jsonl: IsADirectoryError"), errors[0])
+        # Windows says PermissionError for a folder opened as a file.
+        kind = "PermissionError" if os.name == "nt" else "IsADirectoryError"
+        self.assertTrue(errors[0].endswith("#12 ERROR could not write history.jsonl: " + kind), errors[0])
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
 
     def test_a_pull_request_closes_the_issue_and_the_issue_hears_about_it(self):
@@ -6068,6 +6094,8 @@ class TestAPass(unittest.TestCase):
                                                 settings], None))
 
     def test_a_lock_held_by_another_users_process_is_respected(self):
+        if os.name == "nt":
+            self.skipTest('on Windows pid_alive() asks kernel32, and this test swaps os.kill')
         original = os.kill
 
         def kill(pid, sig):
@@ -6771,6 +6799,8 @@ class TestAPass(unittest.TestCase):
         self.assertTrue(any(c.startswith("issue list") and "--label loop-ready" in c for c in self.calls()))
 
     def test_inside_tmux_the_log_and_status_name_the_session(self):
+        if os.name == "nt":
+            self.skipTest("tmux is macOS's and Linux's; on Windows the loop uses psmux")
         os.environ.update(TMUX="/tmp/tmux-501/default,1,0", TMUX_PANE="%3")
         self.go()
         self.assertEqual(self.lines()[0].split()[2], "START")
@@ -6779,6 +6809,8 @@ class TestAPass(unittest.TestCase):
         self.assertIsNone(self.status()["tmux"])  # a finished run names no session
 
     def test_status_names_the_session_while_running(self):
+        if os.name == "nt":
+            self.skipTest("tmux is macOS's and Linux's; on Windows the loop uses psmux")
         os.environ.update(TMUX="/tmp/tmux-501/default,1,0", TMUX_PANE="%3")
         seen = []
         original = loop.Loop.process
@@ -6816,6 +6848,8 @@ class TestAPass(unittest.TestCase):
         return seen[0]
 
     def test_on_macos_in_tmux_a_watch_file_attaches_read_only_while_running(self):
+        if os.name == "nt":
+            self.skipTest("tmux is macOS's and Linux's; on Windows the loop uses psmux")
         os.environ.update(TMUX="/tmp/tmux-501/default,1,0", TMUX_PANE="%3")
         text, mode = self.watch_while_running("darwin")
         tmux = shlex.quote(shutil.which("tmux"))
@@ -7555,6 +7589,7 @@ class TestAPass(unittest.TestCase):
         """A run without --once, with `workers` workers. The first idle poll stops it, unless sleep
         says what an idle poll does."""
         skip_named_agents_on_windows(self.cfg)
+        sh_on_windows(self.cfg, self.state)
         self.cfg["max_workers"] = workers
         (self.state / "labels-follow").write_text("", encoding="utf-8")  # a finished issue leaves the ready list
         def stop(seconds):
@@ -7759,6 +7794,8 @@ class TestAPass(unittest.TestCase):
         self.assertEqual({r["state"] for r in self.status()["issues"]}, {"working"})
 
     def test_a_sigterm_or_sighup_ends_the_agents_as_a_ctrl_c_does(self):
+        if os.name == "nt":
+            self.skipTest('Windows has no SIGHUP, and no POSIX signals to send')
         for sig in (signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=sig.name):
                 self.timed(issue(12), seconds=30)
@@ -7846,6 +7883,8 @@ class TestAPass(unittest.TestCase):
         self.assertLess(text.index("Added feature.txt."), text.index("VERDICT: PASS"))
 
     def test_inside_tmux_each_issue_gets_a_window_that_closes_when_it_ends(self):
+        if os.name == "nt":
+            self.skipTest("tmux is macOS's and Linux's; on Windows the loop uses psmux")
         os.environ.update(TMUX="/tmp/tmux-501/default,1,0", TMUX_PANE="%3")
         original = loop.Loop.mark
         named = []  # the window the issue's row names after each update while it runs
@@ -7865,6 +7904,8 @@ class TestAPass(unittest.TestCase):
         self.assertIsNone(self.status()["issues"][0]["window"])  # closed, so no longer named
 
     def test_on_macos_each_issue_window_gets_a_read_only_watch_file_gone_when_it_ends(self):
+        if os.name == "nt":
+            self.skipTest("tmux is macOS's and Linux's; on Windows the loop uses psmux")
         os.environ.update(TMUX="/tmp/tmux-501/default,1,0", TMUX_PANE="%3")
         seen = []
         original = loop.Loop.process
@@ -9153,6 +9194,8 @@ class TestAPass(unittest.TestCase):
         self.assertIn("round 1 tests failed (1)", "\n".join(self.lines()))
 
     def test_a_register_that_is_a_symlink_fails_the_round_unread(self):
+        if os.name == "nt":
+            self.skipTest('git on Windows checks a link out as a file unless core.symlinks is on')
         (self.work / "elsewhere.json").write_text(json.dumps([soc2("CC6.1", "README.md")]), encoding="utf-8")
         os.symlink("elsewhere.json", str(self.work / "controls.json"))
         git(self.work, "add", "-A")
@@ -26543,3 +26586,27 @@ class SkipNamedAgentsOnWindows(unittest.TestCase):
                                           "test_command": "codex --version", "ready_label": "claude"})
         with mock.patch("os.name", "posix"):
             skip_named_agents_on_windows({"agent": "claude -p"})
+
+
+class ShOnWindows(unittest.TestCase):
+    """sh_on_windows() hands a command written in sh to Git's bash on Windows, and changes nothing elsewhere."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def test_on_windows_a_sh_command_runs_from_a_script_and_a_plain_or_quoted_one_stays(self):
+        quoted = '"{}" -c "print(1); print(2)"'.format(sys.executable)
+        cfg = {"test_command": "echo ran >> out; exit 1", "setup_command": "test -f x", "generate_command": quoted,
+               "agent": "x; y"}
+        with mock.patch.object(stand_ins, "bash", return_value="C:/Git/bin/bash.exe"):
+            sh_on_windows(cfg, self.folder, windows=True)
+        script = self.folder / "test_command.sh"
+        self.assertEqual(cfg["test_command"], '"C:/Git/bin/bash.exe" "{}"'.format(script))
+        self.assertEqual(script.read_bytes(), b"echo ran >> out; exit 1\n")
+        self.assertEqual((cfg["setup_command"], cfg["generate_command"], cfg["agent"]), ("test -f x", quoted, "x; y"))
+
+    def test_elsewhere_nothing_changes(self):
+        cfg = {"test_command": "echo ran; exit 1"}
+        sh_on_windows(cfg, self.folder, windows=False)
+        self.assertEqual(cfg, {"test_command": "echo ran; exit 1"})
