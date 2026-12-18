@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: The factory dashboard starts a Python that works on Windows
+
+On Windows the factory dashboard ran `python3`, which there is usually the Microsoft Store's alias, so the pane said `Last refresh: the script exited 49`. It now tries `python`, then `python3`, then `py -3` on each read, the same rule as [`.claude/hooks/python.sh`](.claude/hooks/python.sh), and runs [`scripts/dashboard_data.py`](scripts/dashboard_data.py) with the first that is Python 3.9 or newer. With none, the pane says no Python 3.9 or newer was found and to run `python scripts/check_setup.py`. Its hints name `python` there too. Elsewhere it runs `python3` as before.
+
+Files: [`examples/mods/factory-dashboard/hooks/logic.ts`](examples/mods/factory-dashboard/hooks/logic.ts), [`examples/mods/factory-dashboard/hooks/register.tsx`](examples/mods/factory-dashboard/hooks/register.tsx), [`examples/mods/factory-dashboard/hooks/logic.test.ts`](examples/mods/factory-dashboard/hooks/logic.test.ts), [`examples/mods/factory-dashboard/hooks/pane.test.ts`](examples/mods/factory-dashboard/hooks/pane.test.ts), [`examples/mods/factory-dashboard/.claude-plugin/plugin.json`](examples/mods/factory-dashboard/.claude-plugin/plugin.json), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: A loop killed outright no longer leaves its agent running
 
 A loop stopped by `kill -9`, a crash or a power cut couldn't end the agents it was running, which work in sessions of their own, so a build agent carried on editing the issue's checkout with nobody watching. Now each running agent is recorded in `.loop/agent-<pid>.json`, and the next `run` or `run-one` ends any whose loop is gone, with everything in its session, before taking an issue, and logs a `CLEANUP` line. It ends one only while the pid still runs with the start time and command line recorded, and leaves alone an agent whose loop is still running. The same covers the agents a `run-one` stopped by Ctrl-C leaves. Not on Windows, where `ps` can't read a process's start time.

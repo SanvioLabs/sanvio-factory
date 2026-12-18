@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bars, encode, svg, ticks, under } from './charts'
 import type { Chart } from './charts'
-import { DEFAULT_RANGE, RANGES, argv, clip, findRoot, money, newer, outcome, sections, sinceFor, state, tokens } from './logic'
+import { DEFAULT_RANGE, NO_PYTHON, NO_PYTHON_FIX, RANGES, argv, clip, findRoot, money, newer, outcome, pickPython, sections, sinceFor, state, tokens } from './logic'
 import type { Table, Tone } from './logic'
 import type { Range, Seen } from '../types'
 
@@ -14,6 +14,8 @@ const COMMAND = 'factory-dashboard'
 const REFRESH_MS = 300_000
 // A cold first read goes through every transcript once; the most process.run allows.
 const TIMEOUT_MS = 600_000
+// A Python version check on Windows: it starts and exits, so it needs nothing like a read's time.
+const PROBE_MS = 30_000
 // A chart's height in the terminal, in rows; each row draws eighths, so 5 rows is 40 steps.
 const CHART_ROWS = 5
 // While a read runs with nothing to show, the pane redraws this often to turn the spinner.
@@ -53,9 +55,21 @@ async function since($: EngineInterface): Promise<string> {
   return sinceFor((await read($, rangeAtom)) ?? DEFAULT_RANGE, Date.now())
 }
 
+// The platform the session runs on, 'windows' among them. One that can't say is null: not Windows.
+async function platformOf($: EngineInterface): Promise<unknown> {
+  try {
+    const info: unknown = await $.session.info()
+    return (info as { platform?: unknown } | null)?.platform ?? null
+  } catch {
+    return null
+  }
+}
+
 // Run the script and keep what it printed. A failure keeps the last good document and says when.
 function refresh($: EngineInterface, root: string): Promise<void> {
   reading ??= (async () => {
+    // Asked first, so the answer is in by the time the Python is picked.
+    const platform = platformOf($)
     await update($, seenAtom, prev => ({
       root, doc: prev?.doc ?? null, readAt: prev?.readAt ?? null, failedAt: prev?.failedAt ?? null,
       failure: prev?.failure ?? null, isReading: true,
@@ -64,12 +78,18 @@ function refresh($: EngineInterface, root: string): Promise<void> {
     const spin = $.clock.every(SPIN_MS, () => $.ui.invalidate('ui.render'))
     let done = false
     try {
-      // A range picked while a read runs is read straight after it.
+      // Picked on each read, so a Python installed since is found without a reload. A probe that
+      // couldn't start, or failed to run at all, counts as not passing.
+      const python = await pickPython(await platform, cmd =>
+        $.process.run(cmd, { cwd: root, timeoutMs: PROBE_MS }).then(r => r?.exitCode ?? null, () => null))
+      // A range picked while a read runs is read straight after it. With no Python there's nothing to run.
       let from = await since($)
-      let got = outcome(await $.process.run(argv(from), { cwd: root, timeoutMs: TIMEOUT_MS }).catch(() => null))
-      while (from !== (await since($))) {
+      let got: ReturnType<typeof outcome> = python
+        ? outcome(await $.process.run(argv(from, python), { cwd: root, timeoutMs: TIMEOUT_MS }).catch(() => null))
+        : { failure: NO_PYTHON }
+      while (python && from !== (await since($))) {
         from = await since($)
-        got = outcome(await $.process.run(argv(from), { cwd: root, timeoutMs: TIMEOUT_MS }).catch(() => null))
+        got = outcome(await $.process.run(argv(from, python), { cwd: root, timeoutMs: TIMEOUT_MS }).catch(() => null))
       }
       const at = Date.now()
       await update($, seenAtom, prev => {
@@ -153,6 +173,9 @@ export const register: Register = on => {
     const ahead = seen?.doc ? newer(seen.doc) : null
     // The spinner's frame, from the engine's clock.
     const spinAt = seen?.isReading && !seen.doc ? await $.clock.now().catch(() => Date.now()) : 0
+    // The hints under the sections name python on Windows. Asked only when there are sections to draw:
+    // not while the first read's spinner turns over an empty pane.
+    const windows = seen?.doc ? (await platformOf($)) === 'windows' : false
 
     // A table: the name column takes what's left, each number column the width of its widest cell,
     // right-aligned, one space between. In the terminal a name too long for what's left is cut. Where
@@ -287,10 +310,12 @@ export const register: Register = on => {
           ))}
         </Box>
         {seen?.failure ? <Text key="failure" color="red">{fit(`Last refresh: ${seen.failure}`)}</Text> : null}
+        {/* Its own line: on the failure's line the command would be cut in a narrow pane. */}
+        {seen?.failure === NO_PYTHON ? <Text key="failure-fix" color="red">{fit(NO_PYTHON_FIX)}</Text> : null}
         {ahead ? <Text key="newer" {...COLORS[ahead.tone]}>{fit(ahead.text)}</Text> : null}
         <Text dimColor>{'─'.repeat(width)}</Text>
         {seen?.doc
-          ? sections(seen.doc).map((section, i) => (
+          ? sections(seen.doc, windows).map((section, i) => (
               <Box key={section.key} flexDirection="column">
                 {/* A line between sections; the header's own rule sits above the first. */}
                 {i > 0 ? <Box key={`rule-${section.key}`} marginBottom={1}><Text dimColor>{'─'.repeat(width)}</Text></Box> : null}
