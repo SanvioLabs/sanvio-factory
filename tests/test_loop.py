@@ -17538,7 +17538,6 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory/.git"))"""
 
 
-@unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
 @unittest.skipIf(sys.platform == "win32", "process groups and ps are POSIX's")
 class TestLeftAgents(unittest.TestCase):
     """A loop killed outright (kill -9, a power cut) can't end the agent it was running, which works in a session
@@ -17618,6 +17617,7 @@ class TestLeftAgents(unittest.TestCase):
         log.assert_not_called()
 
 
+@unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
 class TestCallerSandbox(unittest.TestCase):
     """A caller project's test_command, generate_command and setup_command write only to their worktree, the run's
     own temp folder and git's folder for that worktree, and read nothing under the factory, the loop's checkouts or
