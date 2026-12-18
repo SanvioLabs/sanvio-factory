@@ -8510,9 +8510,12 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            done = run_ending_tree(cmd, cwd=str(cwd or self.root), input=stdin, shell=shell, env=env,  # nosec B602
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                                   pass_fds=fds)
+            given = dict(cwd=str(cwd or self.root), input=stdin, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=timeout, pass_fds=fds)
+            if on_windows():  # a timeout there has to end what the command started too (#1052)
+                done = run_ending_tree(cmd, shell=shell, **given)
+            else:
+                done = subprocess.run(cmd, shell=shell, **given)  # nosec B602
         except FileNotFoundError:
             return 127, "command not found: {}".format(cmd if shell else cmd[0])
         except subprocess.TimeoutExpired as err:

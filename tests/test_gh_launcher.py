@@ -176,7 +176,13 @@ class Launcher(unittest.TestCase):
         """(what call gave or raised, the starts it made), with the variable set to value. which is what
         shutil.which finds, or None for nothing on PATH."""
         starts = Starts(self.standin)
+        def through_run(cmd, timeout=None, input=None, capture_output=False, **kwargs):
+            # On Windows Loop.gh's ran() goes through run_ending_tree(), whose Popen this test's subprocess.run
+            # wouldn't see. What that adds is its timeout, which RunEndingTree in test_loop tests.
+            return subprocess.run(cmd, timeout=timeout, input=input, capture_output=capture_output, **kwargs)
+
         with variable(value), mock.patch.object(subprocess, "run", starts), \
+                mock.patch.object(loop, "run_ending_tree", through_run), \
                 mock.patch.object(shutil, "which", lambda name, *a, **k: which and which.format(name)), \
                 contextlib.redirect_stdout(io.StringIO()):
             try:
