@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: The Windows suite is a required check
+
+The `suite on windows` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) now fails when a test fails, where before it stayed green and only listed the failures, and it's a required check on `main`, so a pull request, a loop's included, can't merge while the suite fails on Windows. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) has a section, *On Windows*, on what the factory needs there, what doesn't run there and what happens instead.
+
+**Needs:** 2026-12-17: The guard runs on Windows where python3 is the Store's alias; 2026-12-17: The test suite runs on Windows
+
+Files: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** if your copy changes the suite, run [`scripts/windows_suite.py`](scripts/windows_suite.py) on Windows or read the job's summary before merging. A copy with its own required checks adds `suite on windows (python 3.13)` to them if it wants the same.
+
 ## 2026-12-17: The guard runs on Windows where python3 is the Store's alias
 
 On Windows, python.org's Python installs no `python3`, so `python3` is usually the Microsoft Store's alias, which prints "Python was not found" and exits 49. Every hook in [`.claude/settings.json`](.claude/settings.json) ran `python3`, and Claude Code reads any exit but 2 as a non-blocking error, so on such a machine the guard never ran and every tool call went through unchecked. Each hook now runs its script through [`.claude/hooks/python.sh`](.claude/hooks/python.sh), which on Windows tries `python`, then `python3`, then `py -3`, and uses the first that runs Python 3.9 or newer, so the usual python.org install starts one Python to check and none of the Store's aliases. Elsewhere it runs `python3` as before. With none, the guard refuses every tool call and says why, the session start says so, and the other hooks carry on. The guard also refuses where `python.sh` itself is missing. [`.githooks/pre-commit`](.githooks/pre-commit) runs the proposal gate through it too, and [`scripts/check_setup.py`](scripts/check_setup.py) has a `hooks' python` line, asked of the launcher, that fails where it finds none.
