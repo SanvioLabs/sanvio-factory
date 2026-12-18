@@ -38,7 +38,7 @@ Put each project in this folder as a real clone, not a symbolic link to a
 clone somewhere else:
 
 - **The loop refuses it.** It follows the link, finds the clone isn't
-  directly under `projects/`, and says so.
+  directly under [`projects/`](./), and says so.
 - **Search doesn't look inside it.** Started at the root, ripgrep, which
   Claude Code's Grep uses, doesn't follow links, so it finds nothing in a
   linked project unless it's given the project's path.
@@ -47,8 +47,8 @@ clone somewhere else:
 
 If you want the repo at its old place too, turn it around: clone it here, and
 put the link at the old place, pointing to this one. To keep every project on
-another disk, `projects/` itself can be a link: the loop accepts that, though
-a search from the root still needs the path, `projects/`, to look inside.
+another disk, [`projects/`](./) itself can be a link: the loop accepts that, though
+a search from the root still needs the path, [`projects/`](./), to look inside.
 
 ## What each project keeps for itself
 
