@@ -332,10 +332,10 @@ class PreCommitHook(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_an_unfinished_proposal_is_blocked_by_its_gate(self):
-        if os.name == "nt" and subprocess.run(["python3", "-c", ""], capture_output=True).returncode != 0:
-            # The hook runs the gate with python3, which on Windows is often only the Microsoft Store's alias: a fix
-            # of its own follows #1052, and this skip goes with it.
-            self.skipTest("python3 doesn't run here, and the hook's gate needs it")
+        # The hook runs the gate through the hooks' launcher, which finds a Python where python3 is only the
+        # Microsoft Store's alias.
+        (self.root / ".claude" / "hooks").mkdir(parents=True)
+        shutil.copy2(ROOT / ".claude" / "hooks" / "python.sh", self.root / ".claude" / "hooks" / "python.sh")
         example = self.root / "examples" / "proposal"
         shutil.copytree(ROOT / "examples" / "proposal" / "gates", example / "gates")
         shutil.copytree(ROOT / "examples" / "proposal" / "data", example / "data")

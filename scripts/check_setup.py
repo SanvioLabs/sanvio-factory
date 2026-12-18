@@ -49,6 +49,54 @@ def check_python(version=None):
             "Install Python 3.9 or newer. No packages are needed.")
 
 
+def hook_shell(windows=None, exec_path=None):
+    """The sh the hooks' commands run in: sh on PATH, or on Windows Git's, beside what git --exec-path names
+    (<Git>/mingw64/libexec/git-core), since Claude Code runs hooks with Git's bash there, and the bash.exe in
+    System32 is WSL's. None when there's none."""
+    if not ((os.name == "nt") if windows is None else windows):
+        return shutil.which("sh")
+    if exec_path is None:
+        try:
+            exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8",
+                                       timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            exec_path = ""
+    if exec_path:
+        top = Path(exec_path).parents[2]
+        for found in (top / "bin" / "sh.exe", top / "usr" / "bin" / "sh.exe"):
+            if found.is_file():
+                return str(found)
+    return None
+
+
+NO_HOOK_PYTHON_FIX = ("Install Python 3.9 or newer from python.org, then run this again. On Windows, if python3 "
+                      "is the Microsoft Store's alias, turn it off in Settings > Apps > Advanced app settings > App "
+                      "execution aliases.")
+
+
+def check_hook_python(root, run=subprocess.run, shell=None):
+    """Whether .claude/hooks/python.sh finds a Python for the hooks, asked of the launcher itself, so this check
+    and the hooks can't pick differently. Without one the guard refuses every tool call (#1052)."""
+    launcher = Path(root) / ".claude" / "hooks" / "python.sh"
+    if not launcher.is_file():
+        return ("FAIL", "hooks' python: .claude/hooks/python.sh isn't there, so the guard refuses every tool call",
+                "Take this copy's .claude/hooks/ from Sanvio Factory again.")
+    shell = hook_shell() if shell is None else shell
+    if not shell:
+        return ("FAIL", "hooks' python: no sh to run the hooks with",
+                "Install Git for Windows: Claude Code runs hooks with its bash.")
+    try:
+        done = run([shell, str(launcher), "--which"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        return ("FAIL", "hooks' python: the launcher couldn't run ({})".format(type(err).__name__),
+                NO_HOOK_PYTHON_FIX)
+    which = done.stdout.strip()
+    if done.returncode == 0 and which:
+        return ("PASS", "hooks' python: {}".format(which), None)
+    return ("FAIL", "hooks' python: none of python3, python or py -3 runs Python 3.9 or newer, so the guard "
+                    "refuses every tool call", NO_HOOK_PYTHON_FIX)
+
+
 def check_hooks(root):
     path = git(root, "config", "core.hooksPath")
     if path == ".githooks":
@@ -843,7 +891,7 @@ def check_mods(root, which=shutil.which):
 
 
 def run(root, home=None):
-    return [check_python(), check_hooks(root), check_links(root), check_gate(root),
+    return [check_python(), check_hook_python(root), check_hooks(root), check_links(root), check_gate(root),
             check_company(root), check_shadowed_skills(root, home), check_security_levels(root),
             check_mcp(root), check_azure_devops(root), check_azure_devops_loop(root), check_mods(root),
             check_remote(root), check_old_names(root)]

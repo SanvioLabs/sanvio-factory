@@ -1885,5 +1885,126 @@ class OutsideTheClone(unittest.TestCase):
             self.assertNotIn("isn't a Sanvio Factory clone", self.run_hook(command, ROOT).stdout)
 
 
+
+STORE_ALIAS = ("#!/bin/sh\n"
+               "echo 'Python was not found; run without arguments to install from the Microsoft Store' >&2\n"
+               "exit 49\n")
+
+
+class HookPython(unittest.TestCase):
+    """.claude/hooks/python.sh runs each hook's script with a Python that works. On Windows python3 is often only
+    the Microsoft Store's alias, which exits 49: the guard then never ran, and Claude Code, reading any exit but 2
+    as a non-blocking error, let every tool call through unchecked."""
+
+    def setUp(self):
+        self.bash = stand_ins.bash()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        # Nothing on PATH but the stand-ins and sh, so no real Python is found by name. Off Windows sh is linked
+        # in, since the folder it lives in can hold a Python too, as /usr/bin does on Ubuntu. Git for Windows'
+        # sh.exe can't be moved from its folder, which holds none.
+        if os.name == "nt":
+            self.path = [str(self.bin), str(Path(self.bash).parent)]
+        else:
+            os.symlink(shutil.which("sh") or "/bin/sh", str(self.bin / "sh"))
+            self.path = [str(self.bin)]
+        self.log = self.tmp / "started"
+        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+
+    def real(self, name, strip=None):
+        """A stand-in Python called name that logs its start and runs this one; strip drops a first argument."""
+        python = sys.executable.replace("\\", "/")
+        drop = '[ "$1" = "{}" ] && shift\n'.format(strip) if strip else ""
+        stand_ins.install(self.bin, name, '#!/bin/sh\necho {} >> "{}"\n{}exec "{}" "$@"\n'.format(
+            name, str(self.log).replace("\\", "/"), drop, python))
+
+    def alias(self, name):
+        stand_ins.install(self.bin, name, STORE_ALIAS)
+
+    def command(self, script):
+        [found] = {hook["command"] for blocks in self.hooks.values() for block in blocks for hook in block["hooks"]
+                   if '/{}"'.format(script) in hook["command"]}
+        return found
+
+    def run_hook(self, command, stdin="{}", windows=True):
+        env = dict(os.environ, PATH=os.pathsep.join(self.path),
+                   CLAUDE_PROJECT_DIR=str(ROOT), SANVIO_USAGE_LOG="off", SANVIO_RETRO="off",
+                   OS="Windows_NT" if windows else "Darwin")
+        return subprocess.run([self.bash, "-c", command], cwd=str(ROOT), input=stdin, env=env, capture_output=True,
+                              text=True, timeout=60, encoding="utf-8")
+
+    def read_event(self):
+        secret = "." + "env"  # spelled in parts, so the guard reading this file's own edits doesn't stop on it
+        return json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(ROOT / secret)}, "cwd": str(ROOT)})
+
+    def started(self):
+        return self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
+
+    def test_every_hook_command_runs_its_script_through_the_launcher(self):
+        for blocks in self.hooks.values():
+            for block in blocks:
+                for hook in block["hooks"]:
+                    command = hook["command"]
+                    self.assertNotIn("python3", command)
+                    self.assertRegex(command, r'sh "(\$p|\$\{CLAUDE_PROJECT_DIR:-\.\}/\.claude/hooks/python\.sh)"')
+        self.assertIn('sh "$p" --closed "$f"', self.command("guard.py"))
+        self.assertIn("--tell", self.command("session_start.py"))
+
+    def test_with_python3_the_store_alias_the_guard_runs_on_python(self):
+        self.alias("python3")
+        self.real("python")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.started()[-1], "python")
+
+    def test_with_only_py_the_guard_runs_on_py_3(self):
+        self.alias("python3")
+        self.real("py", strip="-3")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", done.stderr)
+        self.assertEqual(self.started()[-1], "py")
+
+    def test_with_no_python_the_guard_refuses_and_the_others_carry_on(self):
+        self.alias("python3")
+        self.alias("python")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("Refused: No Python 3.9 or newer runs here", done.stderr)
+        done = self.run_hook(self.command("usage_log.py"))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        done = self.run_hook(self.command("session_start.py"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The guard can't run, so every tool call will be refused", done.stdout)
+
+    def test_a_missing_launcher_refuses_the_guard(self):
+        folder = self.tmp / "clone"
+        (folder / ".claude" / "hooks").mkdir(parents=True)
+        shutil.copy2(HOOKS / "guard.py", folder / ".claude" / "hooks" / "guard.py")
+        self.real("python3")
+        done = self.run_hook(self.command("guard.py").replace("${CLAUDE_PROJECT_DIR:-.}", str(folder).replace(
+            "\\", "/")), self.read_event())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no .claude/hooks/python.sh", done.stderr)
+
+    def test_off_windows_python3_runs_the_script_with_no_probe(self):
+        self.real("python3")
+        done = self.run_hook(self.command("guard.py"), self.read_event(), windows=False)
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", done.stderr)
+        self.assertEqual(self.started(), ["python3"])
+
+    def test_which_names_the_python_it_would_use(self):
+        launcher = str(HOOKS / "python.sh").replace("\\", "/")
+        self.alias("python3")
+        self.real("python")
+        done = self.run_hook('sh "{}" --which'.format(launcher))
+        self.assertEqual((done.returncode, done.stdout), (0, "python\n"), done.stderr)
+        (self.bin / "python").unlink()
+        done = self.run_hook('sh "{}" --which'.format(launcher))
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
