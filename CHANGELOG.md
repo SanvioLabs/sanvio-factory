@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: The factory dashboard starts a Python that works on Windows
+
+On Windows the factory dashboard ran `python3`, which there is usually the Microsoft Store's alias, so the pane said `Last refresh: the script exited 49`. It now tries `python`, then `python3`, then `py -3` on each read, the same rule as [`.claude/hooks/python.sh`](.claude/hooks/python.sh), and runs [`scripts/dashboard_data.py`](scripts/dashboard_data.py) with the first that is Python 3.9 or newer. With none, the pane says no Python 3.9 or newer was found and to run `python scripts/check_setup.py`. Its hints name `python` there too. Elsewhere it runs `python3` as before.
+
+Files: [`examples/mods/factory-dashboard/hooks/logic.ts`](examples/mods/factory-dashboard/hooks/logic.ts), [`examples/mods/factory-dashboard/hooks/register.tsx`](examples/mods/factory-dashboard/hooks/register.tsx), [`examples/mods/factory-dashboard/hooks/logic.test.ts`](examples/mods/factory-dashboard/hooks/logic.test.ts), [`examples/mods/factory-dashboard/hooks/pane.test.ts`](examples/mods/factory-dashboard/hooks/pane.test.ts), [`examples/mods/factory-dashboard/.claude-plugin/plugin.json`](examples/mods/factory-dashboard/.claude-plugin/plugin.json), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: The Windows suite is a required check
 
 The `suite on windows` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) now fails when a test fails, where before it stayed green and only listed the failures, and it's a required check on `main`, so a pull request, a loop's included, can't merge while the suite fails on Windows. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) has a section, *On Windows*, on what the factory needs there, what doesn't run there and what happens instead.

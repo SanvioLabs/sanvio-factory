@@ -1,7 +1,7 @@
 import { describe as group, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { sinceFor } from './logic'
+import { NO_PYTHON, sinceFor } from './logic'
 import type { Doc, Seen } from '../types'
 
 // Made-up numbers and titles, in the shape the script prints.
@@ -331,6 +331,82 @@ group('the Refresh button', () => {
     await ui.press({ key: 'refresh' })
     await drain()
     expect(runs).toBe(0)
+    await ui.unmount()
+  })
+})
+
+group('the Python it starts', () => {
+  const PROBE = 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+  const SCRIPT_ARGS = () => ['scripts/dashboard_data.py', '--json', '--since', sinceFor(14, Date.now())]
+  // A session on `platform` whose version probes answer from `probes`, 49 for any not listed (the Store's
+  // alias), and whose script run exits with `script`. On Windows a script run started with a Python whose
+  // probe doesn't pass exits as that probe does, so python3 there is the Store's alias, as on the machine
+  // the ticket came from. Records each run's argv and folder.
+  function machine(on: On, platform: string, probes: Record<string, number>, script = 0): { argv: string[]; cwd?: string }[] {
+    const ran: { argv: string[]; cwd?: string }[] = []
+    on('session.info', async () => ({ value: { platform } as never }))
+    on('process.run', async (_$, e) => {
+      const cmd = [...e.argv]
+      ran.push({ argv: cmd, cwd: e.init?.cwd })
+      const at = cmd.indexOf('-c')
+      const starts = (python: string[]) => probes[python.join(' ')] ?? 49
+      const started = platform === 'windows' ? starts(cmd.slice(0, cmd.indexOf('scripts/dashboard_data.py'))) : 0
+      const exitCode = at >= 0 ? starts(cmd.slice(0, at)) : started === 0 ? script : started
+      const stdout = at < 0 && exitCode === 0 ? JSON.stringify(DOC) : ''
+      return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    return ran
+  }
+  // The probes add engine calls before the read, so wait longer than one drain.
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await drain()
+  }
+  test('on Windows, Refresh probes python, then runs the script with it in the root', async ($, on) => {
+    const ran = machine(on, 'windows', { python: 0 })
+    const state = seed(on, SEEN({ failedAt: Date.now(), failure: 'the script exited 49' }))
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(ran).toEqual([
+      { argv: ['python', '-c', PROBE], cwd: '/h/starter' },
+      { argv: ['python', ...SCRIPT_ARGS()], cwd: '/h/starter' },
+    ])
+    expect(state.now()?.failure).toBeNull()
+    expect(state.now()?.doc).toEqual(DOC)
+    await ui.unmount()
+  })
+  test('on Windows, a script that starts and fails is shown as it is now, and no other Python is tried', async ($, on) => {
+    const ran = machine(on, 'windows', { python: 0 }, 1)
+    const state = seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe('the script exited 1')
+    expect(ran.map(r => r.argv[0])).toEqual(['python', 'python'])
+    await ui.unmount()
+  })
+  test('on Windows with no Python that works, it says so and names the setup check, and never runs the script', async ($, on) => {
+    const ran = machine(on, 'windows', {})
+    const state = seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe(NO_PYTHON)
+    expect(ran.map(r => r.argv.slice(0, -2).join(' '))).toEqual(['python', 'python3', 'py -3'])
+    expect(ran.every(r => r.argv.includes('-c'))).toBe(true)
+    const drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('no Python 3.9 or newer was found')
+    expect(drawn).toContain('python scripts/check_setup.py')
+    expect(drawn).not.toContain('exited 49')
+    await ui.unmount()
+  })
+  test('on WSL it runs python3, with no probe', async ($, on) => {
+    const ran = machine(on, 'wsl', { python: 0 })
+    seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(ran).toEqual([{ argv: ['python3', ...SCRIPT_ARGS()], cwd: '/h/starter' }])
     await ui.unmount()
   })
 })
