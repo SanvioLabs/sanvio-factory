@@ -48,6 +48,8 @@ On Windows the factory dashboard ran `python3`, which there is usually the Micro
 
 Files: [`examples/mods/factory-dashboard/hooks/logic.ts`](examples/mods/factory-dashboard/hooks/logic.ts), [`examples/mods/factory-dashboard/hooks/register.tsx`](examples/mods/factory-dashboard/hooks/register.tsx), [`examples/mods/factory-dashboard/hooks/logic.test.ts`](examples/mods/factory-dashboard/hooks/logic.test.ts), [`examples/mods/factory-dashboard/hooks/pane.test.ts`](examples/mods/factory-dashboard/hooks/pane.test.ts), [`examples/mods/factory-dashboard/.claude-plugin/plugin.json`](examples/mods/factory-dashboard/.claude-plugin/plugin.json), `CHANGELOG.md`.
 
+**Do:** nothing.
+
 ## 2026-12-18: A loop killed outright no longer leaves its agent running
 
 A loop stopped by `kill -9`, a crash or a power cut couldn't end the agents it was running, which work in sessions of their own, so a build agent carried on editing the issue's checkout with nobody watching. Now each running agent is recorded in `.loop/agent-<pid>.json`, and the next `run` or `run-one` ends any whose loop is gone, with everything in its session, before taking an issue, and logs a `CLEANUP` line. It ends one only while the pid still runs with the start time and command line recorded, and leaves alone an agent whose loop is still running. The same covers the agents a `run-one` stopped by Ctrl-C leaves. Not on Windows, where `ps` can't read a process's start time.
