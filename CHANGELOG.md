@@ -50,7 +50,7 @@ On Windows, python.org's Python installs no `python3`, so `python3` is usually t
 
 Files: [`.claude/hooks/python.sh`](.claude/hooks/python.sh), [`.claude/settings.json`](.claude/settings.json), [`.githooks/pre-commit`](.githooks/pre-commit), [`scripts/check_setup.py`](scripts/check_setup.py), [`tests/test_agent_hooks.py`](tests/test_agent_hooks.py), [`tests/test_check_setup.py`](tests/test_check_setup.py), [`tests/test_pre_commit.py`](tests/test_pre_commit.py), `CHANGELOG.md`.
 
-**Do:** take `.claude/hooks/python.sh` with this. If your copy changed a hook command in `.claude/settings.json`, write its `python3 "$f"` as `sh "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/python.sh" "$f"`, with `--closed` for a hook that must refuse when it can't run. On Windows, run `python scripts/check_setup.py` and check its `hooks' python` line passes.
+**Do:** take [`.claude/hooks/python.sh`](.claude/hooks/python.sh) with this. If your copy changed a hook command in [`.claude/settings.json`](.claude/settings.json), write its `python3 "$f"` as `sh "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/python.sh" "$f"`, with `--closed` for a hook that must refuse when it can't run. On Windows, run `python scripts/check_setup.py` and check its `hooks' python` line passes.
 
 ## 2026-12-17: The test suite runs on Windows
 
