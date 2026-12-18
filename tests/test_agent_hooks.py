@@ -1902,6 +1902,14 @@ class HookPython(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
+        # Nothing on PATH but the stand-ins and sh, so no real Python is found by name. Off Windows sh is linked
+        # in, since the folder it lives in can hold a Python too, as /usr/bin does on Ubuntu. Git for Windows'
+        # sh.exe can't be moved from its folder, which holds none.
+        if os.name == "nt":
+            self.path = [str(self.bin), str(Path(self.bash).parent)]
+        else:
+            os.symlink(shutil.which("sh") or "/bin/sh", str(self.bin / "sh"))
+            self.path = [str(self.bin)]
         self.log = self.tmp / "started"
         self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
 
@@ -1921,8 +1929,7 @@ class HookPython(unittest.TestCase):
         return found
 
     def run_hook(self, command, stdin="{}", windows=True):
-        # Nothing on PATH but the stand-ins and the folder sh is in, so no real Python is found by name.
-        env = dict(os.environ, PATH=os.pathsep.join([str(self.bin), str(Path(self.bash).parent)]),
+        env = dict(os.environ, PATH=os.pathsep.join(self.path),
                    CLAUDE_PROJECT_DIR=str(ROOT), SANVIO_USAGE_LOG="off", SANVIO_RETRO="off",
                    OS="Windows_NT" if windows else "Darwin")
         return subprocess.run([self.bash, "-c", command], cwd=str(ROOT), input=stdin, env=env, capture_output=True,
