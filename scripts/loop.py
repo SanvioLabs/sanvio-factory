@@ -10708,9 +10708,9 @@ class Loop:
             reason = "claim refused: could not name the repo, so claim_command didn't run"
         else:
             try:
-                done = subprocess.run(split_command(command) + [repo, str(number)], cwd=str(self.root),
-                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
-                                      env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
+                done = run_ending_tree(split_command(command) + [repo, str(number)], cwd=str(self.root),
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
+                                       env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
             except subprocess.TimeoutExpired:
                 reason = "claim command timed out after {} seconds".format(CLAIM_TIMEOUT)
             except (OSError, ValueError, AttributeError, TypeError):  # the last two: a claim_command not a string
