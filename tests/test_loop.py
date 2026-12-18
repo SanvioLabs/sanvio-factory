@@ -2691,6 +2691,35 @@ class TestAPass(unittest.TestCase):
                                                "example.co.uk"]), ["github.io", "CO.JP", "*.pages.dev"])
         self.assertEqual(loop.shared_suffixes([]), [])
 
+    def test_a_run_and_run_one_end_the_agents_a_killed_loop_left_and_a_dry_run_doesnt(self):
+        # Once, before any issue: a dry run changes nothing, so it leaves them.
+        with mock.patch.object(loop.Loop, "end_left_agents") as ended:
+            self.go()
+        ended.assert_called_once_with()
+        with mock.patch.object(loop.Loop, "end_left_agents") as ended:
+            self.go(dry_run=True)
+        ended.assert_not_called()
+        with mock.patch.object(loop.Loop, "end_left_agents") as ended, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            loop.Loop(self.work, self.cfg).run_one(12)
+        ended.assert_called_once_with()
+
+    @unittest.skipIf(sys.platform == "win32", "ps reads a process's start time on POSIX alone")
+    def test_each_agent_is_recorded_while_it_runs_and_the_record_goes_with_it(self):
+        seen = []
+        original = loop.Loop.note_agent
+
+        def note(lp, proc, which, number, cwd):
+            path = original(lp, proc, which, number, cwd)
+            seen.append((which, number, path is not None and path.exists()))
+            return path
+
+        with mock.patch.object(loop.Loop, "note_agent", note):
+            self.assertEqual(self.go(), 0)
+        self.assertIn(("agent", 12, True), seen)
+        self.assertIn(("reader_agent", 12, True), seen)
+        self.assertEqual(sorted((self.work / ".loop").glob("agent-*.json")), [])
+
     def test_a_run_ends_what_a_killed_loops_refusal_streams_left_before_taking_an_issue(self):
         # #848: once, under the lock, before any issue; a dry run changes nothing, so it leaves them.
         with mock.patch.object(loop.Loop, "end_left_streams") as ended:
@@ -16949,10 +16978,11 @@ class TestEvaluator(unittest.TestCase):
 
         def ended_for(step, caller=False, windows=False):
             ended = []
-            # agents_env() reads a caller's git config through subprocess.run, which would get the fake Proc too:
-            # only the agent's own start is faked here.
+            # agents_env() reads a caller's git config, and note_agent() the agent's start time with ps, through
+            # subprocess.run, which would get the fake Proc too: only the agent's own start is faked here.
             with mock.patch.object(loop.subprocess, "Popen", lambda cmd, **kwargs: Proc()), \
                     mock.patch.object(lp, "agents_env", return_value=dict(os.environ)), \
+                    mock.patch.object(lp, "note_agent", return_value=None), \
                     mock.patch.object(loop, "end_session", ended.append), \
                     mock.patch.object(loop, "on_windows", return_value=windows), \
                     mock.patch.object(lp, "caller", return_value=caller):
@@ -17506,6 +17536,85 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory"))
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory/.claude"))
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory/.git"))"""
+
+
+@unittest.skipIf(sys.platform == "win32", "process groups and ps are POSIX's")
+class TestLeftAgents(unittest.TestCase):
+    """A loop killed outright (kill -9, a power cut) can't end the agent it was running, which works in a session
+    of its own: the next run or run-one ends it, before any issue, while its pid is still that agent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.lp = loop.Loop(root / "factory", dict(loop.DEFAULTS))
+        self.lp.dir = root / "state"
+        self.lp.dir.mkdir(parents=True)
+        self.pids = root / "grandchild.pid"
+
+    def agent(self, owner_started="then"):
+        """An agent started as stream() starts one, in a session of its own with a child of its own, recorded by
+        note_agent(). owner_started stands in for the loop that recorded it: "then" is a loop that has since
+        died. Returns (the agent, its child's pid, the record)."""
+        proc = subprocess.Popen(["/bin/sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(self.pids)],
+                                start_new_session=True)
+        self.addCleanup(loop.stop_process, proc)
+        for _ in range(100):
+            if self.pids.exists() and self.pids.read_text().strip():
+                break
+            time.sleep(0.05)
+        grandchild = int(self.pids.read_text())
+        self.addCleanup(lambda: loop.pid_alive(grandchild) and os.kill(grandchild, signal.SIGKILL))
+        path = self.lp.note_agent(proc, "agent", 12, "/trees/issue-12")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if owner_started is not None:
+            record["owner_started"] = owner_started
+            path.write_text(json.dumps(record), encoding="utf-8")
+        return proc, grandchild, path
+
+    def gone(self, pid):
+        for _ in range(100):
+            seen = loop.process_seen(pid)
+            if seen is None or "defunct" in seen[1] or "<" in seen[1]:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_the_agent_and_what_it_started_are_ended_and_the_log_says_so(self):
+        proc, grandchild, path = self.agent()
+        with mock.patch.object(self.lp, "log") as log:
+            self.lp.end_left_agents()
+        self.assertIsNotNone(proc.wait(10))
+        self.assertTrue(self.gone(grandchild), "the agent's own child was left running")
+        self.assertFalse(path.exists())
+        log.assert_called_once_with("CLEANUP", "ended the agent a stopped loop left running in /trees/issue-12 "
+                                    "(pid {})".format(proc.pid), 12)
+
+    def test_a_pid_that_has_since_gone_to_another_process_is_left_alone(self):
+        proc, grandchild, path = self.agent()
+        with mock.patch.object(loop, "process_seen", lambda pid: ("later", "something else")), \
+                mock.patch.object(self.lp, "log") as log:
+            self.lp.end_left_agents()
+        self.assertIsNone(proc.poll())
+        self.assertFalse(path.exists())
+        log.assert_not_called()
+
+    def test_an_agent_whose_loop_still_runs_is_that_loops_to_end(self):
+        # review --pr runs agents without the run's lock: a run starting beside it leaves them be.
+        proc, grandchild, path = self.agent(owner_started=None)
+        with mock.patch.object(self.lp, "log") as log:
+            self.lp.end_left_agents()
+        self.assertIsNone(proc.poll())
+        self.assertTrue(path.exists())
+        log.assert_not_called()
+
+    def test_a_record_it_cant_read_is_removed_and_nothing_else_happens(self):
+        (self.lp.dir / "agent-1.json").write_text("not json", encoding="utf-8")
+        (self.lp.dir / "agent-2.json").write_text(json.dumps({"pid": "x"}), encoding="utf-8")
+        with mock.patch.object(self.lp, "log") as log:
+            self.lp.end_left_agents()
+        self.assertEqual(sorted(self.lp.dir.glob("agent-*.json")), [])
+        log.assert_not_called()
 
 
 @unittest.skipIf(os.name == "nt", "a caller's sandbox and its marks are macOS only, and the loop refuses a caller where there's no sandbox")
