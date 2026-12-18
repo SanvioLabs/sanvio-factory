@@ -69,7 +69,7 @@ def gh_json(cwd, args):
     import loop
     try:
         done = subprocess.run(loop.gh_argv(args), cwd=str(cwd), capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT)
+                              stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:  # gh prints a failed call's error as JSON on stdout, so it's never parsed

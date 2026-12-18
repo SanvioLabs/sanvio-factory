@@ -580,7 +580,7 @@ def check_commit(worktree, name, commit):
                "LANG": "C.UTF-8"}
         try:
             done = subprocess.run([sys.executable, str(CHECK), str(Path(tmp) / "workflows" / name)], cwd=tmp,
-                                  env=env, capture_output=True, text=True, timeout=600)
+                                  env=env, capture_output=True, text=True, timeout=600, encoding="utf-8")
             said = (done.stdout + done.stderr).strip()
         except subprocess.TimeoutExpired:
             raise NotHeld("the workflow's check doesn't pass", "it didn't finish in 600 seconds")
@@ -696,7 +696,7 @@ def run_draft(args):
                    "--setting-sources", "user", "--strict-mcp-config", "--settings", json.dumps(settings),
                    "--allowedTools", DRAFT_TOOLS, "--disallowedTools", "Bash,WebFetch,WebSearch,Agent,Task,NotebookEdit"]
         try:
-            done = subprocess.run(command, cwd=str(folder), capture_output=True, text=True, timeout=DRAFT_TIMEOUT)
+            done = subprocess.run(command, cwd=str(folder), capture_output=True, text=True, timeout=DRAFT_TIMEOUT, encoding="utf-8")
         except (OSError, subprocess.TimeoutExpired) as err:
             raise NotHeld("the drafting agent didn't finish", str(err))
         if done.returncode != 0:
@@ -825,7 +825,7 @@ def tool(argv, cwd=None):
     a traceback."""
     import subprocess
     try:
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired) as err:
         return 1, "", "{} didn't run: {}".format(argv[0], err)
     return done.returncode, done.stdout, done.stderr

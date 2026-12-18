@@ -89,7 +89,11 @@ def refusal(manifest, mode):
 def from_root(folder, value):
     """A manifest path, resolved against the workflow folder and written relative to ROOT."""
     target = os.path.normpath(os.path.join(str(folder), value))
-    relative = Path(os.path.relpath(target, str(ROOT))).as_posix()
+    try:
+        relative = Path(os.path.relpath(target, str(ROOT))).as_posix()
+    except ValueError:
+        # On Windows a folder on another drive has no path relative to ROOT, so it is written in full.
+        relative = Path(target).as_posix()
     return relative + "/" if value.endswith("/") and not relative.endswith("/") else relative
 
 

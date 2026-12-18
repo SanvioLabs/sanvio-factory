@@ -517,7 +517,7 @@ def print_pdf(browser, page, pdf):
                                    "--user-data-dir={}".format(profile), "--no-pdf-header-footer",
                                    "--print-to-pdf-no-header", "--print-to-pdf={}".format(pdf),
                                    Path(page).resolve().as_uri()],
-                                  capture_output=True, text=True, timeout=PDF_TIMEOUT)
+                                  capture_output=True, text=True, timeout=PDF_TIMEOUT, encoding="utf-8")
         except (OSError, subprocess.TimeoutExpired) as err:
             return "the browser didn't finish: {}".format(err)
     if done.returncode or not Path(pdf).is_file():
@@ -533,8 +533,8 @@ def write(groups, folder, compare_groups=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     page, notes = folder / "report.html", folder / "report.md"
-    page.write_text(to_html(pairs))
-    notes.write_text(to_markdown(pairs))
+    page.write_text(to_html(pairs), encoding="utf-8")
+    notes.write_text(to_markdown(pairs), encoding="utf-8")
     written = [page, notes]
     browsers = find_browsers()
     if not browsers:

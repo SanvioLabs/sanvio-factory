@@ -323,7 +323,7 @@ def days(since, today):
 
 def readable(path):
     try:
-        return isinstance(json.loads(path.read_text()), list)
+        return isinstance(json.loads(path.read_text(encoding="utf-8")), list)
     except (OSError, ValueError):
         return False
 
@@ -342,7 +342,7 @@ def status_rows(root):
     rows, read_any = {}, False
     for prefix, path in paths:
         try:
-            found = json.loads(path.read_text())
+            found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(found, dict) or not isinstance(found.get("issues"), list):
@@ -438,7 +438,7 @@ def activity(root, since):
 def git(root, *args):
     """git's output run in root, or None when git isn't there or fails."""
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8")
     except OSError:
         return None
     return done.stdout if done.returncode == 0 else None
@@ -535,7 +535,7 @@ def evals(root):
     out = {}
     for path in paths:
         try:
-            found = json.loads(path.read_text())
+            found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(found, dict) or not isinstance(found.get("cases"), dict):
@@ -582,7 +582,7 @@ def hours_since(opened, now):
 def pull_requests(root, now):
     try:
         done = subprocess.run(gh_argv(["pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
-                              cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT)
+                              cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT, encoding="utf-8")
         found = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         found = None
@@ -874,7 +874,7 @@ def gh(root, *args, timeout=None):
     timeout is the seconds the whole call gets, GH_TIMEOUT when it's None."""
     try:
         done = subprocess.run(gh_argv(args), cwd=root, capture_output=True, text=True,
-                              timeout=GH_TIMEOUT if timeout is None else timeout)
+                              timeout=GH_TIMEOUT if timeout is None else timeout, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:
@@ -925,7 +925,7 @@ def loop_rework(root, since, prs):
         return missing("gh failed")
     path = names.state_dir(root) / REWORK_CACHE
     try:
-        cache = json.loads(path.read_text())
+        cache = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}
@@ -1307,7 +1307,7 @@ def hand_finishes(root, since, tz=None):
                      if found[-1].get("outcome") == "blocked" and found[-1]["ended"][:10] >= since)
     cache_path = names.state_dir(root) / HAND_CACHE
     try:
-        cache = json.loads(cache_path.read_text())
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}

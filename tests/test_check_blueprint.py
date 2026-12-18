@@ -72,7 +72,7 @@ class CheckBlueprint(unittest.TestCase):
     def check(self, *args):
         """(exit code, its lines) for the script run with these arguments."""
         done = subprocess.run([sys.executable, str(SCRIPT)] + [str(a) for a in args],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, encoding="utf-8")
         return done.returncode, (done.stdout + done.stderr).splitlines()
 
     def assertFails(self, path, *texts):

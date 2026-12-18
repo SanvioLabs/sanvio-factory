@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def git(copy, *args):
-    done = subprocess.run(["git", "-C", str(copy)] + list(args), capture_output=True, text=True, timeout=120)
+    done = subprocess.run(["git", "-C", str(copy)] + list(args), capture_output=True, text=True, timeout=120, encoding="utf-8")
     if done.returncode != 0:
         raise SystemExit("git {} failed in {}: {}".format(args[0], copy, done.stderr.strip()))
     return done.stdout
@@ -54,7 +54,8 @@ def main(argv):
     if copy == ROOT:
         print("refused: {} is this checkout; use a scratch copy of the factory".format(copy), file=sys.stderr)
         return 1
-    if git(copy, "rev-parse", "--show-toplevel").strip() != str(copy):
+    top = git(copy, "rev-parse", "--show-toplevel").strip()
+    if not top or Path(top).resolve() != copy:  # as paths: git writes C:/x on Windows
         print("refused: {} isn't the top of a git clone".format(copy), file=sys.stderr)
         return 1
     if git(copy, "status", "--porcelain").strip():
@@ -74,8 +75,8 @@ def main(argv):
     records = copy / "local-data" / "workflow-runs"
     records.mkdir(parents=True)
     today = date.today().isoformat()
-    lines = [dict(json.loads(line), date=today) for line in (case / "records.jsonl").read_text().splitlines()]
-    (records / (name + ".jsonl")).write_text("".join(json.dumps(line, sort_keys=True) + "\n" for line in lines))
+    lines = [dict(json.loads(line), date=today) for line in (case / "records.jsonl").read_text(encoding="utf-8").splitlines()]
+    (records / (name + ".jsonl")).write_text("".join(json.dumps(line, sort_keys=True) + "\n" for line in lines), encoding="utf-8")
     if (case / "held.jsonl").is_file():
         shutil.copy(case / "held.jsonl", records / "_held.jsonl")
     print("{} is ready in {}. Expect: {}.".format(case.name, copy, ", ".join(spec["expect"]) or "nothing drafted"))

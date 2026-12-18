@@ -164,7 +164,7 @@ class Held(unittest.TestCase):
         def run(*args):
             return subprocess.run([sys.executable, str(HOOKS / "kiro_guard.py"), *args], capture_output=True,
                                   text=True, cwd=NO_REPO, timeout=30,
-                                  input=json.dumps(dict(read(os.path.expanduser("~/notes.txt")), cwd=self.tree)))
+                                  input=json.dumps(dict(read(os.path.expanduser("~/notes.txt")), cwd=self.tree)), encoding="utf-8")
         self.assertEqual(run("--confine", self.tree, "--confine", self.git).returncode, 2)
         self.assertEqual(run().returncode, 0)  # by hand, with no folders, nothing is held
         broken = run("--confine")
@@ -177,7 +177,7 @@ class Main(unittest.TestCase):
 
     def run_hook(self, stdin):
         return subprocess.run([sys.executable, str(HOOKS / "kiro_guard.py")], input=stdin, capture_output=True,
-                              text=True, cwd=NO_REPO, timeout=30)
+                              text=True, cwd=NO_REPO, timeout=30, encoding="utf-8")
 
     def test_a_refusal_is_exit_2_with_the_reason_on_stderr(self):
         done = self.run_hook(json.dumps(read("/repo/.env")))

@@ -14,6 +14,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_setup  # noqa: E402 (the import needs scripts/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 # Keep the person's own git config out of these repos, so an unset key is unset.
 ISOLATED = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -38,12 +40,12 @@ class SetupCheck(unittest.TestCase):
 
     def wire_links(self):
         (self.root / "skills").mkdir()
-        (self.root / "AGENTS.md").write_text("# Rules\n")
-        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n")
+        (self.root / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
         (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "skills").symlink_to("../skills")
+        (self.root / ".claude" / "skills").symlink_to(Path("..", "skills"), target_is_directory=True)
         (self.root / ".kiro" / "steering").mkdir(parents=True)
-        (self.root / ".kiro" / "steering" / "project.md").symlink_to("../../AGENTS.md")
+        (self.root / ".kiro" / "steering" / "project.md").symlink_to(Path("..", "..", "AGENTS.md"))
 
     def test_no_old_name_passes(self):
         self.assertEqual(check_setup.check_old_names(self.root, environ={})[0], "PASS")
@@ -100,7 +102,7 @@ class SetupCheck(unittest.TestCase):
     def test_a_link_that_arrived_as_text_fails(self):
         self.wire_links()
         (self.root / ".claude" / "skills").unlink()
-        (self.root / ".claude" / "skills").write_text("../skills")
+        (self.root / ".claude" / "skills").write_text("../skills", encoding="utf-8")
         status, line, _ = check_setup.check_links(self.root)
         self.assertEqual(status, "FAIL")
         self.assertIn(".claude/skills", line)
@@ -148,7 +150,7 @@ class SetupCheck(unittest.TestCase):
 
     def test_a_written_company_record_passes(self):
         (self.root / "company").mkdir()
-        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n", encoding="utf-8")
         self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
 
     def company_repo(self, origin="https://user:tok@github.com/acme/company.git"):
@@ -163,19 +165,24 @@ class SetupCheck(unittest.TestCase):
         """PATH holds only git and, given a script, a fake gh that runs it. Its arguments go to gh.args."""
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        (bin_dir / "git").symlink_to(shutil.which("git"))
+        folders = [str(bin_dir)]
+        if os.name == "nt":
+            # Windows starts git.exe by that name alone, and Git's launcher finds the rest of Git from its own
+            # folder, so that folder goes on PATH instead: it holds git and none of gh.
+            folders.append(str(Path(shutil.which("git")).parent))
+        else:
+            (bin_dir / "git").symlink_to(shutil.which("git"))
         if script is not None:
             gh = bin_dir / "gh"
-            gh.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script))
-            gh.chmod(0o755)
-        os.environ["PATH"] = str(bin_dir)
+            stand_ins.install(gh.parent, gh.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "gh.args", script), test=self)
+        os.environ["PATH"] = os.pathsep.join(folders)
 
     def assert_no_token(self, result):
         _, line, fix = result
         self.assertNotIn("tok", line + (fix or ""))
         args = self.root / "gh.args"
         if args.exists():
-            self.assertNotIn("tok", args.read_text())
+            self.assertNotIn("tok", args.read_text(encoding="utf-8"))
 
     def test_a_public_company_repo_fails(self):
         self.company_repo()
@@ -207,7 +214,7 @@ class SetupCheck(unittest.TestCase):
     def test_a_remote_starting_with_a_dash_never_reaches_gh(self):
         # Before T080 it went to gh as a flag, --web opening a browser (review after Phase 14, security).
         self.company_repo(origin=None)
-        with open(self.root / "company" / ".git" / "config", "a") as config:
+        with open(self.root / "company" / ".git" / "config", "a", encoding="utf-8") as config:
             config.write('[remote "origin"]\n\turl = --web\n')
         self.fake_gh("echo PRIVATE")
         status, _, fix = check_setup.check_company(self.root)
@@ -256,11 +263,11 @@ class SetupCheck(unittest.TestCase):
         self.company_repo(origin="git@github.com:acme/company.git")
         self.fake_gh("echo PRIVATE")
         self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
-        self.assertIn("https://github.com/acme/company", (self.root / "gh.args").read_text())
+        self.assertIn("https://github.com/acme/company", (self.root / "gh.args").read_text(encoding="utf-8"))
 
     def test_a_company_record_committed_in_the_harness_warns(self):
         (self.root / "company").mkdir()
-        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n", encoding="utf-8")
         self.git("add", "company/COMPANY.md")
         status, line, fix = check_setup.check_company(self.root)
         self.assertEqual(status, "WARN")
@@ -278,7 +285,7 @@ class SetupCheck(unittest.TestCase):
     def written_record(self, origin):
         """A record in a copy whose .gitignore no longer holds company/: these test repos have none."""
         (self.root / "company").mkdir()
-        (self.root / "company" / "COMPANY.md").write_text("# Company\n")
+        (self.root / "company" / "COMPANY.md").write_text("# Company\n", encoding="utf-8")
         self.git("remote", "add", "origin", origin)
 
     def test_a_record_not_ignored_in_a_copy_of_the_public_starter_warns_until_ignored(self):
@@ -287,7 +294,7 @@ class SetupCheck(unittest.TestCase):
         self.assertEqual(status, "WARN")
         self.assertIn("public Sanvio Factory", line)
         self.assertIn("Put company/ back in .gitignore", fix)
-        (self.root / ".gitignore").write_text("company/\n")
+        (self.root / ".gitignore").write_text("company/\n", encoding="utf-8")
         self.assertEqual(check_setup.check_company(self.root)[0], "PASS")
 
     def test_a_record_not_ignored_in_a_copy_that_pushes_to_a_public_repo_warns(self):
@@ -352,7 +359,7 @@ class SetupCheck(unittest.TestCase):
     def write_skill(self, folder, name):
         path = Path(folder) / name / "SKILL.md"
         path.parent.mkdir(parents=True)
-        path.write_text("---\nname: {}\ndescription: x\n---\n".format(name))
+        path.write_text("---\nname: {}\ndescription: x\n---\n".format(name), encoding="utf-8")
 
     def test_a_personal_skill_with_a_repo_skills_name_warns(self):
         home = self.root / "home"
@@ -367,7 +374,7 @@ class SetupCheck(unittest.TestCase):
         self.write_skill(self.root / "skills", "review-pr")
         folder = home / ".claude" / "skills" / "my-pr-review"
         folder.mkdir(parents=True)
-        (folder / "SKILL.md").write_text("---\nname: review-pr\ndescription: x\n---\n")
+        (folder / "SKILL.md").write_text("---\nname: review-pr\ndescription: x\n---\n", encoding="utf-8")
         self.assertEqual(check_setup.check_shadowed_skills(self.root, home)[0], "WARN")
 
     def test_different_personal_skills_pass(self):
@@ -391,12 +398,12 @@ class SetupCheck(unittest.TestCase):
                         "|---|---|---|\n| _your coding agent_ | _personal_ | _the date_ |\n" + table +
                         "\nAfter the table.\n\n## What may go to an AI coding tool\n\n"
                         "| Fine | Not without written permission |\n|---|---|\n"
-                        "| Source code | Customers' personal data |\n" + extra)
+                        "| Source code | Customers' personal data |\n" + extra, encoding="utf-8")
 
     def write_servers(self, source, servers):
         path = self.root / source
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"mcpServers": servers}))
+        path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
     def test_no_mcp_config_passes(self):
         self.write_approved("github")
@@ -440,7 +447,7 @@ class SetupCheck(unittest.TestCase):
 
     def test_a_config_that_isn_t_json_warns_without_a_crash(self):
         self.write_approved("github")
-        (self.root / ".mcp.json").write_text("{not json")
+        (self.root / ".mcp.json").write_text("{not json", encoding="utf-8")
         status, line, _ = check_setup.check_mcp(self.root)
         self.assertEqual(status, "WARN")
         self.assertIn(".mcp.json can't be read", line)
@@ -448,7 +455,7 @@ class SetupCheck(unittest.TestCase):
     def test_an_mcp_servers_that_isn_t_an_object_warns_beside_an_unlisted_server(self):
         self.write_approved("github")
         (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": ["github"]}))
+        (self.root / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": ["github"]}), encoding="utf-8")
         self.write_servers(".mcp.json", {"linear": {}})
         status, line, fix = check_setup.check_mcp(self.root)
         self.assertEqual(status, "WARN")
@@ -469,8 +476,8 @@ class SetupCheck(unittest.TestCase):
     def test_a_name_only_in_the_plan_column_or_another_table_is_not_approved(self):
         self.write_approved("github", extra="| linear | x |\n")
         (self.root / "steering" / "data-and-tools.md").write_text(
-            (self.root / "steering" / "data-and-tools.md").read_text().replace(
-                "| github | business |", "| github | slack |"))
+            (self.root / "steering" / "data-and-tools.md").read_text(encoding="utf-8").replace(
+                "| github | business |", "| github | slack |"), encoding="utf-8")
         self.write_servers(".mcp.json", {"slack": {}, "source code": {}, "linear": {}})
         status, line, _ = check_setup.check_mcp(self.root)
         self.assertEqual(status, "WARN")
@@ -481,8 +488,8 @@ class SetupCheck(unittest.TestCase):
         self.write_approved("github")
         home = self.root / "home"
         (home / ".claude").mkdir(parents=True)
-        (home / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": {"homeonly": {}}}))
-        (home / ".claude.json").write_text(json.dumps({"mcpServers": {"homeuser": {}}}))
+        (home / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": {"homeonly": {}}}), encoding="utf-8")
+        (home / ".claude.json").write_text(json.dumps({"mcpServers": {"homeuser": {}}}), encoding="utf-8")
         self.fake_gh()
         lines = [line for _, line, _ in check_setup.run(self.root, home) if line.startswith("mcp:")]
         self.assertEqual(len(lines), 1)
@@ -511,7 +518,7 @@ class SetupCheck(unittest.TestCase):
                                   env=ISOLATED).returncode == 0
         self.assertTrue(ignored("projects/billing/app.py"))
         self.assertFalse(ignored("projects/README.md"))
-        searchable = (ROOT / ".ignore").read_text()
+        searchable = (ROOT / ".ignore").read_text(encoding="utf-8")
         self.assertIn("!/projects/", searchable)
         self.assertIn("!/company/", searchable)
 
@@ -536,22 +543,21 @@ class AzureDevOpsFixture(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / "company").mkdir()
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA)
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA, encoding="utf-8")
         self.fake_az("exit 0")
 
     def fake_az(self, script):
         """An az that records its arguments in az.args and then runs script."""
         self.az = self.root / "bin" / "az"
         self.az.parent.mkdir(exist_ok=True)
-        self.az.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script))
-        self.az.chmod(0o755)
-        self.which = lambda name: (str(self.az) if name == "az" and self.az.exists()
+        run = stand_ins.install(self.az.parent, self.az.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.root / "az.args", script), test=self)
+        self.which = lambda name: (str(run) if name == "az" and self.az.exists()
                                    else "/usr/bin/npx" if name == "npx" else None)
 
     def write(self, args, name="azure-devops", source=".mcp.json", **extra):
         path = self.root / source
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"mcpServers": {name: dict({"command": "npx", "args": args}, **extra)}}))
+        path.write_text(json.dumps({"mcpServers": {name: dict({"command": "npx", "args": args}, **extra)}}), encoding="utf-8")
 
     def check(self):
         return check_setup.check_azure_devops(self.root, which=self.which)
@@ -649,11 +655,11 @@ class AzureDevOpsConfig(AzureDevOpsFixture):
             self.assertNotIn(value, line + fix)
 
     def test_a_config_that_can_t_be_read_is_left_to_the_mcp_check(self):
-        (self.root / ".mcp.json").write_text("{not json")
+        (self.root / ".mcp.json").write_text("{not json", encoding="utf-8")
         (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": ["azure-devops"]}))
+        (self.root / ".claude" / "settings.json").write_text(json.dumps({"mcpServers": ["azure-devops"]}), encoding="utf-8")
         (self.root / ".claude" / "settings.local.json").write_text(json.dumps(
-            {"mcpServers": {"azure-devops": "npx", "other": {"args": "not a list"}}}))
+            {"mcpServers": {"azure-devops": "npx", "other": {"args": "not a list"}}}), encoding="utf-8")
         self.assertEqual(self.check(), ("PASS", "azure-devops: no Azure DevOps server is configured", None))
 
 
@@ -671,7 +677,7 @@ class AzureDevOpsSignIn(AzureDevOpsFixture):
     def test_a_cleared_organisation_and_a_signed_in_az_pass_and_ask_az_once(self):
         self.write(self.GOOD)
         self.assertEqual(self.check()[0], "PASS")
-        self.assertEqual((self.root / "az.args").read_text(), "account show\n")
+        self.assertEqual((self.root / "az.args").read_text(encoding="utf-8"), "account show\n")
 
     def test_an_organisation_no_row_clears_warns(self):
         for organisation in ("contoso-example", "other-org-2"):
@@ -681,7 +687,7 @@ class AzureDevOpsSignIn(AzureDevOpsFixture):
                                   "Azure DevOps: <organisation>/<project>")
 
     def test_a_row_that_isn_t_cleared_yes_doesn_t_count(self):
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("| yes | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll", "| no | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll"))
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("| yes | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll", "| no | Lead | source of record | 2026-12-10 |\n| Azure DevOps: fabrikam-example/Payroll"), encoding="utf-8")
         self.write(self.GOOD)
         self.assert_warns("no row in company/DATA.md clears", "Cleared `yes`")
 
@@ -763,7 +769,7 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         super().setUp()
         self.origin = self.root / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True, env=ISOLATED)
-        (self.root / "loop.json").write_text("{}")
+        (self.root / "loop.json").write_text("{}", encoding="utf-8")
         self.web = self.project("web", self.URL)
         self.seen, self.listed = ["Website"], []
 
@@ -791,7 +797,7 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         status, line, fix = self.check()
         self.assertEqual(status, "PASS", line)
         self.assertIn("1 project", line)
-        self.assertEqual((self.root / "az.args").read_text(), "account show\n")
+        self.assertEqual((self.root / "az.args").read_text(encoding="utf-8"), "account show\n")
         self.reached.assert_called_once_with(self.web)
         self.assertEqual(self.listed, ["fabrikam-example"])
 
@@ -813,7 +819,7 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         self.assertNotIn("projects/web", line)
 
     def test_what_the_loop_refuses_at_start_warns_here_too(self):
-        (self.root / "loop.json").write_text(json.dumps({"projects": {"web": {"fork": "pat/web"}}}))
+        (self.root / "loop.json").write_text(json.dumps({"projects": {"web": {"fork": "pat/web"}}}), encoding="utf-8")
         status, line, fix = self.check()
         self.assertEqual(status, "WARN")
         self.assertIn("projects/web: fork is set", line)
@@ -838,7 +844,7 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         status, line, fix = self.check()
         self.assertIn("signed in through the default az profile", line)
         status, line, fix = self.check({"AZURE_CONFIG_DIR": str(Path.home() / ".azure-loop")})
-        self.assertIn("signed in through the az profile in ~/.azure-loop", line)
+        self.assertIn("signed in through the az profile in ~{}.azure-loop".format(os.sep), line)
         self.fake_az("exit 1")
         status, line, fix = self.check({"AZURE_CONFIG_DIR": "/srv/loop-az"})
         self.assertIn("az isn't signed in in the az profile in /srv/loop-az", line)
@@ -848,9 +854,9 @@ class AzureDevOpsLoop(AzureDevOpsFixture):
         for name, where, text in (("not JSON", self.web / "loop.json", "{not json"),
                                   ("not an object", self.root / "loop.json", "[]")):
             with self.subTest(name):
-                (self.root / "loop.json").write_text("{}")
+                (self.root / "loop.json").write_text("{}", encoding="utf-8")
                 (self.web / "loop.json").unlink(missing_ok=True)
-                where.write_text(text)
+                where.write_text(text, encoding="utf-8")
                 status, line, fix = self.check()
                 self.assertEqual(status, "WARN", line)
                 self.assertIn("projects/web: its loop.json or the factory's can't be read", line)
@@ -909,6 +915,7 @@ class Mods(unittest.TestCase):
     SENTINEL = "/SENTINEL-install-path"
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # check_mods runs the claude shutil.which finds
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
@@ -929,7 +936,7 @@ class Mods(unittest.TestCase):
     def write(self, relative, data):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps(data), encoding="utf-8")
 
     def write_root(self, market):
         self.market = market
@@ -942,12 +949,11 @@ class Mods(unittest.TestCase):
 
     def stand_in(self, script):
         claude = self.bin / "claude"
-        claude.write_text('#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script))
-        claude.chmod(0o755)
+        stand_ins.install(claude.parent, claude.name, '#!/bin/sh\necho "$@" >> "{}"\n{}\n'.format(self.tmp / "claude.args", script), test=self)
 
     def listed(self, *entries):
         path = self.tmp / "plugins.json"
-        path.write_text(json.dumps(list(entries)))
+        path.write_text(json.dumps(list(entries)), encoding="utf-8")
         self.stand_in('exec /bin/cat "{}"'.format(path))
 
     def entry(self, name, version="1.2.0", scope="user", enabled=True, project=None, market=None,
@@ -970,7 +976,7 @@ class Mods(unittest.TestCase):
         self.assertIn("lens 1.2.0", line)
         self.assertIn("stelliad", line)
         self.assertIsNone(fix)
-        self.assertEqual((self.tmp / "claude.args").read_text().strip(), "plugin list --json")
+        self.assertEqual((self.tmp / "claude.args").read_text(encoding="utf-8").strip(), "plugin list --json")
 
     def test_a_mod_not_installed_warns_with_the_install_command(self):
         self.listed(self.entry("stelliad"))
@@ -1033,7 +1039,7 @@ class Mods(unittest.TestCase):
         # The hook runs check_setup.run(): gh and claude can each take their whole timeout, and a hook that's
         # killed loses its setup message, so both together leave this many seconds to spare.
         margin = 5
-        hooks = json.loads((ROOT / ".claude" / "settings.json").read_text())["hooks"]["SessionStart"]
+        hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
         timeouts = [hook["timeout"] for block in hooks for hook in block["hooks"]
                     if "session_start.py" in hook["command"]]
         self.assertEqual(len(timeouts), 1)
@@ -1154,7 +1160,7 @@ class Mods(unittest.TestCase):
 
 def run_script(*args):
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "check_setup.py"), *args],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def check_lines(result):

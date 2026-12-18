@@ -18,7 +18,7 @@ ALLOWED_DIRS = ("docs/specs/", "examples/mods/factory-floor/")
 def tracked():
     """Every file git tracks, by its path from the root."""
     out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True,
-                         check=True, timeout=30).stdout
+                         check=True, timeout=30, encoding="utf-8").stdout
     return [name for name in out.split("\0") if name]
 
 

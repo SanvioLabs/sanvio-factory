@@ -142,9 +142,16 @@ def private_folder(folder):
 
 
 def open_private(path):
-    """path, opened to write over, readable by its owner alone. It never follows a link at path."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)  # a file already there keeps its old mode otherwise
+    """path, opened to write over, readable by its owner alone. It never follows a link at path.
+
+    Windows has no O_NOFOLLOW, and no fchmod before Python 3.13, so there a link at path is refused before the
+    open, and the file's mode is left to the folder's, which private_folder() keeps to its owner (#1052)."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and os.path.islink(path):
+        raise OSError("{} is a link, and a private copy never follows one".format(path))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)  # a file already there keeps its old mode otherwise
     return os.fdopen(fd, "wb")
 
 
@@ -171,7 +178,7 @@ def ignored(root, path):
 def listed(folder):
     """The session ids in the candidate list, oldest first, each once."""
     try:
-        lines = (folder / CANDIDATES).read_text().split()
+        lines = (folder / CANDIDATES).read_text(encoding="utf-8").split()
     except OSError:
         return []
     return list(dict.fromkeys(line for line in lines if SESSION_ID.fullmatch(line)))
@@ -179,7 +186,7 @@ def listed(folder):
 
 def write_listed(folder, ids):
     if ids or (folder / CANDIDATES).exists():
-        (folder / CANDIDATES).write_text("".join(one + "\n" for one in ids))
+        (folder / CANDIDATES).write_text("".join(one + "\n" for one in ids), encoding="utf-8")
 
 
 def prune(folder, now=None):
@@ -312,8 +319,8 @@ def classify(root, session, out=sys.stdout, run=subprocess.run):
     env = {key: value for key, value in os.environ.items() if key not in OWN_SESSION}
     env.update(SANVIO_RETRO="off", SANVIO_HEADLESS="1")
     try:
-        done = run(loop().confined(["claude", "-p"]), input=asked.read_text(), capture_output=True, text=True,
-                   errors="replace", cwd=str(root), env=env, timeout=CLASSIFY_SECONDS)
+        done = run(loop().confined(["claude", "-p"]), input=asked.read_text(encoding="utf-8"), capture_output=True, text=True,
+                   errors="replace", cwd=str(root), env=env, timeout=CLASSIFY_SECONDS, encoding="utf-8")
     except FileNotFoundError:
         out.write("claude isn't on the PATH: run the prompt in a separate session that can only read files, "
                   "and save its reply as {}\n".format(reply))
@@ -374,7 +381,7 @@ def record(root, session, out=sys.stdout, today=None):
         return 1
     module = loop()
     rounds = session_rounds(path, root)
-    kept, dropped = module.parse_findings(saved.read_text(errors="replace"), rounds, root)
+    kept, dropped = module.parse_findings(saved.read_text(errors="replace", encoding="utf-8"), rounds, root)
     found = signals(path)
     went_wrong = ["the person corrected the agent [record {}]".format(one["uuid"]) if one["kind"] == "said"
                   else "{} edited {} times".format(shown(one, root), one["count"]) for one in found]
@@ -384,7 +391,7 @@ def record(root, session, out=sys.stdout, today=None):
     entry += module.findings_entry(kept)
     lessons = Path(root) / ".loop" / "lessons.md"
     lessons.parent.mkdir(parents=True, exist_ok=True)
-    with open(lessons, "a") as handle:
+    with open(lessons, "a", encoding="utf-8") as handle:
         handle.write(entry + "\n")
     forget(retro_folder(root), session)
     for why in dropped:

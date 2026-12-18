@@ -20,7 +20,7 @@ def a_copy():
 
 def table_rows():
     """The cells of each row in the guide's table of what else the rename's files carry."""
-    lines = GUIDE.read_text().splitlines()
+    lines = GUIDE.read_text(encoding="utf-8").splitlines()
     start = lines.index(SECTION)
     rows = []
     for line in lines[start + 1:]:
@@ -41,14 +41,14 @@ class WhatElseTheRenamesFilesCarry(unittest.TestCase):
             self.skipTest("origin isn't the public Sanvio Factory, so this copy's guide and changelog can differ")
 
     def test_the_section_has_a_table_with_rows(self):
-        self.assertIn(SECTION, GUIDE.read_text().splitlines())
+        self.assertIn(SECTION, GUIDE.read_text(encoding="utf-8").splitlines())
         rows = table_rows()
         self.assertTrue(rows)
         for row in rows:
             self.assertEqual(len(row), 3, row)
 
     def test_every_entry_named_is_a_changelog_heading(self):
-        headings = set(re.findall(r"^## (.+)$", (ROOT / "CHANGELOG.md").read_text(), re.M))
+        headings = set(re.findall(r"^## (.+)$", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M))
         for _, _, entry in table_rows():
             names = re.findall(r"`([^`]+)`", entry)
             self.assertTrue(names, entry)

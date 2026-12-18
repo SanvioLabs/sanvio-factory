@@ -839,6 +839,27 @@ def kill_tree(proc):
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def run_ending_tree(cmd, timeout=None, input=None, capture_output=False, **kwargs):
+    """subprocess.run, except that on Windows a timeout ends everything the command started, not cmd.exe alone.
+    There run() kills only the process it started, then waits for the output pipes, which a child the command
+    started (Git's sleep.exe under cmd.exe, a test runner's workers) still holds, so the timeout wasn't kept
+    (#1052). Elsewhere it's run() itself."""
+    if not on_windows() or timeout is None:
+        return subprocess.run(cmd, timeout=timeout, input=input, capture_output=capture_output, **kwargs)
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def end_app(proc):
     """End app_up()'s app and everything in its session, before it's reaped (#756): at app_timeout, at a Ctrl-C,
     and once app_up() is done with it. Ending it twice, or one gone already, is the same outcome."""
@@ -7076,6 +7097,9 @@ class Loop:
     def log(self, step, text, number=None):
         """One line per event: time, issue, step, detail. The whole monitor is tail -f."""
         who = "#{}".format(number) if number else "-"
+        # One line: a failure's output, such as a traceback, would otherwise put the tail of one event on lines
+        # of their own, and Windows tools end theirs with \r\n, which splitlines() also splits at (#1052).
+        text = " ".join(str(text).replace("\r", "\n").split("\n"))
         line = "{} {} {} {}".format(datetime.now().isoformat(timespec="seconds"), who, step, text)
         with self.write_lock:
             with open(self.dir / "loop.log", "a", encoding="utf-8") as handle:
@@ -7854,6 +7878,10 @@ class Loop:
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
                 # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                # On Windows "x" follows a dangling link and creates its target, so a link is refused first: there
+                # that's a backstop, since a link made between the two isn't seen (#1052).
+                if os.path.lexists(marker):
+                    raise FileExistsError(errno.EEXIST, "something is already at its path", str(marker))
                 with open(marker, "x", encoding="utf-8") as out:
                     out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:
@@ -8516,9 +8544,12 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            done = subprocess.run(cmd, cwd=str(cwd or self.root), input=stdin, shell=shell, env=env,  # nosec B602
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                                  pass_fds=fds)
+            given = dict(cwd=str(cwd or self.root), input=stdin, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=timeout, pass_fds=fds)
+            if on_windows():  # a timeout there has to end what the command started too (#1052)
+                done = run_ending_tree(cmd, shell=shell, **given)
+            else:
+                done = subprocess.run(cmd, shell=shell, **given)  # nosec B602
         except FileNotFoundError:
             return 127, "command not found: {}".format(cmd if shell else cmd[0])
         except subprocess.TimeoutExpired as err:

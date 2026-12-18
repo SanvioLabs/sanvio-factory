@@ -146,7 +146,7 @@ def load_suite(folder, factory, clone_into=None):
     folder = Path(folder).resolve()
     config_path = folder / "suite.json"
     try:
-        config = json.loads(config_path.read_text())
+        config = json.loads(config_path.read_text(encoding="utf-8"))
     except OSError:
         raise SuiteError("no suite.json in {}".format(folder))
     except ValueError as err:
@@ -186,8 +186,23 @@ def load_suite(folder, factory, clone_into=None):
 
 def git(*args, cwd):
     """git's stdout, stripped. Raises CalledProcessError when it fails."""
-    done = subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, check=True)
+    done = subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, check=True, encoding="utf-8")
     return done.stdout.strip()
+
+
+def score_command(score, windows=None):
+    """How to run key/score: the program itself, or on Windows, which runs no #! line, a Python one with this
+    Python. Anything else is run as it is there, and fails there as not scored, saying why."""
+    if not (os.name == "nt" if windows is None else windows):
+        return [str(score)]
+    try:
+        with open(str(score), "rb") as found:
+            first = found.readline(200)
+    except OSError:
+        first = b""
+    if first.startswith(b"#!") and b"python" in first:
+        return [sys.executable, str(score)]
+    return [str(score)]
 
 
 def score_checkout(key, run_dir, base_sha, pulls=(), repo=""):
@@ -197,14 +212,14 @@ def score_checkout(key, run_dir, base_sha, pulls=(), repo=""):
     details from the PR_DATA file rather than from GitHub."""
     with tempfile.TemporaryDirectory() as home:
         pulls_file = Path(home) / "pull-requests.json"
-        pulls_file.write_text(json.dumps(list(pulls)))
+        pulls_file.write_text(json.dumps(list(pulls)), encoding="utf-8")
         (Path(home) / "gh").mkdir()
         env = dict(loop.env_for_tests(os.environ), RUN_DIR=str(run_dir), BASE_SHA=base_sha, RUN_REPO=repo,
                    PR_NUMBERS=" ".join(str(pull["number"]) for pull in pulls), PR_DATA=str(pulls_file),
                    HOME=home, XDG_CONFIG_HOME=str(Path(home) / ".config"), GH_CONFIG_DIR=str(Path(home) / "gh"))
         try:
-            done = subprocess.run([str(Path(key) / "score")], cwd=str(run_dir), env=env, capture_output=True,
-                                  text=True, timeout=SCORE_TIMEOUT)
+            done = subprocess.run(score_command(Path(key) / "score"), cwd=str(run_dir), env=env, capture_output=True,
+                                  text=True, timeout=SCORE_TIMEOUT, encoding="utf-8")
         except (OSError, subprocess.TimeoutExpired) as err:
             return {"not_scored": "key/score didn't finish: {}".format(err)}
     if done.returncode:
@@ -287,7 +302,7 @@ def validate_suite(suite):
 
 def gh(*args, stdin=None):
     """(exit code, stdout, stderr) for one gh call. It uses the person's own login, and never reads it."""
-    done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, input=stdin)
+    done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, input=stdin, encoding="utf-8")
     return done.returncode, done.stdout.strip(), done.stderr.strip()
 
 
@@ -317,7 +332,7 @@ def sealed_dir():
 def write_json(path, data):
     """Write through a .part file, so a reader never sees half of it."""
     part = Path(str(path) + ".part")
-    part.write_text(json.dumps(data, indent=2) + "\n")
+    part.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(str(part), str(path))
 
 
@@ -334,13 +349,13 @@ def load_run(run_id, sealed=True):
     """The run's record, with its sealed copy over whatever the factory folder says. RunError when either is
     missing, or a pull request isn't a number."""
     try:
-        record = json.loads((runs_dir() / run_id / "run.json").read_text())
+        record = json.loads((runs_dir() / run_id / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise RunError("no run called {} in {}".format(run_id, runs_dir()))
     if not sealed:
         return record
     try:
-        sealed_copy = json.loads((sealed_dir() / "{}.json".format(run_id)).read_text())
+        sealed_copy = json.loads((sealed_dir() / "{}.json".format(run_id)).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise RunError("run {} has no sealed copy in {}, so it can't be carried on".format(run_id, sealed_dir()))
     # Every sealed field or none: a field the copy lacks would come from run.json, which agents can write.
@@ -357,7 +372,7 @@ def load_run(run_id, sealed=True):
 
 
 def issue_title_and_body(path):
-    title, _, body = Path(path).read_text().partition("\n")
+    title, _, body = Path(path).read_text(encoding="utf-8").partition("\n")
     return title.strip(), body.strip()
 
 
@@ -411,11 +426,9 @@ def create_run(suite, options):
                       base_sha=git("rev-parse", "HEAD", cwd=clone))
         for path in suite["issues"]:
             title, body = issue_title_and_body(path)
-            with tempfile.NamedTemporaryFile("w", suffix=".md") as body_file:
-                body_file.write(body)
-                body_file.flush()
-                url = gh_ok("couldn't file {}".format(Path(path).name), "issue", "create", "-R", repo,
-                            "--title", title, "--body-file", body_file.name)
+            # On stdin, not a temporary file: Windows won't let gh open a file this process still holds open.
+            url = gh_ok("couldn't file {}".format(Path(path).name), "issue", "create", "-R", repo,
+                        "--title", title, "--body-file", "-", stdin=body)
             record["issues"].append({"number": int(url.rstrip("/").rsplit("/", 1)[-1]), "title": title,
                                      "state": "pending", "pr": None, "seconds": 0})
     except (RunError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as err:
@@ -435,7 +448,10 @@ def fill(command, record, number):
     """The start command with this tool's own values in, quoted. Text from an issue never gets here."""
     clone, factory = Path(record["clone"]), Path(record["factory"])
     project = clone.relative_to(factory) if factory in clone.parents else clone
-    values = {"{issue}": str(number), "{repo}": record["repo"], "{clone}": str(clone), "{project}": str(project)}
+    # With /: the command runs in sh, where a Windows path's \\ would read as an escape to a command such as
+    # basename, and Windows takes C:/x as C:\\x (#1052). Elsewhere as_posix() is the path as it is.
+    values = {"{issue}": str(number), "{repo}": record["repo"], "{clone}": clone.as_posix(),
+              "{project}": project.as_posix()}
     for name, value in values.items():
         command = command.replace(name, shlex.quote(value))
     return command
@@ -445,10 +461,10 @@ def start_issue(record, number):
     """Run the start command on one issue. Returns why it failed, or None."""
     log_path = runs_dir() / record["id"] / "issue-{}.log".format(number)
     limit = record["timeout_minutes"] * 60
-    with open(str(log_path), "w") as log:
+    with open(str(log_path), "w", encoding="utf-8") as log:
         process = subprocess.Popen(["sh", "-c", fill(record["start"], record, number)], cwd=record["factory"],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
+                                   **own_group())
         try:
             code = process.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -461,8 +477,21 @@ def start_issue(record, number):
     return "the start command exited {} on issue {}".format(code, number) if code else None
 
 
+def own_group():
+    """Popen's keywords that start the start command in a session of its own, so end_session() can end what it
+    started too: a new process group on Windows, which has no sessions (#1052)."""
+    if loop.on_windows():
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
+    return {"start_new_session": True}
+
+
 def end_session(process):
-    """End the start command and, since it has its own session, whatever it started."""
+    """End the start command and, since it has its own session, whatever it started. On Windows, where there's
+    no killpg, taskkill ends the tree at once (#1052)."""
+    if loop.on_windows():
+        loop.kill_tree(process)
+        process.wait()
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
         process.wait(timeout=10)
@@ -653,7 +682,7 @@ def read_usage(record):
         cost = None
         try:
             done = subprocess.run(["sh", "-c", fill(command, record, "")], cwd=record["factory"], text=True,
-                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=USAGE_TIMEOUT)
+                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=USAGE_TIMEOUT, encoding="utf-8")
             cost = number_from(done.stdout) if not done.returncode else None
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -663,7 +692,7 @@ def read_usage(record):
 def score_run(record):
     """Score a fresh clone outside the factory. Returns the fields the result takes from it."""
     suite_key = Path(record["suite_path"]) / json.loads(
-        (Path(record["suite_path"]) / "suite.json").read_text())["key"]
+        (Path(record["suite_path"]) / "suite.json").read_text(encoding="utf-8"))["key"]
     fields = {"tests": [], "traps": [], "key_leaks": []}
     try:
         pulls = [json.loads(gh_ok("couldn't read pull request {}".format(issue["pr"]), "pr", "view", str(issue["pr"]),
@@ -877,7 +906,7 @@ def cmd_stop(args):
     write_json(runs_dir() / args.run / "run.json", record)
     result_path = runs_dir() / args.run / "result.json"
     if result_path.exists():
-        result = json.loads(result_path.read_text())
+        result = json.loads(result_path.read_text(encoding="utf-8"))
         result["stops"] = record["stops"]
         write_json(result_path, result)
     return 0
@@ -899,7 +928,7 @@ def load_result(name):
     """A run's name or a result file's path. RunError when there's neither."""
     path = Path(name) if Path(name).is_file() else runs_dir() / name / "result.json"
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise RunError("no result for {}".format(name))
 
@@ -1050,7 +1079,7 @@ def cmd_new_suite(args):
     for relative, text in SUITE_FILES.items():
         path = folder / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.replace("{name}", name) if relative == "suite.json" else text)
+        path.write_text(text.replace("{name}", name) if relative == "suite.json" else text, encoding="utf-8")
     os.chmod(str(folder / "key" / "score"), 0o700)
     print("Made suite {} in {}.".format(name, folder))
     print("Fill in seed/, issues/, key/reference/, key/wrong/ and key/score, then check it with:")
@@ -1090,7 +1119,7 @@ def cmd_list(args):
     if not folders:
         print("No runs in {}.".format(runs_dir()))
     for path in folders:
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         print("{}  {}  {}".format(record["id"], record["repo"], record["state"]))
     return 0
 

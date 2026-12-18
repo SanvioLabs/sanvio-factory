@@ -57,7 +57,10 @@ def folder_prefix(clone):
 
 
 def inside(cwd, clone):
-    return cwd == str(clone) or cwd.startswith(str(clone).rstrip("/") + "/")
+    """Whether a session's cwd is clone or below it, compared as this system compares paths: on Windows, with
+    either slash and in any case (#1052)."""
+    cwd, top = os.path.normcase(os.path.normpath(cwd)), os.path.normcase(os.path.normpath(str(clone)))
+    return cwd == top or cwd.startswith(top.rstrip(os.sep) + os.sep)
 
 
 def usage_by_model(clone, projects):
