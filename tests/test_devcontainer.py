@@ -23,6 +23,10 @@ CLAUDE_FEATURE = "ghcr.io/anthropics/devcontainer-features/claude-code"
 GH_FEATURE = "ghcr.io/devcontainers/features/github-cli"
 NODE_FEATURE = "ghcr.io/devcontainers/features/node"
 HOOKS = "git config core.hooksPath .githooks"
+# On Windows the shared workspace shows as owned by root, and git refuses it as vscode until it is marked safe.
+SAFE = "git config --global --add safe.directory ${containerWorkspaceFolder}"
+# The base image lists Yarn's package source, whose key apt can't check, so apt-get update fails on it.
+YARN = "rm -f /etc/apt/sources.list.d/yarn.list"
 SETUP = "python3 scripts/check_setup.py"
 NO_KEYS = ("privileged", "capAdd", "securityOpt", "initializeCommand")
 NO_RUN_ARGS = ("--privileged", "--cap-add", "--security-opt", "-v", "--volume", "--mount")
@@ -183,11 +187,25 @@ def post_create_problems(cfg):
         command = " ".join(command)
     if not isinstance(command, str):
         command = " ".join(str(part) for part in command.values())
-    if HOOKS not in command:
-        return ["postCreateCommand doesn't run {}".format(HOOKS)]
+    if SAFE not in command:
+        return ["postCreateCommand doesn't mark the workspace safe for git: {}".format(SAFE)]
+    if HOOKS not in command[command.index(SAFE):]:
+        return ["postCreateCommand doesn't run {} after marking the workspace safe".format(HOOKS)]
     if SETUP not in command[command.index(HOOKS):]:
         return ["postCreateCommand doesn't run {} after {}".format(SETUP, HOOKS)]
     return []
+
+
+def apt_problems(dockerfile):
+    """Yarn's package source goes before apt-get update, in the same RUN, or the update fails on its key."""
+    lines = [line for line in dockerfile_lines(dockerfile) if "apt-get update" in line]
+    if not lines:
+        return []
+    found = []
+    for line in lines:
+        if YARN not in line or line.index(YARN) > line.index("apt-get update"):
+            found.append("the Dockerfile doesn't remove Yarn's package source before apt-get update")
+    return found
 
 
 def privilege_problems(cfg):
@@ -207,7 +225,7 @@ def readme_problems(text):
 def problems(cfg, dockerfile, readme=None):
     found = (user_problems(cfg) + build_problems(cfg) + pin_problems(cfg, dockerfile)
              + tool_problems(cfg, dockerfile) + folder_problems(cfg, dockerfile) + mount_problems(cfg)
-             + volume_problems(cfg) + post_create_problems(cfg) + privilege_problems(cfg))
+             + volume_problems(cfg) + post_create_problems(cfg) + privilege_problems(cfg) + apt_problems(dockerfile))
     return found + (readme_problems(readme) if readme is not None else [])
 
 
@@ -359,8 +377,30 @@ class BadInputs(unittest.TestCase):
         del cfg["remoteUser"]
         self.assertTrue(user_problems(cfg))
 
+    def test_no_safe_directory_fails(self):
+        cfg = self.changed(postCreateCommand="{} && {}".format(HOOKS, SETUP))
+        self.assertEqual(post_create_problems(cfg),
+                         ["postCreateCommand doesn't mark the workspace safe for git: {}".format(SAFE)])
+
+    def test_the_hooks_before_the_safe_directory_fails(self):
+        cfg = self.changed(postCreateCommand="{} && {} && {}".format(HOOKS, SAFE, SETUP))
+        self.assertEqual(post_create_problems(cfg),
+                         ["postCreateCommand doesn't run {} after marking the workspace safe".format(HOOKS)])
+
+    def test_apt_get_update_with_the_yarn_source_left_fails(self):
+        dockerfile = self.dockerfile.replace(YARN + " \\\n    && ", "")
+        self.assertNotEqual(dockerfile, self.dockerfile)
+        self.assertEqual(apt_problems(dockerfile),
+                         ["the Dockerfile doesn't remove Yarn's package source before apt-get update"])
+
+    def test_the_yarn_source_removed_after_the_update_fails(self):
+        dockerfile = self.dockerfile.replace(YARN + " \\\n    && apt-get update",
+                                             "apt-get update \\\n    && " + YARN)
+        self.assertNotEqual(dockerfile, self.dockerfile)
+        self.assertTrue(apt_problems(dockerfile))
+
     def test_the_setup_check_before_the_hooks_fails(self):
-        cfg = self.changed(postCreateCommand="{} && {}".format(SETUP, HOOKS))
+        cfg = self.changed(postCreateCommand="{} && {} && {}".format(SAFE, SETUP, HOOKS))
         self.assertEqual(post_create_problems(cfg),
                          ["postCreateCommand doesn't run {} after {}".format(SETUP, HOOKS)])
 

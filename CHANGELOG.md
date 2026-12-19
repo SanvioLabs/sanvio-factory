@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-19: The dev container builds again, and starts on Windows
+
+The dev container stopped building: its base image lists Yarn's package source, whose signing key `apt` can't check, so `apt-get update` failed. The Dockerfile now removes that source first; nothing here uses Yarn. On Windows it also failed at its first start, since the shared folder shows inside the container as owned by `root` and git refused it as `vscode` (`fatal: not in a git directory`). Its setup now marks the workspace safe for git before pointing git at the hooks. Checked on Windows 10 with Docker Desktop: it builds, starts, and `check_setup.py` passes on a clone made with `core.symlinks=true`.
+
+Files: [`.devcontainer/Dockerfile`](.devcontainer/Dockerfile), [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json), [`.devcontainer/README.md`](.devcontainer/README.md), [`tests/test_devcontainer.py`](tests/test_devcontainer.py), `CHANGELOG.md`.
+
+**Do:** if you use the dev container, rebuild it (**Dev Containers: Rebuild Container**, or `devcontainer up --workspace-folder . --remove-existing-container`).
+
 ## 2026-12-19: The timed-out eval test gives its stub time to open a pull request
 
 `test_a_timed_out_start_that_opened_a_pull_request_scores_it` gave the start command 1.8 seconds, and on a slow Windows runner the stub factory's git commands hadn't opened its pull request by then, so the Windows suite failed at random. It now gives 15 seconds, and the test takes that long on every platform.
