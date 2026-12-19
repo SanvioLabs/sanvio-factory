@@ -1008,12 +1008,15 @@ hand.
 **Changes left in an issue's checkout.** A run that takes an issue again
 reuses its checkout, and looks there before any agent, after setup and after a
 round's reset (which stops on any such changes, as it always has). Changes nobody
-committed that a loop killed outright left, one whose `status.json` row still
-says `working`, are its own build's half-done edits: they're discarded, and the
-log says `discarded the edits nobody committed that a loop killed outright
-left`. Any others, in the checkout of an issue that was stopped (by `stop` or a
-Ctrl-C, after which a person may have edited it), blocked, failed or opened a
-pull request, may be a person's, so they're kept and the issue blocks, its comment naming up to 10
+committed that a run cut short left, one whose `status.json` row still says
+`working` (a loop killed outright, or ended by a Ctrl-C), are its own build's
+half-done edits: they're discarded, and the log says `discarded the edits
+nobody committed that a loop killed outright left`. So to stop the loop and
+edit an issue's checkout yourself, use `stop`, not a Ctrl-C. A run stopped by
+a token command that failed discards its own edits at once, so the issue is
+taken again from its last commit. Any others, in the checkout of an issue that
+was stopped, blocked, failed or opened a pull request, may be a person's, so
+they're kept and the issue blocks, its comment naming up to 10
 of the files and saying to commit them to `loop/issue-N` or discard them
 before putting it back. An agent that edits while told not to still has its
 edits thrown away, and the log names that agent.

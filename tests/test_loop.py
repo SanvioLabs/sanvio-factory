@@ -6162,6 +6162,7 @@ class TestAPass(unittest.TestCase):
         status.json row in state prior (None for no row). Returns the checkout."""
         tree, _ = loop.Loop(self.work, self.cfg).worktree(12)
         (Path(tree) / "notes.txt").write_text("a person's notes\n", encoding="utf-8")
+        git(tree, "add", "notes.txt")  # staged, so a discard has to take the index too
         rows = [] if prior is None else [{"number": 12, "state": prior, "step": "BUILD"}]
         (self.work / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}), encoding="utf-8")
         return Path(tree)
@@ -6197,6 +6198,21 @@ class TestAPass(unittest.TestCase):
                 self.assertIn("discarded the edits nobody committed that a loop killed outright left", log)
                 self.assertNotIn("planner edited files", log)
                 self.assertEqual(self.status()["issues"][0]["state"], "pr")
+
+    def test_a_token_failure_discards_only_edits_made_after_its_run_found_the_checkout_clean(self):
+        # Its own build's edits go at once, so the issue is taken again and finished (#872). Before this run's
+        # look at the checkout, what's there may be a person's, and stays for that look to block on.
+        runner = loop.Loop(self.work, self.cfg)
+        tree, _ = runner.worktree(12)
+        (Path(tree) / "notes.txt").write_text("someone's\n", encoding="utf-8")
+        git(tree, "add", "notes.txt")  # staged, as a build agent's new file can be
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.drop_own_edits(12)
+        self.assertTrue((Path(tree) / "notes.txt").exists())
+        runner.found_clean.add(12)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.drop_own_edits(12)
+        self.assertFalse((Path(tree) / "notes.txt").exists())
 
     def test_checkouts_live_outside_the_clone(self):
         self.go()

@@ -7032,6 +7032,7 @@ class Loop:
         # The worker's own issue number is .issue on it too, so save_status() knows whose state_sink_command to run
         # (#870): None on the main thread and the review watcher's.
         self.picked = threading.local()
+        self.found_clean = set()  # issues whose checkout this run found holding nothing uncommitted, by left_edits()
         self.ticketed = set()  # issues whose process() wrote ticket.md, so worker() runs the sink's done for them
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.owner_seen = None  # this loop's (start time, command line), read once, for note_agent()'s records
@@ -11974,11 +11975,13 @@ class Loop:
         code, out = self.git("status", "--porcelain", "--untracked-files=all", cwd=tree)
         files = [line[3:] for line in out.splitlines() if len(line) > 3] if code == 0 else []
         if code == 0 and not files:
+            self.found_clean.add(number)
             return True
         if code == 0 and prior == "working":
-            self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log("SHAPE", "discarded the edits nobody committed that a loop killed outright left", number)
+            self.found_clean.add(number)
             return True
         named = ", ".join(files[:10]) + (" and {} more".format(len(files) - 10) if len(files) > 10 else "")
         why = ("couldn't read whether its checkout at {} holds changes nobody committed, so nothing ran" if code != 0
@@ -11987,6 +11990,18 @@ class Loop:
         self.block(number, why, fix="commit those changes to {} or discard them".format(branch) if code == 0
                    else "check the checkout on the machine that ran it")
         return False
+
+    def drop_own_edits(self, number):
+        """After a run stopped part way, such as by a token command that failed: discard what it left uncommitted,
+        so the issue is taken again from its last commit. Only once left_edits() found the checkout clean this run,
+        so everything there since is the run's own; before that, it may be a person's, and stays."""
+        if number not in self.found_clean:
+            return
+        tree = self.worktrees() / "issue-{}".format(number)
+        if tree.is_dir() and self.git("status", "--porcelain", cwd=tree)[1].strip():
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("STOPPED", "discarded the edits this run left uncommitted", number)
 
     def discard_edits(self, tree, step, who, number):
         """Throw away whatever a reader changed in the worktree. It was told not to edit, and only
@@ -13233,6 +13248,7 @@ class Loop:
                 # Never blocked: GitHub would need the token for that too (#872).
                 self.log("ERROR", "{}, so the issue is left as it was, to be taken again once the command prints a "
                                   "token".format(err.why), number)
+                self.drop_own_edits(number)
                 self.mark(number, state="stopped", note=err.why)
             except Exception as err:
                 folder = self.dir / "issue-{}".format(number)
