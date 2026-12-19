@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: Changes a person left in a blocked issue's checkout are kept
+
+A run that took an issue again wiped every change nobody had committed in its checkout, a person's edits to a blocked issue's checkout included, and logged it as `planner edited files; discarded`. Now the run looks before any agent. Changes a run cut short left, its row still `working` (a loop killed outright or ended by a Ctrl-C), are discarded and logged as that run's, and a run stopped by a failing token command discards its own at once. Any others, an issue paused with `stop` included, are kept, and the issue blocks, its comment naming the files and saying to commit them to `loop/issue-N` or discard them, in place of "fix the ticket". Pat ruled it, 2026-12-18.
+
+**Needs:** 2026-12-04: Reviewer flags a self-contradicting plan
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** to pause the loop and edit an issue's checkout yourself, use `stop`, not a Ctrl-C. An issue whose checkout holds your own edits then blocks instead of losing them: commit or discard them, then put it back.
+
 ## 2026-12-19: The timed-out eval test gives its stub time to open a pull request
 
 `test_a_timed_out_start_that_opened_a_pull_request_scores_it` gave the start command 1.8 seconds, and on a slow Windows runner the stub factory's git commands hadn't opened its pull request by then, so the Windows suite failed at random. It now gives 15 seconds, and the test takes that long on every platform.

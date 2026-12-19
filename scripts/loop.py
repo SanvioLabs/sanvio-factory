@@ -6103,7 +6103,8 @@ def reversal_quotes(n, entries):
         more="\n\nAnd {} more in its review.".format(more) if more > 0 else "")
 
 
-def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None):
+def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None,
+                  fix=None):
     """Why it stopped and how to put it back. The reason is the loop's own words, never agent output.
 
     said, when given, is the build agent's reply. Its tail follows the reason as a quote, apart from
@@ -6116,12 +6117,14 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
     asks a person which holds.
     heading is the line above that quote: the build agent's last reply when it's None, and the loop's own words
     for any other agent's text, such as PLAN_CONFLICT_HEADING over a plan check's answer (#892).
+    fix, when given, is what to do before trying again, in place of fixing the ticket, for a block the ticket
+    didn't cause.
     """
     took = " after {} round{}".format(rounds, "" if rounds == 1 else "s") if rounds else ""
     text = ("The loop stopped on this issue{took}: {why}. The plan, test output and review are in "
-            ".loop/issue-{n}/ on the machine that ran it. To try again, fix the ticket (usually the "
-            "Acceptance Criteria), take {blocked} off and put {ready} back.").format(
-        took=took, why=why, n=number, blocked=cfg["blocked_label"], ready=cfg["ready_label"])
+            ".loop/issue-{n}/ on the machine that ran it. To try again, {fix}, take {blocked} off and put "
+            "{ready} back.").format(took=took, why=why, n=number, fix=fix or "fix the ticket (usually the "
+                                    "Acceptance Criteria)", blocked=cfg["blocked_label"], ready=cfg["ready_label"])
     if usage is not None:
         tokens, cost = usage_totals(usage)
         if tokens is None and cost is None:
@@ -10878,7 +10881,7 @@ class Loop:
         self.log("SETUP", "done", number)
         return True
 
-    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None):
+    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None, fix=None):
         """Take the issue off the queue: drop the ready label first, then mark it blocked.
 
         said, the build agent's reply, goes on the issue's comment only, never the log or status; a comment that
@@ -10912,7 +10915,7 @@ class Loop:
         added, _ = self.tracker.add_label(number, self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
-                             conflict=conflict, heading=heading)
+                             conflict=conflict, heading=heading, fix=fix)
         commented = self.comment(number, text)
         kept = self.dir / "issue-{}".format(number) / BLOCK_COMMENT
         if commented:
@@ -11355,6 +11358,8 @@ class Loop:
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
+        with self.write_lock:  # how the issue's last run ended, before this run's row replaces it
+            prior = next((r.get("state") for r in self.status["issues"] if r.get("number") == number), None)
         self.mark(number, title=issue["title"], step="SHAPE", state="working", round=0,
                   tests=None, review=None, pr=None, note="", max_rounds=self.cfg["max_rounds"],
                   started=started, window=self.windows.get(number),
@@ -11374,6 +11379,8 @@ class Loop:
             tree, branch = self.worktree(number)
         except RuntimeError as err:
             return self.block(number, str(err))
+        if not self.left_edits(number, tree, branch, prior):
+            return
         # Put back while its pull request is open: a round. It starts from what that pull request shows.
         review, pr = "", self.open_pr(branch)
         self.reopened.pop(number, None)
@@ -11955,6 +11962,29 @@ class Loop:
         self.add_part(number, "review", clock() - started)
         self.discard_edits(tree, "REVIEW", "reviewer", number)
         return found
+
+    def left_edits(self, number, tree, branch, prior):
+        """Before any agent: what to do with changes nobody committed that the issue's checkout already holds.
+        True to go on. A run cut short (its row still working, from a loop killed outright, or stopped) left its
+        own build's half-done edits, so they're discarded and the log says whose they were. Otherwise they may
+        be a person's, made in a blocked issue's checkout, so they're kept and the issue blocks, naming them
+        (Pat, 2026-12-18)."""
+        code, out = self.git("status", "--porcelain", "--untracked-files=all", cwd=tree)
+        files = [line[3:] for line in out.splitlines() if len(line) > 3] if code == 0 else []
+        if code == 0 and not files:
+            return True
+        if code == 0 and prior in ("working", "stopped"):
+            self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("SHAPE", "discarded the edits nobody committed that the run cut short left", number)
+            return True
+        named = ", ".join(files[:10]) + (" and {} more".format(len(files) - 10) if len(files) > 10 else "")
+        why = ("couldn't read whether its checkout at {} holds changes nobody committed, so nothing ran" if code != 0
+               else "its checkout at {} holds changes nobody committed, from before this run: {}. They're kept, "
+                    "since they may be a person's").format(tree, marked(named, cap=600))
+        self.block(number, why, fix="commit those changes to {} or discard them".format(branch) if code == 0
+                   else "check the checkout on the machine that ran it")
+        return False
 
     def discard_edits(self, tree, step, who, number):
         """Throw away whatever a reader changed in the worktree. It was told not to edit, and only

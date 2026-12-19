@@ -1005,6 +1005,18 @@ A dry run ends nothing. On Windows, where `ps` can't read a process's start
 time, nothing is recorded, and an agent a killed loop left has to be ended by
 hand.
 
+**Changes left in an issue's checkout.** A run that takes an issue again
+reuses its checkout, and looks there first, before any agent. Changes nobody
+committed that a run cut short left, one whose `status.json` row still says
+`working` (a loop killed outright) or `stopped` (`stop` or a Ctrl-C), are its
+own build's half-done edits: they're discarded, and the log says `discarded
+the edits nobody committed that the run cut short left`. Any others, in the
+checkout of an issue that was blocked, failed or opened a pull request, may be
+a person's, so they're kept and the issue blocks, its comment naming up to 10
+of the files and saying to commit them to `loop/issue-N` or discard them
+before putting it back. An agent that edits while told not to still has its
+edits thrown away, and the log names that agent.
+
 The script checks the app only on this machine, never against a deployed
 environment. `app_url` has to be `http` or `https` on `localhost` or a
 loopback address (`127.0.0.0/8` or `::1`). That holds the URL the script

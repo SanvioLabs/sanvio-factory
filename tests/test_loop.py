@@ -6157,6 +6157,46 @@ class TestAPass(unittest.TestCase):
         self.assertNotIn("planned.txt", (self.work / ".loop" / "issue-12" / "diff.patch").read_text(encoding="utf-8"))
         self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12" / "planned.txt").exists())
 
+    def left_in_checkout(self, prior):
+        """Issue 12's checkout as an earlier run left it, with notes.txt in it that nobody committed, and its
+        status.json row in state prior (None for no row). Returns the checkout."""
+        tree, _ = loop.Loop(self.work, self.cfg).worktree(12)
+        (Path(tree) / "notes.txt").write_text("a person's notes\n", encoding="utf-8")
+        rows = [] if prior is None else [{"number": 12, "state": prior, "step": "BUILD"}]
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}), encoding="utf-8")
+        return Path(tree)
+
+    def test_edits_nobody_committed_in_a_blocked_issues_checkout_are_kept_and_the_issue_blocks(self):
+        # Pat, 2026-12-18: they may be a person's, so the run leaves them and says so, rather than wiping them.
+        for prior in ("blocked", "pr", "failed", None):
+            with self.subTest(prior=prior):
+                self.setUp()
+                tree = self.left_in_checkout(prior)
+                self.go()
+                self.assertEqual((tree / "notes.txt").read_text(encoding="utf-8"), "a person's notes\n")
+                self.assertEqual([l.split()[2] for l in self.lines()], ["DISCOVER", "BLOCKED"])
+                comment = self.comments()[-1]
+                self.assertIn("notes.txt", comment)
+                self.assertIn("nobody committed", comment)
+                self.assertIn("To try again, commit those changes to loop/issue-12 or discard them", comment)
+                self.assertNotIn("fix the ticket", comment)
+                self.assertFalse((self.state / "plan-prompt").exists(), "an agent ran over the kept edits")
+                self.assertNotIn("planner edited files", "\n".join(self.lines()))
+
+    def test_edits_a_run_cut_short_left_are_discarded_and_the_log_says_whose_they_were(self):
+        # A row still working is a run killed outright; stopped is one ended by stop or Ctrl-C. Their builder's
+        # half-done edits are the loop's own, so the new run starts from the branch's last commit.
+        for prior in ("working", "stopped"):
+            with self.subTest(prior=prior):
+                self.setUp()
+                tree = self.left_in_checkout(prior)
+                self.assertEqual(self.go(), 0)
+                self.assertFalse((tree / "notes.txt").exists())
+                log = "\n".join(self.lines())
+                self.assertIn("discarded the edits nobody committed that the run cut short left", log)
+                self.assertNotIn("planner edited files", log)
+                self.assertEqual(self.status()["issues"][0]["state"], "pr")
+
     def test_checkouts_live_outside_the_clone(self):
         self.go()
         self.assertTrue((Path(self.cfg["worktree_dir"]) / "issue-12" / "feature.txt").exists())
