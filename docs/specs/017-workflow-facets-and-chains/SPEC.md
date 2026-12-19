@@ -27,7 +27,7 @@ and named approver.
 
 ## Problem
 
-`workflows/` is a flat list. A `workflow.json` has a name, an owner and a
+[`workflows/`](../../../workflows/) is a flat list. A `workflow.json` has a name, an owner and a
 free-text `trigger`, and nothing that groups it: `workflows.py list` prints
 every workflow, and a factory with thirty can't show "finance" or "everything
 that scores". Pat, 2026-12-19: "i can see business, scoring process, different
@@ -98,7 +98,7 @@ hand-off from one approved workflow to the next.
 | REQ-004 | Unwanted | If a workflow lacks a required facet, names a facet the factory doesn't declare, or gives a value not on that facet's list, then `check_workflow.py` shall fail naming the workflow, the facet and the allowed values. |
 | REQ-005 | Event-Driven | When `workflows.py list --facet <name>=<value>` is run, the system shall list only the workflows with that value, and `list` shall show each workflow's facets. |
 | REQ-006 | Optional | Where a workflow names `next`, a list of one or more workflow names, the system shall treat each as taking this workflow's approved output, and each shall get its own copy. |
-| REQ-007 | Unwanted | If a name in `next` isn't a workflow in `workflows/`, is retired, or makes a cycle anywhere in the chain, then `check_workflow.py` shall fail naming the chain. |
+| REQ-007 | Unwanted | If a name in `next` isn't a workflow in [`workflows/`](../../../workflows/), is retired, or makes a cycle anywhere in the chain, then `check_workflow.py` shall fail naming the chain. |
 | REQ-008 | Unwanted | If a workflow whose `restricted_data` isn't `none` names in `next` a workflow allowed less restricted data, then `check_workflow.py` shall fail naming both. |
 | REQ-009 | Event-Driven | When a run of a workflow with `next` is approved, the system shall copy the approved output into each next workflow's `inputs`, under a name that says which workflow and run it came from, and record the hand-off in both workflows' run records. |
 | REQ-010 | Event-Driven | When a hand-off lands, the system shall start the next run only as that workflow's `runs` allows: in chat as its `on_handoff` says, for `loop` it opens the issue, for `schedule` it waits for the schedule. |
@@ -111,11 +111,11 @@ hand-off from one approved workflow to the next.
 
 | ID | Requirements | Criterion | Check |
 |---|---|---|---|
-| AC-001 | REQ-001 to REQ-005 | Both examples carry facets; `list --facet function=operations` lists only theirs; a wrong value fails the check naming the allowed ones | `tests/test_check_workflow.py`, `tests/test_workflows_script.py` |
-| AC-002 | REQ-006 to REQ-008 | A chain with a cycle, a missing step, or a restricted-to-unrestricted step each fails the check | `tests/test_check_workflow.py` |
-| AC-003 | REQ-009 to REQ-011, REQ-014 | An approved run's output lands in each next workflow's inputs with its source in the name, and a declined run's doesn't; `on_handoff` absent asks, `start` starts | `tests/test_workflow_runs.py` |
-| AC-004 | REQ-012 | `chain` prints the example chain in order | `tests/test_workflows_script.py` |
-| AC-005 | REQ-013 | An update from a source with other facet values keeps the factory's and names them | `tests/test_workflow_updates.py` |
+| AC-001 | REQ-001 to REQ-005 | Both examples carry facets; `list --facet function=operations` lists only theirs; a wrong value fails the check naming the allowed ones | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py), [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
+| AC-002 | REQ-006 to REQ-008 | A chain with a cycle, a missing step, or a restricted-to-unrestricted step each fails the check | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py) |
+| AC-003 | REQ-009 to REQ-011, REQ-014 | An approved run's output lands in each next workflow's inputs with its source in the name, and a declined run's doesn't; `on_handoff` absent asks, `start` starts | [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py) |
+| AC-004 | REQ-012 | `chain` prints the example chain in order | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
+| AC-005 | REQ-013 | An update from a source with other facet values keeps the factory's and names them | [`tests/test_workflow_updates.py`](../../../tests/test_workflow_updates.py) |
 
 ## Forbidden Shortcuts
 
@@ -125,7 +125,7 @@ hand-off from one approved workflow to the next.
 
 ## Security Requirements
 
-- SEC-001: A hand-off copies files only from the approved run's output folder into the next workflow's inputs folder, both inside `workflows/`, and refuses a path that leaves them.
+- SEC-001: A hand-off copies files only from the approved run's output folder into the next workflow's inputs folder, both inside [`workflows/`](../../../workflows/), and refuses a path that leaves them.
 - SEC-002: A chain never moves restricted data into a workflow that doesn't declare it (REQ-008), and a `schedule` workflow still refuses restricted data as it does today.
 
 ## Privacy and Compliance Requirements
