@@ -58,6 +58,16 @@ Files: [`tests/test_eval_factory.py`](tests/test_eval_factory.py), `CHANGELOG.md
 
 **Do:** nothing.
 
+## 2026-12-18: Workflows can be turned on in a smaller factory, as an extension
+
+[`extensions/workflows/extension.json`](extensions/workflows/extension.json) lists what turning workflows on copies from this repo: the five workflow skills, the seven scripts they run, [`docs/building-workflows.md`](docs/building-workflows.md), the two examples and their blueprints, the standalone tests, and the rows for the skills and scripts tables. The examples also come as a ready-made pack in that factory's workflows folder, each with its blueprint. A smaller factory's `scripts/extensions.py add workflows` reads it and opens a pull request there. [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py) fails if a file it names moves, a link it carries breaks where it lands, or the tests it copies stop passing with only that factory's core beside them.
+
+So that every link lands there, three pointers to this factory's own features moved. [`workflows/README.md`](workflows/README.md) no longer points at the factory floor mod; its README has the Workflows view. The example workflows' READMEs name the `build-workflow` skill instead of linking a path that breaks once copied into [`workflows/`](workflows/). The workflow-learning eval's folder is named in [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), which acts on the switch, rather than in the docs.
+
+Files: [`extensions/README.md`](extensions/README.md), [`extensions/workflows/extension.json`](extensions/workflows/extension.json), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`workflows/README.md`](workflows/README.md), [`docs/building-workflows.md`](docs/building-workflows.md), the two example workflows' READMEs, [`skills/factory-trends/SKILL.md`](skills/factory-trends/SKILL.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** nothing. Moving or renaming a workflow skill, script, doc or example now means updating `extension.json` in the same change.
+
 ## 2026-12-18: Changes a person left in a blocked issue's checkout are kept
 
 A run that took an issue again wiped every change nobody had committed in its checkout, a person's edits to a blocked issue's checkout included, and logged it as `planner edited files; discarded`. Now the run looks before any agent. Changes a run cut short left, its row still `working` (a loop killed outright or ended by a Ctrl-C), are discarded and logged as that run's, and a run stopped by a failing token command discards its own at once. Any others, an issue paused with `stop` included, are kept, and the issue blocks, its comment naming the files and saying to commit them to `loop/issue-N` or discard them, in place of "fix the ticket". Pat ruled it, 2026-12-18.

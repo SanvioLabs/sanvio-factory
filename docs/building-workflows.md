@@ -298,9 +298,8 @@ person says yes twice, and a person merges.
    touches anything else, changes the manifest, the evals or the tests, or
    fails `check_workflow.py`. Set it in the environment Claude Code starts in.
    It switches the pass on for every workflow that isn't retired. Leave it off
-   until every case in
-   [`examples/workflow-learning/`](../examples/workflow-learning/) passes; with it off the daily run only lists
-   the patterns.
+   until every case in its eval passes, as the `factory-trends` skill says;
+   with it off the daily run only lists the patterns.
 4. **Standup asks you.** Your next `standup` asks whether to put the change to
    the team's pulse. If the team votes yes, it asks whether to open the pull
    request. Each answer gives you the command, and you run it. The pull request
