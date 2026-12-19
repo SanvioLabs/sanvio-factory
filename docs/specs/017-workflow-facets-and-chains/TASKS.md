@@ -16,6 +16,8 @@ it depends on, and the command that proves it. Test first in every task.
 
 ## Phase 1: Facets
 
+Issues: phase 1 #1092, phase 2 #1088, phase 3 #1089, phase 4 #1090, phase 5 #1091, each depending on the one before.
+
 - [ ] T001 `workflows/facets.json` with `function` (required, six values) and `process` (optional, five), and `read_facets()` in `workflows.py` that refuses a file without names, descriptions or values
   - Requirements: REQ-001, REQ-002
   - Depends on: None
@@ -92,7 +94,7 @@ it depends on, and the command that proves it. Test first in every task.
   - Requirements: REQ-013, AC-005
   - Depends on: T002
   - Verification: `python3 -m unittest tests.test_workflow_updates -k facet`
-- [ ] T017 [`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json) places `workflows/facets.json`; the pack carries `supplier-setup` and its blueprint
+- [ ] T017 The pack carries `supplier-setup` and its blueprint. ([`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json) placing `workflows/facets.json` moved to phase 1's issue, #1092: the extension's copied tests need it as soon as facets are checked)
   - Requirements: REQ-013, REQ-015
   - Depends on: T014
   - Verification: `python3 -m unittest tests.test_extensions_manifest`
