@@ -102,6 +102,7 @@ hand-off from one approved workflow to the next.
 | REQ-008 | Unwanted | If a workflow whose `restricted_data` isn't `none` names in `next` a workflow allowed less restricted data, then `check_workflow.py` shall fail naming both. |
 | REQ-009 | Event-Driven | When a run of a workflow with `next` is approved, the system shall copy the approved output into each next workflow's `inputs`, under a name that says which workflow and run it came from, and record the hand-off in both workflows' run records. |
 | REQ-010 | Event-Driven | When a hand-off lands, the system shall start the next run only as that workflow's `runs` allows: in chat as its `on_handoff` says, for `loop` it opens the issue, for `schedule` it waits for the schedule. |
+| REQ-015 | Ubiquitous | The factory shall ship a third, small example workflow that `supplier-terms` names in `next`, with its own facets, gate, reviewer, approver and blueprint, so the chain has a worked example; the workflows extension shall carry it in its default pack. |
 | REQ-014 | Optional | Where the receiving workflow sets `on_handoff` to `start`, a hand-off in chat shall start its run at once; where it is `ask` or absent, the system shall ask the person first. Its own approval still comes before anything leaves it. |
 | REQ-011 | Unwanted | If a run is not approved, or is approved with `--approved no`, then the system shall hand nothing off. |
 | REQ-012 | Event-Driven | When `workflows.py chain <name>` is run, the system shall print the chain through that workflow, each step with its owner, approver and `runs`. |
@@ -114,7 +115,7 @@ hand-off from one approved workflow to the next.
 | AC-001 | REQ-001 to REQ-005 | Both examples carry facets; `list --facet function=operations` lists only theirs; a wrong value fails the check naming the allowed ones | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py), [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
 | AC-002 | REQ-006 to REQ-008 | A chain with a cycle, a missing step, or a restricted-to-unrestricted step each fails the check | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py) |
 | AC-003 | REQ-009 to REQ-011, REQ-014 | An approved run's output lands in each next workflow's inputs with its source in the name, and a declined run's doesn't; `on_handoff` absent asks, `start` starts | [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py) |
-| AC-004 | REQ-012 | `chain` prints the example chain in order | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
+| AC-004 | REQ-012, REQ-015 | `chain supplier-terms` prints the example chain in order, the third example included, and that example passes `check_workflow.py` | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py), [`tests/test_example_workflows.py`](../../../tests/test_example_workflows.py) |
 | AC-005 | REQ-013 | An update from a source with other facet values keeps the factory's and names them | [`tests/test_workflow_updates.py`](../../../tests/test_workflow_updates.py) |
 
 ## Forbidden Shortcuts
@@ -165,7 +166,6 @@ Answered by Pat, 2026-12-19:
 - [x] Q2. `function`'s starting values: finance, operations, sales, people, compliance, customer service.
 - [x] Q3. A hand-off in chat asks the person first by default, and each workflow can set that otherwise (`on_handoff`, REQ-014).
 - [x] Q4. One workflow can hand off to several, each getting its own copy.
+- [x] Q5. The chain's worked example is a third, small example that one of the two existing examples hands off to (REQ-015).
 
-Still open:
-
-- [ ] Q5. Does each example get a chained partner, so the chain has a worked example, or does one example chain into a third, small example? (ask: Pat)
+Every question is answered. `ready` is Pat's to set.
