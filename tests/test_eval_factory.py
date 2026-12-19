@@ -1135,8 +1135,10 @@ class FailedStartWithAPullRequest(ScoredRun):
         self.assertEqual(self.merges(), [])
 
     def test_a_timed_out_start_that_opened_a_pull_request_scores_it(self):
-        self.set_plan(i1={"files": {"answer.txt": "right"}, "sleep_after": 30})
-        self.run_suite("--merge-in-run-repo", "--timeout", "0.03")
+        # 15 seconds: the stub's git commands and its pull request take a few seconds on a slow Windows runner,
+        # and the start has to time out after the pull request is open, not before (#1079).
+        self.set_plan(i1={"files": {"answer.txt": "right"}, "sleep_after": 120})
+        self.run_suite("--merge-in-run-repo", "--timeout", "0.25")
         result = self.result()
         self.assertIn("timed out", result["stops"][0]["why"])
         self.assertEqual(result["scored_at"], "pull request 1")
