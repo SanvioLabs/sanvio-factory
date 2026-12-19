@@ -100,6 +100,15 @@ SECOND_PLAN = ("## Diagnosis\n\nInput: `parse('a,,b')`. Expected: `['a', '', 'b'
                "round 1.\n- `read_row()`: drops the empty field, the cause.\n\nPlan: fix read_row(). SECOND-PLAN")
 
 
+PS_REFUSED = "ps can't read a process here, as inside the loop's macOS test sandbox, which refuses to start it"
+
+
+def ps_cant_read():
+    """Whether ps can't read this process, as inside the loop's sandbox-exec. The tests of the loop's agent records
+    skip there rather than fail: note_agent() then records nothing, by design (#1076)."""
+    return loop.process_seen(os.getpid()) is None
+
+
 def issue(number, labels=("loop-ready",), assignees=(), title="Add the thing"):
     return {"number": number, "title": title, "body": "body",
             "labels": [{"name": n} for n in labels],
@@ -2706,6 +2715,8 @@ class TestAPass(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "win32", "ps reads a process's start time on POSIX alone")
     def test_each_agent_is_recorded_while_it_runs_and_the_record_goes_with_it(self):
+        if ps_cant_read():
+            self.skipTest(PS_REFUSED)
         seen = []
         original = loop.Loop.note_agent
 
@@ -17538,12 +17549,26 @@ NON_CALLER_PROFILE = """(version 1)(allow default)
 (deny file-write-unlink (literal "/nowhere-639/home/work/factory/.git"))"""
 
 
+class TestPsCantRead(unittest.TestCase):
+    """The agent-record tests skip where ps can't read a process, as in the loop's sandbox, and run where it can."""
+
+    def test_it_is_true_where_ps_reads_nothing(self):
+        with mock.patch.object(loop, "process_seen", return_value=None):
+            self.assertTrue(ps_cant_read())
+
+    def test_it_is_false_where_ps_reads_the_process(self):
+        with mock.patch.object(loop, "process_seen", return_value=("Fri Dec 18 16:04:17 2026", "python3 x")):
+            self.assertFalse(ps_cant_read())
+
+
 @unittest.skipIf(sys.platform == "win32", "process groups and ps are POSIX's")
 class TestLeftAgents(unittest.TestCase):
     """A loop killed outright (kill -9, a power cut) can't end the agent it was running, which works in a session
     of its own: the next run or run-one ends it, before any issue, while its pid is still that agent."""
 
     def setUp(self):
+        if ps_cant_read():
+            self.skipTest(PS_REFUSED)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)

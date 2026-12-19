@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-18: The loop's own tests pass again inside its sandbox
+
+Five tests of the loop's agent records, added with the loop that ends a killed loop's agents, need `ps` to read a process. The loop runs `test_command` inside `sandbox-exec` on macOS, which refuses to start `ps`, so they failed there and blocked every factory issue the loop built, whatever it changed. They now skip with a reason where `ps` can't read a process, and still run everywhere it can, CI included.
+
+Files: [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: Text files check out with LF on Windows
 
 A clone made with Git for Windows' `core.autocrlf=true` wrote every text file with CRLF, so `sh` stopped on [`.claude/hooks/python.sh`](.claude/hooks/python.sh) and [`.githooks/pre-commit`](.githooks/pre-commit) with `syntax error near unexpected token 'in'`, and git in the dev container listed hundreds of files as changed. A new [`.gitattributes`](.gitattributes) holds `* text=auto eol=lf`, so text files check out with LF whatever `core.autocrlf` says, and binary files are left as they are. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md)'s *On Windows* says so.
