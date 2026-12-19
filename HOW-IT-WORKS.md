@@ -19,6 +19,7 @@ read, plus a few short scripts that run whatever the agent decides.
 | [`.claude/hooks/`](.claude/hooks/) | Checks before each tool call and at session start | Claude Code, whatever the agent decided |
 | `company/`, [`projects/`](projects/) | Who you are, where your data is, your code | Read by the agent. Gitignored: a private copy can commit `company/` with `git add -f` |
 | [`examples/`](examples/) | One worked job with all five layers, to read and copy | You, and the agent when you point it there |
+| [`extensions/`](extensions/) | What a smaller factory copies from here to turn a capability on, such as workflows | That factory's `scripts/extensions.py`. Nothing here reads it |
 
 The harness holds only the method. Your company record, your code and your
 company's systems stay where they live, under their own access control, and

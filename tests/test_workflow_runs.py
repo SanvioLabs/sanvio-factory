@@ -1587,9 +1587,13 @@ class DocsSay(unittest.TestCase):
         section = text[text.index("### How a workflow learns"):]
         section = section[:section.index("### Before you call it done")]
         for words in ("SANVIO_WORKFLOW_LEARNING", "3 runs", "factory-trends", "standup", "never merges",
-                      "examples/workflow-learning/", "python3 scripts/workflow_runs.py", "90 days",
+                      "every case in its eval", "python3 scripts/workflow_runs.py", "90 days",
                       "workflow-updates", "the tag"):
             self.assertIn(words, section)
+        # The eval's folder is named where the switch is acted on, in factory-trends, which only this factory has:
+        # the docs also go to a factory that turns workflows on as an extension, and has no such folder.
+        skill = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("pass stays off until every case in [`examples/workflow-learning/evals/`]", skill)
 
     def test_docs_say_it_in_agents_md(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")

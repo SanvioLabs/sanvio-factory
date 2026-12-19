@@ -1,6 +1,6 @@
 # Supplier terms
 
-A worked workflow, built by following [`skills/build-workflow/`](../../../skills/build-workflow/) against the
+A worked workflow, built by following the `build-workflow` skill against the
 blueprint in [`examples/blueprints/supplier-terms.md`](../../blueprints/supplier-terms.md). It checks a supplier's
 agreement and price list against Juniper Bakery's purchasing rules, and drafts
 a one-page terms review for the owner to approve. Juniper Bakery, its
