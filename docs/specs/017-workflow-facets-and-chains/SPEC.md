@@ -1,6 +1,6 @@
 ---
 id: SPEC-017
-status: draft
+status: ready
 created: 2026-12-19
 updated: 2026-12-19
 owner: Pat
@@ -117,6 +117,7 @@ hand-off from one approved workflow to the next.
 | AC-003 | REQ-009 to REQ-011, REQ-014 | An approved run's output lands in each next workflow's inputs with its source in the name, and a declined run's doesn't; `on_handoff` absent asks, `start` starts | [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py) |
 | AC-004 | REQ-012, REQ-015 | `chain supplier-terms` prints the example chain in order, the third example included, and that example passes `check_workflow.py` | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py), [`tests/test_example_workflows.py`](../../../tests/test_example_workflows.py) |
 | AC-005 | REQ-013 | An update from a source with other facet values keeps the factory's and names them | [`tests/test_workflow_updates.py`](../../../tests/test_workflow_updates.py) |
+| AC-006 | SEC-001, SEC-002, PRIV-001 | A hand-off whose output path leaves the sender's output folder, or whose target leaves the receiver's inputs, is refused and copies nothing; a restricted chain fails the check; the hand-off's record holds names and paths, no content | [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py) |
 
 ## Forbidden Shortcuts
 
@@ -168,4 +169,4 @@ Answered by Pat, 2026-12-19:
 - [x] Q4. One workflow can hand off to several, each getting its own copy.
 - [x] Q5. The chain's worked example is a third, small example that one of the two existing examples hands off to (REQ-015).
 
-Every question is answered. `ready` is Pat's to set.
+Every question is answered. Set `ready` by Pat, 2026-12-19 ("go").
