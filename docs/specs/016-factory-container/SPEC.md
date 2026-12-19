@@ -110,6 +110,7 @@ Affected:
 | REQ-003 | Event-Driven | When the container starts in one-issue mode with an issue number, the system shall run `python3 scripts/loop.py run-one --issue N` and exit with `run-one`'s code (0, 1, 2 or 3). |
 | REQ-004 | Optional | Where projects are named, one or several, each with a name and a URL, the system shall clone each one into `projects/<name>` and, in watch and one-pass modes, start one loop process for each with `--project projects/<name>`, all in the one container. |
 | REQ-010 | Event-Driven | When any one project's loop exits in watch mode, the system shall stop the others as `loop.py stop` does, wait for them, and exit with a non-zero code naming the project whose loop exited first. |
+| REQ-012 | Optional | Where the factory's own loop is turned on, the system shall run it beside the projects' loops, for issues on the factory's repo. Off by default. |
 | REQ-011 | Event-Driven | When the container starts in one-issue mode, the system shall take the issue's project, where there is one, and run `run-one --issue N --project projects/<name>`. |
 | REQ-005 | Ubiquitous | The system shall clone the factory and each project over HTTPS from the URL it is given, on GitHub or Azure Repos, with the credential given at start, and shall write no credential into `.git/config` or a remote URL. |
 | REQ-006 | Ubiquitous | The image shall carry Python 3.9 or newer, git, `gh`, `az` with the Azure DevOps extension, Claude Code and Codex, each at a pinned version and, where downloaded directly, checked against a SHA-256. |
@@ -238,9 +239,9 @@ Answered by Pat, 2026-12-19:
 - [x] Q9. Hosts: github.com and dev.azure.com only.
 - [x] Q10. Several projects: one container, one loop process per project.
 - [x] Q11. Sign-ins with Entra ID SSO: GitHub by a fine-grained, SSO-authorized token (an App later); Azure DevOps by a service principal; the agent by an API key or an SSO-issued token, whichever is set.
+- [x] Q12. The factory's own loop: off by default; a setting turns it on beside the projects' loops.
 
 Still open:
 
 - [ ] Q2. Does Codex sign in headless from `OPENAI_API_KEY` or `CODEX_API_KEY` with `codex exec`, and does the loop's Codex agent run unchanged on Linux? To be checked by a test run before `ready`. (ask: Pat, for an OpenAI key to test with)
 - [ ] Q3. Does the loop's `az` use work signed in as a service principal, with the principal added to an Azure DevOps organisation? Only an interactive `az login` has been tried. To be checked before `ready`. (ask: Pat, for a test organisation and principal)
-- [ ] Q12. In watch mode, does the container also run the factory's own loop, for issues on the factory's repo, or only the projects' loops? (ask: Pat)
