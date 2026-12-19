@@ -747,6 +747,34 @@ def on_windows():
     return os.name == "nt"
 
 
+def git_exec_path():
+    """What git --exec-path prints, or "" where git can't be run. Its own function, so a test can answer it."""
+    try:
+        return subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8",
+                              timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def context_programs(exec_path=None, windows=None):
+    """(env, sh) the context connector's server is started through: /usr/bin/env and /bin/sh, or on Windows Git
+    for Windows' usr/bin/env.exe and its bin/bash.exe, else usr/bin/bash.exe, found beside what git --exec-path
+    names (<Git>/mingw64/libexec/git-core), as check_setup.py's hook_shell() finds Git's sh. Not a bash.exe on
+    PATH, which may be WSL's. Either is None where it isn't there (#1064)."""
+    if not (on_windows() if windows is None else windows):
+        return "/usr/bin/env", "/bin/sh"
+    if exec_path is None:
+        exec_path = git_exec_path()
+    parents = Path(exec_path).parents if exec_path else ()
+    if len(parents) < 3:
+        return None, None
+    top = parents[2]
+    env = top / "usr" / "bin" / "env.exe"
+    shell = next((found for found in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe")
+                  if found.is_file()), None)
+    return (str(env) if env.is_file() else None), (str(shell) if shell else None)
+
+
 def split_command(text):
     """A command line from loop.json as a list. On Windows a backslash is part of a path, not an escape, so
     the line splits without POSIX rules and each word loses the quotes around it: under shlex's POSIX rules,
@@ -7595,14 +7623,15 @@ class Loop:
         with every name server_unset() gives unset but the ones context_connector's env names, which look_up() hands
         the reader's process for the server to inherit, so no credential is in this text or any argv. The command is
         shell text as written, not exec'd, so a && or a pipe works. Where sandboxed() says so it runs in
-        sandbox-exec under context_profile() (SEC-003)."""
+        sandbox-exec under context_profile() (SEC-003). env and sh are context_programs()': on Windows, Git's
+        env.exe and bash.exe (#1064)."""
+        env, shell = context_programs()
         text = 'cd -- "$SANVIO_CONTEXT_HOME" && {}'.format(self.cfg["context_connector"]["command"].strip())
         handed = set(self.cfg["context_connector"].get("env") or {})
-        argv = ["/usr/bin/env"] + [word for name in self.server_unset() if name not in handed
-                                   for word in ("-u", name)]
+        argv = [env] + [word for name in self.server_unset() if name not in handed for word in ("-u", name)]
         if self.context_sandboxed():
             argv += [SANDBOX_EXEC, "-p", self.context_profile(home, tree)]
-        argv += ["/bin/sh", "-c", text]
+        argv += [shell, "-c", text]
         return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:], "env": {
             "SANVIO_CONTEXT_HOME": str(home), "HOME": str(home), "TMPDIR": str(home)}}}})
 
@@ -7699,6 +7728,8 @@ class Loop:
         handed, why = self.context_env()
         if why:
             return skip(why)
+        if None in context_programs():  # run checked them at start; Git can be moved or removed since (#1064)
+            return skip("Git for Windows' env.exe or bash.exe, which the context server runs through, isn't found")
         tools = list(connector["tools"])
         self.log("CONTEXT", "looking up the issue's terms with {}".format(", ".join(tools))[:300], number)
         home = tempfile.mkdtemp(prefix="sanvio-context-")
@@ -13000,6 +13031,13 @@ class Loop:
                                  "for this project, set it in projects.{}").format(Path(self.project).name)[:300])
         if not found and self.cfg.get("context_connector"):
             found = self.context_repo_problem()
+        if not found and self.cfg.get("context_connector"):
+            # On Windows the server runs through Git's env.exe and bash.exe: without them every lookup would fail.
+            missing = [name for name, path in zip(("env.exe", "bash.exe"), context_programs()) if path is None]
+            if missing:
+                found = ("context_connector", "set, and Git for Windows' {} {} found beside {}".format(
+                    " and ".join(missing), "wasn't" if len(missing) == 1 else "weren't",
+                    git_exec_path() or "what git --exec-path names, which is nothing"))
         if not found and self.cfg.get("context_connector") and self.cfg.get("context_allow"):
             self.log("CONTEXT", ("context_allow lets {} through the tool-name check, on loop.json's word that each "
                                  "returns definitions only").format(", ".join(self.cfg["context_allow"]))[:300])

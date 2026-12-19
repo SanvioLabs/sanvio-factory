@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-19: Context connector on Windows
+
+On Windows the context connector's server now starts. Before, it was run through `/usr/bin/env` and `/bin/sh`, which Windows hasn't got, so every lookup failed. It now runs through Git for Windows' `env.exe` and `bash.exe`, both found from what `git --exec-path` names, with the same unset names, command text and environment as on macOS and Linux. Where either isn't there, `run` stops at start with one `ERROR` line naming it and takes no issue. The test that runs the server's command in a real shell now runs on Windows too.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-17: The test suite runs on Windows
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing
+
 ## 2026-12-19: The dev container builds again, and starts on Windows
 
 The dev container stopped building: its base image lists Yarn's package source, whose signing key `apt` can't check, so `apt-get update` failed. The Dockerfile now removes that source first; nothing here uses Yarn. On Windows it also failed at its first start, since the shared folder shows inside the container as owned by `root` and git refused it as `vscode` (`fatal: not in a git directory`). Its setup now marks the workspace safe for git before pointing git at the hooks. Checked on Windows 10 with Docker Desktop: it builds, starts, and `check_setup.py` passes on a clone made with `core.symlinks=true`.

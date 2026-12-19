@@ -24847,7 +24847,8 @@ class TestContextConnector(unittest.TestCase):
             self.go()
         server = self.server()["context"]
         argv = [server["command"]] + server["args"]
-        self.assertEqual(argv[0], "/usr/bin/env")
+        env, shell = loop.context_programs()  # /usr/bin/env and /bin/sh, or on Windows Git's env.exe and bash.exe
+        self.assertEqual(argv[0], env)
         unset, i = [], 1
         while argv[i] == "-u":
             unset.append(argv[i + 1])
@@ -24857,7 +24858,7 @@ class TestContextConnector(unittest.TestCase):
         if argv[i] == loop.SANDBOX_EXEC:  # on() counts the sandbox there, so the shell runs inside it
             self.assertEqual(argv[i + 1], "-p")
             i += 3
-        self.assertEqual(argv[i:i + 2], ["/bin/sh", "-c"])
+        self.assertEqual(argv[i:i + 2], [shell, "-c"])
         self.assertEqual(argv[i + 2], 'cd -- "$SANVIO_CONTEXT_HOME" && python3 /opt/context/server.py')
         # Its own folder is its HOME and TMPDIR too, so its caches start empty and it writes nowhere else.
         self.assertEqual(sorted(server["env"]), ["HOME", "SANVIO_CONTEXT_HOME", "TMPDIR"])
@@ -25054,16 +25055,17 @@ class TestContextConnector(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertNotIn(loop.CONTEXT_HEADING, self.prompt(step))
 
-    @unittest.skipIf(os.name == "nt", "the context connector's server runs through /bin/sh, which Windows hasn't got, so it doesn't run there yet")
     def test_the_server_command_runs_through_the_shell_as_written(self):
-        # review-spec R04: the command line the loop builds, run by the real /bin/sh: a variable set in front of the
-        # server and a && work, the shell starts in the server's own folder, and a secret-like name is unset.
+        # review-spec R04: the command line the loop builds, run by the real shell, /bin/sh or on Windows Git's bash
+        # (#1064): a variable set in front of the server and a && work, the shell starts in the server's own folder,
+        # and a secret-like name is unset. This Python by its path, since a Windows runner may have no python3.
         home = Path(self.tmp.name) / "context-home"
         home.mkdir()
         script = ("import os; print(os.environ.get('PROBE_TOKEN'), os.environ.get('GITHUB_TOKEN'), "
                   "os.path.realpath(os.getcwd()))")
         self.cfg["context_connector"] = {
-            "command": 'PROBE_TOKEN=$(printf hi) python3 -c "{}" && echo after'.format(script),
+            "command": 'PROBE_TOKEN=$(printf hi) {} -c "{}" && echo after'.format(
+                shlex.quote(sys.executable), script),
             "tools": ["get_definition"]}
         with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test"}), \
                 mock.patch.object(loop.Loop, "context_sandboxed", return_value=False):
@@ -25072,6 +25074,125 @@ class TestContextConnector(unittest.TestCase):
                                   capture_output=True, text=True, timeout=30, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.split(), ["hi", "None", os.path.realpath(str(home)), "after"])
+
+    # -- on Windows, Git's env.exe and bash.exe (#1064) ------------------------------------
+
+    def fake_git(self, *missing, bash="bin"):
+        """A Git for Windows tree in tmp, as git --exec-path would name it: <top>/mingw64/libexec/git-core, with
+        usr/bin/env.exe and <bash>/bash.exe unless missing names them. Returns that exec path and the tree's top."""
+        top = Path(self.tmp.name) / "Git"
+        exec_path = top / "mingw64" / "libexec" / "git-core"
+        exec_path.mkdir(parents=True, exist_ok=True)
+        for name, folder in (("env.exe", top / "usr" / "bin"), ("bash.exe", top / bash)):
+            if name not in missing:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_text("", encoding="utf-8")
+        return str(exec_path), top
+
+    def windows_git(self, *missing):
+        """For a whole run: context_programs() answers as on Windows with fake_git()'s tree. Only it does, so the
+        rest of the run keeps this host's own paths."""
+        exec_path, top = self.fake_git(*missing)
+        real = loop.context_programs
+        for patch in (mock.patch.object(loop, "git_exec_path", return_value=exec_path),
+                      mock.patch.object(loop, "context_programs",
+                                        lambda exec_path=None, windows=None: real(exec_path, windows=True))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return exec_path, top
+
+    def context_server(self, windows, exec_path, home):
+        app = loop.Loop(self.work, self.cfg)
+        with mock.patch.object(loop, "on_windows", return_value=windows), \
+                mock.patch.object(loop, "git_exec_path", create=True, return_value=exec_path), \
+                mock.patch.object(loop.Loop, "context_sandboxed", return_value=False), \
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test", "CATALOG_TOKEN": "fake-for-test"}):
+            return json.loads(app.context_mcp(home))["mcpServers"]["context"]
+
+    def test_on_windows_the_server_runs_through_gits_env_and_bash(self):
+        exec_path, top = self.fake_git()
+        home = Path(self.tmp.name) / "context-home"
+        self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"],
+                                         "env": {"CATALOG_TOKEN": "env:FERNHILL_CATALOG_TOKEN"}}
+        windows = self.context_server(True, exec_path, home)
+        posix = self.context_server(False, exec_path, home)
+        self.assertEqual(windows["command"], str(top / "usr" / "bin" / "env.exe"))
+        unset, text = posix["args"][:-3], posix["args"][-1]
+        self.assertEqual(windows["args"], unset + [str(top / "bin" / "bash.exe"), "-c", text])
+        self.assertEqual(windows["env"], posix["env"])
+        self.assertEqual(text, 'cd -- "$SANVIO_CONTEXT_HOME" && python3 /opt/s.py')
+        self.assertIn("GITHUB_TOKEN", unset)
+        # A name context_connector's env hands the server is still handed it: it isn't unset on Windows either.
+        self.assertNotIn("CATALOG_TOKEN", unset)
+
+    def test_off_windows_the_server_config_is_as_it_was(self):
+        exec_path, _ = self.fake_git()
+        home = Path(self.tmp.name) / "context-home"
+        self.cfg["context_connector"] = {"command": "python3 /opt/s.py", "tools": ["get_definition"]}
+        server = self.context_server(False, exec_path, home)
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "fake-for-test", "CATALOG_TOKEN": "fake-for-test"}):
+            names = loop.Loop(self.work, self.cfg).server_unset()
+        self.assertEqual(server, {
+            "command": "/usr/bin/env",
+            "args": [word for name in names for word in ("-u", name)]
+                    + ["/bin/sh", "-c", 'cd -- "$SANVIO_CONTEXT_HOME" && python3 /opt/s.py'],
+            "env": {"SANVIO_CONTEXT_HOME": str(home), "HOME": str(home), "TMPDIR": str(home)}})
+
+    def test_context_programs_finds_gits_env_and_bash_beside_its_exec_path(self):
+        self.assertEqual(loop.context_programs(windows=False), ("/usr/bin/env", "/bin/sh"))
+        exec_path, top = self.fake_git(bash="usr/bin")
+        env = str(top / "usr" / "bin" / "env.exe")
+        # Git's usr/bin/bash.exe where there's no bin/bash.exe, and bin/bash.exe first where there's both.
+        self.assertEqual(loop.context_programs(exec_path, windows=True), (env, str(top / "usr" / "bin" / "bash.exe")))
+        self.fake_git()
+        self.assertEqual(loop.context_programs(exec_path, windows=True), (env, str(top / "bin" / "bash.exe")))
+        (top / "usr" / "bin" / "env.exe").unlink()
+        self.assertEqual(loop.context_programs(exec_path, windows=True), (None, str(top / "bin" / "bash.exe")))
+        self.assertEqual(loop.context_programs("", windows=True), (None, None))
+        with mock.patch.object(loop, "git_exec_path", return_value=exec_path):
+            self.assertEqual(loop.context_programs(windows=True), (None, str(top / "bin" / "bash.exe")))
+
+    def a_missing_program_stops_the_run(self, name):
+        self.on()
+        exec_path, _ = self.windows_git(name)
+        self.assertEqual(self.go(), 1)
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("context_connector in loop.json: set, and Git for Windows' {} wasn't found beside {}".format(
+            name, exec_path), errors[0])
+        self.assertIn("so no issue is taken", errors[0])
+        self.assertFalse((self.state / "agents-started").exists())
+
+    def test_on_windows_a_missing_env_exe_is_one_error_at_start_and_no_issue_is_taken(self):
+        self.a_missing_program_stops_the_run("env.exe")
+
+    def test_on_windows_a_missing_bash_exe_is_one_error_at_start_and_no_issue_is_taken(self):
+        self.a_missing_program_stops_the_run("bash.exe")
+
+    def test_on_windows_with_no_connector_a_missing_program_is_no_error(self):
+        self.claude_agents()
+        self.windows_git("env.exe", "bash.exe")
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.errors(), [])
+
+    def test_off_windows_with_no_git_tree_the_connector_runs(self):
+        self.on()
+        real = loop.context_programs
+        with mock.patch.object(loop, "git_exec_path", return_value=""), \
+                mock.patch.object(loop, "context_programs",
+                                  lambda exec_path=None, windows=None: real(exec_path, windows=False)):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.started_steps(), ["context", "plan", "build", "review"])
+
+    def test_a_program_gone_after_start_skips_the_lookup(self):
+        self.on()
+        found = iter([("/usr/bin/env", "/bin/sh"), (None, "/bin/sh")])
+        with mock.patch.object(loop, "context_programs", lambda exec_path=None, windows=None: next(found)):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertIn("#12 CONTEXT not used, Git for Windows' env.exe or bash.exe, which the context server runs "
+                      "through, isn't found; planning without it", self.context_lines())
 
     def test_only_the_term_blocks_reach_a_prompt(self):
         # review-spec R05: prose the reader adds, or that a graph entry steers it into, before the first TERM line
