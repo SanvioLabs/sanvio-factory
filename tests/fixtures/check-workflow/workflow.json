@@ -4,6 +4,7 @@
   "owner": "Operations lead",
   "status": "draft",
   "runs": ["chat", "loop"],
+  "facets": {"function": "operations", "process": "review"},
   "trigger": "A supplier quote arrives",
   "inputs": "inbox/",
   "output": "out/",

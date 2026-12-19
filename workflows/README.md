@@ -7,7 +7,14 @@ second reader checks, and a named person approves. Nothing sends itself.
 How to understand, build, check and run one is in
 [`docs/building-workflows.md`](../docs/building-workflows.md).
 
-This folder starts empty.
+This folder starts with no workflows, only the file that groups them:
+
+| File | What it is |
+|---|---|
+| [`facets.json`](facets.json) | The facets every workflow here is grouped by, and each one's allowed values: `function`, required, and `process`, optional. Edit the values to fit your own teams. `check-workflow` fails a workflow whose `facets` in `workflow.json` aren't on these lists |
+
+`python3 scripts/workflows.py list --facet function=finance` lists only the
+workflows with that value.
 
 ## Starting a workflow
 

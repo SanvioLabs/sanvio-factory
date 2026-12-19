@@ -67,6 +67,10 @@
       "to": "workflows/README.md"
     },
     {
+      "from": "workflows/facets.json",
+      "to": "workflows/facets.json"
+    },
+    {
       "from": "tests/test_workflows_script.py",
       "to": "tests/test_workflows_script.py"
     },

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """List the workflows in workflows/, and show one that may run in a given mode.
 
-    python3 scripts/workflows.py list [--dir D]
+    python3 scripts/workflows.py list [--dir D] [--facet NAME=VALUE ...]
     python3 scripts/workflows.py show <name> [--dir D] [--as chat|loop|schedule]
 
-`list` prints one tab-separated line per D/*/workflow.json: name, owner, status
-and runs. `show` prints the workflow's manifest as JSON, with its paths
+`list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
+runs and its facets, as name=value pairs joined by commas (empty when it has
+none). Each `--facet NAME=VALUE` keeps only the workflows with that value, so
+repeating it keeps those that match every pair. It reads the facets file, D's
+own facets.json or else the factory's workflows/facets.json, and exits 1 with
+one line on stderr when the file can't be used, an argument has no `=`, or it
+names a facet or a value the file doesn't declare. Without `--facet`, `list`
+never reads the facets file. `show` prints the workflow's manifest as JSON, with its paths
 relative to the harness root, or exits 1 with the reason on stderr when the
 workflow isn't there or may not run that way: the mode isn't in its `runs`, it's
 `retired`, or it's run `--as schedule` and its `restricted_data` isn't `none`.
@@ -39,6 +45,54 @@ def read_manifest(path):
     if not isinstance(manifest, dict):
         return None, "{} isn't a JSON object".format(path)
     return manifest, None
+
+
+def facets_file(folder):
+    """The facets file for the workflows in folder: its own facets.json, else the factory's."""
+    own = Path(folder) / "facets.json"
+    return own if own.is_file() else ROOT / "workflows" / "facets.json"
+
+
+def read_facets(path):
+    """(facets, None), or (None, why the facets file can't be used), in one line.
+
+    facets maps each facet's name to {"description", "required", "values": {value: description}}. A missing
+    required means optional."""
+    try:
+        facets = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        return None, "{} can't be read: {}".format(path, err)
+    if not isinstance(facets, dict):
+        return None, "{} isn't a JSON object".format(path)
+    if not facets:
+        return None, "{} declares no facets".format(path)
+    for name, facet in facets.items():
+        if not name.strip():
+            return None, "{} has a facet with no name".format(path)
+        if not isinstance(facet, dict):
+            return None, '{}: facet "{}" isn\'t an object'.format(path, name)
+        description = facet.get("description")
+        if not isinstance(description, str) or not description.strip():
+            return None, '{}: facet "{}" has no description'.format(path, name)
+        if "required" in facet and not isinstance(facet["required"], bool):
+            return None, '{}: facet "{}" has a required that isn\'t true or false'.format(path, name)
+        values = facet.get("values")
+        if not isinstance(values, dict) or not values:
+            return None, '{}: facet "{}" has no values'.format(path, name)
+        for value, said in values.items():
+            if not value.strip():
+                return None, '{}: facet "{}" has a value with no name'.format(path, name)
+            if not isinstance(said, str) or not said.strip():
+                return None, '{}: value "{}" of facet "{}" has no description'.format(path, value, name)
+    return facets, None
+
+
+def facets_of(manifest):
+    """The manifest's facets as {name: value}, keeping only string values, in the manifest's order."""
+    facets = manifest.get("facets")
+    if not isinstance(facets, dict):
+        return {}
+    return {name: value for name, value in facets.items() if isinstance(value, str)}
 
 
 def source_problem(manifest):
@@ -97,7 +151,40 @@ def from_root(folder, value):
     return relative + "/" if value.endswith("/") and not relative.endswith("/") else relative
 
 
-def list_workflows(where):
+def facet_filter(where, pairs):
+    """([(name, value), ...] to keep, None), or (None, why the pairs can't be used) once they're checked against
+    the facets file. Only the first = splits a pair, so a value may hold a space or an =."""
+    wanted = []
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep or not name:
+            return None, "--facet {} isn't NAME=VALUE".format(pair)
+        wanted.append((name, value))
+    facets, problem = read_facets(facets_file(where))
+    if problem:
+        return None, "--facet can't be used: {}".format(problem)
+    for name, value in wanted:
+        if name not in facets:
+            return None, '--facet: "{}" isn\'t a declared facet; the facets are {}'.format(name, ", ".join(facets))
+        allowed = facets[name]["values"]
+        if value not in allowed:
+            return None, '--facet: "{}" isn\'t a value of {}; its values are {}'.format(value, name, ", ".join(allowed))
+    return wanted, None
+
+
+def matches(manifest, wanted):
+    """True when the manifest's facets hold every wanted pair."""
+    facets = facets_of(manifest)
+    return all(facets.get(name) == value for name, value in wanted)
+
+
+def list_workflows(where, pairs=None):
+    wanted = []
+    if pairs:
+        wanted, problem = facet_filter(where, pairs)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
     manifests = sorted(p for p in where.glob("*/workflow.json") if p.is_file())
     if not manifests:
         print("no workflows in {}".format(where))
@@ -107,8 +194,11 @@ def list_workflows(where):
         if problem:
             print(problem, file=sys.stderr)
             continue
+        if not matches(manifest, wanted):
+            continue
+        facets = ",".join("{}={}".format(name, value) for name, value in facets_of(manifest).items())
         print("\t".join([str(manifest.get("name", path.parent.name)), str(manifest.get("owner", "")),
-                         str(manifest.get("status", "")), ",".join(runs_of(manifest))]))
+                         str(manifest.get("status", "")), ",".join(runs_of(manifest)), facets]))
     return 0
 
 
@@ -139,8 +229,10 @@ def show(where, name, mode):
 def main(argv):
     parser = argparse.ArgumentParser(description="List the workflows, or show one that may run in a given mode.")
     commands = parser.add_subparsers(dest="command", required=True)
-    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs")
+    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets")
     listing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    listing.add_argument("--facet", action="append", default=[], metavar="NAME=VALUE",
+                         help="only the workflows with this facet value; repeat it to match every pair")
     showing = commands.add_parser("show", help="print a workflow's manifest, or why it may not run")
     showing.add_argument("name")
     showing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
@@ -148,7 +240,7 @@ def main(argv):
     args = parser.parse_args(argv)
     where = Path(args.dir).resolve()
     if args.command == "list":
-        return list_workflows(where)
+        return list_workflows(where, args.facet)
     return show(where, args.name, args.mode)
 
 
