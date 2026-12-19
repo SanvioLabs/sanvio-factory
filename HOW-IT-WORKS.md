@@ -1148,7 +1148,10 @@ that answers what the company's words, metrics and tables mean: a data
 catalog's, a glossary's or a context graph's. The planner and the build then
 work from the company's definition of "active customers" rather than a guess.
 [`examples/context-connector/`](examples/context-connector/) is one to try, on invented data, and
-[SPEC-008](docs/specs/008-context-connector/SPEC.md) is the spec.
+[SPEC-008](docs/specs/008-context-connector/SPEC.md) is the spec. On Windows the server's command is run by
+Git for Windows' bash, through its `env.exe`, both found from what
+`git --exec-path` names, and the loop refuses to start, with one `ERROR`
+line, when either isn't there.
 
 | Key | Default | Means |
 |---|---|---|
