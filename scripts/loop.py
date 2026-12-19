@@ -11379,8 +11379,6 @@ class Loop:
             tree, branch = self.worktree(number)
         except RuntimeError as err:
             return self.block(number, str(err))
-        if not self.left_edits(number, tree, branch, prior):
-            return
         # Put back while its pull request is open: a round. It starts from what that pull request shows.
         review, pr = "", self.open_pr(branch)
         self.reopened.pop(number, None)
@@ -11396,6 +11394,10 @@ class Loop:
             _, head = self.git("rev-parse", "HEAD", cwd=tree)
             review = self.pr_review(pr, head.strip())
         if not self.setup(number, tree):
+            return
+        # After a round's reset and setup, which each block on changes nobody committed in their own words, and
+        # before any agent: the context reader and the planner discard what they edit (Pat, 2026-12-18).
+        if not self.left_edits(number, tree, branch, prior):
             return
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS

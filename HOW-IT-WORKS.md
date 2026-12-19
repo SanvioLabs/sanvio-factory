@@ -1006,7 +1006,8 @@ time, nothing is recorded, and an agent a killed loop left has to be ended by
 hand.
 
 **Changes left in an issue's checkout.** A run that takes an issue again
-reuses its checkout, and looks there first, before any agent. Changes nobody
+reuses its checkout, and looks there before any agent, after setup and after a
+round's reset (which stops on any such changes, as it always has). Changes nobody
 committed that a run cut short left, one whose `status.json` row still says
 `working` (a loop killed outright) or `stopped` (`stop` or a Ctrl-C), are its
 own build's half-done edits: they're discarded, and the log says `discarded
