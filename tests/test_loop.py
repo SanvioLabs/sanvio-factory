@@ -26501,10 +26501,13 @@ class TestGitHubTokenGitConfig(unittest.TestCase):
 class StandIn:
     """A server on a free loopback port standing in for a registry: a GET gets 200 with its request line in the
     body, and anything else is echoed back after "echo:". Every request line it saw is in self.seen, and what a
-    GET's connection carried after its head, within half a second, in self.after."""
+    GET's connection carried after its head, within half a second, in self.after. self.answering counts the
+    connections whose thread has started, since a thread starts only after accept(), later than the connect."""
 
     def __init__(self):
         self.seen, self.after = [], []
+        self.answering = 0
+        self.count_lock = threading.Lock()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(16)
@@ -26520,6 +26523,8 @@ class StandIn:
             threading.Thread(target=self.answer, args=(conn,), daemon=True).start()
 
     def answer(self, conn):
+        with self.count_lock:
+            self.answering += 1
         with conn:
             conn.settimeout(10)
             try:
@@ -26714,6 +26719,14 @@ class TestCallerProxy(unittest.TestCase):
             sock.sendall(b"CONNECT registry.example:443 HTTP/1.1\r\n\r\n")
             self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200"))
             held.append(sock)
+        # Each held connection's stand-in thread starts after accept(), so it can come after the 200: count
+        # threads only once all of them have started, or the count reads one high (#1086).
+        deadline = time.monotonic() + 5
+        while self.standin.answering < loop.PROXY_CONNECTIONS_MOST and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.standin.answering, loop.PROXY_CONNECTIONS_MOST,
+                         "the stand-in started a thread for {} of the {} held connections".format(
+                             self.standin.answering, loop.PROXY_CONNECTIONS_MOST))
         threads = threading.active_count()
         for _ in range(10):  # held open, sending nothing: a thread started for one would still be alive
             sock = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
