@@ -54,14 +54,18 @@ Repos, have no way in.
 1. A container that starts with one command and Docker alone, on Linux, macOS
    and Windows, runs the loop in the mode it's given, and exits when that
    mode's work is done.
-2. Three modes: watch (`run`, until stopped or for a set time), one pass
-   (`run --once`), and one issue (`run-one --issue N`), the last exiting with
-   `run-one`'s own code.
+2. Three modes: watch (`run`, indefinitely until stopped, or for a set time),
+   one pass (`run --once`), and one issue (`run-one --issue N`), the last
+   exiting with `run-one`'s own code.
 3. Agent-agnostic: whichever agent the factory's `loop.json` names, Claude Code
    or Codex, is installed and signs in from an environment variable.
-4. Host-agnostic: the factory, and any project it works under `projects/`, are
-   cloned from any HTTPS git URL, on GitHub or Azure Repos, and the loop reaches
-   their issues or work items through the host's own command line.
+4. Host-agnostic: the factory, and every project it works under `projects/`,
+   one or several, are cloned from any HTTPS git URL, on GitHub or Azure Repos,
+   and the loop reaches their issues or work items through the host's own
+   command line.
+6. Works where the company signs in through single sign-on with Microsoft
+   Entra ID (Azure AD): every sign-in the container uses is one a person can
+   create once, through SSO, and hand it, since nobody is there to sign in.
 5. No secret is written into the image, a layer, a log line or a file the
    loop's agents can read.
 
@@ -80,7 +84,7 @@ Repos, have no way in.
 
 ```
 Affected:
-- a new folder for the image, its start script and a compose file (where is Q6)
+- container/ (new): the Dockerfile, the start script, compose.yaml and a README
 - HOW-IT-WORKS.md (Off your laptop, and the dev container's boundary section)
 - tests/ (a new test file for the start script)
 - CHANGELOG.md
@@ -94,19 +98,23 @@ Affected:
 | US-002 | As a team lead, I want to start a container that works one issue and stops, so that I can run the factory from a scheduler or a pipeline and pay only while it works. |
 | US-003 | As a team that uses Codex, I want the container to run the agent our `loop.json` names, so that we don't need a Claude account. |
 | US-004 | As a team whose code is on Azure Repos, I want the container to clone our repos and read our work items, so that the factory works where our code already is. |
+| US-005 | As a team with several product repos, I want one factory container to work issues across all of them, so that I don't run and watch a container per repo. |
+| US-006 | As a company that signs in through Entra ID SSO, I want the container to use sign-ins our identity team can issue and revoke, so that it fits the access rules we already have. |
 
 ## Requirements
 
 | ID | Pattern | Requirement |
 |---|---|---|
-| REQ-001 | Event-Driven | When the container starts in watch mode, the system shall clone the factory and run `python3 scripts/loop.py run`, with `--for` when a duration is given, and exit when the loop exits. |
+| REQ-001 | Event-Driven | When the container starts in watch mode, the system shall clone the factory and run `python3 scripts/loop.py run`, which polls indefinitely until it is stopped, or with `--for` when a duration is given, and exit when the loop exits. |
 | REQ-002 | Event-Driven | When the container starts in one-pass mode, the system shall run `python3 scripts/loop.py run --once` and exit with its code. |
 | REQ-003 | Event-Driven | When the container starts in one-issue mode with an issue number, the system shall run `python3 scripts/loop.py run-one --issue N` and exit with `run-one`'s code (0, 1, 2 or 3). |
-| REQ-004 | Optional | Where a project under `projects/` is named, the system shall clone it there from its URL and pass `--project projects/<name>` to the loop. |
+| REQ-004 | Optional | Where projects are named, one or several, each with a name and a URL, the system shall clone each one into `projects/<name>` and, in watch and one-pass modes, start one loop process for each with `--project projects/<name>`, all in the one container. |
+| REQ-010 | Event-Driven | When any one project's loop exits in watch mode, the system shall stop the others as `loop.py stop` does, wait for them, and exit with a non-zero code naming the project whose loop exited first. |
+| REQ-011 | Event-Driven | When the container starts in one-issue mode, the system shall take the issue's project, where there is one, and run `run-one --issue N --project projects/<name>`. |
 | REQ-005 | Ubiquitous | The system shall clone the factory and each project over HTTPS from the URL it is given, on GitHub or Azure Repos, with the credential given at start, and shall write no credential into `.git/config` or a remote URL. |
 | REQ-006 | Ubiquitous | The image shall carry Python 3.9 or newer, git, `gh`, `az` with the Azure DevOps extension, Claude Code and Codex, each at a pinned version and, where downloaded directly, checked against a SHA-256. |
 | REQ-007 | Unwanted Behavior | If a mode is missing or unknown, one-issue mode has no issue number, the factory's URL is missing, or no sign-in is given for the agent `loop.json` names, then the system shall print one line naming what's missing and exit with code 1 before cloning anything. |
-| REQ-008 | Event-Driven | When the container is stopped (`docker stop`), the system shall pass the stop to the loop so it ends at its next step as `loop.py stop` does. |
+| REQ-008 | Event-Driven | When the container is stopped (`docker stop`), the system shall run `loop.py stop` for each running loop, so each ends at its next step, and exit once they have. The compose file and the README set a stop timeout long enough for a step, since Docker's default 10 seconds isn't. |
 | REQ-009 | Optional | Where a volume is mounted for the loop's records, the system shall keep `.loop/` there, so `status.json`, `loop.log` and each issue's plan, test output and review outlive the container. |
 
 ## Acceptance Criteria
@@ -137,6 +145,9 @@ and the stop signal (Q4).
 | SEC-001 | Sign-ins arrive only as environment variables or Docker secrets at start. None is written into the image, a build argument or a layer. |
 | SEC-002 | The loop's agents get only the agent sign-in variables the loop already passes them (`AGENT_SIGN_IN` in `scripts/loop.py`). The git host's token and the Azure sign-in reach `gh`, `az` and git, never an agent. |
 | SEC-003 | The container runs as a non-root user. |
+| SEC-005 | GitHub is reached with a fine-grained personal access token scoped to the repos the factory works, authorized for the organisation's SAML SSO where it has one. A GitHub App is a later step: `run` asks GitHub who it is, which an App's token can't answer. |
+| SEC-006 | Azure DevOps is reached as a service principal in Entra ID, added to the organisation with access to only the projects the factory works, signed in with `az login --service-principal` from a secret or certificate given at start. |
+| SEC-007 | The agent signs in with whichever of the loop's agent variables is set: an API key, or a long-lived token a person created once after signing in through SSO, such as `claude setup-token` on a Team or Enterprise plan. |
 | SEC-004 | The documentation says what the container doesn't stop, as `.devcontainer/README.md` does: anything inside can read the sign-ins it was given and reach any address. |
 
 ## Privacy and Compliance Requirements
@@ -146,9 +157,18 @@ and the stop signal (Q4).
 | PRIV-001 | The documentation says the agent's account must be on a plan whose terms bar training on the customer's material (an API key, or a business or enterprise plan), as [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) asks, and that the team records it there. |
 | PRIV-002 | Nothing the container writes leaves it except through the git host (branches, pull requests, comments) and the mounted volume for `.loop/` where one is given. |
 
-Compliance families this touches, per [`steering/compliance.md`](../../../steering/compliance.md): deployment and
-infrastructure (CM), access and credentials (AC, IA), and widening what an
-agent does unattended. Which controls exactly is Q7.
+Compliance families this touches, per [`steering/compliance.md`](../../../steering/compliance.md):
+
+- Adds or changes access: AC, IA (the three sign-ins).
+- Adds a dependency: SA-9, SR, CM (Claude Code, Codex, `gh` and `az` in the image).
+- Changes deployment: CM, SC, AC (a new way to run the factory).
+- Widens what an agent does unattended: AC-6, CM-7; OWASP excessive agency and
+  unbounded consumption; AI RMF MANAGE 2.4; ISO 42001 A.6. The container runs
+  the loop with nobody watching and no sandbox inside it, so it says what
+  switches it off (`docker stop`) and what caps it (`max_issue_cost_usd`).
+
+The exact ids for the change's `**Controls:**` line come from
+`python3 scripts/controls.py touched` on the pull request.
 
 ## Infrastructure Requirements
 
@@ -175,9 +195,9 @@ loop's existing reviews.
 
 | ID | Requirement |
 |---|---|
-| NFR-001 | |
-
-Open: an image size or start-time target, if any (Q8).
+None identified for this spec. No size or start-time target (Pat, 2026-12-19);
+the image carries two agents and two host command lines, and is as large as
+they make it.
 
 ## Constraints
 
@@ -195,23 +215,32 @@ Open: an image size or start-time target, if any (Q8).
 - `scripts/loop.py`'s `run`, `run --once`, `run --for` and `run-one`, as they
   are.
 - SPEC-013 (loop adapters), for Azure Repos and Azure Boards.
-- The `.devcontainer/` fixes for the Yarn source and git's ownership check,
-  only if this image reuses that Dockerfile (Q6).
 
 ## Out of Scope
 
 - `loop.py review` in the container: same shape, a later spec.
 - A Jira tracker (SPEC-014).
 - Publishing the image to a registry.
+- A GitHub App sign-in (SEC-005).
+- GitHub Enterprise Server and Azure DevOps Server (on-premises): github.com
+  and dev.azure.com only.
 
 ## Open Questions
 
-- [ ] Q1. Which agents does the first version install: Claude Code and Codex in one image, or one image per agent, chosen when it's built? (ask: Pat)
-- [ ] Q2. How does Codex sign in headless in the container (`OPENAI_API_KEY` or `CODEX_API_KEY` with `codex exec`), and does the loop's Codex agent run unchanged on Linux? Not yet run. (ask: Pat, after a test run)
-- [ ] Q3. How does the container sign in to Azure DevOps without a person: a service principal with `az login --service-principal`, a federated identity, or a PAT? The loop uses `az` today, and only an interactive `az login` has been tried. (ask: Pat, with a customer on Azure DevOps)
-- [ ] Q4. Should `docker stop` end the loop at its next step (`loop.py stop`), or end the running round at once? A stopped round can leave a half-done branch. (ask: Pat)
-- [ ] Q5. Which Windows machine proves AC-004, and on which customer-like test repository? (ask: Pat)
-- [ ] Q6. Where does the image live: a new folder such as `examples/container/`, or beside `.devcontainer/` with a shared Dockerfile? The loop can't edit `.devcontainer/`. (ask: Pat)
-- [ ] Q7. Which control families and ids go on the change's `**Controls:**` line? (ask: Pat)
-- [ ] Q8. Any target for image size or start time? (ask: Pat)
-- [ ] Q9. Do customers need GitHub Enterprise Server or Azure DevOps Server (on-premises) in the first version, or github.com and dev.azure.com only? (ask: Pat)
+Answered by Pat, 2026-12-19:
+
+- [x] Q1. Agents: Claude Code and Codex both in one image, `loop.json` picking which runs.
+- [x] Q4. `docker stop`: each loop finishes its step and exits, with a longer stop timeout set.
+- [x] Q5. Windows proof: the Windows 10 machine with Docker Desktop used on 2026-12-19, against a test repository Pat names when AC-004 runs.
+- [x] Q6. Location: a new top-level `container/`, apart from `.devcontainer/`.
+- [x] Q7. Compliance: the families above, the ids from `controls.py touched`.
+- [x] Q8. Size or start time: no target.
+- [x] Q9. Hosts: github.com and dev.azure.com only.
+- [x] Q10. Several projects: one container, one loop process per project.
+- [x] Q11. Sign-ins with Entra ID SSO: GitHub by a fine-grained, SSO-authorized token (an App later); Azure DevOps by a service principal; the agent by an API key or an SSO-issued token, whichever is set.
+
+Still open:
+
+- [ ] Q2. Does Codex sign in headless from `OPENAI_API_KEY` or `CODEX_API_KEY` with `codex exec`, and does the loop's Codex agent run unchanged on Linux? To be checked by a test run before `ready`. (ask: Pat, for an OpenAI key to test with)
+- [ ] Q3. Does the loop's `az` use work signed in as a service principal, with the principal added to an Azure DevOps organisation? Only an interactive `az login` has been tried. To be checked before `ready`. (ask: Pat, for a test organisation and principal)
+- [ ] Q12. In watch mode, does the container also run the factory's own loop, for issues on the factory's repo, or only the projects' loops? (ask: Pat)
