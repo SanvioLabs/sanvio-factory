@@ -44,7 +44,7 @@ to work, not a factory that runs by itself:
   else, and symlinks that only work when the clone turned them on.
 - It doesn't build at all as of 2026-12-19: the base image's Yarn package
   source fails `apt-get update`. That and the ownership fix are a separate
-  change to `.devcontainer/`, not this spec.
+  change to [`.devcontainer/`](../../../.devcontainer/), not this spec.
 
 It installs Claude Code only. Teams that use Codex, or keep their code on Azure
 Repos, have no way in.
@@ -59,7 +59,7 @@ Repos, have no way in.
    exiting with `run-one`'s own code.
 3. Agent-agnostic: whichever agent the factory's `loop.json` names, Claude Code
    or Codex, is installed and signs in from an environment variable.
-4. Host-agnostic: the factory, and every project it works under `projects/`,
+4. Host-agnostic: the factory, and every project it works under [`projects/`](../../../projects/),
    one or several, are cloned from any HTTPS git URL, on GitHub or Azure Repos,
    and the loop reaches their issues or work items through the host's own
    command line.
@@ -125,7 +125,7 @@ Affected:
 | AC-002 | REQ-007 | Each missing input in REQ-007 exits 1 with one line naming it, and no clone is attempted | a test in the new test file |
 | AC-003 | REQ-005 | After a clone with a token, `git config --list` in the clone shows no token, and neither does the container's output | a test in the new test file |
 | AC-004 | REQ-001, Goal 1 | The image builds and a one-pass run against a test repository ends with exit 0 on Docker Desktop for Windows, with nothing mounted from the Windows file system | a run on a Windows machine with Docker Desktop, its output in the pull request (Q5) |
-| AC-005 | REQ-006 | Every downloaded tool in the image is pinned to a version, and each direct download is checked against a SHA-256 | a check in the new test file reading the Dockerfile, in the spirit of `tests/test_ci_example.py` |
+| AC-005 | REQ-006 | Every downloaded tool in the image is pinned to a version, and each direct download is checked against a SHA-256 | a check in the new test file reading the Dockerfile, in the spirit of [`tests/test_ci_example.py`](../../../tests/test_ci_example.py) |
 
 Further rows wait on the open questions: Codex's sign-in (Q2), Azure's (Q3),
 and the stop signal (Q4).
@@ -143,12 +143,12 @@ and the stop signal (Q4).
 | ID | Requirement |
 |---|---|
 | SEC-001 | Sign-ins arrive only as environment variables or Docker secrets at start. None is written into the image, a build argument or a layer. |
-| SEC-002 | The loop's agents get only the agent sign-in variables the loop already passes them (`AGENT_SIGN_IN` in `scripts/loop.py`). The git host's token and the Azure sign-in reach `gh`, `az` and git, never an agent. |
+| SEC-002 | The loop's agents get only the agent sign-in variables the loop already passes them (`AGENT_SIGN_IN` in [`scripts/loop.py`](../../../scripts/loop.py)). The git host's token and the Azure sign-in reach `gh`, `az` and git, never an agent. |
 | SEC-003 | The container runs as a non-root user. |
 | SEC-005 | GitHub is reached with a fine-grained personal access token scoped to the repos the factory works, authorized for the organisation's SAML SSO where it has one. A GitHub App is a later step: `run` asks GitHub who it is, which an App's token can't answer. |
 | SEC-006 | Azure DevOps is reached as a service principal in Entra ID, added to the organisation with access to only the projects the factory works, signed in with `az login --service-principal` from a secret or certificate given at start. |
 | SEC-007 | The agent signs in with whichever of the loop's agent variables is set: an API key, or a long-lived token a person created once after signing in through SSO, such as `claude setup-token` on a Team or Enterprise plan. |
-| SEC-004 | The documentation says what the container doesn't stop, as `.devcontainer/README.md` does: anything inside can read the sign-ins it was given and reach any address. |
+| SEC-004 | The documentation says what the container doesn't stop, as [`.devcontainer/README.md`](../../../.devcontainer/README.md) does: anything inside can read the sign-ins it was given and reach any address. |
 
 ## Privacy and Compliance Requirements
 
@@ -212,7 +212,7 @@ they make it.
 
 ## Dependencies
 
-- `scripts/loop.py`'s `run`, `run --once`, `run --for` and `run-one`, as they
+- [`scripts/loop.py`](../../../scripts/loop.py)'s `run`, `run --once`, `run --for` and `run-one`, as they
   are.
 - SPEC-013 (loop adapters), for Azure Repos and Azure Boards.
 
@@ -232,7 +232,7 @@ Answered by Pat, 2026-12-19:
 - [x] Q1. Agents: Claude Code and Codex both in one image, `loop.json` picking which runs.
 - [x] Q4. `docker stop`: each loop finishes its step and exits, with a longer stop timeout set.
 - [x] Q5. Windows proof: the Windows 10 machine with Docker Desktop used on 2026-12-19, against a test repository Pat names when AC-004 runs.
-- [x] Q6. Location: a new top-level `container/`, apart from `.devcontainer/`.
+- [x] Q6. Location: a new top-level `container/`, apart from [`.devcontainer/`](../../../.devcontainer/).
 - [x] Q7. Compliance: the families above, the ids from `controls.py touched`.
 - [x] Q8. Size or start time: no target.
 - [x] Q9. Hosts: github.com and dev.azure.com only.
