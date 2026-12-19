@@ -14498,7 +14498,9 @@ class TestProject(unittest.TestCase):
     def test_a_claude_run_that_times_out_is_recorded_as_not_reported(self):
         sleeper = Path(self.tmp.name) / "bin" / "claude"
         sleeper.write_text("#!/usr/bin/env python3\nimport sys, time\nsys.stdin.read()\ntime.sleep(30)\n", encoding="utf-8")
-        cfg = dict(loop.load_config(self.project), agent_timeout=1, generate_command="")
+        # worktree_dir as the harness's loop.json sets it: the project's has none, and the default is the home folder,
+        # where a blocked run's checkout outlived the test and failed the next run's look at it.
+        cfg = dict(loop.load_config(self.project), agent_timeout=1, generate_command="", worktree_dir=str(self.trees))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             loop.Loop(self.harness, cfg, project=self.project).run(once=True)
         state = self.harness / ".loop" / "projects" / "app"
@@ -14701,7 +14703,7 @@ class TestProject(unittest.TestCase):
             argv = json.loads((self.state / (step + "-argv")).read_text(encoding="utf-8"))
             self.assertEqual(argv.count("--settings"), 1, step)
             self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), plugins, step)
-        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="")
+        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", worktree_dir=str(self.trees))
         self.assertNotIn("--settings", loop.Loop(self.harness, cfg, project=self.project).argv("agent")[0])
         cfg["tester_agent"] = "claude"  # it edits as the build agent does, so it's held the same way
         self.assertIn("--settings", loop.Loop(self.harness, cfg, project=self.project).argv("tester_agent")[0])
@@ -14726,7 +14728,7 @@ class TestProject(unittest.TestCase):
             self.assertNotIn("--allowedTools", json.loads((self.state / (step + "-argv")).read_text(encoding="utf-8")), step)
 
     def test_builder_runs_tests_gives_a_build_agent_that_isnt_claude_nothing_new(self):
-        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", builder_runs_tests=True)
+        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", builder_runs_tests=True, worktree_dir=str(self.trees))
         self.assertNotIn("--allowedTools", loop.Loop(self.harness, cfg, project=self.project).argv("agent")[0])
 
     def test_the_project_test_command_runs_in_the_checkout_without_the_tokens(self):
