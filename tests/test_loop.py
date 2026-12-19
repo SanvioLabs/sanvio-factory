@@ -6157,6 +6157,63 @@ class TestAPass(unittest.TestCase):
         self.assertNotIn("planned.txt", (self.work / ".loop" / "issue-12" / "diff.patch").read_text(encoding="utf-8"))
         self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12" / "planned.txt").exists())
 
+    def left_in_checkout(self, prior):
+        """Issue 12's checkout as an earlier run left it, with notes.txt in it that nobody committed, and its
+        status.json row in state prior (None for no row). Returns the checkout."""
+        tree, _ = loop.Loop(self.work, self.cfg).worktree(12)
+        (Path(tree) / "notes.txt").write_text("a person's notes\n", encoding="utf-8")
+        git(tree, "add", "notes.txt")  # staged, so a discard has to take the index too
+        rows = [] if prior is None else [{"number": 12, "state": prior, "step": "BUILD"}]
+        (self.work / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}), encoding="utf-8")
+        return Path(tree)
+
+    def test_edits_nobody_committed_in_a_blocked_issues_checkout_are_kept_and_the_issue_blocks(self):
+        # Pat, 2026-12-18: they may be a person's, so the run leaves them and says so, rather than wiping them.
+        # stopped too: a person who stops the loop may then edit the checkout (Pat, 2026-12-18, option b).
+        for prior in ("blocked", "pr", "failed", "stopped", None):
+            with self.subTest(prior=prior):
+                self.setUp()
+                tree = self.left_in_checkout(prior)
+                self.go()
+                self.assertEqual((tree / "notes.txt").read_text(encoding="utf-8"), "a person's notes\n")
+                self.assertEqual([l.split()[2] for l in self.lines()], ["DISCOVER", "BLOCKED"])
+                comment = self.comments()[-1]
+                self.assertIn("notes.txt", comment)
+                self.assertIn("nobody committed", comment)
+                self.assertIn("To try again, commit those changes to loop/issue-12 or discard them", comment)
+                self.assertNotIn("fix the ticket", comment)
+                self.assertFalse((self.state / "plan-prompt").exists(), "an agent ran over the kept edits")
+                self.assertNotIn("planner edited files", "\n".join(self.lines()))
+
+    def test_edits_a_loop_killed_outright_left_are_discarded_and_the_log_says_whose_they_were(self):
+        # A row still working is a run killed outright, with no chance to say where it stopped. Its builder's
+        # half-done edits are the loop's own, so the new run starts from the branch's last commit.
+        for prior in ("working",):
+            with self.subTest(prior=prior):
+                self.setUp()
+                tree = self.left_in_checkout(prior)
+                self.assertEqual(self.go(), 0)
+                self.assertFalse((tree / "notes.txt").exists())
+                log = "\n".join(self.lines())
+                self.assertIn("discarded the edits nobody committed that a loop killed outright left", log)
+                self.assertNotIn("planner edited files", log)
+                self.assertEqual(self.status()["issues"][0]["state"], "pr")
+
+    def test_a_token_failure_discards_only_edits_made_after_its_run_found_the_checkout_clean(self):
+        # Its own build's edits go at once, so the issue is taken again and finished (#872). Before this run's
+        # look at the checkout, what's there may be a person's, and stays for that look to block on.
+        runner = loop.Loop(self.work, self.cfg)
+        tree, _ = runner.worktree(12)
+        (Path(tree) / "notes.txt").write_text("someone's\n", encoding="utf-8")
+        git(tree, "add", "notes.txt")  # staged, as a build agent's new file can be
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.drop_own_edits(12)
+        self.assertTrue((Path(tree) / "notes.txt").exists())
+        runner.found_clean.add(12)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.drop_own_edits(12)
+        self.assertFalse((Path(tree) / "notes.txt").exists())
+
     def test_checkouts_live_outside_the_clone(self):
         self.go()
         self.assertTrue((Path(self.cfg["worktree_dir"]) / "issue-12" / "feature.txt").exists())
@@ -14441,7 +14498,9 @@ class TestProject(unittest.TestCase):
     def test_a_claude_run_that_times_out_is_recorded_as_not_reported(self):
         sleeper = Path(self.tmp.name) / "bin" / "claude"
         sleeper.write_text("#!/usr/bin/env python3\nimport sys, time\nsys.stdin.read()\ntime.sleep(30)\n", encoding="utf-8")
-        cfg = dict(loop.load_config(self.project), agent_timeout=1, generate_command="")
+        # worktree_dir as the harness's loop.json sets it: the project's has none, and the default is the home folder,
+        # where a blocked run's checkout outlived the test and failed the next run's look at it.
+        cfg = dict(loop.load_config(self.project), agent_timeout=1, generate_command="", worktree_dir=str(self.trees))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             loop.Loop(self.harness, cfg, project=self.project).run(once=True)
         state = self.harness / ".loop" / "projects" / "app"
@@ -14644,7 +14703,7 @@ class TestProject(unittest.TestCase):
             argv = json.loads((self.state / (step + "-argv")).read_text(encoding="utf-8"))
             self.assertEqual(argv.count("--settings"), 1, step)
             self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), plugins, step)
-        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="")
+        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", worktree_dir=str(self.trees))
         self.assertNotIn("--settings", loop.Loop(self.harness, cfg, project=self.project).argv("agent")[0])
         cfg["tester_agent"] = "claude"  # it edits as the build agent does, so it's held the same way
         self.assertIn("--settings", loop.Loop(self.harness, cfg, project=self.project).argv("tester_agent")[0])
@@ -14669,7 +14728,7 @@ class TestProject(unittest.TestCase):
             self.assertNotIn("--allowedTools", json.loads((self.state / (step + "-argv")).read_text(encoding="utf-8")), step)
 
     def test_builder_runs_tests_gives_a_build_agent_that_isnt_claude_nothing_new(self):
-        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", builder_runs_tests=True)
+        cfg = dict(loop.load_config(self.project), agent="codex", generate_command="", builder_runs_tests=True, worktree_dir=str(self.trees))
         self.assertNotIn("--allowedTools", loop.Loop(self.harness, cfg, project=self.project).argv("agent")[0])
 
     def test_the_project_test_command_runs_in_the_checkout_without_the_tokens(self):

@@ -58,6 +58,16 @@ Files: [`tests/test_eval_factory.py`](tests/test_eval_factory.py), `CHANGELOG.md
 
 **Do:** nothing.
 
+## 2026-12-18: Changes a person left in a blocked issue's checkout are kept
+
+A run that took an issue again wiped every change nobody had committed in its checkout, a person's edits to a blocked issue's checkout included, and logged it as `planner edited files; discarded`. Now the run looks before any agent. Changes a run cut short left, its row still `working` (a loop killed outright or ended by a Ctrl-C), are discarded and logged as that run's, and a run stopped by a failing token command discards its own at once. Any others, an issue paused with `stop` included, are kept, and the issue blocks, its comment naming the files and saying to commit them to `loop/issue-N` or discard them, in place of "fix the ticket". Pat ruled it, 2026-12-18.
+
+**Needs:** 2026-12-04: Reviewer flags a self-contradicting plan
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** to pause the loop and edit an issue's checkout yourself, use `stop`, not a Ctrl-C. An issue whose checkout holds your own edits then blocks instead of losing them: commit or discard them, then put it back.
+
 ## 2026-12-18: The loop's own tests pass again inside its sandbox
 
 Five tests of the loop's agent records, added with the loop that ends a killed loop's agents, need `ps` to read a process. The loop runs `test_command` inside `sandbox-exec` on macOS, which refuses to start `ps`, so they failed there and blocked every factory issue the loop built, whatever it changed. They now skip with a reason where `ps` can't read a process, and still run everywhere it can, CI included.

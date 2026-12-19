@@ -6103,7 +6103,8 @@ def reversal_quotes(n, entries):
         more="\n\nAnd {} more in its review.".format(more) if more > 0 else "")
 
 
-def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None):
+def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None,
+                  fix=None):
     """Why it stopped and how to put it back. The reason is the loop's own words, never agent output.
 
     said, when given, is the build agent's reply. Its tail follows the reason as a quote, apart from
@@ -6116,12 +6117,14 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
     asks a person which holds.
     heading is the line above that quote: the build agent's last reply when it's None, and the loop's own words
     for any other agent's text, such as PLAN_CONFLICT_HEADING over a plan check's answer (#892).
+    fix, when given, is what to do before trying again, in place of fixing the ticket, for a block the ticket
+    didn't cause.
     """
     took = " after {} round{}".format(rounds, "" if rounds == 1 else "s") if rounds else ""
     text = ("The loop stopped on this issue{took}: {why}. The plan, test output and review are in "
-            ".loop/issue-{n}/ on the machine that ran it. To try again, fix the ticket (usually the "
-            "Acceptance Criteria), take {blocked} off and put {ready} back.").format(
-        took=took, why=why, n=number, blocked=cfg["blocked_label"], ready=cfg["ready_label"])
+            ".loop/issue-{n}/ on the machine that ran it. To try again, {fix}, take {blocked} off and put "
+            "{ready} back.").format(took=took, why=why, n=number, fix=fix or "fix the ticket (usually the "
+                                    "Acceptance Criteria)", blocked=cfg["blocked_label"], ready=cfg["ready_label"])
     if usage is not None:
         tokens, cost = usage_totals(usage)
         if tokens is None and cost is None:
@@ -7029,6 +7032,7 @@ class Loop:
         # The worker's own issue number is .issue on it too, so save_status() knows whose state_sink_command to run
         # (#870): None on the main thread and the review watcher's.
         self.picked = threading.local()
+        self.found_clean = set()  # issues whose checkout this run found holding nothing uncommitted, by left_edits()
         self.ticketed = set()  # issues whose process() wrote ticket.md, so worker() runs the sink's done for them
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
         self.owner_seen = None  # this loop's (start time, command line), read once, for note_agent()'s records
@@ -10878,7 +10882,7 @@ class Loop:
         self.log("SETUP", "done", number)
         return True
 
-    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None):
+    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None, fix=None):
         """Take the issue off the queue: drop the ready label first, then mark it blocked.
 
         said, the build agent's reply, goes on the issue's comment only, never the log or status; a comment that
@@ -10912,7 +10916,7 @@ class Loop:
         added, _ = self.tracker.add_label(number, self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
-                             conflict=conflict, heading=heading)
+                             conflict=conflict, heading=heading, fix=fix)
         commented = self.comment(number, text)
         kept = self.dir / "issue-{}".format(number) / BLOCK_COMMENT
         if commented:
@@ -11355,6 +11359,8 @@ class Loop:
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
+        with self.write_lock:  # how the issue's last run ended, before this run's row replaces it
+            prior = next((r.get("state") for r in self.status["issues"] if r.get("number") == number), None)
         self.mark(number, title=issue["title"], step="SHAPE", state="working", round=0,
                   tests=None, review=None, pr=None, note="", max_rounds=self.cfg["max_rounds"],
                   started=started, window=self.windows.get(number),
@@ -11389,6 +11395,10 @@ class Loop:
             _, head = self.git("rev-parse", "HEAD", cwd=tree)
             review = self.pr_review(pr, head.strip())
         if not self.setup(number, tree):
+            return
+        # After a round's reset and setup, which each block on changes nobody committed in their own words, and
+        # before any agent: the context reader and the planner discard what they edit (Pat, 2026-12-18).
+        if not self.left_edits(number, tree, branch, prior):
             return
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
@@ -11955,6 +11965,43 @@ class Loop:
         self.add_part(number, "review", clock() - started)
         self.discard_edits(tree, "REVIEW", "reviewer", number)
         return found
+
+    def left_edits(self, number, tree, branch, prior):
+        """Before any agent: what to do with changes nobody committed that the issue's checkout already holds.
+        True to go on. A loop killed outright (its row still working) left its own build's half-done edits, so
+        they're discarded and the log says whose they were. Otherwise they may be a person's, made in a blocked
+        or stopped issue's checkout, so they're kept and the issue blocks, naming them (Pat, 2026-12-18: keep and
+        block, and a stopped run's are kept too, since a person may stop the loop to edit)."""
+        code, out = self.git("status", "--porcelain", "--untracked-files=all", cwd=tree)
+        files = [line[3:] for line in out.splitlines() if len(line) > 3] if code == 0 else []
+        if code == 0 and not files:
+            self.found_clean.add(number)
+            return True
+        if code == 0 and prior == "working":
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("SHAPE", "discarded the edits nobody committed that a loop killed outright left", number)
+            self.found_clean.add(number)
+            return True
+        named = ", ".join(files[:10]) + (" and {} more".format(len(files) - 10) if len(files) > 10 else "")
+        why = ("couldn't read whether its checkout at {} holds changes nobody committed, so nothing ran" if code != 0
+               else "its checkout at {} holds changes nobody committed, from before this run: {}. They're kept, "
+                    "since they may be a person's").format(tree, marked(named, cap=600))
+        self.block(number, why, fix="commit those changes to {} or discard them".format(branch) if code == 0
+                   else "check the checkout on the machine that ran it")
+        return False
+
+    def drop_own_edits(self, number):
+        """After a run stopped part way, such as by a token command that failed: discard what it left uncommitted,
+        so the issue is taken again from its last commit. Only once left_edits() found the checkout clean this run,
+        so everything there since is the run's own; before that, it may be a person's, and stays."""
+        if number not in self.found_clean:
+            return
+        tree = self.worktrees() / "issue-{}".format(number)
+        if tree.is_dir() and self.git("status", "--porcelain", cwd=tree)[1].strip():
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("STOPPED", "discarded the edits this run left uncommitted", number)
 
     def discard_edits(self, tree, step, who, number):
         """Throw away whatever a reader changed in the worktree. It was told not to edit, and only
@@ -13201,6 +13248,7 @@ class Loop:
                 # Never blocked: GitHub would need the token for that too (#872).
                 self.log("ERROR", "{}, so the issue is left as it was, to be taken again once the command prints a "
                                   "token".format(err.why), number)
+                self.drop_own_edits(number)
                 self.mark(number, state="stopped", note=err.why)
             except Exception as err:
                 folder = self.dir / "issue-{}".format(number)
