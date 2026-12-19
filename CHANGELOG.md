@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-19: The timed-out eval test gives its stub time to open a pull request
+
+`test_a_timed_out_start_that_opened_a_pull_request_scores_it` gave the start command 1.8 seconds, and on a slow Windows runner the stub factory's git commands hadn't opened its pull request by then, so the Windows suite failed at random. It now gives 15 seconds, and the test takes that long on every platform.
+
+Files: [`tests/test_eval_factory.py`](tests/test_eval_factory.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-18: The loop's own tests pass again inside its sandbox
 
 Five tests of the loop's agent records, added with the loop that ends a killed loop's agents, need `ps` to read a process. The loop runs `test_command` inside `sandbox-exec` on macOS, which refuses to start `ps`, so they failed there and blocked every factory issue the loop built, whatever it changed. They now skip with a reason where `ps` can't read a process, and still run everywhere it can, CI included.
