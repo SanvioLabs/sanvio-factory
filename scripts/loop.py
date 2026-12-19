@@ -11967,18 +11967,18 @@ class Loop:
 
     def left_edits(self, number, tree, branch, prior):
         """Before any agent: what to do with changes nobody committed that the issue's checkout already holds.
-        True to go on. A run cut short (its row still working, from a loop killed outright, or stopped) left its
-        own build's half-done edits, so they're discarded and the log says whose they were. Otherwise they may
-        be a person's, made in a blocked issue's checkout, so they're kept and the issue blocks, naming them
-        (Pat, 2026-12-18)."""
+        True to go on. A loop killed outright (its row still working) left its own build's half-done edits, so
+        they're discarded and the log says whose they were. Otherwise they may be a person's, made in a blocked
+        or stopped issue's checkout, so they're kept and the issue blocks, naming them (Pat, 2026-12-18: keep and
+        block, and a stopped run's are kept too, since a person may stop the loop to edit)."""
         code, out = self.git("status", "--porcelain", "--untracked-files=all", cwd=tree)
         files = [line[3:] for line in out.splitlines() if len(line) > 3] if code == 0 else []
         if code == 0 and not files:
             return True
-        if code == 0 and prior in ("working", "stopped"):
+        if code == 0 and prior == "working":
             self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
-            self.log("SHAPE", "discarded the edits nobody committed that the run cut short left", number)
+            self.log("SHAPE", "discarded the edits nobody committed that a loop killed outright left", number)
             return True
         named = ", ".join(files[:10]) + (" and {} more".format(len(files) - 10) if len(files) > 10 else "")
         why = ("couldn't read whether its checkout at {} holds changes nobody committed, so nothing ran" if code != 0

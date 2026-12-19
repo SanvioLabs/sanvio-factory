@@ -6168,7 +6168,8 @@ class TestAPass(unittest.TestCase):
 
     def test_edits_nobody_committed_in_a_blocked_issues_checkout_are_kept_and_the_issue_blocks(self):
         # Pat, 2026-12-18: they may be a person's, so the run leaves them and says so, rather than wiping them.
-        for prior in ("blocked", "pr", "failed", None):
+        # stopped too: a person who stops the loop may then edit the checkout (Pat, 2026-12-18, option b).
+        for prior in ("blocked", "pr", "failed", "stopped", None):
             with self.subTest(prior=prior):
                 self.setUp()
                 tree = self.left_in_checkout(prior)
@@ -6183,17 +6184,17 @@ class TestAPass(unittest.TestCase):
                 self.assertFalse((self.state / "plan-prompt").exists(), "an agent ran over the kept edits")
                 self.assertNotIn("planner edited files", "\n".join(self.lines()))
 
-    def test_edits_a_run_cut_short_left_are_discarded_and_the_log_says_whose_they_were(self):
-        # A row still working is a run killed outright; stopped is one ended by stop or Ctrl-C. Their builder's
+    def test_edits_a_loop_killed_outright_left_are_discarded_and_the_log_says_whose_they_were(self):
+        # A row still working is a run killed outright, with no chance to say where it stopped. Its builder's
         # half-done edits are the loop's own, so the new run starts from the branch's last commit.
-        for prior in ("working", "stopped"):
+        for prior in ("working",):
             with self.subTest(prior=prior):
                 self.setUp()
                 tree = self.left_in_checkout(prior)
                 self.assertEqual(self.go(), 0)
                 self.assertFalse((tree / "notes.txt").exists())
                 log = "\n".join(self.lines())
-                self.assertIn("discarded the edits nobody committed that the run cut short left", log)
+                self.assertIn("discarded the edits nobody committed that a loop killed outright left", log)
                 self.assertNotIn("planner edited files", log)
                 self.assertEqual(self.status()["issues"][0]["state"], "pr")
 
