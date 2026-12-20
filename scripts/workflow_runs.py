@@ -4,10 +4,11 @@
     python3 scripts/workflow_runs.py prune [--records R]
     python3 scripts/workflow_runs.py waiting <name> [--dir D] [--records R]
     python3 scripts/workflow_runs.py patterns <name> [--json] [--mark] [--dir D] [--records R]
-    python3 scripts/workflow_runs.py approve <name> <run> --approved yes|no [--changed ...] [--dir D] [--records R]
+    python3 scripts/workflow_runs.py approve <name> <run> --approved yes|no [--changed ...] [--output FILE]
+                                             [--dir D] [--records R]
     python3 scripts/workflow_runs.py record <name> --mode chat|loop|schedule --gate pass|fail
                                             --approved yes|no|waiting [--finding KIND ...] [--pr URL]
-                                            [--dir D] [--records R]
+                                            [--output FILE] [--dir D] [--records R]
 
 `record` appends one JSON line to R/<name>.jsonl (R is local-data/workflow-runs/ unless --records says, and git
 ignores it): the run, today's date, the mode, whether the gate passed, the reviewer's findings counted by kind,
@@ -25,7 +26,19 @@ every workflow's file by `record` and `prune`, from the settled workflow's by `a
 session start by .claude/hooks/usage_log.py; nothing is dropped while SANVIO_HOLD is on. Each write takes the
 file's lock, as the usage log does. A workflow with no restricted_data counts as restricted. It refuses a workflow that isn't in D
 (workflows/ unless --dir says) and a value it doesn't know, with one line on stderr and exit 1, and writes nothing
-then. It never holds a draft's text or an input's. Standard library only, Python 3.9+.
+then. It never holds a draft's text or an input's.
+
+The hand-off (SPEC-017): a run of a workflow whose `next` names others, approved yes by `record` or `approve`,
+needs --output FILE, the approved file's path inside its `output` folder; --output is refused anywhere else. Before
+anything is written, every receiver is checked: there and not retired, declaring every restricted_data category
+the sender does, and with an `inputs` folder inside its own; neither path may go through a symbolic link, and a
+refusal leaves an approve's run waiting. Then the file is copied into each receiver's `inputs` as
+from-<workflow>-<run>-<file>, a `handoff` line (the names, the run, the copy's path and its SHA-256, never its
+content) goes in both workflows' records, and one tab-separated line per receiver says what starts next:
+handoff, the receiver, then ask or start (chat, as its on_handoff says), issue <link> (loop only, opened with
+gh issue create and the loop's ready label), or waits (schedule only), then the copy's path. When gh fails it
+says so in one line on stderr and exits 1, and the copy stays. A loop run, approved by its merge through settle,
+hands nothing off. Standard library only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -35,6 +48,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 from datetime import date, datetime, timedelta
@@ -59,8 +73,11 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 VERSION = 1
 SETTLED = ("declined", "opened")  # a held change in either state waits for nobody
 PULL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$")  # a pull request's link
+ISSUE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+$")  # an issue's link
 MAIN = "main"  # the branch a drafted change's pull request asks to go into
 CHECK = ROOT / "scripts" / "check_workflow.py"  # this checkout's, never the draft branch's copy
+HANDOFF = "handoff"  # the kind of a hand-off's line in the run records; a run's own line has no kind
+OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}")  # the approved file's name, whole, as the copy's takes it
 
 
 class Refused(Exception):
@@ -133,9 +150,16 @@ def read_lines(records, name):
     return found
 
 
+def a_run(entry):
+    """Whether a line is a run's record: a JSON object that isn't a hand-off line. A line from before hand-offs
+    has no kind, and is a run."""
+    return entry is not None and entry.get("kind") != HANDOFF
+
+
 def read_records(records, name):
-    """Each record of name's runs, oldest first. A line that isn't a JSON object is left out."""
-    return [entry for _, entry in read_lines(records, name) if entry is not None]
+    """Each record of name's runs, oldest first. A line that isn't a JSON object is left out, and so is a
+    hand-off line, which shares the file and isn't a run."""
+    return [entry for _, entry in read_lines(records, name) if a_run(entry)]
 
 
 def rewrite(records, name, lines):
@@ -272,18 +296,16 @@ def run_record(args):
             raise Refused("--finding takes a kind such as blocks or nit, not {}".format(kind))
         findings[kind] = findings.get(kind, 0) + 1
     changed, summary, tag, confirmed = change_fields(args, manifest)
+    source = output_file(args.dir, args.name, manifest, args.output, args.approved)
     started = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     entry = {"v": VERSION, "run": "{}-{}".format(args.name, started), "date": date.today().isoformat(),
              "mode": args.mode, "gate": args.gate, "findings": findings, "approved": args.approved,
              "changed": changed, "summary": summary, "tag": tag, "confirmed": confirmed, "pr": args.pr}
+    planned = check_handoff(args.dir, args.name, manifest, entry["run"], source) if source else []
     prune_all(args.records)  # every workflow's, so one that's never run again still loses its old records
-    path = records_path(args.records, args.name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with log_chain.locked(path):
-        with open(path, "a", encoding="utf-8") as out:
-            out.write(json.dumps(entry, sort_keys=True) + "\n")
+    append_line(args.records, args.name, entry)
     print("Recorded {}.".format(entry["run"]))
-    return 0
+    return hand_off(args.records, args.name, entry["run"], source, planned) if source else 0
 
 
 def run_waiting(args):
@@ -421,11 +443,15 @@ def run_approve(args):
     if args.approved not in ("yes", "no"):
         raise Refused("--approved is yes or no, the person's answer, not {}".format(args.approved))
     changed, summary, tag, confirmed = change_fields(args, manifest)
+    source = output_file(args.dir, args.name, manifest, args.output, args.approved)
+    # Every receiver is checked before the yes is written, so a refused hand-off leaves the run waiting to be
+    # approved again once what it names is fixed.
+    planned = check_handoff(args.dir, args.name, manifest, args.run, source) if source else []
     # A loop run's merge is its approval (AC-009): settle reads it from its pull request. Ruled 2026-12-07.
     settle_run(args.records, args.name, args.run, args.approved, modes=("chat", "schedule"), changed=changed,
                summary=summary, tag=tag, confirmed=confirmed)
     print("Settled {}: {}.".format(args.run, args.approved))
-    return 0
+    return hand_off(args.records, args.name, args.run, source, planned) if source else 0
 
 
 def settle_run(records, name, run, approved, modes=None, **fields):
@@ -436,7 +462,7 @@ def settle_run(records, name, run, approved, modes=None, **fields):
         raise Refused("no run {} in {}'s records".format(run, name))
     with log_chain.locked(path):
         lines = read_lines(records, name)
-        places = [n for n, (_, entry) in enumerate(lines) if entry and entry.get("run") == run]
+        places = [n for n, (_, entry) in enumerate(lines) if a_run(entry) and entry.get("run") == run]
         if not places:
             raise Refused("no run {} in {}'s records".format(run, name))
         entry = lines[places[0]][1]
@@ -450,6 +476,181 @@ def settle_run(records, name, run, approved, modes=None, **fields):
         raws[places[0]] = json.dumps(entry, sort_keys=True)
         rewrite(records, name, raws)  # the other lines exactly as they were, under a hold too
         prune_locked(records, name)
+
+
+def within(top, relative, what):
+    """top joined with relative, a path that stays inside it, or Refused (SEC-001). relative is never absolute and
+    never holds .., and nothing from top down, top itself included, is a symbolic link: each part is read with
+    lstat, before anything is resolved, so a link anywhere along the way is seen as one."""
+    path = Path(relative) if isinstance(relative, str) and relative.strip() else None
+    if path is None or path.is_absolute() or path.drive or ".." in path.parts:
+        raise Refused("nothing handed off: {} isn't a path inside {}: {}".format(what, top, relative))
+    walk = Path(top)
+    for step in [walk] + [walk.joinpath(*path.parts[:n + 1]) for n in range(len(path.parts))]:
+        if step.is_symlink():
+            raise Refused("nothing handed off: {} goes through a symbolic link: {}".format(what, step))
+    target = walk.joinpath(*path.parts)
+    root = walk.resolve()
+    if target.resolve() != root and root not in target.resolve().parents:
+        raise Refused("nothing handed off: {} leaves {}".format(what, top))
+    return target
+
+
+def output_file(where, name, manifest, value, approved):
+    """The approved file a run hands to the workflows its `next` names, or None when it hands nothing off.
+    --output is needed for a yes when there's a `next`, and refused anywhere else: without a `next`, or with
+    any answer but yes, since only an approved run's output moves on (REQ-009, REQ-011). The file is a regular
+    one inside the workflow's own `output` folder, reached through no symbolic link (SEC-001)."""
+    receivers = workflows.next_of(manifest)
+    if receivers is None and (approved == "yes" or value is not None):
+        raise Refused("nothing handed off: {}'s next isn't a list of workflow names; "
+                      "scripts/check_workflow.py names what's wrong with it".format(name))
+    if not receivers:
+        if value is not None:
+            raise Refused("--output hands the approved file to the workflows in next, and {} names none".format(
+                name))
+        return None
+    if approved != "yes":
+        if value is not None:
+            raise Refused("--output goes with --approved yes: only an approved run hands its output on")
+        return None
+    if value is None:
+        raise Refused("{} hands its output to {}: name the approved file in its output folder with "
+                      "--output".format(name, ", ".join(receivers)))
+    folder = within(Path(where) / name, manifest.get("output"), "{}'s output folder".format(name))
+    path = within(Path(where) / name, os.path.join(manifest.get("output"), value), "--output")
+    if folder.resolve() not in path.resolve().parents:
+        raise Refused("nothing handed off: --output {} isn't a file inside {}'s output folder".format(value, name))
+    try:
+        regular = stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        raise Refused("nothing handed off: --output {} isn't a file in {}'s output folder".format(value, name))
+    if not OUTPUT_NAME.fullmatch(path.name):
+        raise Refused("nothing handed off: --output's file name is letters, digits, spaces, dots, hyphens and "
+                      "underscores, at most 120 characters, not {}".format(path.name))
+    return path
+
+
+def check_handoff(where, name, manifest, run, source):
+    """[(receiver, its manifest, the copy's path)] for each workflow in name's `next`, or Refused for the first
+    that can't take the copy. It writes nothing, so a caller checks before the run's approval is written, and a
+    refusal copies nothing and records nothing (SEC-001, SEC-002). A sender that doesn't say what restricted
+    data it holds hands off nothing, since what it holds can't be checked."""
+    if not re.fullmatch(r"{}-[0-9]{{8}}T[0-9]{{12}}".format(re.escape(name)), str(run)):
+        # The run id names the copy, so one of any other shape could put it anywhere; and it isn't echoed back.
+        raise Refused("nothing handed off: that isn't the id of a run of {}".format(name))
+    sent = workflows.categories(manifest.get("restricted_data"))
+    planned = []
+    for receiver in workflows.next_of(manifest):
+        if receiver == name:
+            raise Refused("nothing handed off: {} names itself in next".format(name))
+        got, why = workflows.sibling(where, receiver)
+        if got is None:
+            raise Refused("nothing handed off: {}".format(why))
+        if got.get("status") == "retired":
+            raise Refused("nothing handed off: {} is retired".format(receiver))
+        if sent is None:
+            raise Refused("nothing handed off: {} doesn't say what restricted_data it holds".format(name))
+        missing = sent - (workflows.categories(got.get("restricted_data")) or set())
+        if missing:
+            raise Refused("nothing handed off: {} doesn't declare restricted data {} holds: {}".format(
+                receiver, name, ", ".join(sorted(missing))))
+        folder = within(Path(where) / receiver, got.get("inputs"), "{}'s inputs folder".format(receiver))
+        if not folder.is_dir():
+            raise Refused("nothing handed off: {}'s inputs folder isn't there: {}".format(receiver, folder))
+        target = folder / "from-{}-{}-{}".format(name, run, source.name)
+        if os.path.lexists(target):
+            raise Refused("nothing handed off: {} is already there".format(target))
+        planned.append((receiver, got, target))
+    return planned
+
+
+def shown(path):
+    """path relative to the harness root when it's inside it, else in full."""
+    try:
+        return Path(path).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return Path(path).resolve().as_posix()
+
+
+def append_line(records, name, entry):
+    """Add one line to name's records, under the file's lock."""
+    path = records_path(records, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with log_chain.locked(path):
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def hand_off(records, name, run, source, planned):
+    """Copy the approved file to each place check_handoff() planned, record each copy in both workflows'
+    records, and say what starts next, one line per receiver. 1 when a copy or an issue failed, each said in one
+    line on stderr; every copy made stays (REQ-009, REQ-010, PRIV-001)."""
+    data = source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    failed = 0
+    for receiver, manifest, target in planned:
+        try:
+            with open(target, "xb") as out:  # x: a file put there since the check is never written over
+                out.write(data)
+        except OSError as err:
+            print("{}: nothing handed off: {}".format(receiver, err), file=sys.stderr)
+            failed = 1
+            continue
+        entry = {"v": VERSION, "kind": HANDOFF, "date": date.today().isoformat(), "from": name, "to": receiver,
+                 "run": run, "path": shown(target), "sha256": digest}
+        for workflow in (name, receiver):
+            append_line(records, workflow, entry)
+        failed |= start_next(name, run, receiver, manifest, target)
+    return failed
+
+
+def start_next(name, run, receiver, manifest, target):
+    """Say what starts the receiver's run, as its `runs` allows (REQ-010, REQ-014): in chat when it lists chat,
+    ask or start as its on_handoff says, asking unless it says start; else for loop, open an issue with the
+    loop's ready label; else for schedule, it waits. 1 when gh couldn't open the issue."""
+    runs = workflows.runs_of(manifest)
+    where = shown(target)
+    if "chat" in runs:
+        said = "start" if manifest.get("on_handoff") == "start" else "ask"
+    elif "loop" in runs:
+        import loop
+        title = "Run {} on the hand-off from {} run {}".format(receiver, name, run)
+        code, out, err = tool(loop.gh_argv(["issue", "create", "--title", title, "--body",
+                                            issue_body(name, run, receiver, manifest, where),
+                                            "--label", loop.load_config(ROOT)["ready_label"]]), cwd=str(ROOT))
+        link = [line for line in out.strip().splitlines()[-1:] if ISSUE.match(line)] if code == 0 else []
+        if not link:
+            print("{}: handed off as {}, but gh issue create failed, so start its run by hand: {}".format(
+                receiver, where, " ".join((err or out).split()) or "gh said nothing"), file=sys.stderr)
+            return 1
+        said = "issue " + link[0]
+    else:
+        said = "waits"  # for its schedule; a `runs` with no mode in it is check_workflow.py's to name
+    print("\t".join([HANDOFF, receiver, said, where]))
+    return 0
+
+
+def issue_body(name, run, receiver, manifest, where):
+    """The loop issue for a loop-only receiver: which workflow to run on which copy, by names and paths alone,
+    never the file's content (PRIV-001), in the sections the loop reads."""
+    output = manifest.get("output") if isinstance(manifest.get("output"), str) else "its output folder"
+    return "\n".join([
+        "## Objective", "",
+        "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop`, with "
+        "`{}` as its input.".format(receiver, name, run, receiver, where), "",
+        "## Acceptance Criteria", "",
+        "- [ ] A draft from `{}` is in `{}`'s `{}`, its gate passes and its reviewer has read it.".format(
+            where, receiver, output),
+        "- [ ] The pull request waits for the person `{}`'s `approves` names. Nothing is sent.".format(receiver),
+        "", "## Scope", "",
+        "**In:** `{}`'s `{}`.".format(receiver, output),
+        "**Out:** everything else, the copy in its inputs included.", "",
+        "## Verification", "",
+        "`{}`'s gate, as its own usage line says.".format(receiver)]) + "\n"
+
 
 def slug(text):
     """text as pulse's question ids take it: lowercase letters, digits and single hyphens."""
@@ -1099,6 +1300,8 @@ def build_parser():
     approve.add_argument("name")
     approve.add_argument("run")
     approve.add_argument("--approved", required=True)
+    for sub in (record, approve):
+        sub.add_argument("--output", help="the approved file in the workflow's output folder, handed to its next")
     settle = commands.add_parser("settle", help="settle waiting runs whose pull request merged or closed")
     settle.add_argument("name")
     settle.add_argument("--run")

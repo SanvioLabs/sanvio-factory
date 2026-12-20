@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-20: An approved run hands its output to the next workflows
+
+An approved run of a workflow with `next` now hands its approved file on by itself. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `record` and `approve` take `--output FILE`, the file inside the workflow's `output` folder. It's needed for a yes when there's a `next`, and refused with no `next` or with any answer but yes. Before writing anything, it checks every receiver: the workflow is there and not retired, it declares the sender's restricted data, and its `inputs` folder is inside its own with no symbolic link on either path. Any refusal copies nothing, and an `approve` it refuses leaves the run waiting. Each receiver then gets a copy in its `inputs` named `from-<workflow>-<run>-<file>`. Both workflows' records get a `handoff` line (names, paths and SHA-256, never content), and those lines don't count as runs. One line per receiver says what starts next: `ask` or `start` in chat as its `on_handoff` says, an issue opened with `gh issue create` and the loop's ready label for a loop-only receiver, or `waits` for a schedule. If `gh` fails, it says so in one line and exits 1, and the copy stays. [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) passes `--output` and acts on each line in a new step 8. A loop run, approved by its merge through `settle`, hands nothing on yet.
+
+**Needs:** 2026-12-20: Workflows name their next workflows in a checked chain
+
+**Controls:** SA-9
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`workflows/README.md`](workflows/README.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** pass `--output` when approving a run of a workflow that has `next`. Until then, `record` and `approve` refuse that run's yes.
+
 ## 2026-12-20: Workflows name their next workflows in a checked chain
 
 A workflow can now name in `workflow.json` the workflows that take its approved output: `next`, a list of one or more workflow names beside it, and `on_handoff`, `ask` or `start`. [`scripts/check_workflow.py`](scripts/check_workflow.py) fails a `next` or `on_handoff` of any other shape with one line, and a name holding `/`, `\`, `..` or `:` is no workflow's name, there or in `workflows.py show`. It walks every step downstream and fails a step that isn't a workflow beside it, a retired step, or a loop, naming the chain as `a -> b`. It reads `restricted_data` as a set of categories (`none` is the empty set), and fails a step that moves a category into a workflow that doesn't declare it, naming both workflows and the categories missing. `python3 scripts/workflows.py chain <name>` prints the chain through a workflow, upstream to downstream, one line per step: name, owner, approver and `runs`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `hold` now checks a drafted change with each `workflow.json` beside the workflow in its export, so a workflow with `next` can still be held. Nothing hands off yet: copying the approved output to the next workflow comes later.
