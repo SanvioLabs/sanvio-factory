@@ -32,3 +32,16 @@ workflows here.
 
 `--as` says how it was started, and defaults to `chat`. A run `--as schedule`
 is refused for any workflow whose `restricted_data` isn't `none`.
+
+## Hand-off
+
+An approved run of a workflow with `next` hands its approved file to each
+workflow `next` names. `run-workflow` passes `--output <file>` to
+`python3 scripts/workflow_runs.py record` or `approve`, and the script copies
+the file into each receiver's `inputs` as `from-<workflow>-<run>-<file>`. It
+writes a `handoff` line, with names, paths and a SHA-256 and never the
+content, in both workflows' run records. Then it says what starts next: `ask`
+or `start` in chat as the receiver's `on_handoff` says, an issue for a
+loop-only one, or `waits` for a schedule. Any check that fails copies nothing.
+A loop run, approved by its merge, hands nothing on yet.
+[*The hand-off*](../docs/building-workflows.md#the-hand-off) has the detail.

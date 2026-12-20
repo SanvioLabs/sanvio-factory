@@ -81,10 +81,14 @@ Do them in this order, and stop where a step says stop.
      ```bash
      python3 scripts/workflow_runs.py record <name> --mode <mode> --gate pass|fail \
        --approved yes|no|waiting [--finding <kind> ...] \
-       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]]
+       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]] [--output <file>]
      ```
 
      `--finding` once per reviewer finding, by its kind (`blocks` or `nit`).
+     `--output <file>` names the approved file inside `output`, by its path
+     there, such as `terms-review.md`. Pass it with `--approved yes` when the
+     manifest has `next`, and never otherwise: the script refuses both a yes
+     without it and an `--output` anywhere else.
      `--confirmed` only when they confirmed the summary and the tag in the
      chat; without it the record says only that the draft changed. If they
      don't answer now, record `--approved waiting`.
@@ -104,19 +108,41 @@ Do them in this order, and stop where a step says stop.
 
      ```bash
      python3 scripts/workflow_runs.py approve <name> <run> --approved yes|no \
-       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]]
+       [--changed [--summary "<one line>" --tag "<tag>" --confirmed]] [--output <file>]
      ```
+
+     `--output` here as for `record`. A refused hand-off leaves the run
+     waiting, so fix what its line names and approve it again.
 
    Recording the approver's answer isn't filling in an approval: the
    approval lines stay theirs. If the script refuses, show its line and carry
    on; the draft doesn't depend on it.
+8. **Hand the output on.** An approved run with `--output` copies the file
+   into the `inputs` of each workflow its `next` names, as
+   `from-<workflow>-<run>-<file>`, and prints one line per receiver:
+   `handoff`, the receiver, what happens next, and the copy's path, tab
+   separated. Act on each line as it says:
+   - **`ask`:** ask the person in the chat whether to run that workflow on
+     the copy now. On their yes, run it through this skill, from step 1,
+     with its own approval.
+   - **`start`:** run that workflow now through this skill, from step 1. Its
+     own approval still comes before anything leaves it.
+   - **`issue <link>`:** the script opened an issue for its loop run.
+     Report the link; the loop takes it from there.
+   - **`waits`:** it runs on its schedule. Report it.
+
+   When `gh` fails to open a loop receiver's issue, the script says so in one
+   line and exits 1. The copy stays: report the line, so the person can start
+   that run by hand. A loop run, approved by its merge through `settle`,
+   hands nothing on yet.
 
 ## Rules
 
 - It never sends, never changes an input and never fills in an approval. The
   manifest's `never` list applies on top of that.
 - It writes only into the manifest's `output`, and the run's one record
-  through [`scripts/workflow_runs.py`](../../scripts/workflow_runs.py).
+  through [`scripts/workflow_runs.py`](../../scripts/workflow_runs.py), which also makes an approved run's
+  hand-off copies.
 - One round of fixes. A draft that fails the gate twice goes to a person with
   the failing lines, not round again.
 - A refusal from [`scripts/workflows.py`](../../scripts/workflows.py) ends the run. Don't find another way

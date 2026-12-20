@@ -256,6 +256,39 @@ It starts with the workflows that lead to it and ends with the ones it leads
 to, in the order the work passes. It writes nothing, and exits 1 when there's
 no workflow by that name.
 
+### The hand-off
+
+When a person approves a run of a workflow with `next`, its approved file
+moves on by itself. `run-workflow` records the yes with
+`python3 scripts/workflow_runs.py record` or `approve`, adding
+`--output <file>`, the file's path inside the workflow's `output` folder. A
+yes needs it when there's a `next`, and it's refused anywhere else: with no
+`next`, or with an answer other than yes.
+
+Before anything is written, every workflow in `next` is checked again: it's
+there and not retired, it declares every `restricted_data` category the
+sender does, its `inputs` folder is inside its own folder, and nothing is
+already at the copy's name. Neither path may go through a symbolic link, and
+a copy is never written over a file. One refusal copies nothing and records
+nothing, and a run being approved with `approve` stays waiting, to approve
+again once the line's problem is fixed.
+
+Then each receiver gets its own copy in its `inputs`, named
+`from-<workflow>-<run>-<file>`, and both workflows' run records get a
+`handoff` line: the two names, the run, the copy's path and its SHA-256,
+never its content. One tab-separated line per receiver says what starts
+next, as its `runs` allows:
+
+| Receiver's `runs` | What happens |
+|---|---|
+| Lists `chat` | `ask`, or `start` when its `on_handoff` is `start`. `run-workflow` asks the person first, or runs it at once, through its own approval either way |
+| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow and the copy, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand. If `gh` exits 0 with no issue link, it exits 1 too, and says to look for the issue first, since it may be there |
+| `schedule` only | `waits`: the schedule picks the copy up |
+
+A declined or waiting run hands nothing on. A loop run, approved by its
+merge through `settle`, hands nothing on yet: approve the next workflow's run
+by hand.
+
 ### How the parts connect
 
 - **An output** is Markdown with frontmatter naming what it was built from:
