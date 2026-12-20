@@ -52,6 +52,14 @@ Files: [`workflows/facets.json`](workflows/facets.json), [`workflows/README.md`]
 
 **Do:** add a `function` value to each of your workflows' `workflow.json`, as `"facets": {"function": "..."}`. Until it has one, `check_workflow.py` fails it. Then edit [`workflows/facets.json`](workflows/facets.json) to fit your own teams. If you take this by copying files rather than through the `workflows` extension, copy [`workflows/facets.json`](workflows/facets.json) too: without it, every workflow fails the check.
 
+## 2026-12-19: The proxy's thread-count test waits for its stand-in
+
+`test_past_32_connections_at_once_the_proxy_answers_503_and_starts_no_thread_for_them` counted threads right after opening 32 connections, before the test's stand-in registry had started a thread for the last of them, so about one run in 20 read one thread high and failed the required `checks` job. It now waits until the stand-in has started all 32. The proxy is unchanged.
+
+Files: [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-19: Context connector on Windows
 
 On Windows the context connector's server now starts. Before, it was run through `/usr/bin/env` and `/bin/sh`, which Windows hasn't got, so every lookup failed. It now runs through Git for Windows' `env.exe` and `bash.exe`, both found from what `git --exec-path` names, with the same unset names, command text and environment as on macOS and Linux. Where either isn't there, `run` stops at start with one `ERROR` line naming it and takes no issue. The test that runs the server's command in a real shell now runs on Windows too.
