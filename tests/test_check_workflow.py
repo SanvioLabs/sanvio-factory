@@ -671,14 +671,15 @@ class CheckWorkflow(unittest.TestCase):
         for key, value in (("next", "supplier-setup"), ("next", []), ("next", {"supplier-setup": 1}),
                            ("next", None), ("next", ["supplier-setup", 3]), ("next", [""]), ("next", ["."]),
                            ("next", ["../supplier-setup"]), ("next", [".."]), ("next", ["a/b"]),
-                           ("next", ["a\\b"]), ("on_handoff", "later"), ("on_handoff", ""),
+                           ("next", ["a\\b"]), ("next", ["C:x"]), ("next", ["supplier-setup", "C:x"]),
+                           ("on_handoff", "later"), ("on_handoff", ""),
                            ("on_handoff", "Ask"), ("on_handoff", ["ask"]), ("on_handoff", None)):
             with self.subTest(key=key, value=value):
                 found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), **{key: value}))
                 self.assertEqual(len(found), 1, found)
                 self.assertTrue(found[0].startswith("workflow.json: {} is ".format(key)), found)
         found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), next="supplier-setup"))
-        self.assertEqual(found, ['workflow.json: next is "supplier-setup", not a list of one or more workflow names'])
+        self.assertEqual(found, ["workflow.json: next is not a list of workflow names"])
         found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), on_handoff="later"))
         self.assertEqual(found, ['workflow.json: on_handoff is "later", not one of ask, start'])
 
@@ -819,7 +820,7 @@ class CheckWorkflow(unittest.TestCase):
             "check-workflow"]))
         self.set_manifest(next="supplier-setup")
         self.assertEqual(self.check(), (1, [
-            'workflow.json: next is "supplier-setup", not a list of one or more workflow names']))
+            "workflow.json: next is not a list of workflow names"]))
 
     def test_a_restricted_step_fails_the_sender_and_leaves_the_receiver_passing(self):
         sender = self.sibling("intake-notes")

@@ -139,16 +139,21 @@ def runs_of(manifest):
 
 def bad_name(name):
     """True when name can't be one workflow folder's name in a folder of workflows: not a string, empty, ".", or
-    holding /, \\ or .., so joining it to the folder could reach anywhere else."""
-    return not isinstance(name, str) or name in ("", ".") or "/" in name or "\\" in name or ".." in name
+    holding /, \\, .. or :, so joining it to the folder could reach anywhere else (on Windows, C:x is a path on
+    drive C)."""
+    return (not isinstance(name, str) or name in ("", ".") or "/" in name or "\\" in name or ".." in name
+            or ":" in name)
 
 
 def next_of(manifest):
-    """The names in the manifest's `next`, each once, in its order. Empty when it has none, or when it isn't a list
-    of one or more workflow names: check_workflow.py names that, and a chain is never walked through it."""
-    names = manifest.get("next")
-    if not isinstance(names, list) or not names or any(bad_name(name) for name in names):
+    """The names in the manifest's `next`, each once, in its order: empty when it has none, and None when it isn't
+    a list of one or more workflow names. check_workflow.py names a None, and a chain is never walked through
+    it."""
+    if "next" not in manifest:
         return []
+    names = manifest["next"]
+    if not isinstance(names, list) or not names or any(bad_name(name) for name in names):
+        return None
     return [name for number, name in enumerate(names) if name not in names[:number]]
 
 
@@ -184,7 +189,7 @@ def downstream(where, name, manifest):
     done, seen = set(), set()
 
     def visit(sender, path):
-        for receiver in next_of(manifests[sender] or {}):
+        for receiver in next_of(manifests[sender] or {}) or []:
             if receiver in path:
                 loop = path[path.index(receiver):]
                 start = loop.index(min(loop))
@@ -353,7 +358,8 @@ def chain(where, name):
                 return 1
             continue  # a workflow that can't be read is on no chain this can show; its check names it
         manifests[path.parent.name] = manifest
-    edges = {sender: [r for r in next_of(manifest) if r in manifests] for sender, manifest in manifests.items()}
+    edges = {sender: [r for r in next_of(manifest) or [] if r in manifests]
+             for sender, manifest in manifests.items()}
     back = {receiver: [] for receiver in manifests}
     for sender, receivers in edges.items():
         for receiver in receivers:

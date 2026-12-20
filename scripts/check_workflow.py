@@ -44,7 +44,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflows import bad_name, categories, downstream, facets_file, read_facets  # noqa: E402 (needs scripts/ on the path)
+from workflows import categories, downstream, facets_file, next_of, read_facets  # noqa: E402 (needs scripts/ on the path)
 
 TIMEOUT = 120
 KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "output", "standard",
@@ -210,11 +210,8 @@ def check_manifest(folder, manifest):
                              .format(restricted))
     if "never" in manifest and not isinstance(manifest["never"], list):
         found.append("workflow.json: never is not a list")
-    if "next" in manifest:
-        names = manifest["next"]
-        if not isinstance(names, list) or not names or any(bad_name(name) for name in names):
-            found.append("workflow.json: next is {}, not a list of one or more workflow names".format(
-                json.dumps(names, ensure_ascii=False)))
+    if next_of(manifest) is None:
+        found.append("workflow.json: next is not a list of workflow names")
     if "on_handoff" in manifest and manifest["on_handoff"] not in ON_HANDOFF:
         found.append("workflow.json: on_handoff is {}, not one of {}".format(
             json.dumps(manifest["on_handoff"], ensure_ascii=False), ", ".join(ON_HANDOFF)))

@@ -246,8 +246,9 @@ declares must be in the receiver's, exactly as written: `personal` can go to
 categories missing.
 
 Only the chain from this workflow down is checked. A sibling's broken `next`
-fails that sibling, not this workflow, and a restricted step fails its sender
-and every workflow before it, never its receiver.
+fails that sibling, not this workflow. A restricted step fails its sender and
+every workflow before it. Its receiver fails for it only when the receiver
+also comes before the sender, as when the step closes a loop.
 
 `python3 scripts/workflows.py chain <name>` prints the chain through a
 workflow, one tab-separated line per step: name, owner, `approves` and `runs`.
