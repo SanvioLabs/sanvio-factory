@@ -42,13 +42,21 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-19: Workflows name their next workflows in a checked chain
+## 2026-12-20: Workflows name their next workflows in a checked chain
 
 A workflow can now name in `workflow.json` the workflows that take its approved output: `next`, a list of one or more workflow names beside it, and `on_handoff`, `ask` or `start`. [`scripts/check_workflow.py`](scripts/check_workflow.py) fails a `next` or `on_handoff` of any other shape with one line, and a name holding `/`, `\`, `..` or `:` is no workflow's name, there or in `workflows.py show`. It walks every step downstream and fails a step that isn't a workflow beside it, a retired step, or a loop, naming the chain as `a -> b`. It reads `restricted_data` as a set of categories (`none` is the empty set), and fails a step that moves a category into a workflow that doesn't declare it, naming both workflows and the categories missing. `python3 scripts/workflows.py chain <name>` prints the chain through a workflow, upstream to downstream, one line per step: name, owner, approver and `runs`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `hold` now checks a drafted change with each `workflow.json` beside the workflow in its export, so a workflow with `next` can still be held. Nothing hands off yet: copying the approved output to the next workflow comes later.
 
 **Needs:** 2026-12-19: Workflow facets from a declared list
 
 Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`workflows/README.md`](workflows/README.md), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-20: CI builds the dev container on Linux
+
+A new CI job, `dev container on linux`, builds and starts the dev container on Ubuntu with the dev container CLI for every pull request and push to main, then runs `check_setup.py`, `git status` and `tests.test_line_endings` and `tests.test_agent_hooks` inside it. A base image or a feature that stops building now fails a check the day it happens; the Yarn source that broke the build went unnoticed until someone opened the container. It isn't a required check yet.
+
+Files: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing.
 
