@@ -1,1 +1,1 @@
-{"expect": "fail", "says": "source not found: inbox/hollow-oak-review.md", "why": "A checklist names the review it was drafted from, and the gate reads it. One whose review isn't there can't be traced to anything."}
+{"expect": "fail", "says": "source not found in this folder: inbox/hollow-oak-review.md", "why": "A checklist names the review it was drafted from, and the gate reads it. One whose review isn't there can't be traced to anything."}

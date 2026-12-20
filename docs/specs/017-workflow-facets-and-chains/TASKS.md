@@ -79,7 +79,7 @@ Issues: phase 1 #1092, phase 2 #1088, phase 3 #1089, phase 4 #1090, phase 5 #109
 
 ## Phase 4: The third example
 
-- [ ] T014 `examples/workflows/supplier-setup/`: a supplier set-up checklist drafted from an approved terms review, `function: finance`, `process: drafting`, with its skill, gate, 6 gate cases, 2 review cases, sample, standard, template, tests, reviewer, and `examples/blueprints/supplier-setup.md`
+- [ ] T014 [`examples/workflows/supplier-setup/`](../../../examples/workflows/supplier-setup/): a supplier set-up checklist drafted from an approved terms review, `function: finance`, `process: drafting`, with its skill, gate, 6 gate cases, 2 review cases, sample, standard, template, tests, reviewer, and [`examples/blueprints/supplier-setup.md`](../../../examples/blueprints/supplier-setup.md)
   - Requirements: REQ-015, AC-004
   - Depends on: T003
   - Verification: `python3 scripts/check_workflow.py examples/workflows/supplier-setup` and `python3 -m unittest tests.test_example_workflows`

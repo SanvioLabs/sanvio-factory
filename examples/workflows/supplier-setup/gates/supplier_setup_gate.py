@@ -14,14 +14,13 @@ inside this folder, such as sample/inputs/... or a hand-off's inbox/...) and
 `<review>.md, S4`. The review is read as text: its own frontmatter names files
 in the supplier-terms folder, and this gate never follows them. The gate checks:
 
-- the sources and the standard exist, and every source's Approved by: line is
-  filled in: only an approved review is set up
+- the sources and the standard exist inside this folder, and every source's
+  Approved by: line is filled in: only an approved review is set up
 - every rule in the standard has a line, every cited rule is in the standard,
   and every rule line cites a line of the review
 - every cited review line exists, in a file the checklist names as a source
 - every rule the review marks Not met is cited under Open
-- every date appears in a source, and every $ amount is one a source or the
-  standard gives
+- every date and every $ amount appears in a source
 - no template text is left in, nothing is written to the supplier, and the
   approval lines are there and blank
 
@@ -119,13 +118,13 @@ def check_open(body, reviews):
     return problems
 
 
-def check_values(body, source_text, standard_text):
-    """Every date is in a source, and every amount is one a source or the standard gives."""
+def check_values(body, source_text):
+    """Every date and every amount is one a source gives."""
     problems = []
     for date in sorted(set(DATE.findall(body))):
         if date not in source_text:
             problems.append("date {} isn't in the review".format(date))
-    known = {number(a) for a in AMOUNT.findall(source_text + "\n" + standard_text)} - {None}
+    known = {number(a) for a in AMOUNT.findall(source_text)} - {None}
     for amount in AMOUNT.findall(body):
         if number(amount) not in known:
             problems.append("amount ${} isn't in the review".format(amount))
@@ -147,6 +146,14 @@ def check_approval(body):
     return problems
 
 
+def inside(name):
+    """The file name names in this folder, or None when it's missing or outside the folder."""
+    path = (FOLDER / name).resolve()
+    if FOLDER not in path.parents:
+        return None
+    return path if path.is_file() else None
+
+
 def check(path):
     """Every problem with this output. An empty list means it passes."""
     text = Path(path).read_text(encoding="utf-8")
@@ -161,26 +168,25 @@ def check(path):
         problems.append("no sources: line in the frontmatter")
     texts = {}
     for source in sources:
-        if (FOLDER / source).is_file():
-            texts[source] = (FOLDER / source).read_text(encoding="utf-8")
+        found = inside(source)
+        if found:
+            texts[source] = found.read_text(encoding="utf-8")
         else:
-            problems.append("source not found: " + source)
+            problems.append("source not found in this folder: " + source)
     reviews = {source: review_rules(text) for source, text in texts.items()}
     problems += check_approved(texts)
 
     standard = fields.get("standard", "")
-    standard_text = ""
     if not standard:
         problems.append("no standard: line in the frontmatter")
-    elif not (FOLDER / standard).is_file():
-        problems.append("standard not found: " + standard)
+    elif not inside(standard):
+        problems.append("standard not found in this folder: " + standard)
     else:
-        standard_text = (FOLDER / standard).read_text(encoding="utf-8")
-        problems += check_rules(body, standard_text)
+        problems += check_rules(body, inside(standard).read_text(encoding="utf-8"))
 
     problems += check_citations(body, texts, reviews)
     problems += check_open(body, reviews)
-    problems += check_values(body, "\n".join(texts.values()), standard_text)
+    problems += check_values(body, "\n".join(texts.values()))
     problems += check_approval(body)
     return list(dict.fromkeys(problems))
 

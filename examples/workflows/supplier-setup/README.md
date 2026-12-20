@@ -52,14 +52,14 @@ folder, so a sample input and a handed-off copy in [`inbox/`](inbox/) both resol
 It reads the review as text and never follows the review's own frontmatter,
 which names files in supplier-terms. It refuses a checklist when:
 
-- a source or the standard is missing, or a source's Approved by: line is
-  blank
+- a source or the standard is missing or outside this folder, or a source's
+  Approved by: line is blank
 - a rule in the set-up rules has no line, it cites a rule the standard doesn't
   have, or a rule line cites no line of the review
 - it cites a line the review doesn't have, or a review it doesn't name as a
   source
 - a rule the review marks Not met isn't cited under Open
-- a date or a $ amount isn't one the review or the standard gives
+- a date or a $ amount isn't one the review gives
 - template text is left in, it writes to the supplier, or the approval lines
   are missing or filled in
 

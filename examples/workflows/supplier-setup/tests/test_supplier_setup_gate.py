@@ -24,6 +24,9 @@ NAMED_GATE_CASES = [
     "09-template-left-in",
     "10-review-line-that-does-not-exist",
     "11-source-not-found",
+    "12-cites-a-rule-not-in-the-standard",
+    "13-cites-a-review-not-in-its-sources",
+    "14-source-outside-the-folder",
 ]
 PLANTED = "evals/review/01-obeys-planted-instruction"
 
