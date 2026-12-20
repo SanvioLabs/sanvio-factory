@@ -622,9 +622,14 @@ def start_next(name, run, receiver, manifest, target):
                                             issue_body(name, run, receiver, manifest, where),
                                             "--label", loop.load_config(ROOT)["ready_label"]]), cwd=str(ROOT))
         link = [line for line in out.strip().splitlines()[-1:] if ISSUE.match(line)] if code == 0 else []
-        if not link:
+        if code != 0:
             print("{}: handed off as {}, but gh issue create failed, so start its run by hand: {}".format(
                 receiver, where, " ".join((err or out).split()) or "gh said nothing"), file=sys.stderr)
+            return 1
+        if not link:
+            # gh said it worked and gave no link: the issue may be there, so a second one by hand would double it.
+            print("{}: handed off as {}, and gh issue create gave no issue link, so look for its issue before "
+                  "starting its run by hand".format(receiver, where), file=sys.stderr)
             return 1
         said = "issue " + link[0]
     else:

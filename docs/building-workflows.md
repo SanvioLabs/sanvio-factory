@@ -267,8 +267,9 @@ yes needs it when there's a `next`, and it's refused anywhere else: with no
 
 Before anything is written, every workflow in `next` is checked again: it's
 there and not retired, it declares every `restricted_data` category the
-sender does, and its `inputs` folder is inside its own folder. Neither path
-may go through a symbolic link. One refusal copies nothing and records
+sender does, its `inputs` folder is inside its own folder, and nothing is
+already at the copy's name. Neither path may go through a symbolic link, and
+a copy is never written over a file. One refusal copies nothing and records
 nothing, and a run being approved with `approve` stays waiting, to approve
 again once the line's problem is fixed.
 
@@ -281,7 +282,7 @@ next, as its `runs` allows:
 | Receiver's `runs` | What happens |
 |---|---|
 | Lists `chat` | `ask`, or `start` when its `on_handoff` is `start`. `run-workflow` asks the person first, or runs it at once, through its own approval either way |
-| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow and the copy, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand |
+| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow and the copy, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand. If `gh` exits 0 with no issue link, it exits 1 too, and says to look for the issue first, since it may be there |
 | `schedule` only | `waits`: the schedule picks the copy up |
 
 A declined or waiting run hands nothing on. A loop run, approved by its

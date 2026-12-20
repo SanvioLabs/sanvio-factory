@@ -4,7 +4,9 @@ scripts/workflow_runs.py keeps one local record of each run of a workflow (SPEC-
 correction that keeps coming back. These tests run it as the skills do, on a copy of an example workflow and a
 records folder of their own, never the real local-data/.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -311,6 +313,9 @@ with open(os.path.join(folder, "gh.log"), "a") as log:
 if os.path.exists(os.path.join(folder, "fail")):
     sys.stderr.write("could not create the issue:\\nHTTP 401: Bad credentials\\n")
     sys.exit(1)
+if os.path.exists(os.path.join(folder, "nolink")):
+    print("Creating issue in example/factory")
+    sys.exit(0)
 if sys.argv[1:3] == ["issue", "create"]:
     print("https://github.com/example/factory/issues/5")
 else:
@@ -445,6 +450,31 @@ class PassOn(Runs):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual((elsewhere / "review.md").read_bytes(), CONTENT)
 
+    def test_output_is_refused_for_a_next_that_isnt_a_list_and_a_no_is_still_recorded(self):
+        self.change("A", next="B")
+        before = self.snapshot()
+        for extra in ((), ("--output", "review.md")):
+            self.refused(self.pass_on(*extra), "isn't a list")
+        self.assertEqual(self.snapshot(), before)
+        done = self.pass_on(approved="no")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line["approved"] for line in self.runs()], ["no"])
+        self.assertEqual((self.inbox("B"), self.inbox("C"), self.handoffs("A")), ([], [], []))
+
+    def test_output_is_refused_for_a_file_name_the_copy_cant_take(self):
+        bad = ("terms;review.md", ".review.md", "x" * 121)
+        for name in bad:
+            (self.workflows / "A" / "out" / name).write_bytes(CONTENT)
+        before = self.snapshot()
+        for name in bad:
+            self.refused(self.pass_on("--output", name), "file name")
+        self.assertEqual(self.snapshot(), before)
+        longest = "y" * 120
+        (self.workflows / "A" / "out" / longest).write_bytes(CONTENT)
+        done = self.pass_on("--output", longest)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.inbox("B"), ["from-A-{}-{}".format(self.runs()[0]["run"], longest)])
+
     # The copy and its records (T010)
 
     def test_handoff_copies_the_approved_file_into_each_next_workflows_inputs(self):
@@ -544,6 +574,52 @@ class PassOn(Runs):
             self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "nothing handed off")
         self.assertEqual(self.snapshot(), before)
 
+    def test_handoff_refuses_a_workflow_that_names_itself_in_next(self):
+        self.change("A", next=["B", "A"])
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "names itself")
+        self.assertEqual(self.snapshot(), before)  # B passed its check, and still got nothing
+
+    def test_handoff_refuses_a_copy_that_is_already_there(self):
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        run = self.runs()[0]["run"]
+        there = self.workflows / "C" / "inbox" / "from-A-{}-review.md".format(run)
+        there.write_bytes(b"an earlier copy\n")
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "already there")
+        self.assertEqual(self.snapshot(), before)  # C's file kept, and B, checked first, got nothing
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+        there.unlink()
+        self.link(self.tmp / "nowhere", there)  # a link to nothing is there too
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "already there")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.tmp / "nowhere").exists())
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+
+    def test_handoff_never_writes_over_a_copy_put_there_after_the_check(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import workflow_runs
+        manifest = json.loads((self.workflows / "A" / "workflow.json").read_text(encoding="utf-8"))
+        run = "A-20261219T000000000000"
+        source = self.workflows / "A" / "out" / "review.md"
+        planned = workflow_runs.check_handoff(str(self.workflows), "A", manifest, run, source)
+        self.assertEqual([receiver for receiver, _, _ in planned], ["B", "C"])
+        late = self.workflows / "C" / "inbox" / "from-A-{}-review.md".format(run)
+        late.write_bytes(b"put there after the check\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            failed = workflow_runs.hand_off(str(self.records), "A", run, source, planned)
+        self.assertEqual(failed, 1)
+        self.assertEqual(late.read_bytes(), b"put there after the check\n")
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("C: nothing handed off"), err.getvalue())
+        self.assertEqual([line["to"] for line in self.handoffs("A")], ["B"])
+        self.assertEqual(self.handoffs("C"), [])
+        self.assertEqual((self.workflows / "B" / "inbox" / late.name).read_bytes(), CONTENT)
+        self.assertEqual([line.split("\t")[:3] for line in out.getvalue().splitlines()], [["handoff", "B", "ask"]])
+        self.assertEqual(source.read_bytes(), CONTENT)
+
     def test_handoff_lines_are_not_runs(self):
         self.assertEqual(self.pass_on("--output", "review.md").returncode, 0)
         run = self.runs()[0]["run"]
@@ -632,6 +708,18 @@ class PassOn(Runs):
         self.assertEqual(self.inbox("B"), ["from-A-{}-review.md".format(run)])
         self.assertEqual([line["to"] for line in self.handoffs("A")], ["B", "C"])
         self.assertEqual(self.runs()[0]["approved"], "yes")
+        self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "C", "ask"]])
+
+    def test_starts_says_to_look_for_the_issue_when_gh_gives_no_link(self):
+        self.change("B", runs=["loop"])
+        (self.bin / "nolink").write_text("", encoding="utf-8")
+        done = self.pass_on("--output", "review.md")
+        self.refused(done, "B", "no issue link", "look for its issue")
+        self.assertNotIn("failed", done.stderr)  # gh said it worked, so it doesn't send them to open a second one
+        self.assertEqual(len(self.gh_calls()), 1)
+        run = self.runs()[0]["run"]
+        self.assertEqual(self.inbox("B"), ["from-A-{}-review.md".format(run)])
+        self.assertEqual([line["to"] for line in self.handoffs("A")], ["B", "C"])
         self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "C", "ask"]])
 
     def test_starts_nothing_for_a_schedule_receiver_which_waits(self):
