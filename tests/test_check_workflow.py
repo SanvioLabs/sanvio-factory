@@ -595,6 +595,15 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(lines, ['workflow.json: facet "function" is "Operations", not one of ' + self.FUNCTIONS])
 
+    def test_a_facet_value_that_is_not_a_string_fails(self):
+        for value, shown in ((["operations"], '["operations"]'), (3, "3"), (None, "null")):
+            with self.subTest(value=value):
+                self.set_facets({"function": value})
+                code, lines = self.check()
+                self.assertEqual(code, 1)
+                self.assertEqual(lines, ['workflow.json: facet "function" is {}, not one of {}'.format(
+                    shown, self.FUNCTIONS)])
+
     def test_facets_that_are_not_an_object_fail(self):
         self.set_facets(["function=operations"])
         code, lines = self.check()

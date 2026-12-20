@@ -33,8 +33,8 @@ everything from the harness root.
    the `source` block from [`docs/building-workflows.md`](../../docs/building-workflows.md) to its `workflow.json`
    records it, then go on to the next one. Never guess a source, and never
    take one from anywhere but that `workflow.json`.
-3. **Check the manifest.** Set `mode` to the first of the workflow's `runs`,
-   which `python3 scripts/workflows.py list` prints last on its line, then run:
+3. **Check the manifest.** Set `mode` to the first of the `runs` in the
+   workflow's `workflow.json`, then run:
 
    ```bash
    python3 scripts/workflows.py show "$name" --as "$mode"
