@@ -22,6 +22,13 @@ the file's lists, exactly. The facets file is facets.json in the folder that
 holds the workflow, else the factory's workflows/facets.json, found and read by
 scripts/workflows.py, as `workflows.py list --facet` does.
 
+workflow.json may name `next`, a list of one or more workflow names, and
+`on_handoff`, ask or start. Each name in `next` must be a folder beside this
+workflow's that holds a workflow.json, and not a retired one, and so must every
+step after it. No step may loop back, and no step may move a restricted_data
+category, read as a comma-separated set with none the empty set, into a
+workflow that doesn't declare it. Each problem names its chain, as a -> b.
+
 Every command runs from the workflow's folder, with this Python, a 120-second
 limit and no bytecode written, so the folder is left exactly as it was. The gate
 runs as a subprocess and is never imported. Standard library and
@@ -37,7 +44,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflows import facets_file, read_facets  # noqa: E402 (needs scripts/ on the path)
+from workflows import categories, downstream, facets_file, next_of, read_facets  # noqa: E402 (needs scripts/ on the path)
 
 TIMEOUT = 120
 KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "output", "standard",
@@ -46,6 +53,7 @@ KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
 STATUSES = ("draft", "live", "retired")
 RUNS = ("chat", "loop", "schedule")
+ON_HANDOFF = ("ask", "start")
 MIN_GATE_CASES = 6
 MIN_REVIEW_CASES = 2
 EXPECTS = ("fail", "pass")
@@ -202,6 +210,11 @@ def check_manifest(folder, manifest):
                              .format(restricted))
     if "never" in manifest and not isinstance(manifest["never"], list):
         found.append("workflow.json: never is not a list")
+    if next_of(manifest) is None:
+        found.append("workflow.json: next is not a list of workflow names")
+    if "on_handoff" in manifest and manifest["on_handoff"] not in ON_HANDOFF:
+        found.append("workflow.json: on_handoff is {}, not one of {}".format(
+            json.dumps(manifest["on_handoff"], ensure_ascii=False), ", ".join(ON_HANDOFF)))
     for key in PATH_KEYS:
         value = manifest.get(key)
         if isinstance(value, str) and value and not (folder / value).exists():
@@ -232,6 +245,30 @@ def check_facets(folder, manifest):
         elif not isinstance(value, str) or value not in facets[name]["values"]:
             found.append('workflow.json: facet "{}" is {}, not one of {}'.format(
                 name, json.dumps(value, ensure_ascii=False), ", ".join(facets[name]["values"])))
+    return found
+
+
+def check_chain(folder, manifest):
+    """The chain down from this workflow through `next`: each step a workflow beside it that isn't retired, no
+    loop back, and no restricted_data category moved into a workflow that doesn't declare it. A `next` of the
+    wrong shape is check_manifest's, and walked no further. What leads to this workflow is never read."""
+    manifests, steps, missing, retired, loops = downstream(folder.parent, folder.name, manifest)
+    found = []
+    for path in missing:
+        found.append("workflow.json: chain {}: {} is not a workflow beside {}".format(
+            " -> ".join(path), path[-1], path[-2]))
+    for path in retired:
+        found.append("workflow.json: chain {}: {} is retired".format(" -> ".join(path), path[-1]))
+    for path in loops:
+        found.append("workflow.json: chain {} loops back".format(" -> ".join(path)))
+    for sender, receiver in steps:
+        sent = categories(manifests[sender].get("restricted_data"))
+        if sent is None:
+            continue  # its own check names a restricted_data that isn't a string
+        kept = categories(manifests[receiver].get("restricted_data")) or set()
+        if sent - kept:
+            found.append("workflow.json: chain step {} -> {} moves restricted data {} doesn't declare: {}".format(
+                sender, receiver, receiver, ", ".join(sorted(sent - kept))))
     return found
 
 
@@ -416,6 +453,7 @@ def check(folder):
     found = check_paths(folder, folder.name, samples) + manifest_problems + sample_problems
     if manifest is not None:
         found += check_facets(folder, manifest)
+        found += check_chain(folder, manifest)
     gate = usable(folder, manifest, "gate")
     template = usable(folder, manifest, "template")
     if gate:

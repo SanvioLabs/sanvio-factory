@@ -558,9 +558,28 @@ def export(tar, into):
             raise NotHeld("the workflow's check doesn't pass", "{} isn't a file or a folder".format(member.name))
 
 
+def export_siblings(worktree, commit, name, into):
+    """Write under into the workflow.json of each workflow beside name, as commit holds it, and nothing else of
+    theirs: the check walks the chain name's `next` leads to through them. A link, or a path that would land
+    outside into, is left out, so the check names that step as no workflow."""
+    root = into.resolve()
+    for entry in git(worktree, "ls-tree", "-r", "-z", commit, "--", "workflows").split("\0"):
+        meta, _, path = entry.partition("\t")
+        fields, parts = meta.split(), path.split("/")
+        if len(fields) != 3 or fields[0] not in ("100644", "100755") or len(parts) != 3 or parts[1] == name \
+                or parts[2] != "workflow.json":
+            continue
+        target = (into / path).resolve()
+        if root not in target.parents:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(git(worktree, "cat-file", "blob", fields[2], binary=True))
+
+
 def check_commit(worktree, name, commit):
     """Run this checkout's check_workflow.py on the workflow folder as commit holds it, exported to a folder of
-    its own, so nothing uncommitted or ignored in the worktree can help it pass. The check runs the draft's own
+    its own, so nothing uncommitted or ignored in the worktree can help it pass. The workflows beside it come too,
+    their workflow.json alone, so a `next` is walked as the commit holds it. The check runs the draft's own
     gate and tests, so it gets no environment beyond what Python needs."""
     import io
     import subprocess
@@ -576,7 +595,8 @@ def check_commit(worktree, name, commit):
         archive = git(worktree, "archive", "--format=tar", commit, "--", *paths, binary=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             export(tar, Path(tmp))
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "PYTHONDONTWRITEBYTECODE": "1",
+        export_siblings(worktree, commit, name, Path(tmp))
+        env ={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "PYTHONDONTWRITEBYTECODE": "1",
                "LANG": "C.UTF-8"}
         try:
             done = subprocess.run([sys.executable, str(CHECK), str(Path(tmp) / "workflows" / name)], cwd=tmp,

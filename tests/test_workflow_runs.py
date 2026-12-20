@@ -860,6 +860,46 @@ class Hold(Drafted):
         self.assertEqual(len(self.held_lines()), 1)
 
 
+class HoldChained(Drafted):
+    """A workflow whose `next` names a workflow beside it is held as one without a chain is: the check's export
+    carries each workflow.json beside it, so the chain is walked as the commit holds it."""
+
+    def chain_to(self, name, sibling=True):
+        """Set the workflow's next to [name] on main, with a workflow called supplier-setup beside it unless
+        sibling is False, and start the draft branch again from there."""
+        self.git("checkout", "-q", "main")
+        path = self.repo / self.inside("workflow.json")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if sibling:
+            beside = self.repo / "workflows" / "supplier-setup"
+            beside.mkdir()
+            (beside / "workflow.json").write_text(json.dumps(dict(manifest, name="supplier-setup")),
+                                                  encoding="utf-8")
+        manifest["next"] = [name]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.commit("the chain")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-B", branch())
+
+    def test_hold_keeps_a_drafted_change_to_a_workflow_whose_next_is_beside_it(self):
+        self.chain_to("supplier-setup")
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.held_lines()), 1)
+
+    def test_hold_refuses_a_workflow_whose_next_names_no_workflow_beside_it(self):
+        self.chain_to("supplier-setup", sibling=False)
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: the workflow's check doesn't pass")
+        self.assertIn("supplier-setup is not a workflow beside {}".format(self.NAME), done.stderr)
+        self.assertEqual(self.held_lines(), [])
+
+
 class Settled(Runs):
     """A held change settled long ago, and a pass mark for runs long gone, are pruned; one still waiting never
     is, and nothing is under SANVIO_HOLD (PRIV-001)."""

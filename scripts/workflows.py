@@ -3,6 +3,7 @@
 
     python3 scripts/workflows.py list [--dir D] [--facet NAME=VALUE ...]
     python3 scripts/workflows.py show <name> [--dir D] [--as chat|loop|schedule]
+    python3 scripts/workflows.py chain <name> [--dir D]
 
 `list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
 runs and its facets, as name=value pairs joined by commas (empty when it has
@@ -18,8 +19,16 @@ workflow isn't there or may not run that way: the mode isn't in its `runs`, it's
 It also exits 1 when the manifest has a `source` (where the workflow was
 installed from, which the workflow-updates skill reads) that isn't sound: an
 https:// repo with no credentials in it, a branch `ref`, a `path` inside the
-repo and a full 40-character `commit`. The run-workflow skill runs `show` before anything else. Neither command writes
-a file. Standard library only, Python 3.9+.
+repo and a full 40-character `commit`. The run-workflow skill runs `show` before anything else.
+
+`chain` prints the chain through the workflow, one tab-separated line per step:
+name, owner, approves and runs. The steps are every workflow in D whose `next`
+leads to it, the workflow itself, and every workflow its `next` leads to, in
+the order the work passes, ties by name, and the steps that order can't place,
+a loop and what follows it, last by name.
+A `next` name that isn't a workflow in D is left out, and the check names it.
+`chain` exits 1 as `show` does when there's no workflow by that name. No
+command writes a file. Standard library only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -128,6 +137,84 @@ def runs_of(manifest):
     return [r for r in runs if isinstance(r, str)] if isinstance(runs, list) else []
 
 
+def bad_name(name):
+    """True when name can't be one workflow folder's name in a folder of workflows: not a string, empty, ".", or
+    holding /, \\, .. or :, so joining it to the folder could reach anywhere else (on Windows, C:x is a path on
+    drive C)."""
+    return (not isinstance(name, str) or name in ("", ".") or "/" in name or "\\" in name or ".." in name
+            or ":" in name)
+
+
+def next_of(manifest):
+    """The names in the manifest's `next`, each once, in its order: empty when it has none, and None when it isn't
+    a list of one or more workflow names. check_workflow.py names a None, and a chain is never walked through
+    it."""
+    if "next" not in manifest:
+        return []
+    names = manifest["next"]
+    if not isinstance(names, list) or not names or any(bad_name(name) for name in names):
+        return None
+    return [name for number, name in enumerate(names) if name not in names[:number]]
+
+
+def categories(value):
+    """restricted_data as a set of categories: split on commas, spaces stripped, none the empty set. Only an
+    exact match is the same category. None when it isn't a string, so each caller says what a missing one means."""
+    if not isinstance(value, str):
+        return None
+    return {part.strip() for part in value.split(",") if part.strip() and part.strip() != "none"}
+
+
+def sibling(where, name):
+    """(manifest, None) for the workflow named name in the folder where, or (None, why there isn't one)."""
+    if bad_name(name):
+        return None, "{} isn't a workflow's name".format(name)
+    path = Path(where) / name / "workflow.json"
+    if not path.is_file():
+        return None, "no workflow named {} in {}".format(name, where)
+    return read_manifest(path)
+
+
+def downstream(where, name, manifest):
+    """Walk the chain down from the workflow name, whose manifest is given, through the `next` of each workflow
+    beside it in where. Returns (manifests, steps, missing, retired, loops):
+
+    manifests maps each name reached to its manifest, or None when it isn't a workflow that can be read. steps
+    are the (sender, receiver) pairs where the receiver is a workflow that isn't retired, a loop's closing step
+    included. missing and retired are the paths, lists of names from name, that end at a step that isn't a
+    workflow or is retired; the walk stops there. loops are the paths that loop back, each from the step it
+    returns to and ending on it again, each loop once. A step whose `next` has the wrong shape is walked no
+    further: its own check names it."""
+    manifests, steps, missing, retired, loops = {name: manifest}, [], [], [], []
+    done, seen = set(), set()
+
+    def visit(sender, path):
+        for receiver in next_of(manifests[sender] or {}) or []:
+            if receiver in path:
+                loop = path[path.index(receiver):]
+                start = loop.index(min(loop))
+                key = tuple(loop[start:] + loop[:start])
+                if key not in seen:
+                    seen.add(key)
+                    loops.append(loop + [receiver])
+                steps.append((sender, receiver))
+                continue
+            if receiver not in manifests:
+                manifests[receiver] = sibling(where, receiver)[0]
+            if manifests[receiver] is None:
+                missing.append(path + [receiver])
+            elif manifests[receiver].get("status") == "retired":
+                retired.append(path + [receiver])
+            else:
+                steps.append((sender, receiver))
+                if receiver not in done:
+                    visit(receiver, path + [receiver])
+        done.add(sender)
+
+    visit(name, [name])
+    return manifests, steps, missing, retired, loops
+
+
 def refusal(manifest, mode):
     """Why the workflow may not run in this mode, or None if it may."""
     if manifest.get("status") == "retired":
@@ -204,7 +291,7 @@ def list_workflows(where, pairs=None):
 
 def show(where, name, mode):
     path = where / name / "workflow.json"
-    if name in ("", ".") or "/" in name or "\\" in name or ".." in name or not path.is_file():
+    if bad_name(name) or not path.is_file():
         print("no workflow named {} in {}".format(name, where), file=sys.stderr)
         return 1
     manifest, problem = read_manifest(path)
@@ -226,6 +313,64 @@ def show(where, name, mode):
     return 0
 
 
+def reach(start, edges):
+    """Every name reached from start over edges ({name: [names]}), start left out unless a loop returns to it."""
+    reached, waiting = set(), list(edges.get(start, []))
+    while waiting:
+        name = waiting.pop()
+        if name not in reached:
+            reached.add(name)
+            waiting.extend(edges.get(name, []))
+    return reached
+
+
+def in_order(names, edges):
+    """names in the order the work passes along edges, ties by name, and any it can't place (a loop and what
+    follows it) last by name."""
+    into = {name: 0 for name in names}
+    for name in names:
+        for receiver in edges.get(name, []):
+            if receiver in into:
+                into[receiver] += 1
+    order, ready = [], sorted(name for name in names if into[name] == 0)
+    while ready:
+        name = ready.pop(0)
+        order.append(name)
+        for receiver in edges.get(name, []):
+            if receiver in into:
+                into[receiver] -= 1
+                if into[receiver] == 0:
+                    ready = sorted(ready + [receiver])
+    return order + sorted(name for name in names if name not in order)
+
+
+def chain(where, name):
+    """Print the chain through the workflow name: what leads to it, it, and what it leads to."""
+    if bad_name(name) or not (where / name / "workflow.json").is_file():
+        print("no workflow named {} in {}".format(name, where), file=sys.stderr)
+        return 1
+    manifests = {}
+    for path in sorted(p for p in where.glob("*/workflow.json") if p.is_file()):
+        manifest, problem = read_manifest(path)
+        if problem:
+            if path.parent.name == name:
+                print(problem, file=sys.stderr)
+                return 1
+            continue  # a workflow that can't be read is on no chain this can show; its check names it
+        manifests[path.parent.name] = manifest
+    edges = {sender: [r for r in next_of(manifest) or [] if r in manifests]
+             for sender, manifest in manifests.items()}
+    back = {receiver: [] for receiver in manifests}
+    for sender, receivers in edges.items():
+        for receiver in receivers:
+            back[receiver].append(sender)
+    for step in in_order(reach(name, back) | {name} | reach(name, edges), edges):
+        manifest = manifests[step]
+        print("\t".join([step, str(manifest.get("owner", "")), str(manifest.get("approves", "")),
+                         ",".join(runs_of(manifest))]))
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="List the workflows, or show one that may run in a given mode.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -237,10 +382,15 @@ def main(argv):
     showing.add_argument("name")
     showing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
     showing.add_argument("--as", dest="mode", choices=MODES, default="chat", help="how it was started")
+    chaining = commands.add_parser("chain", help="the chain through a workflow: name, owner, approves, runs")
+    chaining.add_argument("name")
+    chaining.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
     args = parser.parse_args(argv)
     where = Path(args.dir).resolve()
     if args.command == "list":
         return list_workflows(where, args.facet)
+    if args.command == "chain":
+        return chain(where, args.name)
     return show(where, args.name, args.mode)
 
 
