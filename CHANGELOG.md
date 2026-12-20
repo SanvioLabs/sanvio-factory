@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-20: CI builds the dev container on Linux
+
+A new CI job, `dev container on linux`, builds and starts the dev container on Ubuntu with the dev container CLI for every pull request and push to main, then runs `check_setup.py`, `git status` and `tests.test_line_endings` and `tests.test_agent_hooks` inside it. A base image or a feature that stops building now fails a check the day it happens; the Yarn source that broke the build went unnoticed until someone opened the container. It isn't a required check yet.
+
+Files: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-19: Workflow facets from a declared list
 
 Workflows are now grouped by facets, from one declared list. [`workflows/facets.json`](workflows/facets.json) declares each facet, whether it's required and its allowed values, each with a one-line description. It ships with `function` (required: finance, operations, sales, people, compliance, customer service) and `process` (optional: intake, review, scoring, drafting, reporting). Each `workflow.json` carries `"facets"`. [`scripts/check_workflow.py`](scripts/check_workflow.py) fails a workflow with no value for a required facet, with a facet the file doesn't declare, or with a value not on its facet's list, and names the allowed values. Only an exact match passes. It reads the `facets.json` beside the workflow's folder where there is one, else the factory's. `python3 scripts/workflows.py list` shows each workflow's facets in a new last column. `--facet function=finance`, which can be repeated, lists only the workflows that match every pair, and exits 1 on a facet or value the file doesn't declare. Both examples and the check's fixture now carry facets, and the `workflows` extension places [`workflows/facets.json`](workflows/facets.json). The factory-floor mod's list fixture gains the empty facets column, and the mod goes to 0.13.1. The pane itself is unchanged.

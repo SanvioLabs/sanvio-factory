@@ -1909,7 +1909,7 @@ an `ERROR` saying Claude Code's sandbox can't start here. Setting
 apply to a caller project, which needs `network_allow` set and can't run in the
 container. Its README's *What the container
 doesn't stop* says what's still in reach: the two sign-ins, the workspace and
-the network.
+the network. CI's `dev container on linux` job builds and starts it on Ubuntu for every pull request and push to main, runs `check_setup.py` and two test files inside it, and fails if git there sees a tracked file as changed.
 
 #### Off your machine
 
