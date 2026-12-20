@@ -140,12 +140,13 @@ class TrustTests(unittest.TestCase):
         review = next(sample("sample_inputs", "sample/inputs").glob("*.md"))
         unsigned = re.sub(r"^Approved by:.*$", "Approved by:", review.read_text(encoding="utf-8"), flags=re.M)
         checklist = next(sample("sample_outputs", "sample/outputs").glob("*.md")).read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory() as folder:
+        # The gate reads sources inside this folder only, so the unsigned copy goes in inbox/, and goes again.
+        with tempfile.TemporaryDirectory(dir=str(FOLDER / "inbox")) as folder:
             copy = Path(folder) / "review.md"
             copy.write_text(unsigned, encoding="utf-8")
             cited = review.relative_to(FOLDER).as_posix()
             path = Path(folder) / "checklist.md"
-            path.write_text(checklist.replace(cited, copy.as_posix()), encoding="utf-8")
+            path.write_text(checklist.replace(cited, copy.relative_to(FOLDER).as_posix()), encoding="utf-8")
             code, output = gate(path)
         self.assertEqual(code, 1, output)
         self.assertIn("isn't approved: its Approved by: line is blank", output)
