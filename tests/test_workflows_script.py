@@ -347,6 +347,92 @@ class Facets(unittest.TestCase):
         self.assertEqual(self.listed("function=finance").stdout, "")
 
 
+class Chain(unittest.TestCase):
+    """chain prints the chain through a workflow: what leads to it, it, and what it leads to, one step a line."""
+
+    setUp = TempWorkflows.setUp
+    add = TempWorkflows.add
+
+    def chain(self, name):
+        return run("chain", name, "--dir", str(self.dir))
+
+    def line(self, name, approves="Finance lead", runs="chat"):
+        return "\t".join([name, "Ana Ruiz, office lead", approves, runs])
+
+    def test_chain_prints_upstream_then_the_workflow_then_downstream(self):
+        self.add("intake", approves="Office lead", next=["terms"])
+        self.add("terms", approves="Finance lead", runs=["chat", "loop"], next=["setup", "archive"])
+        self.add("setup", approves="Purchasing lead", next=["archive"])
+        self.add("archive", approves="Records lead", status="retired")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [self.line("intake", "Office lead"),
+                                                    self.line("terms", runs="chat,loop"),
+                                                    self.line("setup", "Purchasing lead"),
+                                                    self.line("archive", "Records lead")])
+        self.assertEqual(self.chain("archive").stdout.splitlines()[0], self.line("intake", "Office lead"))
+
+    def test_chain_breaks_ties_by_name(self):
+        self.add("terms", approves="Finance lead", next=["zeta", "alpha"])
+        self.add("zeta", approves="Finance lead")
+        self.add("alpha", approves="Finance lead")
+        done = self.chain("terms")
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["terms", "alpha", "zeta"])
+
+    def test_chain_leaves_out_workflows_not_on_it(self):
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead")
+        self.add("leads", approves="Finance lead")
+        self.add("vendors", approves="Finance lead", next=["setup"])
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["terms", "setup"])
+        alone = self.chain("leads")
+        self.assertEqual(alone.stdout.splitlines(), [self.line("leads")])
+
+    def test_chain_with_a_loop_ends_and_prints_each_step_once(self):
+        self.add("intake", approves="Finance lead", next=["terms"])
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead", next=["terms", "setup"])
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["intake", "setup", "terms"])
+
+    def test_chain_skips_a_next_that_names_no_workflow(self):
+        self.add("terms", approves="Finance lead", next=["ghost", "broken"])
+        (self.dir / "broken").mkdir()
+        (self.dir / "broken" / "workflow.json").write_text("{ half", encoding="utf-8")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [self.line("terms")])
+
+    def test_chain_of_a_missing_or_climbing_name_exits_1(self):
+        self.add("terms", approves="Finance lead")
+        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself"}), encoding="utf-8")
+        for name in ("missing", "../workflows/terms", "..", ".", "", "terms\\.."):
+            with self.subTest(name=name):
+                done = self.chain(name)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("no workflow named", done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_chain_of_a_workflow_that_cant_be_read_exits_1(self):
+        (self.dir / "terms").mkdir()
+        (self.dir / "terms" / "workflow.json").write_text("[1, 2]", encoding="utf-8")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't a JSON object", done.stderr)
+        self.assertEqual(done.stdout, "")
+
+    def test_chain_changes_no_file(self):
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead", next=["terms"])
+        before = snapshot(self.dir.parent)
+        for name in ("terms", "setup", "missing"):
+            self.chain(name)
+        self.assertEqual(snapshot(self.dir.parent), before)
+
+
 GOOD_SOURCE = {"repo": "https://example.invalid/acme/wf.git", "ref": "main", "path": "workflows/new-quotes",
                "commit": "0123456789abcdef0123456789abcdef01234567"}
 

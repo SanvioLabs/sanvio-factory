@@ -648,6 +648,189 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(self.check(other)[0], 1)
         self.assertEqual(self.check(), (0, ["PASS"]))
 
+    # Chains: next names the workflows beside this one that take its approved output, and the check walks every
+    # step after it. Most tests call the functions directly, with siblings that hold only a workflow.json, since
+    # the walk reads nothing else; a few run the whole check.
+
+    def bare(self, name, **fields):
+        """A folder beside the fixture's holding only a workflow.json, as much of a workflow as the walk reads."""
+        folder = self.root / "workflows" / name
+        folder.mkdir(parents=True)
+        manifest = {"name": name, "owner": "Operations lead", "approves": "Finance lead", "status": "live",
+                    "runs": ["chat"], "restricted_data": "none"}
+        manifest.update(fields)
+        (folder / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return folder
+
+    def chain_lines(self, **changes):
+        """check_chain's lines for the fixture once changes are made to its manifest."""
+        self.set_manifest(**changes)
+        return check_workflow.check_chain(self.folder.resolve(), self.manifest())
+
+    def test_each_bad_shape_of_next_or_on_handoff_gives_one_line(self):
+        for key, value in (("next", "supplier-setup"), ("next", []), ("next", {"supplier-setup": 1}),
+                           ("next", None), ("next", ["supplier-setup", 3]), ("next", [""]), ("next", ["."]),
+                           ("next", ["../supplier-setup"]), ("next", [".."]), ("next", ["a/b"]),
+                           ("next", ["a\\b"]), ("on_handoff", "later"), ("on_handoff", ""),
+                           ("on_handoff", "Ask"), ("on_handoff", ["ask"]), ("on_handoff", None)):
+            with self.subTest(key=key, value=value):
+                found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), **{key: value}))
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].startswith("workflow.json: {} is ".format(key)), found)
+        found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), next="supplier-setup"))
+        self.assertEqual(found, ['workflow.json: next is "supplier-setup", not a list of one or more workflow names'])
+        found = check_workflow.check_manifest(self.folder.resolve(), dict(self.manifest(), on_handoff="later"))
+        self.assertEqual(found, ['workflow.json: on_handoff is "later", not one of ask, start'])
+
+    def test_next_and_on_handoff_in_their_shapes_pass_the_manifest_check(self):
+        for changes in ({"next": ["supplier-setup"]}, {"next": ["a", "b"], "on_handoff": "ask"},
+                        {"on_handoff": "start"}, {}):
+            with self.subTest(changes=changes):
+                self.assertEqual(check_workflow.check_manifest(self.folder.resolve(),
+                                                               dict(self.manifest(), **changes)), [])
+
+    def test_a_next_of_the_wrong_shape_is_never_walked(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "workflow.json").write_text(json.dumps({"name": "outside", "status": "retired"}), encoding="utf-8")
+        for value in (["../outside"], "outside", ["supplier-setup", 3]):
+            with self.subTest(value=value):
+                self.assertEqual(self.chain_lines(next=value), [])
+
+    def test_a_chain_step_that_is_not_a_workflow_fails_naming_it(self):
+        (self.root / "workflows" / "no-manifest").mkdir()
+        (self.root / "workflows" / "not-json").mkdir()
+        (self.root / "workflows" / "not-json" / "workflow.json").write_text("{ half", encoding="utf-8")
+        for name in ("supplier-setup", "no-manifest", "not-json"):
+            with self.subTest(name=name):
+                self.assertEqual(self.chain_lines(next=[name]), [
+                    "workflow.json: chain check-workflow -> {0}: {0} is not a workflow beside check-workflow"
+                    .format(name)])
+
+    def test_a_missing_step_further_down_the_chain_is_named_with_its_path(self):
+        self.bare("supplier-setup", next=["supplier-archive"])
+        self.assertEqual(self.chain_lines(next=["supplier-setup"]), [
+            "workflow.json: chain check-workflow -> supplier-setup -> supplier-archive: supplier-archive is not a "
+            "workflow beside supplier-setup"])
+
+    def test_a_retired_chain_step_fails_and_the_walk_stops_there(self):
+        self.bare("supplier-setup", status="retired", next=["supplier-archive"])
+        self.assertEqual(self.chain_lines(next=["supplier-setup"]), [
+            "workflow.json: chain check-workflow -> supplier-setup: supplier-setup is retired"])
+
+    def test_a_chain_that_names_itself_loops_back(self):
+        self.assertEqual(self.chain_lines(next=["check-workflow"]), [
+            "workflow.json: chain check-workflow -> check-workflow loops back"])
+
+    def test_a_chain_loop_back_to_this_workflow_is_named(self):
+        self.bare("supplier-setup", next=["check-workflow"])
+        self.assertEqual(self.chain_lines(next=["supplier-setup"]), [
+            "workflow.json: chain check-workflow -> supplier-setup -> check-workflow loops back"])
+
+    def test_a_chain_loop_downstream_is_named_alone_and_once(self):
+        self.bare("b", next=["c"])
+        self.bare("c", next=["b"])
+        self.assertEqual(self.chain_lines(next=["b"]), ["workflow.json: chain b -> c -> b loops back"])
+        self.assertEqual(self.chain_lines(next=["b", "c", "b"]), ["workflow.json: chain b -> c -> b loops back"])
+
+    def test_a_chain_of_good_steps_passes(self):
+        self.bare("b", next=["c", "d"])
+        self.bare("c", next=["d"])
+        self.bare("d")
+        self.assertEqual(self.chain_lines(next=["b", "c"], on_handoff="start"), [])
+
+    def test_a_reached_steps_bad_next_is_left_to_its_own_check(self):
+        self.bare("b", next="c")
+        self.bare("c", status="retired")
+        self.assertEqual(self.chain_lines(next=["b"]), [])
+
+    def test_an_upstream_loop_out_of_the_chains_reach_leaves_it_passing(self):
+        self.bare("x", next=["y"])
+        self.bare("y", next=["x", "check-workflow"])
+        self.bare("z", next=["ghost"], restricted_data="health")
+        self.assertEqual(self.chain_lines(), [])
+        self.bare("d")
+        self.assertEqual(self.chain_lines(next=["d"]), [])
+
+    def test_restricted_data_moved_to_a_workflow_that_doesnt_declare_it_fails_naming_both(self):
+        self.bare("supplier-setup", restricted_data="none")
+        self.assertEqual(self.chain_lines(restricted_data="personal", next=["supplier-setup"]), [
+            "workflow.json: chain step check-workflow -> supplier-setup moves restricted data supplier-setup "
+            "doesn't declare: personal"])
+
+    def test_restricted_data_the_receiver_declares_passes(self):
+        self.bare("supplier-setup", restricted_data="personal, health")
+        self.assertEqual(self.chain_lines(restricted_data="personal", next=["supplier-setup"]), [])
+
+    def test_restricted_categories_are_compared_as_exact_sets(self):
+        for sent, kept, missing in (("health, personal", "personal", "health"),
+                                    ("personal,health", " health , personal ", None),
+                                    ("personal", "Personal", "personal"),
+                                    ("payroll, personal, health", "none", "health, payroll, personal"),
+                                    ("none", "none", None),
+                                    ("none", "personal", None)):
+            with self.subTest(sent=sent, kept=kept):
+                shutil.rmtree(self.root / "workflows" / "b", ignore_errors=True)
+                self.bare("b", restricted_data=kept)
+                found = self.chain_lines(restricted_data=sent, next=["b"])
+                if missing is None:
+                    self.assertEqual(found, [])
+                else:
+                    self.assertEqual(found, ["workflow.json: chain step check-workflow -> b moves restricted data b "
+                                             "doesn't declare: " + missing])
+        self.assertEqual(check_workflow.categories("none"), set())
+        self.assertIsNone(check_workflow.categories(None))
+
+    def test_a_receiver_with_no_restricted_data_takes_none(self):
+        self.bare("b")
+        manifest = json.loads((self.root / "workflows" / "b" / "workflow.json").read_text(encoding="utf-8"))
+        del manifest["restricted_data"]
+        (self.root / "workflows" / "b" / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.chain_lines(restricted_data="personal", next=["b"]), [
+            "workflow.json: chain step check-workflow -> b moves restricted data b doesn't declare: personal"])
+
+    def test_restricted_steps_further_down_the_chain_are_checked(self):
+        self.bare("b", restricted_data="personal", next=["c"])
+        self.bare("c", restricted_data="none")
+        self.assertEqual(self.chain_lines(next=["b"]), [
+            "workflow.json: chain step b -> c moves restricted data c doesn't declare: personal"])
+
+    def test_restricted_data_on_a_loops_closing_step_is_checked(self):
+        self.bare("b", restricted_data="personal", next=["check-workflow"])
+        self.assertEqual(self.chain_lines(next=["b"]), [
+            "workflow.json: chain check-workflow -> b -> check-workflow loops back",
+            "workflow.json: chain step b -> check-workflow moves restricted data check-workflow doesn't declare: "
+            "personal"])
+
+    def test_without_next_the_fixture_passes_whatever_its_siblings_chains_hold(self):
+        self.assertNotIn("next", self.manifest())
+        self.bare("x", next=["y"])
+        self.bare("y", next=["x"])
+        self.bare("z", next="check-workflow")
+        self.bare("w", next=["check-workflow"], restricted_data="health")
+        (self.root / "workflows" / "not-json").mkdir()
+        (self.root / "workflows" / "not-json" / "workflow.json").write_text("{ half", encoding="utf-8")
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_a_broken_chain_fails_the_whole_check_with_one_line(self):
+        self.set_manifest(next=["supplier-setup"])
+        self.assertEqual(self.check(), (1, [
+            "workflow.json: chain check-workflow -> supplier-setup: supplier-setup is not a workflow beside "
+            "check-workflow"]))
+        self.set_manifest(next="supplier-setup")
+        self.assertEqual(self.check(), (1, [
+            'workflow.json: next is "supplier-setup", not a list of one or more workflow names']))
+
+    def test_a_restricted_step_fails_the_sender_and_leaves_the_receiver_passing(self):
+        sender = self.sibling("intake-notes")
+        data = json.loads((sender / "workflow.json").read_text(encoding="utf-8"))
+        data.update(restricted_data="personal", next=["check-workflow"], on_handoff="ask")
+        (sender / "workflow.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self.assertEqual(self.check(sender), (1, [
+            "workflow.json: chain step intake-notes -> check-workflow moves restricted data check-workflow "
+            "doesn't declare: personal"]))
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
     # Arguments
 
     def test_no_folder_prints_usage(self):

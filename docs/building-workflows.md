@@ -180,6 +180,8 @@ you name. Every path is from the workflow's folder.
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
 | `facets` | An object of facet name to one value, from the facets file's lists (below). Every required facet has a value |
 | `never` | A list; the rest are strings |
+| `next` | Optional. A list of one or more workflow names, each a folder beside this one, that take this workflow's approved output (Chains, below) |
+| `on_handoff` | Optional. `ask` or `start`: whether a hand-off in chat asks the person before this workflow's run starts, or starts it. Left out, it asks |
 | `sample_inputs` | Optional. A folder inside the workflow that holds the sample inputs instead of `sample/inputs/`, such as `"sample/quotes"` |
 | `sample_outputs` | Optional. A folder inside the workflow that holds the sample outputs instead of `sample/outputs/`. `sample/standard/` stays where it is either way |
 | `source` | Optional. Where the workflow was installed from: `repo`, an https Git URL with no credentials in it; `ref`, the branch it follows; `path`, its folder in that repo; and `commit`, the full 40-character sha it was installed at. `workflow-updates` reads it, and `scripts/workflows.py show` refuses a workflow whose `source` isn't sound |
@@ -224,6 +226,34 @@ facets file is missing or can't be read.
 column, and `--facet function=finance` lists only the workflows with that
 value. Repeat `--facet` to match every pair. A facet or value the file doesn't
 declare stops it with one line, rather than listing nothing.
+
+### Chains
+
+A workflow names in `next` the workflows that take its approved output, such
+as `"next": ["supplier-setup"]`. Each is a folder beside this one, in the same
+folder of workflows. `check-workflow` walks every step after this workflow and
+fails it, with one line naming the chain (`a -> b`), when:
+
+- a step isn't a folder beside it holding a `workflow.json` that can be read,
+- a step is `retired`,
+- a step loops back to one before it (`b -> c -> b`), or
+- a step moves restricted data into a workflow that doesn't declare it.
+
+`restricted_data` is read as a set of categories, comma-separated, with `none`
+the empty set, and a receiver that doesn't state it accepts none of them. Every category the sender
+declares must be in the receiver's, exactly as written: `personal` can go to
+`personal, health`, but not to `none`. The line names both workflows and the
+categories missing.
+
+Only the chain from this workflow down is checked. A sibling's broken `next`
+fails that sibling, not this workflow, and a restricted step fails its sender
+and every workflow before it, never its receiver.
+
+`python3 scripts/workflows.py chain <name>` prints the chain through a
+workflow, one tab-separated line per step: name, owner, `approves` and `runs`.
+It starts with the workflows that lead to it and ends with the ones it leads
+to, in the order the work passes. It writes nothing, and exits 1 when there's
+no workflow by that name.
 
 ### How the parts connect
 

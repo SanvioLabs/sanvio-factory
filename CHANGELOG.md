@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-19: Workflows name their next workflows in a checked chain
+
+A workflow can now name in `workflow.json` the workflows that take its approved output: `next`, a list of one or more workflow names beside it, and `on_handoff`, `ask` or `start`. [`scripts/check_workflow.py`](scripts/check_workflow.py) fails a `next` or `on_handoff` of any other shape with one line. It walks every step downstream and fails a step that isn't a workflow beside it, a retired step, or a loop, naming the chain as `a -> b`. It reads `restricted_data` as a set of categories (`none` is the empty set), and fails a step that moves a category into a workflow that doesn't declare it, naming both workflows and the categories missing. `python3 scripts/workflows.py chain <name>` prints the chain through a workflow, upstream to downstream, one line per step: name, owner, approver and `runs`. Nothing hands off yet: copying the approved output to the next workflow comes later.
+
+**Needs:** 2026-12-19: Workflow facets from a declared list
+
+Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`workflows/README.md`](workflows/README.md), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-19: Workflow facets from a declared list
 
 Workflows are now grouped by facets, from one declared list. [`workflows/facets.json`](workflows/facets.json) declares each facet, whether it's required and its allowed values, each with a one-line description. It ships with `function` (required: finance, operations, sales, people, compliance, customer service) and `process` (optional: intake, review, scoring, drafting, reporting). Each `workflow.json` carries `"facets"`. [`scripts/check_workflow.py`](scripts/check_workflow.py) fails a workflow with no value for a required facet, with a facet the file doesn't declare, or with a value not on its facet's list, and names the allowed values. Only an exact match passes. It reads the `facets.json` beside the workflow's folder where there is one, else the factory's. `python3 scripts/workflows.py list` shows each workflow's facets in a new last column. `--facet function=finance`, which can be repeated, lists only the workflows that match every pair, and exits 1 on a facet or value the file doesn't declare. Both examples and the check's fixture now carry facets, and the `workflows` extension places [`workflows/facets.json`](workflows/facets.json). The factory-floor mod's list fixture gains the empty facets column, and the mod goes to 0.13.1. The pane itself is unchanged.

@@ -14,7 +14,8 @@ This folder starts with no workflows, only the file that groups them:
 | [`facets.json`](facets.json) | The facets every workflow here is grouped by, and each one's allowed values: `function`, required, and `process`, optional. Edit the values to fit your own teams. `check-workflow` fails a workflow whose `facets` in `workflow.json` aren't on these lists |
 
 `python3 scripts/workflows.py list --facet function=finance` lists only the
-workflows with that value.
+workflows with that value. `python3 scripts/workflows.py chain <name>` prints
+the workflows that lead to one and the ones its `next` leads to, in order.
 
 ## Starting a workflow
 
