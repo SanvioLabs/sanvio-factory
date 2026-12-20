@@ -66,6 +66,12 @@ def main(argv):
     clear(copy)
     shutil.rmtree(copy / "workflows" / name, ignore_errors=True)
     shutil.copytree(ROOT / "examples" / "workflows" / name, copy / "workflows" / name)
+    # The case copies one workflow alone, so a `next` naming another would fail the draft's check. The cases
+    # are about learning from records, not hand-offs.
+    manifest_path = copy / "workflows" / name / "workflow.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.pop("next", None) is not None:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (copy / "blueprints").mkdir(exist_ok=True)
     shutil.copy(ROOT / "examples" / "blueprints" / (name + ".md"), copy / "blueprints" / (name + ".md"))
     git(copy, "add", "--", "workflows/" + name, "blueprints/" + name + ".md")

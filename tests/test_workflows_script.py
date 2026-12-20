@@ -68,6 +68,13 @@ class TheExample(unittest.TestCase):
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertEqual(default.stdout, chat.stdout)
 
+    def test_chain_supplier_terms_prints_it_then_supplier_setup(self):
+        done = run("chain", "supplier-terms", "--dir", EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        names = [line.split("\t")[0] for line in done.stdout.splitlines()]
+        self.assertEqual(names, ["supplier-terms", "supplier-setup"])
+        self.assertNotIn("event-contacts", names)
+
 
 class TempWorkflows(unittest.TestCase):
     def setUp(self):
@@ -243,10 +250,10 @@ class Facets(unittest.TestCase):
         (self.dir / "facets.json").write_text("{}", encoding="utf-8")
         self.assertEqual(workflows.facets_file(self.dir), self.dir / "facets.json")
 
-    def test_list_facet_function_finance_lists_supplier_terms_alone(self):
+    def test_list_facet_function_finance_lists_the_two_supplier_examples(self):
         done = self.listed("function=finance", where=EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.names(done), ["supplier-terms"])
+        self.assertEqual(self.names(done), ["supplier-setup", "supplier-terms"])
 
     def test_list_facet_function_operations_lists_neither_example_and_exits_0(self):
         done = self.listed("function=operations", where=EXAMPLES)
@@ -319,6 +326,7 @@ class Facets(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = {line.split("\t")[0]: line.split("\t") for line in done.stdout.splitlines()}
         self.assertEqual(lines["supplier-terms"][-1], "function=finance,process=review")
+        self.assertEqual(lines["supplier-setup"][-1], "function=finance,process=drafting")
         self.assertEqual(lines["event-contacts"][-1], "function=sales,process=intake")
 
     def test_a_broken_manifest_is_still_reported_while_the_others_are_filtered_by_facet(self):
