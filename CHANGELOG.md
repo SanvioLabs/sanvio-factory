@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-20: CI builds the dev container on Linux
+
+A new CI job, `dev container on linux`, builds and starts the dev container on Ubuntu with the dev container CLI for every pull request and push to main, then runs `check_setup.py`, `git status` and `tests.test_line_endings` and `tests.test_agent_hooks` inside it. A base image or a feature that stops building now fails a check the day it happens; the Yarn source that broke the build went unnoticed until someone opened the container. It isn't a required check yet.
+
+Files: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-19: The proxy's thread-count test waits for its stand-in
 
 `test_past_32_connections_at_once_the_proxy_answers_503_and_starts_no_thread_for_them` counted threads right after opening 32 connections, before the test's stand-in registry had started a thread for the last of them, so about one run in 20 read one thread high and failed the required `checks` job. It now waits until the stand-in has started all 32. The proxy is unchanged.
