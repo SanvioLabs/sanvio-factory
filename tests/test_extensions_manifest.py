@@ -104,6 +104,11 @@ class TheWorkflowsExtension(unittest.TestCase):
                     broken.append("{} -> {}".format(to, ref))
         self.assertEqual(broken, [])
 
+    def test_the_pack_places_supplier_setup(self):
+        self.assertEqual(self.placed.get("workflows/supplier-setup/workflow.json"),
+                         "examples/workflows/supplier-setup/workflow.json")
+        self.assertEqual(self.placed.get("blueprints/supplier-setup.md"), "examples/blueprints/supplier-setup.md")
+
     def test_the_tests_it_places_pass_in_a_tree_with_only_core_and_it(self):
         tests = sorted(to for to in self.placed if re.match(r"^tests/test_[^/]+\.py$", to))
         self.assertTrue(tests)
