@@ -97,9 +97,10 @@ class KeepingTheLoopToItsOwnWork(unittest.TestCase):
     def test_it_points_at_the_vm_and_actions_rows_rather_than_repeating_them(self):
         self.assertEqual([line for line in self.section.splitlines() if line.startswith("|")], [])
 
-    def test_off_your_laptop_keeps_its_three_rows(self):
+    def test_off_your_laptop_keeps_its_four_rows(self):
         self.assertEqual(table_rows(part(self.how, "### Off your laptop")),
-                         ["Your own machine, in tmux", "An always-on machine (a VM) beside the repo", "GitHub Actions"])
+                         ["Your own machine, in tmux", "An always-on machine (a VM) beside the repo", "GitHub Actions",
+                          "A container"])
 
 
 class ReadmePointsAtIt(unittest.TestCase):
