@@ -86,7 +86,7 @@ the task IDs it depends on, and the command that proves it.
   - Depends on: T012
   - Verification: `python3 -m unittest tests.test_container.TheReadme`
 
-- [ ] T014 A `container on linux` job in [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml): actions pinned to commits, a timeout, no secrets; builds the image, checks it exits 1 with no environment, and runs `tests.test_container` inside it
+- [x] T014 A `container on linux` job in [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml): actions pinned to commits, a timeout, no secrets; builds the image, checks it exits 1 with no environment, and runs `tests.test_container` inside it
   - Requirements: REQ-006, AC-005, Goal 1
   - Depends on: T011, T013
   - Verification: `python3 -m unittest tests.test_ci_example`, then the job green on the pull request
@@ -355,6 +355,20 @@ Result:
 OK. A container row in Off your laptop (now four places), a paragraph in In the dev container saying which container is for what, and a CHANGELOG entry; python3 scripts/controls.py touched origin/main printed none, so the entry has no Controls line
 ```
 
+### T014
+
+Command:
+
+```
+python3 -m unittest tests.test_ci_example tests.test_container.TheCIJob, then the job on PR #1098
+```
+
+Result:
+
+```
+Local: OK (TheCIJob 5 tests, test_ci_example). On PR #1098 at d541dc95: container on linux pass (1m6s): the image builds on ubuntu, an empty start exits 1, tests.test_container passes inside it. Every other check passed too, the secret scan included after MICROSOFT_KEY became MICROSOFT_FINGERPRINT
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -385,7 +399,7 @@ the plan has silently dropped. Cite an ID from another spec as
 | AC-002 | T001 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheInputs` | PASS |
 | AC-003 | T002 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | PASS |
 | AC-004 | T018 | the whole container | T018's Windows run | NOT STARTED |
-| AC-005 | T008, T014 | [`container/Dockerfile`](../../../container/Dockerfile) | `tests.test_container.TheImage` | IN PROGRESS |
+| AC-005 | T008, T014 | [`container/Dockerfile`](../../../container/Dockerfile) | `tests.test_container.TheImage` | PASS |
 | FS-001 | T018 | [`container/start.py`](../../../container/start.py) (clones, copies `/config`) | T018's run with only `/config` mounted | NOT STARTED |
 | FS-002 | T016, T019, T020 | the whole container | runs with Claude Code and GitHub, Codex, Azure DevOps | NOT STARTED |
 | FS-003 | T002 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | PASS |
