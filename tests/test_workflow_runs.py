@@ -31,6 +31,13 @@ class Runs(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.workflows = self.tmp / "workflows"
         shutil.copytree(EXAMPLE, self.workflows / "supplier-terms")
+        # These tests are about the records; hand-offs have their own A, B and C workflows below. The example
+        # names supplier-setup in next, which isn't copied here, so its copy hands nothing on. Only that line
+        # goes, so the copy is otherwise byte for byte the example.
+        path = self.workflows / "supplier-terms" / "workflow.json"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r'^  "next": \[[^\]\n]*\],\n', "", text, flags=re.M), encoding="utf-8")
+        self.assertNotIn("next", json.loads(path.read_text(encoding="utf-8")))
         self.records = self.tmp / "records"
 
     def run_it(self, *args, env=None):

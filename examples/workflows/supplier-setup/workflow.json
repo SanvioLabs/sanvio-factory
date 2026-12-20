@@ -1,0 +1,21 @@
+{
+  "name": "supplier-setup",
+  "description": "Takes supplier-terms' approved review and drafts a supplier set-up checklist against Juniper Bakery's set-up rules",
+  "owner": "Maya Okafor, operations lead",
+  "status": "draft",
+  "runs": ["chat", "loop"],
+  "facets": {"function": "finance", "process": "drafting"},
+  "trigger": "Tom Reyes approves a supplier's terms review, and supplier-terms hands it on",
+  "inputs": "inbox/",
+  "output": "out/",
+  "standard": "standard/setup-rules.md",
+  "skill": "skills/draft-supplier-setup/SKILL.md",
+  "gate": "gates/supplier_setup_gate.py",
+  "reviewer": "agents/reviewer.md",
+  "template": "templates/setup-checklist.md",
+  "approves": "Tom Reyes, owner, before a supplier goes into the accounting software",
+  "receives": "Maya Okafor, who sets the supplier up in the accounting software, the order list and the delivery calendar",
+  "never": ["sets anything up in the accounting software", "sends anything to a supplier", "changes the terms review"],
+  "restricted_data": "none",
+  "blueprint": "../../blueprints/supplier-setup.md"
+}
