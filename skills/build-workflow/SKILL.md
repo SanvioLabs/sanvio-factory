@@ -45,7 +45,7 @@ is step 2 of building a workflow: `blueprint-workflow` comes before it, and
      - Ask whether the approved output goes on to another workflow. On a
        yes, set `next` to a list holding that workflow's name, and tell the
        person to set `on_handoff` (`ask` or `start`) on the receiving
-       workflow. `next` names only a workflow already in `workflows/`, since
+       workflow. `next` names only a workflow already in [`workflows/`](../../workflows/), since
        the check fails a name with no folder there. When the receiver isn't
        built yet, leave `next` out and put the hand-off in the README under
        what it doesn't do yet.

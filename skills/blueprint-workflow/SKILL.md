@@ -38,7 +38,7 @@ run, so every question starts from that, never from the general case.
      step 2. Also ask question 3 if the body has no walkthrough, question 4 if
      it has no exception, and `standard_status` and `outcome` if they're
      empty. Ask question 12 too if the body doesn't record the facets and
-   `next`. On a no, ask for another name. The skill never overwrites a
+     `next`. On a no, ask for another name. The skill never overwrites a
      blueprint that's there with a new interview.
 
    Then, before question 1, ask whether the person has material that
