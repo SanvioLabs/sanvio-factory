@@ -26,7 +26,7 @@ plan may be stale.
 | [`scripts/workflow_updates.py`](../../../scripts/workflow_updates.py) (330 lines) | `plan` and `apply` compare a workflow with its recorded `source`, copying only files unchanged here |
 | [`examples/workflows/supplier-terms/`](../../../examples/workflows/supplier-terms/) | The shape a third example copies: `workflow.json`, [`skills/`](../../../skills/), [`gates/`](../../../gates/) with a stdlib gate, `evals/gate` (at least 6 failing cases, `MIN_GATE_CASES`) and `evals/review` (at least 2), `sample/`, `standard/`, `templates/`, [`tests/`](../../../tests/), [`agents/reviewer.md`](../../../agents/reviewer.md), `inbox/`, `out/`, a blueprint in [`examples/blueprints/`](../../../examples/blueprints/) |
 | [`tests/test_example_workflows.py`](../../../tests/test_example_workflows.py) | Runs `check_workflow` over every folder in [`examples/workflows/`](../../../examples/workflows/), so a third example is checked with no new wiring |
-| [`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json), [`tests/test_extensions_manifest.py`](../../../tests/test_extensions_manifest.py) | The default pack places every `examples/workflows/<item>/` holding `workflow.json`, and follows `blueprint`. A new example rides along; `workflows/facets.json` has to be added to `files` |
+| [`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json), [`tests/test_extensions_manifest.py`](../../../tests/test_extensions_manifest.py) | The default pack places every `examples/workflows/<item>/` holding `workflow.json`, and follows `blueprint`. A new example rides along; [`workflows/facets.json`](../../../workflows/facets.json) has to be added to `files` |
 | `python3 -m unittest tests.test_check_workflow` / `test_workflows_script` / `test_example_workflows` / `test_workflow_updates`, `-k approve tests.test_workflow_runs` | All OK at the inspected commit, so the runner and narrowing by `-k` work |
 
 ## Existing Patterns
@@ -52,7 +52,7 @@ does, so a factory edits one file.
 - `check_workflow.py` starts reading two things beyond the folder: the facets
   file and the sibling workflows a chain names. The facets file is the
   workflow's parent folder's `facets.json` where there is one, else the
-  factory's `workflows/facets.json`, so the examples under
+  factory's [`workflows/facets.json`](../../../workflows/facets.json), so the examples under
   [`examples/workflows/`](../../../examples/workflows/) check against the factory's list with no second copy.
 - `workflow_runs.py` gains the hand-off: on an approval with `--output`, it
   copies, records and says what starts next.
@@ -70,7 +70,7 @@ does, so a factory edits one file.
 | [`docs/building-workflows.md`](../../building-workflows.md) | the three keys, `facets.json`, chains |
 | [`workflows/README.md`](../../../workflows/README.md) | `list --facet`, `chain` |
 | [`examples/workflows/supplier-terms/workflow.json`](../../../examples/workflows/supplier-terms/workflow.json), [`examples/workflows/event-contacts/workflow.json`](../../../examples/workflows/event-contacts/workflow.json) | facets; supplier-terms names `next` |
-| [`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json) | places `workflows/facets.json` |
+| [`extensions/workflows/extension.json`](../../../extensions/workflows/extension.json) | places [`workflows/facets.json`](../../../workflows/facets.json) |
 | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py), [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](../../../tests/test_workflow_runs.py), [`tests/test_workflow_updates.py`](../../../tests/test_workflow_updates.py) | the new behaviour, test first |
 | [`tests/fixtures/check-workflow/workflow.json`](../../../tests/fixtures/check-workflow/workflow.json) | facets, so the fixture still passes |
 | [`CHANGELOG.md`](../../../CHANGELOG.md) | one entry |
@@ -79,7 +79,7 @@ does, so a factory edits one file.
 
 | File | Purpose |
 |---|---|
-| `workflows/facets.json` | `function` (required: finance, operations, sales, people, compliance, customer service) and `process` (optional: intake, review, scoring, drafting, reporting) |
+| [`workflows/facets.json`](../../../workflows/facets.json) | `function` (required: finance, operations, sales, people, compliance, customer service) and `process` (optional: intake, review, scoring, drafting, reporting) |
 | `examples/workflows/supplier-setup/` | The third, small example: turns an approved terms review into a supplier set-up checklist for the accounts system. `function: finance`, `process: drafting`. Every part the contract asks for |
 | `examples/blueprints/supplier-setup.md` | Its blueprint |
 
@@ -128,7 +128,7 @@ every link resolving.
 One pull request to `main`, behind no flag: a workflow without facets fails
 the check only once a factory has a required facet, and this factory ships
 one, so both examples and the fixture gain `facets` in the same change. A
-customer copy taking the update gets `workflows/facets.json` and a failing
+customer copy taking the update gets [`workflows/facets.json`](../../../workflows/facets.json) and a failing
 check for each workflow without facets, which the CHANGELOG's **Do:** line
 names.
 

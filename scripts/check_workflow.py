@@ -16,9 +16,16 @@ gate passes), and at least six expect "fail". workflow.json may name
 sample_inputs and sample_outputs, folders inside the workflow that stand in
 for sample/inputs/ and sample/outputs/.
 
+workflow.json's `facets` holds one value for each facet the facets file
+declares as required, and may hold the others; every name and value must be on
+the file's lists, exactly. The facets file is facets.json in the folder that
+holds the workflow, else the factory's workflows/facets.json, found and read by
+scripts/workflows.py, as `workflows.py list --facet` does.
+
 Every command runs from the workflow's folder, with this Python, a 120-second
 limit and no bytecode written, so the folder is left exactly as it was. The gate
-runs as a subprocess and is never imported. Standard library only, Python 3.9+.
+runs as a subprocess and is never imported. Standard library and
+scripts/workflows.py only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -28,6 +35,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflows import facets_file, read_facets  # noqa: E402 (needs scripts/ on the path)
 
 TIMEOUT = 120
 KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "output", "standard",
@@ -198,6 +208,30 @@ def check_manifest(folder, manifest):
             found.append('workflow.json: {} "{}" does not exist'.format(key, value))
         elif isinstance(value, str) and not value:
             found.append("workflow.json: {} is empty".format(key))
+    return found
+
+
+def check_facets(folder, manifest):
+    """The manifest's facets against the facets file: a required facet with no value, a facet the file doesn't
+    declare, and a value not on its facet's list. Only an exact match passes."""
+    facets, problem = read_facets(facets_file(folder.parent))
+    if problem:
+        return ["workflow.json: facets can't be checked: {}".format(problem)]
+    given = manifest.get("facets", {})
+    if not isinstance(given, dict):
+        return ["workflow.json: facets is not an object of facet name to value"]
+    found = []
+    for name, facet in facets.items():
+        if facet.get("required") is True and name not in given:
+            found.append('workflow.json: facets has no "{}", and it is required: one of {}'.format(
+                name, ", ".join(facet["values"])))
+    for name, value in given.items():
+        if name not in facets:
+            found.append('workflow.json: facet "{}" is not declared; the facets are {}'.format(
+                name, ", ".join(facets)))
+        elif not isinstance(value, str) or value not in facets[name]["values"]:
+            found.append('workflow.json: facet "{}" is {}, not one of {}'.format(
+                name, json.dumps(value, ensure_ascii=False), ", ".join(facets[name]["values"])))
     return found
 
 
@@ -380,6 +414,8 @@ def check(folder):
     manifest, manifest_problems = read_manifest(folder)
     samples, sample_problems = sample_folders(folder, manifest)
     found = check_paths(folder, folder.name, samples) + manifest_problems + sample_problems
+    if manifest is not None:
+        found += check_facets(folder, manifest)
     gate = usable(folder, manifest, "gate")
     template = usable(folder, manifest, "template")
     if gate:

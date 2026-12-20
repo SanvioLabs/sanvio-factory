@@ -132,13 +132,18 @@ class CheckWorkflow(unittest.TestCase):
         self.assertFalse((self.folder / "gates" / "imported").exists())
 
     def test_it_imports_only_the_standard_library(self):
-        names = set()
-        for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                names.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                names.add((node.module or "").split(".")[0])
-        self.assertLessEqual(names, {"json", "os", "re", "subprocess", "sys", "pathlib"})
+        def imports(path):
+            names = set()
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    names.update(alias.name.split(".")[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    names.add((node.module or "").split(".")[0])
+            return names
+        # workflows is scripts/workflows.py, which reads the facets file for both scripts and ships beside this one.
+        self.assertLessEqual(imports(SCRIPT), {"json", "os", "re", "subprocess", "sys", "pathlib", "workflows"})
+        self.assertLessEqual(imports(SCRIPT.with_name("workflows.py")),
+                             {"argparse", "json", "os", "re", "sys", "pathlib"})
 
     # Required files and folders
 
@@ -533,6 +538,115 @@ class CheckWorkflow(unittest.TestCase):
         code, lines = self.check()
         self.assertEqual(code, 1)
         self.assertIn("tests: the workflow's tests ran no tests", lines)
+
+    # Facets, checked against the facets file: the factory's workflows/facets.json unless the folder that holds
+    # the workflow has its own.
+
+    FUNCTIONS = "finance, operations, sales, people, compliance, customer service"
+    KITCHEN = {"function": {"description": "The kitchen's teams", "required": True,
+                            "values": {"pastry": "Cakes and tarts", "bread": "Loaves and rolls"}}}
+
+    def set_facets(self, facets, folder=None):
+        path = (folder or self.folder) / "workflow.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["facets"] = facets
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def sibling(self, name, parent="workflows"):
+        """A second copy of the fixture, named name, in parent under the temp root."""
+        folder = self.root / parent / name
+        shutil.copytree(FIXTURE, folder, ignore=shutil.ignore_patterns("__pycache__"))
+        (folder / TEST_FILE).rename(folder / "tests" / "test_{}_gate.py".format(name.replace("-", "_")))
+        data = json.loads((folder / "workflow.json").read_text(encoding="utf-8"))
+        data["name"] = name
+        (folder / "workflow.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return folder
+
+    def test_a_missing_required_facet_fails_naming_its_values(self):
+        for facets in ({"process": "review"}, None):
+            with self.subTest(facets=facets):
+                if facets is None:
+                    data = self.manifest()
+                    del data["facets"]
+                    (self.folder / "workflow.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+                else:
+                    self.set_facets(facets)
+                code, lines = self.check()
+                self.assertEqual(code, 1)
+                self.assertEqual(lines, ['workflow.json: facets has no "function", and it is required: one of '
+                                         + self.FUNCTIONS])
+
+    def test_an_undeclared_facet_fails_naming_the_declared_ones(self):
+        self.set_facets({"function": "operations", "team": "kitchen"})
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: facet "team" is not declared; the facets are function, process'])
+
+    def test_a_facet_value_not_on_the_list_fails_naming_the_allowed_ones(self):
+        self.set_facets({"function": "purchasing", "process": "review"})
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: facet "function" is "purchasing", not one of ' + self.FUNCTIONS])
+        self.assertIn("finance, operations", lines[0])
+
+    def test_a_facet_value_that_differs_only_in_case_fails_with_no_near_match(self):
+        self.set_facets({"function": "Operations"})
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: facet "function" is "Operations", not one of ' + self.FUNCTIONS])
+
+    def test_a_facet_value_that_is_not_a_string_fails(self):
+        for value, shown in ((["operations"], '["operations"]'), (3, "3"), (None, "null")):
+            with self.subTest(value=value):
+                self.set_facets({"function": value})
+                code, lines = self.check()
+                self.assertEqual(code, 1)
+                self.assertEqual(lines, ['workflow.json: facet "function" is {}, not one of {}'.format(
+                    shown, self.FUNCTIONS)])
+
+    def test_facets_that_are_not_an_object_fail(self):
+        self.set_facets(["function=operations"])
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["workflow.json: facets is not an object of facet name to value"])
+
+    def test_a_workflow_without_the_optional_facet_passes(self):
+        self.set_facets({"function": "operations"})
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_a_facets_file_beside_the_workflows_overrides_the_factorys(self):
+        (self.root / "workflows" / "facets.json").write_text(json.dumps(self.KITCHEN), encoding="utf-8")
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: facet "function" is "operations", not one of pastry, bread',
+                                 'workflow.json: facet "process" is not declared; the facets are function'])
+        self.set_facets({"function": "pastry"})
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_a_folder_without_its_own_facets_file_uses_the_factorys(self):
+        (self.root / "workflows" / "facets.json").write_text(json.dumps(self.KITCHEN), encoding="utf-8")
+        elsewhere = self.sibling("other-quotes", parent="elsewhere")
+        self.assertEqual(self.check(elsewhere), (0, ["PASS"]))
+        self.set_facets({"function": "pastry"}, elsewhere)
+        code, lines = self.check(elsewhere)
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ['workflow.json: facet "function" is "pastry", not one of ' + self.FUNCTIONS])
+
+    def test_a_facets_file_that_cant_be_read_fails_the_facet_check(self):
+        for text, why in (("{ half a file", "can't be read"), ("{}", "declares no facets")):
+            with self.subTest(why=why):
+                (self.root / "workflows" / "facets.json").write_text(text, encoding="utf-8")
+                code, lines = self.check()
+                self.assertEqual(code, 1)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertTrue(lines[0].startswith("workflow.json: facets can't be checked: "), lines)
+                self.assertIn(why, lines[0])
+
+    def test_one_workflows_bad_facet_value_leaves_its_sibling_passing(self):
+        other = self.sibling("other-quotes")
+        self.set_facets({"function": "purchasing"}, other)
+        self.assertEqual(self.check(other)[0], 1)
+        self.assertEqual(self.check(), (0, ["PASS"]))
 
     # Arguments
 
