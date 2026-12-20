@@ -71,7 +71,7 @@ hand-off from one approved workflow to the next.
 
 ## Affected Areas
 
-- `workflows/facets.json` (new), [`workflows/README.md`](../../../workflows/README.md)
+- [`workflows/facets.json`](../../../workflows/facets.json) (new), [`workflows/README.md`](../../../workflows/README.md)
 - [`scripts/check_workflow.py`](../../../scripts/check_workflow.py): facets and `next`
 - [`scripts/workflows.py`](../../../scripts/workflows.py): `list --facet`, a new `chain` command
 - [`scripts/workflow_runs.py`](../../../scripts/workflow_runs.py): the hand-off on approval
@@ -92,7 +92,7 @@ hand-off from one approved workflow to the next.
 
 | ID | Pattern | Requirement |
 |---|---|---|
-| REQ-001 | Ubiquitous | The factory shall declare its facets in `workflows/facets.json`: each facet a name, a one-line description, its allowed values each with a one-line description, and whether it is required. |
+| REQ-001 | Ubiquitous | The factory shall declare its facets in [`workflows/facets.json`](../../../workflows/facets.json): each facet a name, a one-line description, its allowed values each with a one-line description, and whether it is required. |
 | REQ-002 | Ubiquitous | The factory shall ship two facets: `function` (the team the work belongs to), required, with the values finance, operations, sales, people, compliance and customer service, and `process` (the kind of work: intake, review, scoring, drafting, reporting), optional. A factory edits the values to its own. |
 | REQ-003 | Ubiquitous | A `workflow.json` shall carry `facets`, an object of facet name to one value. |
 | REQ-004 | Unwanted | If a workflow lacks a required facet, names a facet the factory doesn't declare, or gives a value not on that facet's list, then `check_workflow.py` shall fail naming the workflow, the facet and the allowed values. |
@@ -106,7 +106,7 @@ hand-off from one approved workflow to the next.
 | REQ-014 | Optional | Where the receiving workflow sets `on_handoff` to `start`, a hand-off in chat shall start its run at once; where it is `ask` or absent, the system shall ask the person first. Its own approval still comes before anything leaves it. |
 | REQ-011 | Unwanted | If a run is not approved, or is approved with `--approved no`, then the system shall hand nothing off. |
 | REQ-012 | Event-Driven | When `workflows.py chain <name>` is run, the system shall print the chain through that workflow, each step with its owner, approver and `runs`. |
-| REQ-013 | Ubiquitous | `workflow-updates` and the workflows extension shall leave a factory's own `workflows/facets.json` as it is, and a workflow updated from its source shall keep the factory's facet values where the source's aren't on the factory's lists, naming each. |
+| REQ-013 | Ubiquitous | `workflow-updates` and the workflows extension shall leave a factory's own [`workflows/facets.json`](../../../workflows/facets.json) as it is, and a workflow updated from its source shall keep the factory's facet values where the source's aren't on the factory's lists, naming each. |
 
 ## Acceptance Criteria
 

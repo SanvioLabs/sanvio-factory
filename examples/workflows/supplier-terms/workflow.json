@@ -4,6 +4,7 @@
   "owner": "Maya Okafor, operations lead",
   "status": "draft",
   "runs": ["chat", "loop"],
+  "facets": {"function": "finance", "process": "review"},
   "trigger": "A new or renewed supplier agreement arrives by email",
   "inputs": "inbox/",
   "output": "out/",

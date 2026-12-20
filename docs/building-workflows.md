@@ -150,6 +150,7 @@ you name. Every path is from the workflow's folder.
   "owner": "Operations lead",
   "status": "draft",
   "runs": ["chat", "loop"],
+  "facets": {"function": "finance", "process": "review"},
   "trigger": "A new or renewed supplier agreement arrives",
   "inputs": "inbox/",
   "output": "out/",
@@ -177,6 +178,7 @@ you name. Every path is from the workflow's folder.
 | `name` | Matches the folder name |
 | `status` | `draft` until someone owns it and it has run for real, then `live`, and `retired` when it stops |
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
+| `facets` | An object of facet name to one value, from the facets file's lists (below). Every required facet has a value |
 | `never` | A list; the rest are strings |
 | `sample_inputs` | Optional. A folder inside the workflow that holds the sample inputs instead of `sample/inputs/`, such as `"sample/quotes"` |
 | `sample_outputs` | Optional. A folder inside the workflow that holds the sample outputs instead of `sample/outputs/`. `sample/standard/` stays where it is either way |
@@ -186,6 +188,42 @@ The other keys come from the blueprint. The path keys are `inputs`, `output`,
 `standard`, `skill`, `gate`, `reviewer`, `template` and `blueprint`, and every
 one of them exists. `check-workflow` checks the README exists, not what it
 says.
+
+### Facets
+
+Facets group the workflows, so a factory with many can find the ones for a
+team or a kind of work. The factory declares them in
+[`workflows/facets.json`](../workflows/facets.json): each facet's name maps to a one-line
+`description`, `required` (`true` or `false`; left out, it's optional) and its
+`values`, each value with a one-line description of its own.
+
+```json
+{
+  "function": {
+    "description": "The team the work belongs to",
+    "required": true,
+    "values": {"finance": "Money in and out: invoices, payments, budgets and supplier costs"}
+  }
+}
+```
+
+It ships two. `function`, required, is the team the work belongs to:
+`finance`, `operations`, `sales`, `people`, `compliance` or `customer service`.
+`process`, optional, is the kind of work: `intake`, `review`, `scoring`,
+`drafting` or `reporting`. Edit the file to fit your own teams.
+
+A folder of workflows can hold a `facets.json` of its own. Where it does, that
+file is the one its workflows are checked and filtered against; where it
+doesn't, the factory's [`workflows/facets.json`](../workflows/facets.json) is. `check-workflow` fails a
+workflow with no value for a required facet, a facet the file doesn't
+declare, or a value not on its facet's list, and names the allowed values. Only
+an exact match passes: `Finance` isn't `finance`. It also fails when the
+facets file is missing or can't be read.
+
+`python3 scripts/workflows.py list` shows each workflow's facets in its last
+column, and `--facet function=finance` lists only the workflows with that
+value. Repeat `--facet` to match every pair. A facet or value the file doesn't
+declare stops it with one line, rather than listing nothing.
 
 ### How the parts connect
 

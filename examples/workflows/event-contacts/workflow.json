@@ -4,6 +4,7 @@
   "owner": "Priya, events lead",
   "status": "draft",
   "runs": ["chat"],
+  "facets": {"function": "sales", "process": "intake"},
   "trigger": "Someone at an event sends the assistant a photo of a badge or a business card in a direct message",
   "inputs": "inbox/",
   "output": "out/",
