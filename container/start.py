@@ -346,8 +346,10 @@ class Loops:
                 if self.first is None:
                     self.first = loop
                     if watch and pending and not self.stopping:
-                        print("factory: {}'s loop exited {}, so the others stop at their next step".format(
-                            loop["label"], code), flush=True)
+                        # A loop that ended at FACTORY_FOR's time isn't news: the others end at it too.
+                        if code != 0 or not self.inputs["for"]:
+                            print("factory: {}'s loop exited {}, so the others stop at their next step".format(
+                                loop["label"], code), flush=True)
                         self.stop_all()
             if pending:
                 time.sleep(0.1)

@@ -473,6 +473,22 @@ class SeveralLoops(Harness):
         self.assertEqual(stops, [["stop", "--project", "projects/b"]])
         self.assertIn("projects/a", [line for line in out.splitlines() if line.startswith("factory:")][0])
 
+    def test_loops_ending_at_their_time_say_nothing_about_stopping_the_others(self):
+        # Found in T017: with FACTORY_FOR, the first loop to reach its time isn't news, and the others reach it too.
+        code, out = self.start(FACTORY_MODE="watch", FACTORY_FOR="1m", FACTORY_PROJECTS=self.projects,
+                               STANDIN_LOOP_WAIT=json.dumps({"projects/b": 1}))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("so the others stop", out)
+        self.assertEqual(out.strip().splitlines()[-1],
+                         "factory: watch mode: projects/a exited 0, projects/b exited 0; exit 0")
+
+    def test_a_loop_failing_before_its_time_still_stops_the_others_and_says_so(self):
+        code, out = self.start(FACTORY_MODE="watch", FACTORY_FOR="1m", FACTORY_PROJECTS=self.projects,
+                               STANDIN_LOOP_CODES=json.dumps({"projects/a": 1}),
+                               STANDIN_LOOP_WAIT=json.dumps({"projects/b": 60}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("factory: projects/a's loop exited 1, so the others stop at their next step", out)
+
     def test_in_watch_mode_a_loop_ending_by_itself_is_an_error_unless_it_had_a_time(self):
         code, out = self.start(FACTORY_MODE="watch", FACTORY_PROJECTS=self.projects)
         self.assertEqual(code, 1, out)

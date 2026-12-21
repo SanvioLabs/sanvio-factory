@@ -103,7 +103,7 @@ the task IDs it depends on, and the command that proves it.
   - Depends on: T015
   - Verification: the run's output and exit codes under Verification Evidence
 
-- [ ] T017 Watch mode on macOS with two projects: both loops take issues, `docker stop` ends both at their next step, and a new container picks up from the `/state` volume
+- [x] T017 Watch mode on macOS with two projects: both loops take issues, `docker stop` ends both at their next step, and a new container picks up from the `/state` volume
   - Requirements: US-005, REQ-004, REQ-008, REQ-009, REQ-010
   - Depends on: T016
   - Verification: the run's output under Verification Evidence
@@ -410,6 +410,20 @@ Result:
 Issue #1: TICKETCHECK CONSISTENT, BUILD, tests passed, review PASS, PR #2 opened; 'factory: issue mode, issue #1: projects/test exited 0; exit 0'. Issue #3 (contradictory criteria): TICKETCHECK CONFLICT, BLOCKED ticket-conflict, #3 labelled loop:blocked with a comment, no pull request; 'factory: issue mode, issue #3: projects/test exited 2; exit 2'. The second container used the first one's /state volume and started clean
 ```
 
+### T017
+
+Command:
+
+```
+bash run-t017.sh (macOS, Docker Desktop, sign-ins from Pat's Keychain, never shown)
+```
+
+Result:
+
+```
+Watch mode with projects a and b: both loops took their issue at once and opened factory-container-test PR #5 and factory-container-test-2 PR #2, then went IDLE. docker stop: both 'STOPPED stop file found', the container exited 0 in 56s ('watch mode: projects/a exited 0, projects/b exited 0; exit 0'). A second container on the same volume with FACTORY_FOR=2m: both loops UNTIL, IDLE, END --for 2m reached, exit 0. Each project's loop.log on the volume runs across both containers, and no lock file was left. The stop came while the loops were idle; stopping mid-round is covered by TheStop with a stand-in, not by this run. Found: the second container printed 'projects/a's loop exited 0, so the others stop' when both ended at FACTORY_FOR; now quiet in that case (two SeveralLoops tests)
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -422,17 +436,17 @@ the plan has silently dropped. Cite an ID from another spec as
 | US-002 | T013, T015, T016 | [`container/start.py`](../../../container/start.py) | T016's run | IN PROGRESS |
 | US-003 | T019 | [`container/Dockerfile`](../../../container/Dockerfile) (Codex) | T019's run | NOT STARTED |
 | US-004 | T020 | [`container/git-credential-azure`](../../../container/git-credential-azure), [`container/start.py`](../../../container/start.py) | T020's run | NOT STARTED |
-| US-005 | T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops`, T017's run | IN PROGRESS |
+| US-005 | T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops`, T017's run | PASS |
 | US-006 | T010, T020 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheAzureSignIn`, T020's run | IN PROGRESS |
 | REQ-001 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
 | REQ-002 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
 | REQ-003 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | PASS |
-| REQ-004 | T002, T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone`, `tests.test_container.SeveralLoops` | IN PROGRESS |
+| REQ-004 | T002, T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone`, `tests.test_container.SeveralLoops` | PASS |
 | REQ-005 | T002, T010 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | IN PROGRESS |
 | REQ-006 | T008, T011, T014 | [`container/Dockerfile`](../../../container/Dockerfile) | `tests.test_container.TheImage`, the CI job | IN PROGRESS |
 | REQ-007 | T001 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheInputs` | PASS |
-| REQ-008 | T006, T012, T017 | [`container/start.py`](../../../container/start.py), [`container/compose.yaml`](../../../container/compose.yaml) | `tests.test_container.TheStop`, T017's run | IN PROGRESS |
-| REQ-009 | T003, T012, T017 | [`container/start.py`](../../../container/start.py), [`container/compose.yaml`](../../../container/compose.yaml) | `tests.test_container.TheConfig` | IN PROGRESS |
+| REQ-008 | T006, T012, T017 | [`container/start.py`](../../../container/start.py), [`container/compose.yaml`](../../../container/compose.yaml) | `tests.test_container.TheStop`, T017's run | PASS |
+| REQ-009 | T003, T012, T017 | [`container/start.py`](../../../container/start.py), [`container/compose.yaml`](../../../container/compose.yaml) | `tests.test_container.TheConfig` | PASS |
 | REQ-010 | T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops` | PASS |
 | REQ-011 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
 | REQ-012 | T005 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops` | PASS |
