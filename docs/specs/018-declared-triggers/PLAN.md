@@ -51,14 +51,14 @@ matching the glob that no run has taken, by name, size and modified time.
 
 | File | Change |
 |---|---|
-| `scripts/check_workflow.py` | `triggers` in `KEYS`; its checks (REQ-001 to REQ-005) |
-| `scripts/workflows.py` | `due`, `--dry-run`; `list` shows triggers and last fired |
-| `skills/run-workflow/SKILL.md` | `due` as a way a schedule run starts |
-| `skills/build-workflow/SKILL.md` | asks when a scheduled workflow runs, and writes `triggers` |
-| `docs/building-workflows.md` | the `triggers` row and forms, and the one cron and launchd line |
-| `examples/workflows/supplier-setup/workflow.json` | an `inbox` trigger and `schedule` in `runs`, for AC-004 |
-| `tests/test_check_workflow.py`, `tests/test_workflows_script.py` | the tests |
-| `CHANGELOG.md` | one entry per phase |
+| [`scripts/check_workflow.py`](../../../scripts/check_workflow.py) | `triggers` in `KEYS`; its checks (REQ-001 to REQ-005) |
+| [`scripts/workflows.py`](../../../scripts/workflows.py) | `due`, `--dry-run`; `list` shows triggers and last fired |
+| [`skills/run-workflow/SKILL.md`](../../../skills/run-workflow/SKILL.md) | `due` as a way a schedule run starts |
+| [`skills/build-workflow/SKILL.md`](../../../skills/build-workflow/SKILL.md) | asks when a scheduled workflow runs, and writes `triggers` |
+| [`docs/building-workflows.md`](../../building-workflows.md) | the `triggers` row and forms, and the one cron and launchd line |
+| [`examples/workflows/supplier-setup/workflow.json`](../../../examples/workflows/supplier-setup/workflow.json) | an `inbox` trigger and `schedule` in `runs`, for AC-004 |
+| [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py), [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) | the tests |
+| [`CHANGELOG.md`](../../../CHANGELOG.md) | one entry per phase |
 
 ## Data Model Changes
 

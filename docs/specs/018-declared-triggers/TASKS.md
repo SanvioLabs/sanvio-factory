@@ -50,7 +50,7 @@ it depends on, and the command that proves it. Test first in every task.
   - Requirements: AC-004
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_example_workflows`
-- [ ] T008 `run-workflow` and `build-workflow` skills, and `docs/building-workflows.md` with the forms and the one cron and launchd line
+- [ ] T008 `run-workflow` and `build-workflow` skills, and [`docs/building-workflows.md`](../../building-workflows.md) with the forms and the one cron and launchd line
   - Requirements: REQ-001, REQ-006
   - Depends on: T005
   - Verification: `python3 -m unittest tests.test_skills tests.test_link_files`
