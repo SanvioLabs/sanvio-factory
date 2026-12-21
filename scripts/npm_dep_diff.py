@@ -18,7 +18,6 @@ Standard library only, so a project copies this one file.
 import argparse
 import json
 import os
-import posixpath
 import re
 import sys
 import unicodedata
@@ -67,8 +66,7 @@ HTTP = re.compile(r"^https?:", re.I)
 HTTP_WELL_FORMED = re.compile(r"^https?://[^/]", re.I)
 DOT_SEGMENT = re.compile(r"/(?:\.|%2e){1,2}(?:[/?#]|$)", re.I)
 ESCAPED_SCOPE = re.compile(r"/(@[^/%]+)%2f", re.I)
-PLAIN = re.compile(r"^(?:git\+)?(?:http|git|ftp)://", re.I)  # no encryption
-COMMIT = re.compile(r"^[0-9a-f]{40,64}\Z", re.I)
+ARCHIVE = re.compile(r"\.(?:tgz|tar\.gz|tar)$", re.I)  # npm takes a bare express.tgz for a file
 LOCAL = re.compile(r"^(?:file:|link:|\.{1,2}(?:/|$)|/|~/)", re.I)
 # user/repo, npm's shorthand for a GitHub repository. No semver range has a /.
 GITHUB_SHORTHAND = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
@@ -88,7 +86,8 @@ ENTRY_KEYS = frozenset("""
     bundleDependencies bundledDependencies acceptDependencies
 """.split())
 PACKAGE_NAME = re.compile(r"^(?:@[a-z0-9~_.-]+/)?[a-z0-9~_.-]+\Z", re.I)
-VERSION = re.compile(r"^([0-9]{1,16})\.([0-9]{1,16})\.([0-9]{1,16})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\Z")
+BUILD = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+VERSION = re.compile(r"^(?=.{1,200}\Z)([0-9]{1,15})\.([0-9]{1,15})\.([0-9]{1,15})(?:-(" + BUILD + r"))?(?:\+" + BUILD + r")?\Z")
 # What JavaScript's trim() takes off. Python's strip() takes off more, and a setting npm no longer knows would
 # look unchanged.
 JS_SPACE = "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(map(chr, range(0x2000, 0x200b)))
@@ -458,17 +457,20 @@ def source_of(entry, name, mirrors):
 
 
 def spec_taken_from(spec):
-    """Where a package.json spec takes its package from when that isn't a registry. None for a version, a range or
-    a tag, which never hold a slash, a colon or a backslash, and for an npm: alias."""
+    """Where a spec takes its package from when that isn't a registry. None for a version, a range or a tag, which
+    never hold a slash, a colon or a backslash, and for an npm: alias. Two ways of writing one source aren't matched
+    up anywhere: a new spec like this is always reported, as it's written."""
     text = spec.strip()
     if text.startswith("npm:"):
         return None
-    if LOCAL.match(text):
+    if LOCAL.match(text) or text.startswith("."):
         return "a local path"
     if GITHUB_SHORTHAND.match(text) or GIT_SOURCE.match(text) or GIT_SUFFIX.search(text):
         return "git"
     if HTTP.match(text):
         return "a tarball URL"
+    if ARCHIVE.search(text):
+        return "a local path"
     if any(ch in text for ch in "/:\\"):
         return "somewhere other than a registry"
     return None
@@ -484,51 +486,13 @@ def alias_of(spec):
     return target if cut == -1 else target[:cut]
 
 
-HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org", "gist": "gist.github.com"}
-
-
-def place(source):
-    """The host and path a source names, however it's written: github:a/b, a/b and
-    git+ssh://git@github.com/a/b.git#1234 are all github.com/a/b. One without encryption is another place."""
-    text = source.strip().split("#", 1)[0]
-    plain = "unencrypted " if PLAIN.match(text) else ""
-    if GITHUB_SHORTHAND.match(text) and not LOCAL.match(text):
-        text = "github:" + text
-    host, _colon, rest = text.partition(":")
-    if host.lower() in HOSTS:
-        text = HOSTS[host.lower()] + "/" + rest.rsplit("@", 1)[-1].strip("/")
-    else:
-        text = re.sub(r"^(?:git\+)?[a-z]+://", "", canonical(re.sub(r"^git\+", "", text, flags=re.I)), flags=re.I)
-        text = re.sub(r"^[^/@]*@", "", text)
-        text = re.sub(r"^([^/:]+):(?![0-9]+/)", r"\1/", text)  # git@host:a/b
-    return plain + re.sub(r"\.git\Z", "", text)
-
-
-def after_hash(source):
-    """What a source has after its #: a commit, a branch or tag, or semver:<range>."""
-    return source.strip().partition("#")[2]
-
-
-def folder(spec, start=""):
-    """The path a file: or link: spec names, going from the folder that asks for it."""
-    return posixpath.normpath(posixpath.join(start, re.sub(r"^(?:file:|link:)(?://(?=/))?", "", spec.strip(), flags=re.I)))
-
-
-def same_source(spec, said):
-    """Whether a package.json spec is a source a lockfile finding already gave, down to the commit."""
-    if LOCAL.match(spec.strip()):
-        return folder(spec) in [folder(text) for text in said]
-    return alias_of(spec) in said or not odd(spec.strip()) and any(
-        place(spec) == place(text) and after_hash(spec).lower() in ("", after_hash(text).lower()) for text in said)
-
-
 # npm's version ranges.
 
-NUMBER = r"(0|[1-9][0-9]{0,15})"
+NUMBER = r"(0|[1-9][0-9]{0,14})"
 WORD = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 # Only a well-formed part. npm reads some of what's left in ways of its own, so that counts as unread.
-PART = re.compile(r"^(\^|~>?|>=|<=|>|<|=)?v?(?:[xX*]|" + NUMBER + r"(?:\.(?:[xX*](?:\.[xX*])?|" + NUMBER + r"(?:\.(?:[xX*]|"
-                  + NUMBER + "(?:-(" + WORD + r"(?:\." + WORD + r")*))?(?:\+[0-9A-Za-z.-]+)?))?))?)\Z")
+PART = re.compile(r"^(?=.{1,100}\Z)(\^|~>?|>=|<=|>|<|=)?v?(?:[xX*]|" + NUMBER + r"(?:\.(?:[xX*](?:\.[xX*])?|" + NUMBER + r"(?:\.(?:[xX*]|"
+                  + NUMBER + "(?:-(" + WORD + r"(?:\." + WORD + r")*))?(?:\+" + BUILD + r")?))?))?)\Z")
 # A tag, such as latest: one word npm can't take for a version.
 TAG = re.compile(r"^(?![vV]*(?:[0-9xX]|\Z))[A-Za-z][A-Za-z0-9._-]*\Z")
 LOWEST = ((0, 0, ""),)  # the prerelease that sorts before every other: 2.0.0-0
@@ -576,6 +540,8 @@ def bounds(part):
 
 def fits(version, spec):
     """Whether npm takes this version for this range. None when no well-formed part of it does, and some of it isn't."""
+    if not re.match(r"[ -~]*\Z", spec) or re.search("[0-9]{16}", spec):
+        return None  # what counts as a space isn't the same here as in npm, and npm refuses a number this long
     match = VERSION.match(version)
     options, unread = [], False
     for option in spec.split("||"):
@@ -585,8 +551,10 @@ def fits(version, spec):
             unread = True
         else:
             options.append([bound for part in parts for bound in part])
-    if spec.strip() in ("", "*"):
+    if spec in ("", "*"):
         return True
+    if [] in options:
+        options = [[]]  # as npm has it, a range with a * in it is only the *
     if not match:
         return None if unread else False
     have = (tuple(int(n) for n in match.groups()[:3]), prerelease(match.group(4)))
@@ -714,29 +682,33 @@ def declared(entry):
 
 
 def compare_declared(base, head, via, findings):
-    """A published version's dependencies never change, so a lockfile that says they did was edited."""
+    """A published version's dependencies never change, so a lockfile that says they did was edited. A local
+    folder's can, and so can a git package's from one commit to another."""
     if not compared(base, head):
         return
+
+    def published(name, path, entry):
+        source = text_field(entry, "resolved")
+        return (name, text_field(entry, "name") or name, version_of((path, entry)), source if GIT_SOURCE.match(source) else "")
     old = {}
     for name, copies in index(base["packages"]).items():
         for path, entry in copies:
-            old.setdefault((name, text_field(entry, "name"), version_of((path, entry))), []).append(declared(entry))
+            old.setdefault(published(name, path, entry), []).append(declared(entry))
     found = {}
     for name, copies in index(head["packages"]).items():
         for path, entry in copies:
-            before, now = old.get((name, text_field(entry, "name"), version_of((path, entry)))), declared(entry)
-            if before and now not in before:
-                changes = ["{} {} is {}, was {}".format(key[0], key[1], now.get(key, "gone"), before[0].get(key, "not there"))
+            before, now = old.get(published(name, path, entry)), declared(entry)
+            if before and now not in before and not LOCAL.match(text_field(entry, "resolved")):
+                changes = ["{} {} is {}, was {}".format(key[0], key[1], redact(now.get(key, "gone")),
+                                                        redact(before[0].get(key, "not there")))
                            for key in sorted(set(now) | set(before[0])) if now.get(key) != before[0].get(key)]
-                shown = "; ".join(changes[:VIA_SHOWN]) + (
-                    " and {} more".format(len(changes) - VIA_SHOWN) if len(changes) > VIA_SHOWN else "")
-                found.setdefault((name, version_of((path, entry)), shown), []).append(path)
+                found.setdefault((name, version_of((path, entry)), "; ".join(changes)), []).append(path)
     for (name, version, shown), paths in sorted(found.items()):
         findings.add("NPM-SOURCE-UNEXPECTED", name, "it's still {}, and what it needs changed: {}", version, shown,
                      via=via["head"].of(paths))
 
 
-def compare_entries(base, head, via, findings, flagged):
+def compare_entries(base, head, via, findings):
     if not compared(base, head):
         return
     old = {(path, problem) for path, entry in (base["packages"] or {}).items()
@@ -745,39 +717,27 @@ def compare_entries(base, head, via, findings, flagged):
         for template, value in entry_problems(path, entry):
             if (path, (template, value)) not in old:
                 name = installed_name(path) or path or head["lock_name"]
-                flagged.setdefault(name, set())
                 findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
                              value, via=via["head"].of([path]))
 
 
-def satisfied(packages, path, found, needed, spec):
-    """Whether npm would leave the copy it found in place for what the package at `path` asks for, going by its own
-    rule (dep-valid.js). Where that takes a source on trust, this doesn't: an alias has to be of the same package."""
-    copy = packages[found]
-    local, source = installed_name(found) is None or is_link(copy), text_field(copy, "resolved")
-    if LOCAL.match(spec.strip()):
-        have = found if installed_name(found) is None else source if is_link(copy) or LOCAL.match(source) else None
-        return have is not None and folder(have) == folder(spec, path)
-    if spec_taken_from(spec):
-        commit = after_hash(spec)
-        if commit.startswith("semver:"):
-            if fits(text_field(copy, "version"), commit[len("semver:"):]) is not True:
-                return False
-        if not COMMIT.match(commit):
-            spec = spec.strip().partition("#")[0]  # a branch or a tag: the lockfile has the commit it was at
-        return not local and same_source(spec, [source])
+def satisfied(copy, needed, spec):
+    """Whether npm would leave this copy in place for a version, a range, a tag or an alias, going by its own rule
+    (dep-valid.js). Where that takes a source on trust, this doesn't: an alias has to be of the same package."""
     alias = alias_of(spec)
-    if alias:
-        if alias != (text_field(copy, "name") or needed):
+    if alias is not None:
+        if alias != (text_field(copy, "name") or needed) or spec != spec.strip():
             return False
-        spec = spec.strip()[len("npm:" + alias):].lstrip("@")
+        spec = spec[len("npm:" + alias):][1:]
+        if spec_taken_from(spec) or alias_of(spec) is not None:
+            return False
     fit = fits(text_field(copy, "version"), spec)
-    return bool(TAG.match(spec.strip()) and HTTP.match(source)) if fit is None else fit
+    return bool(TAG.match(spec) and HTTP.match(text_field(copy, "resolved"))) if fit is None else fit
 
 
 def unmet_needs(packages, steps):
-    """[(who needs it, its name, the spec, what the lockfile has)] for each dependency npm would fetch, the
-    project's own first. It yields as it goes, so running out of steps keeps what was found."""
+    """[(who needs it, its name, the spec, what the lockfile has)] for each dependency npm would fetch, or that isn't
+    from a registry, the project's own first. It yields as it goes, so running out of steps keeps what was found."""
     for path in sorted(packages, key=lambda path: (installed_name(path) is not None, path)):
         entry, name = packages[path], installed_name(path)
         if name is None and path.startswith("../"):
@@ -795,8 +755,10 @@ def unmet_needs(packages, steps):
             if found is None:
                 if section != "peerDependencies" or not isinstance(meta, dict) or meta.get("optional") is not True:
                     yield who, needed, spec, None
-            elif not satisfied(packages, path, found, needed, spec):
-                copy = packages[found]
+                continue
+            steps.take(len(spec) // 200)
+            copy = packages[found]
+            if spec_taken_from(spec) or not satisfied(copy, needed, spec):
                 yield who, needed, spec, (text_field(copy, "name") or needed) + " " + (
                     text_field(copy, "version") or "with no version")
 
@@ -817,8 +779,12 @@ def compare_needs(base, head, findings):
             findings.add("NPM-INPUT-ERROR", label, "{} is too large to check that everything needed is in it", label)
         return found
 
+    # What compare_specs reports from package.json isn't said again.
+    said = new_specs(base, head)
     grouped = {}
     for who, needed, spec, has in collect(head) - collect(base):
+        if has and who == "the project" and spec_taken_from(spec) and (needed, spec) in said:
+            continue
         grouped.setdefault((needed, spec, has or ""), []).append(who)
     for (needed, spec, has), who in sorted(grouped.items()):
         names = ", ".join(sorted(who)[:VIA_SHOWN]) + (
@@ -827,7 +793,7 @@ def compare_needs(base, head, findings):
             findings.add("NPM-LOCK-INCOMPLETE", needed, "{} is needed by {}, and the lockfile has no copy of it",
                          spec, names)
         elif spec_taken_from(spec):
-            findings.add("NPM-GIT-OR-URL", needed, "{} asks for it from {}: {}, and the lockfile's copy isn't from there",
+            findings.add("NPM-GIT-OR-URL", needed, "{} asks for it from {}: {}",
                          names, spec_taken_from(spec), spec)
         else:
             findings.add("NPM-LOCK-INCOMPLETE", needed, "{} is needed by {}, and the lockfile's copy is {}", spec,
@@ -855,7 +821,7 @@ def compare_packages(base, head, via, findings):
 KINDS = {"git": "git", "url": "a tarball URL", "local": "a local file"}
 
 
-def compare_sources(base, head, mirrors, via, findings, flagged):
+def compare_sources(base, head, mirrors, via, findings):
     """Where each package comes from. Every copy is looked at and every difference said, so one copy can't stand in
     front of another."""
     if not compared(base, head):
@@ -892,7 +858,6 @@ def compare_sources(base, head, mirrors, via, findings, flagged):
         old_registries = {key[3] for key in was if key[2] in ("registry", "other")}
 
         def say(rule, paths, template, *values):
-            flagged.setdefault(name, set()).update(values)
             findings.add(rule, name, template, *values, via=via["head"].of(paths))
 
         for key in sorted(set(now) - set(was)):
@@ -922,7 +887,8 @@ def compare_sources(base, head, mirrors, via, findings, flagged):
         # Another version, another registry.
         moved = {key: paths for key, paths in now.items() if key[0] not in old_versions
                  and key[2] in ("registry", "other") and key[3] not in old_registries}
-        if was and moved:
+        unsaid = {key[2] for key in was} == {"none"} and {key[2] for key in moved} == {"registry"}
+        if was and moved and not unsaid:
             say("NPM-SOURCE-CHANGED", [path for found in moved.values() for path in found], "now from {}, was {}",
                 ", ".join(sorted({key[3] for key in moved})), ", ".join(sorted(old_registries)) or "no registry")
         for version in sorted({version_of(copy) for copy in old.get(name, [])}):
@@ -955,7 +921,7 @@ def compare_aliases(base, head, via, findings, flagged):
         findings.add("NPM-ALIAS", name, "installs {} under this name", real, via=via["head"].of(now[(name, real)]))
 
 
-def compare_links(base, head, findings, flagged):
+def compare_links(base, head, findings):
     if not compared(base, head):
         return
     old, was, now = index(base["packages"]), links(base["packages"]), links(head["packages"])
@@ -963,17 +929,19 @@ def compare_links(base, head, findings, flagged):
         if was.get(path) == now[path]:
             continue
         name = installed_name(path) or path
-        flagged.setdefault(name, set()).add(now[path])
         if path in was:
             findings.add("NPM-LINK", name, "now links to the local folder {}, was {}", now[path], was[path])
         elif name in old:
             findings.add("NPM-LINK", name, "was an installed package, and now links to the local folder {}", now[path])
         else:
-            findings.add("NPM-LINK", name, "links to the local folder {}", now[path])
+            findings.add("NPM-LINK", name, "links to the local folder {}, which the lockfile lists as {}", now[path],
+                         text_field(head["packages"].get(now[path]) or {}, "version") or "having no version")
+    new_links = {now[path] for path in now if path not in was and installed_name(path) not in old}
     # npm goes by the version in the folder's own package.json, so the lockfile's can say what isn't so.
     for path, entry in sorted(head["packages"].items()):
         version, before = text_field(entry, "version"), text_field((base["packages"] or {}).get(path) or {}, "version")
-        if path and installed_name(path) is None and version != before:
+        if path and installed_name(path) is None and version != before and (
+                path in (base["packages"] or {}) or path not in new_links):
             findings.add("NPM-LINK", path, "the lockfile now lists this local folder as {}, was {}",
                          version or "having no version", before or "without one")
     # Two paths can lead to one folder, and npm keeps the entry it reads last.
@@ -983,22 +951,28 @@ def compare_links(base, head, findings, flagged):
         findings.add("NPM-LINK", path, "the lockfile now has entries for {}, which is outside the project", path)
 
 
+def new_specs(base, head):
+    """{(name, spec): section} for what package.json asks for now and didn't before."""
+    if "error" in (base["manifest_status"], head["manifest_status"]):
+        return {}
+    old = {(name, spec) for (_section, name), spec in specs(base["manifest"]).items()}
+    return {(name, spec): section for (section, name), spec in sorted(specs(head["manifest"]).items(), reverse=True)
+            if (name, spec) not in old}
+
+
 def compare_specs(base, head, findings, flagged):
-    """package.json's own specs, whether or not there's a lockfile. A package its lockfile entry already flagged
-    with the same source isn't listed twice."""
+    """package.json's own specs, whether or not there's a lockfile. An alias the lockfile already gave isn't listed
+    twice."""
     if "error" in (base["manifest_status"], head["manifest_status"]):
         return
     for section in sorted(set(odd_sections(head["manifest"])) - set(odd_sections(base["manifest"]))):
         findings.add("NPM-SOURCE-UNEXPECTED", "package.json", "its {} aren't names with a version each", section)
-    old = {(name, spec) for (_section, name), spec in specs(base["manifest"]).items()}
-    for (section, name), spec in sorted(specs(head["manifest"]).items()):
-        if (name, spec) in old or same_source(spec, flagged.get(name, ())):
-            continue
+    for (name, spec), section in sorted(new_specs(base, head).items()):
         kind, real = spec_taken_from(spec), alias_of(spec)
         if kind:
             findings.add("NPM-GIT-OR-URL", name, "{} in package.json takes it from {}: {}", section, kind,
                          canonical(spec.strip()))
-        elif real and real != name:
+        elif real and real != name and real not in flagged.get(name, ()):
             findings.add("NPM-ALIAS", name, "{} in package.json installs {} under this name", section, real)
 
 
@@ -1202,16 +1176,16 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
                                        read_json, head_dir, CONFIG, "head/" + CONFIG, findings)
     mirrors = attempt("reading the approved mirrors", [], mirrors_from, base_config, "base/" + CONFIG, findings)
     via = {"base": Via(base, findings), "head": Via(head, findings)}
-    flagged = {}  # {name: the sources its findings gave}
+    flagged = {}  # {name: the packages its aliases were reported for}
     findings.same = attempt("comparing the files", False, lambda: None not in (base["raw"], head["raw"]) and
                             base["raw"] == head["raw"] and base_config == head_config)
     attempt("comparing the advisories", None, compare_osv, base, head, osv_base, osv_head, via, findings)
     attempt("comparing the lockfiles", None, compare_lockfiles, base, head, findings)
-    attempt("comparing the lockfile entries", None, compare_entries, base, head, via, findings, flagged)
+    attempt("comparing the lockfile entries", None, compare_entries, base, head, via, findings)
     attempt("comparing what each version needs", None, compare_declared, base, head, via, findings)
-    attempt("comparing the sources", None, compare_sources, base, head, mirrors, via, findings, flagged)
+    attempt("comparing the sources", None, compare_sources, base, head, mirrors, via, findings)
     attempt("comparing the aliases", None, compare_aliases, base, head, via, findings, flagged)
-    attempt("comparing the links", None, compare_links, base, head, findings, flagged)
+    attempt("comparing the links", None, compare_links, base, head, findings)
     attempt("comparing package.json", None, compare_specs, base, head, findings, flagged)
     attempt("comparing .npmrc", None, compare_npmrc, base, head, findings)
     attempt("comparing the registry settings", None, compare_registry_config, base, head,

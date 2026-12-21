@@ -74,10 +74,10 @@ finding is about.
 | `NPM-OSV-NEW` | osv-scanner reports an advisory on the head lockfile that it doesn't report on the base, matched by package and by advisory ID or any alias. A `MAL-` advisory says "malicious-package advisory" |
 | `NPM-INPUT-ERROR` | Something that couldn't be read as npm would read it: invalid JSON, a symlink (never followed), a missing osv-scanner output because the scan failed, a key written twice, or a lockfile too large to check in full. What needed it is skipped or can't be trusted, and the finding says which file it was |
 | `NPM-LOCK-UNSUPPORTED` | A lockfile that isn't `lockfileVersion` 2 or 3. Its packages aren't compared rather than guessed at. `npm install --lockfile-version 3` rewrites one, unless it's version 4, which npm 12 needs for a project with patches or package extensions |
-| `NPM-SOURCE-UNEXPECTED` | A new or changed lockfile entry whose URL isn't the tarball of the package and version it's listed as, is on a registry nobody approved, or is spelled so that tools can read it differently (a backslash, a `..`, a character that isn't ASCII). Also an entry npm wouldn't have written: a key it doesn't use (`_resolved`, `Version`), a version that isn't one, a path or a name that isn't a package's. Also a package still on the same version whose list of what it needs changed: a published version's never does, so someone edited the lockfile |
-| `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't already take from the same place, down to the commit. A git package can get two lines: the branch or tag `package.json` names, and the commit the lockfile has. Also an installed package that now asks for one of its own dependencies from git or a URL |
+| `NPM-SOURCE-UNEXPECTED` | A new or changed lockfile entry whose URL isn't the tarball of the package and version it's listed as, is on a registry nobody approved, or is spelled so that tools can read it differently (a backslash, a `..`, a character that isn't ASCII). Also an entry npm wouldn't have written: a key it doesn't use (`_resolved`, `Version`), a version that isn't one, a path or a name that isn't a package's. Also a package still on the same version whose list of what it needs changed: a published version's never does, so check why |
+| `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't. It usually gets two lines: what `package.json` asks for, and where the lockfile says the copy came from. Check they're the same place, since this check never decides that for you. Also a workspace or an installed package that now asks for a dependency from one of these |
 | `NPM-SOURCE-CHANGED` | A package on the same version whose resolved URL changed or went away, or one moved to another version and to another registry |
-| `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away |
+| `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away. An old lockfile's SHA-1 hashes becoming SHA-512 is one too |
 | `NPM-ALIAS` | A package now installed under another package's name, with the real one's name (`"lodash": "npm:other@1"`) |
 | `NPM-LINK` | A name that now links to a local folder, or to another one than before. A new workspace is one too. So is a local folder the lockfile lists at a new version, since npm goes by the folder's own `package.json`: check the two match. So is a new entry for a folder outside the project (`../`), which can replace one inside it |
 | `NPM-REGISTRY-CONFIG` | A setting added, removed, changed or reordered in `.npmrc`, a registry changed in `publishConfig` in `package.json`, or the mirror list in `.npm-dep-diff.json` changed. An `.npmrc` value is never shown, since it can be a token, and a setting this check doesn't know is named by its line number |
@@ -176,7 +176,8 @@ block or approve on it alone.
   is a `.npmrc` anywhere but the root.
 - **A workspace's own `package.json`** isn't compared with the lockfile. What
   the lockfile says the workspace installs is, so a workspace change nobody
-  ran `npm install` for isn't reported.
+  ran `npm install` for isn't reported. npm still acts on it, `npm ci`
+  included, so read any workspace `package.json` in the diff.
 - **`overrides`, `allowScripts` and `workspaces` in `package.json`** aren't
   reported. When one is all that changed, the summary says the files changed
   and to read the diff.
