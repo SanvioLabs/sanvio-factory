@@ -676,7 +676,7 @@ def entry_problems(path, entry):
         if version and not VERSION.match(version):
             yield "its version is {}, which isn't one", version
         elif not version and not entry.get("resolved"):
-            yield "it has no version and no source{}", ""
+            yield "{} has no version and no source", path
 
 
 def declared(entry):
@@ -717,6 +717,17 @@ def compare_declared(base, head, via, findings):
                      via=via["head"].of(paths))
 
 
+UNLINKED = "nothing in the lockfile links to {}"
+
+
+def left_behind(base, head):
+    """The folders of removed workspaces. npm before version 12 keeps their entries, marked extraneous. One that asks
+    for anything the base's entry didn't isn't taken for one."""
+    old, linked = base["packages"] or {}, set(links(head["packages"]).values())
+    return {path for path, entry in head["packages"].items() if path and installed_name(path) is None
+            and entry.get("extraneous") is True and path not in linked and path in old and declared(entry) == declared(old[path])}
+
+
 def problems(packages, steps):
     """(path, what's wrong, a value) for each entry npm wouldn't write, on its own or where it sits. Where npm looks
     for a copy depends on the folders in the lockfile and on their order, so a layout of another kind is reported."""
@@ -728,7 +739,7 @@ def problems(packages, steps):
         for template, value in entry_problems(path, entry):
             yield path, template, value
         if path in folders and path not in linked:
-            yield path, "nothing in the lockfile links to this folder{}", ""
+            yield path, UNLINKED, path
         inside, installed, _name = path.rpartition("/node_modules/")
         if installed and (inside not in packages or is_link(packages[inside])):
             yield path, "it's inside {}, which the lockfile has no folder for", inside
@@ -759,9 +770,14 @@ def compare_entries(base, head, via, findings):
             label = tree["side"] + "/" + tree["lock_name"]
             findings.add("NPM-INPUT-ERROR", label, "{} is too large to check that npm wrote every entry", label)
         return found
-    old = set(collect(base))
+    old, removed = set(collect(base)), left_behind(base, head)
     for path, template, value in collect(head):
-        if (path, template, value) not in old:
+        if (path, template, value) in old:
+            continue
+        if template == UNLINKED and path in removed:
+            findings.add("NPM-LINK", path, "nothing links to this local folder any more, and npm before version 12 "
+                         "leaves its entry behind")
+        else:
             name = installed_name(path) or path or head["lock_name"]
             findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
                          value, via=via["head"].of([path]))
@@ -792,10 +808,14 @@ def unmet_needs(packages, steps):
         # What an installed package bundles comes in its own tarball, so npm doesn't look for it.
         inside = entry.get("bundleDependencies") if name else None
         metas = entry.get("peerDependenciesMeta")
-        for (section, needed), spec in sorted(specs(entry).items()):
+        wanted = specs(entry)
+        for (section, needed), spec in sorted(wanted.items()):
             meta = metas.get(needed) if isinstance(metas, dict) else None
             if isinstance(inside, list) and needed in inside:
                 continue
+            if name and section == "peerDependencies" and any(
+                    (other, needed) in wanted for other in ("dependencies", "optionalDependencies")):
+                continue  # npm goes by the other section
             steps.take_path(path)
             found = resolve(packages, path, needed)
             if found is None:
@@ -830,9 +850,11 @@ def compare_needs(base, head, findings):
         return found
 
     # What compare_specs reports from package.json isn't said again.
-    said = new_specs(base, head)
+    said, removed = new_specs(base, head), left_behind(base, head)
     grouped = {}
     for who, needed, spec, has in collect(head) - collect(base):
+        if who in removed:
+            continue
         if has and who == "the project" and spec_taken_from(spec) and (needed, spec) in said:
             continue
         grouped.setdefault((needed, spec, has or ""), []).append(who)

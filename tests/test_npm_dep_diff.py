@@ -532,6 +532,39 @@ class HidingAChange(Case):
             packages.update({"node_modules/a/node_modules/b": {"resolved": "b", "link": True}, "b": {"version": "1.0.0"}})
             self.assertEqual(len(list(diff.unmet_needs(packages, diff.Steps()))), count, section)
 
+    def test_a_peer_thats_also_a_dependency_is_the_dependency(self):
+        # As ajv-formats and vitest have it, with a nested copy of their own.
+        for section, count in (("dependencies", 0), ("optionalDependencies", 0), ("devDependencies", 1)):
+            packages = {"node_modules/a": {"version": "1.0.0", "peerDependencies": {"b": "^9.0.0"}, section: {"b": "^1.0.0"}},
+                        "node_modules/a/node_modules/b": pkg("b", "1.0.0")}
+            self.assertEqual(len([spec for _w, _n, spec, _h in diff.unmet_needs(packages, diff.Steps()) if spec == "^9.0.0"]),
+                             count, section)
+        project = {"": {"peerDependencies": {"b": "^9.0.0"}, "dependencies": {"b": "^1.0.0"}}, "node_modules/b": pkg("b", "1.0.0")}
+        self.assertEqual(len(list(diff.unmet_needs(project, diff.Steps()))), 1)
+
+    def test_a_workspace_the_pull_request_removes(self):
+        def removed(**entry):
+            self.setUp()
+            sides = [tree(), tree()]
+            base, head = (side["package-lock.json"]["packages"] for side in sides)
+            web = {"version": "1.0.0", "dependencies": {"accepts": "^2.0.0"}}
+            base.update({"packages/web": web, "node_modules/web": {"resolved": "packages/web", "link": True},
+                         "packages/web/node_modules/accepts": pkg("accepts", "2.0.0")})
+            head.update({"packages/web": dict(web, **entry)})
+            report, _ = self.compare(*sides)
+            return [(f["rule"], f["package"]) for f in report["findings"] if f["rule"] != "NPM-VERSION"]
+        self.assertEqual(removed(extraneous=True), [("NPM-LINK", "packages/web")])
+        odd = [("NPM-SOURCE-UNEXPECTED", "packages/web"), ("NPM-LOCK-INCOMPLETE", "accepts")]
+        self.assertEqual(removed(), odd)
+        self.assertEqual(removed(extraneous="yes"), odd)
+        # One that's still linked is still installed for, whatever its entry says.
+        packages = {"packages/web": {"extraneous": True}, "node_modules/web": {"resolved": "packages/web", "link": True}}
+        side = {"packages": packages}
+        self.assertEqual(diff.left_behind(side, side), set())
+        self.assertEqual(diff.left_behind(side, {"packages": {"packages/web": {"extraneous": True}}}), {"packages/web"})
+        # One that asks for something else isn't what npm left behind.
+        self.assertEqual(removed(extraneous=True, dependencies={"accepts": "^3.0.0"}), odd)
+
     def test_a_workspace_inside_another_ones_folder(self):
         packages = {"": {}, "packages/a": {}, "packages/a/lib/b": {"dependencies": {"x": "^1.0.0"}},
                     "packages/a/node_modules/x": pkg("x", "2.0.0"), "node_modules/x": pkg("x", "1.0.0")}
@@ -832,7 +865,7 @@ class HidingAChange(Case):
                                                           ("pack", "it's listed after packages/web/node_modules/x")])
 
     def test_a_folder_nothing_links_to(self):
-        self.assertEqual(self.layout("pack", "pack/node_modules/x"), [("pack", "nothing in the lockfile links to this folder")])
+        self.assertEqual(self.layout("pack", "pack/node_modules/x"), [("pack", "nothing in the lockfile links to pack")])
 
     def test_a_package_listed_before_the_folder_its_inside(self):
         self.assertEqual(self.layout("a/node_modules/x", "a", links=("a",))[0],
