@@ -50,7 +50,7 @@ Then set the settings and the sign-ins in the shell that starts it, and pick a m
 | Mode | Command | What it does | Exits with |
 |---|---|---|---|
 | watch | `docker compose up -d` | Works every labelled issue, then keeps polling for new ones, until stopped or until `FACTORY_FOR` runs out | 0 when stopped or when `FACTORY_FOR` ends; 1 if a loop ends with nothing asking it to |
-| once | `docker compose run --rm -e FACTORY_MODE=once factory` | Works the issues labelled now, then exits | 0, or the first loop's non-zero code |
+| once | `docker compose run --rm -e FACTORY_MODE=once factory` | Works the issues labelled now, then exits | 0 when the pass finished, even if it blocked an issue; the first loop's non-zero code if one failed. For a code per issue, use issue mode |
 | issue | `docker compose run --rm -e FACTORY_MODE=issue -e FACTORY_ISSUE=12 factory` | Works issue 12 alone, then exits | 0 a pull request, 2 blocked, 3 over budget, 1 anything else |
 
 The settings:

@@ -108,7 +108,7 @@ the task IDs it depends on, and the command that proves it.
   - Depends on: T016
   - Verification: the run's output under Verification Evidence
 
-- [ ] T018 On Windows 10 with Docker Desktop, with nothing mounted from the Windows file system but `/config`, `once` mode against a test repository ends with exit 0
+- [x] T018 On Windows 10 with Docker Desktop, with nothing mounted from the Windows file system but `/config`, `once` mode against a test repository ends with exit 0
   - Requirements: AC-004, US-001, FS-001
   - Depends on: T016
   - Verification: the run's output under Verification Evidence
@@ -424,6 +424,20 @@ Result:
 Watch mode with projects a and b: both loops took their issue at once and opened factory-container-test PR #5 and factory-container-test-2 PR #2, then went IDLE. docker stop: both 'STOPPED stop file found', the container exited 0 in 56s ('watch mode: projects/a exited 0, projects/b exited 0; exit 0'). A second container on the same volume with FACTORY_FOR=2m: both loops UNTIL, IDLE, END --for 2m reached, exit 0. Each project's loop.log on the volume runs across both containers, and no lock file was left. The stop came while the loops were idle; stopping mid-round is covered by TheStop with a stand-in, not by this run. Found: the second container printed 'projects/a's loop exited 0, so the others stop' when both ended at FACTORY_FOR; now quiet in that case (two SeveralLoops tests)
 ```
 
+### T018
+
+Command:
+
+```
+powershell -ExecutionPolicy Bypass -File run-t018.ps1 (Pat at the PC: Windows 10 Pro, Docker Desktop; sign-ins kept DPAPI-encrypted for his user, never shown)
+```
+
+Result:
+
+```
+The branch cloned with core.symlinks=true, the image built from the Windows checkout, and once mode against factory-container-test: #6 TICKETCHECK CONSISTENT, BUILD, tests passed, review PASS, PR #7 opened (calc.py and tests/test_calc.py alone); 'factory: once mode: projects/test exited 0; exit 0'. Mounted from Windows: /config alone; /state a named volume. The first attempt had a bad Claude token: every agent 401, #6 blocked, and the container still exited 0, both now Review Findings
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -432,7 +446,7 @@ the plan has silently dropped. Cite an ID from another spec as
 
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
-| US-001 | T013, T015, T018 | [`container/README.md`](../../../container/README.md), [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) | T018's Windows run | IN PROGRESS |
+| US-001 | T013, T015, T018 | [`container/README.md`](../../../container/README.md), [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) | T018's Windows run | PASS |
 | US-002 | T013, T015, T016 | [`container/start.py`](../../../container/start.py) | T016's run | IN PROGRESS |
 | US-003 | T019 | [`container/Dockerfile`](../../../container/Dockerfile) (Codex) | T019's run | NOT STARTED |
 | US-004 | T020 | [`container/git-credential-azure`](../../../container/git-credential-azure), [`container/start.py`](../../../container/start.py) | T020's run | NOT STARTED |
@@ -453,9 +467,9 @@ the plan has silently dropped. Cite an ID from another spec as
 | AC-001 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | PASS |
 | AC-002 | T001 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheInputs` | PASS |
 | AC-003 | T002 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | PASS |
-| AC-004 | T018 | the whole container | T018's Windows run | NOT STARTED |
+| AC-004 | T018 | the whole container | T018's Windows run | PASS |
 | AC-005 | T008, T014 | [`container/Dockerfile`](../../../container/Dockerfile) | `tests.test_container.TheImage` | PASS |
-| FS-001 | T018 | [`container/start.py`](../../../container/start.py) (clones, copies `/config`) | T018's run with only `/config` mounted | NOT STARTED |
+| FS-001 | T018 | [`container/start.py`](../../../container/start.py) (clones, copies `/config`) | T018's run with only `/config` mounted | PASS |
 | FS-002 | T016, T019, T020 | the whole container | runs with Claude Code and GitHub, Codex, Azure DevOps | NOT STARTED |
 | FS-003 | T002 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | PASS |
 | SEC-001 | T008, T012 | [`container/Dockerfile`](../../../container/Dockerfile), [`container/compose.yaml`](../../../container/compose.yaml) | `tests.test_container.TheImage`, `tests.test_container.TheCompose` | PASS |
@@ -487,4 +501,7 @@ Where a conflict with the spec is recorded during implementation, and where
 | HIGH | A killed container blocks every later one on the same `/state`. `loop.py` keeps its lock as a pid in `.loop/lock`, and `take_lock()` refuses while that pid is alive; pids start again in each container and repeat, so the next container's loop can find its own pid, or a sibling's, in a stale lock and refuse to start, every time. | [`container/start.py`](../../../container/start.py), [`scripts/loop.py`](../../../scripts/loop.py) `take_lock()` | implement-spec, before T016, 2026-12-20 | RESOLVED: `hold_state()` takes a file lock on `/state` for the container's life, refusing a second container on the same volume, and with it held removes the loops' `lock` files (`TheStateLock`) |
 | HIGH | A new container has no git identity, and the loop and its agents commit, so the first real issue would fail at its first commit. The CI example sets one; the plan didn't. | [`container/start.py`](../../../container/start.py) | implement-spec, before T016, 2026-12-20 | RESOLVED: `FACTORY_GIT_NAME` and `FACTORY_GIT_EMAIL`, defaulting to `Sanvio Factory` and `factory@sanvio-factory.invalid`, written to the container's own global git config before any clone (`TheIdentity`) |
 | MEDIUM | `stop_grace_period` 35m assumed a stop takes effect at the next agent step. The loop checks for a stop before each round, and a round can hold a step-back, the build, the tests and the review, each up to 30 minutes by default. | [`container/compose.yaml`](../../../container/compose.yaml), [`container/README.md`](../../../container/README.md) | implement-spec, before T016, 2026-12-20 | RESOLVED: 2h, with the README saying a stop waits for the round and most take minutes (`TheCompose`, `TheReadme`) |
+| MEDIUM | An agent sign-in that is set but invalid isn't caught at start. On the PC a bad Claude token passed the start check (the variable was set), then every agent step failed with 401 and the loop blocked the issue, so the team learns from a blocked issue rather than a one-line refusal. Checking it at start needs a small model call per container start. | [`container/start.py`](../../../container/start.py) | T018, 2026-12-21 | OPEN: a follow-up, not in this spec |
+| LOW | Once mode exits 0 when its pass blocked an issue, since that is `loop.py run --once`'s code. The README said "0, or the first loop's non-zero code", which reads as 0 meaning success. | [`container/README.md`](../../../container/README.md) | T018, 2026-12-21 | RESOLVED: the README says 0 means the pass finished, and to use issue mode for a code per issue |
+| INFO | Every real run logs "REVIEW reviewer edited files; discarded": the reviewer leaves a change in the checkout, which the loop throws away, so nothing reaches the pull request. Most likely the `__pycache__` the reviewer's test run writes; not confirmed. | [`scripts/loop.py`](../../../scripts/loop.py) | T016 to T018, 2026-12-21 | OPEN |
 | LOW | The README's *Not yet tried* named only Codex and Azure DevOps, implying GitHub with Claude Code had run. None has worked a real issue yet (T016 to T020 open). | [`container/README.md`](../../../container/README.md), [`CHANGELOG.md`](../../../CHANGELOG.md) | implement-spec, 2026-12-20 | RESOLVED: both say nothing has run end to end yet; T016 updates them when it has |
