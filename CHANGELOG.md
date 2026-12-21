@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: Declared triggers checked
+
+[`scripts/check_workflow.py`](scripts/check_workflow.py) now reads an optional `triggers` list in `workflow.json`, each entry a `schedule` or an `inbox` glob, and refuses a malformed entry, `triggers` on a workflow whose `runs` doesn't list `schedule`, and `triggers` on one whose `restricted_data` isn't `none`. Nothing starts a run from `triggers` yet.
+
+**Needs:** 2026-12-20: Workflows name their next workflows in a checked chain
+
+Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
 
 On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
