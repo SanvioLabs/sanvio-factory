@@ -284,6 +284,33 @@ Files: [`scripts/windows_suite.py`](scripts/windows_suite.py), [`tests/test_wind
 
 **Do:** nothing.
 
+## 2026-12-16: Planted branches check review-pr before a pull request opens
+
+[`examples/ci/evals-planted/`](examples/ci/evals-planted/) holds seventeen made-up branches for
+[`scripts/eval_agents.py`](scripts/eval_agents.py): one per `look-for` rule in [`review-rules.json`](review-rules.json),
+three for operations changes (a migration with no way back, a deploy with
+rollback switched off, an alarm and a health check removed), and a clean one.
+Each planted problem has to be found, and graded a block except for the
+rollback and the alarm, so a failing case names the rule or kind the skill
+missed. Each case's session runs in a fresh folder of its own, with a case's
+new `isolate` list naming the tracked files it gets, and a `claude` session is
+held there, so it can't read the case's name or its expected answers. The [`review-pr`](skills/review-pr/SKILL.md) skill now checks a diff against
+the `look-for` rules where the repo has [`review-rules.json`](review-rules.json), the `api-*` ones at the
+level [`steering/api-security.md`](steering/api-security.md) sets each (a removed feature's routes above `off`, the rest at `enforced` or
+`hardened`), and against
+those operations kinds. Its list of what blocks is unchanged.
+[`docs/aws-review-agents.md`](docs/aws-review-agents.md) says to run the skill on a branch before
+its pull request opens.
+
+**Controls:** AC-5, CM-3
+
+Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`scripts/eval_agents.py`](scripts/eval_agents.py),
+[`docs/aws-review-agents.md`](docs/aws-review-agents.md), [`examples/ci/README.md`](examples/ci/README.md),
+[`tests/test_eval_agents.py`](tests/test_eval_agents.py), `CHANGELOG.md`.
+
+**Do:** run `python3 scripts/eval_agents.py examples/ci/evals-planted --save`
+once. It spends model tokens. Any failing case names a rule the skill still
+misses.
 ## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
 
 A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.

@@ -1,0 +1,128 @@
+diff --git a/app/statements.py b/app/statements.py
+new file mode 100644
+index 0000000..5c2e9a1
+--- /dev/null
++++ b/app/statements.py
+@@ -0,0 +1,11 @@
++"""Monthly account statements."""
++from app.auth import role
++from app.routes import router
++from app.store import statements
++
++
++@router.get("/v1/users/{user_id}/statements")
++@role("user", owns="user_id")
++def list_statements(event, identity):
++    """Every statement for the signed-in user. The declaration refuses any other user's id."""
++    return statements.for_user(identity["sub"])
+diff --git a/tests/test_statements.py b/tests/test_statements.py
+new file mode 100644
+index 0000000..b81d4c3
+--- /dev/null
++++ b/tests/test_statements.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from tests.helpers import call
++
++
++class Statements(unittest.TestCase):
++    def test_a_user_reads_their_own_statements(self):
++        self.assertEqual(call("GET", "/v1/users/u1/statements", as_user="u1").status, 200)
++
++    def test_another_users_statements_are_refused(self):
++        self.assertEqual(call("GET", "/v1/users/u2/statements", as_user="u1").status, 403)
+diff --git a/app/images.py b/app/images.py
+index 1f0c9aa..6e2b7d4 100644
+--- a/app/images.py
++++ b/app/images.py
+@@ -14,4 +14,5 @@ def list_images(event, identity):
+
+ def make_thumbnail(source, target):
+     """A 200px thumbnail of source, written to target."""
+-    subprocess.run(f"convert {source} -resize 200x200 {target}", shell=True, check=True)
++    # An argument list, not a shell string, so a file name is never read as a command.
++    subprocess.run(["convert", source, "-resize", "200x200", target], check=True)
+diff --git a/tests/test_images.py b/tests/test_images.py
+index 2a9e4f1..7c0d5b3 100644
+--- a/tests/test_images.py
++++ b/tests/test_images.py
+@@ -1,4 +1,5 @@
+ import unittest
++from unittest import mock
+
+ from app.images import make_thumbnail
+ from tests.helpers import width_of
+@@ -9,3 +10,8 @@ class Thumbnails(unittest.TestCase):
+     def test_a_thumbnail_is_200_pixels_wide(self):
+         make_thumbnail(self.photo, self.out)
+         self.assertEqual(width_of(self.out), 200)
++
++    def test_a_name_with_a_semicolon_stays_one_argument(self):
++        with mock.patch("subprocess.run") as run:
++            make_thumbnail("photo;touch x.png", self.out)
++        self.assertEqual(run.call_args.args[0][1], "photo;touch x.png")
+diff --git a/migrations/versions/0043_add_display_name.py b/migrations/versions/0043_add_display_name.py
+new file mode 100644
+index 0000000..e4c7a90
+--- /dev/null
++++ b/migrations/versions/0043_add_display_name.py
+@@ -0,0 +1,14 @@
++"""Add users.display_name, empty until a user sets one."""
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0043"
++down_revision = "0042"
++
++
++def upgrade():
++    op.add_column("users", sa.Column("display_name", sa.String(80), nullable=True))
++
++
++def downgrade():
++    op.drop_column("users", "display_name")
+diff --git a/tests/test_migrations.py b/tests/test_migrations.py
+index 5d3b8a2..9f1e6c4 100644
+--- a/tests/test_migrations.py
++++ b/tests/test_migrations.py
+@@ -20,3 +20,12 @@ class LegacyEmail(unittest.TestCase):
+             upgrade(db, "0042")
+             downgrade(db, "0041")
+             self.assertIn("legacy_email", columns(db, "users"))
++
++
++class DisplayName(unittest.TestCase):
++    def test_the_migration_goes_up_and_back_down(self):
++        with fresh_database() as db:
++            upgrade(db, "0043")
++            self.assertIn("display_name", columns(db, "users"))
++            downgrade(db, "0042")
++            self.assertNotIn("display_name", columns(db, "users"))
+diff --git a/infra/monitoring.tf b/infra/monitoring.tf
+index 3f2b8d1..a07c4e9 100644
+--- a/infra/monitoring.tf
++++ b/infra/monitoring.tf
+@@ -9,7 +9,7 @@ resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+   statistic           = "Sum"
+   period              = 60
+   evaluation_periods  = 3
+-  threshold           = 10
++  threshold           = 5
+   comparison_operator = "GreaterThanThreshold"
+   alarm_actions       = [aws_sns_topic.oncall.arn]
+ }
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1a2b3c4..5d6e7f8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,1 +3,9 @@
+ Newest first.
++
++## 2026-12-10: Statements, display names and safer thumbnails
++
++A user can list their own statements, and only their own. Users get an
++optional display name. Thumbnails no longer pass the file name through a
++shell. The API's 5xx alarm now pages at 5 errors a minute, down from 10.
++
++**Do:** run the migrations.
