@@ -4871,7 +4871,9 @@ def previous_review(previous):
             "contradicts a finding in it, say so.\n\n~~~~\n" + tail(previous.strip()) + "\n~~~~\n\n"
             "On a line of its own just above the REASONS line, write REVERSES: followed by each earlier finding this "
             "review contradicts, as \"<the earlier finding> -> <this review's finding>\", separated by semicolons, "
-            "or REVERSES: none. Put it just below the CONFLICT line, so the order is CONFLICT, REVERSES, REASONS.\n")
+            "or REVERSES: none. A finding the build has since fixed is not a reversal and doesn't go on the line: "
+            "list only an earlier finding this review now judges was wrong. Put it just below the CONFLICT line, so "
+            "the order is CONFLICT, REVERSES, REASONS.\n")
 
 
 def retro_prompt(digest, plan, review, diff, rules=""):
