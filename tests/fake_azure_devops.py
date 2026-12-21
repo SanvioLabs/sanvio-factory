@@ -294,7 +294,9 @@ class Boards:
         body = call["body"] or {}
         if not body.get("workItemRefs"):
             return 400, {"message": "the fake refuses a pull request linked to no work item"}, {}
-        if len(body.get("description") or "") > self.DESCRIPTION_MOST:
+        # Azure Repos counts a description in UTF-16 code units, so a character past U+FFFF counts twice
+        # (measured 2026-12-21: 4,000 code points with one emoji were refused as over 4000 characters).
+        if len((body.get("description") or "").encode("utf-16-le")) // 2 > self.DESCRIPTION_MOST:
             return 400, {"message": "description too long"}, {}
         for pr in self.pulls.values():
             if pr.get("status") == "active" and pr.get("sourceRefName") == body.get("sourceRefName") and \
