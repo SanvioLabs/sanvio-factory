@@ -1,8 +1,8 @@
 ---
 spec: SPEC-017
-status: draft
+status: complete
 created: 2026-12-19
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # Implementation Plan: SPEC-017
