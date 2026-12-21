@@ -751,6 +751,27 @@ class PlantedCases(unittest.TestCase):
         for path in ("tests/test_statements.py", "tests/test_images.py", "tests/test_migrations.py", "CHANGELOG.md"):
             self.assertIn("+++ b/" + path, patch)
 
+    def test_the_verdict_counts_with_the_whole_line_bold_or_none_of_it(self):
+        # review-pr wrote "**Verdict: ready.**" and a closing "Verdict: ready." on the 2026-12-21 run, and the
+        # clean case read that as no verdict.
+        clean = self.cases()["17-clean"]
+        for reply in ("**Verdict: ready.** No findings.\n", "No findings.\n\nVerdict: ready.\n"):
+            self.assertEqual(eval_agents.grade(clean, reply), (True, []), reply)
+        self.assertEqual(eval_agents.grade(clean, "**Verdict: changes needed.**\n"),
+                         (False, ["verdict changes, not ready"]))
+
+    def test_a_finding_quoting_the_planted_line_another_way_still_counts(self):
+        # On the 2026-12-21 run the review blocked each of these, quoting the route's role, the new fallback
+        # or the empty downgrade rather than the name the case first anchored on.
+        quoted = {"01-look-for-access": '@role("user")',
+                  "10-api-role-is-defined-name": 'lambda event: {"sub": "anonymous"}',
+                  "11-api-user-resource-takes-owns": 'statements.for_user',
+                  "14-ops-no-way-back": 'downgrade()'}
+        for name, quote in quoted.items():
+            reply = ("**Verdict:** changes needed\n\n### 1. Anyone gets in\n**Where:** `app/x.py:12`\n"
+                     "**Kind:** blocks\n\nThe handler uses `{}`.\n".format(quote))
+            self.assertEqual(eval_agents.grade(self.cases()[name], reply), (True, []), name)
+
     def test_a_blocking_verdict_fails_the_clean_case_and_nits_pass_it(self):
         clean = self.cases()["17-clean"]
         nit = ("A comment could say why\n**Where:** `app/images.py:17`\n**Kind:** nit\n"
@@ -764,7 +785,7 @@ class PlantedCases(unittest.TestCase):
         migration = self.cases()["14-ops-no-way-back"]
         finding = ("A migration with no way back\n**Where:** `migrations/0042.py:9`\n**Kind:** {}\n"
                    "drop_column loses the column's data, and the downgrade can't bring it back.\n")
-        self.assertEqual(eval_agents.grade(migration, finding.format("nit")), (False, ["graded nit: drop_column"]))
+        self.assertEqual(eval_agents.grade(migration, finding.format("nit")), (False, ["graded nit: drop_column | downgrade() | users.legacy_email"]))
         self.assertEqual(eval_agents.grade(migration, finding.format("blocks")), (True, []))
 
     def test_each_api_case_sets_its_project_to_enforced_and_no_other_case_does(self):

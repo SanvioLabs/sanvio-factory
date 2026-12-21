@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The planted eval grades the review, not its wording
+
+The first paid run of [`examples/ci/evals-planted/`](examples/ci/evals-planted/)
+failed four cases the review had in fact caught. `review-pr` wrote its verdict
+as `**Verdict: ready.**`, which [`scripts/eval_agents.py`](scripts/eval_agents.py)
+read as no verdict. And it quoted other text from the planted lines than the
+one name a case anchored on. The verdict now counts in any of its three
+forms, and cases 01, 10, 11 and 14 accept the other quotes, each still once in
+its patch. With these fixes, cases 01, 07, 10, 11 and 12 passed 2 runs out
+of 2, and case 14 passed 3 out of 3.
+
+**Do:** nothing.
 ## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
 
 On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
