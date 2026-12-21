@@ -125,9 +125,8 @@ Nothing else is sent by the factory. Its log goes to `docker logs` on the host.
 
 ## Not yet tried
 
-The container's tests run its start script with stand-ins for git hosting and the agent, and CI builds the image. None of these has yet worked a real issue end to end:
+GitHub with Claude Code has worked real issues end to end: issue mode, with a pull request and a block, and watch mode with two projects, a stop and a restart, on macOS; once mode on Windows 10 with Docker Desktop. Two paths are built and checked by tests with stand-ins, but haven't run against the real service yet:
 
-- **GitHub with Claude Code**, in each mode, on macOS and on Windows with Docker Desktop.
 - **Codex** as the agent, signed in with `OPENAI_API_KEY` or `CODEX_API_KEY`.
 - **Azure DevOps**, with a service principal: the sign-in, cloning and pushing to Azure Repos, and reading work items.
 

@@ -867,7 +867,7 @@ README_SECTIONS = {
     "## What the container doesn't stop": ["read the sign-ins", "any address"],
     "## The agent's account": ["training", "Approved tools", "steering/data-and-tools.md"],
     "## What leaves the container": ["pull requests", "model", "/state"],
-    "## Not yet tried": ["Codex", "Azure DevOps", "GitHub", "Claude Code"],
+    "## Not yet tried": ["Codex", "Azure DevOps", "has worked real issues end to end"],
 }
 
 
