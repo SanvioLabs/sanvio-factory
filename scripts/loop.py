@@ -6629,20 +6629,32 @@ class AzureTracker(AzureSide):
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
+    # How many times a tag change reads the work item and tries again when its revision moved in between.
+    TAG_TRIES = 3
+
     def set_tag(self, number, label, on):
         """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
-        operation tests the revision read, so an edit a person made in between fails the change rather than
-        being overwritten. Nothing is sent when the tag is already as asked."""
+        operation tests the revision read, so an edit made in between fails the change rather than being
+        overwritten. A failed test (HTTP 412) reads the item again and works out the tags afresh, up to TAG_TRIES
+        times: Azure Repos links a pushed commit that mentions the work item by itself, a moment after the push,
+        which moves the revision under the loop's first change (T020, 2026-12-21). Nothing is sent when the tag
+        is already as asked."""
         def change():
-            item = self.item(number)
-            tags = self.tags(item)
-            has = label.casefold() in (t.casefold() for t in tags)
-            if has == on:
-                return ""
-            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
-            self.client.call("update_work_item", id=number, body=[
-                {"op": "test", "path": "/rev", "value": item.get("rev")},
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            for tries in range(1, self.TAG_TRIES + 1):
+                item = self.item(number)
+                tags = self.tags(item)
+                has = label.casefold() in (t.casefold() for t in tags)
+                if has == on:
+                    return ""
+                tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
+                try:
+                    self.client.call("update_work_item", id=number, body=[
+                        {"op": "test", "path": "/rev", "value": item.get("rev")},
+                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+                    return ""
+                except self.ado.AzureDevOpsError as err:
+                    if err.status != 412 or tries == self.TAG_TRIES:
+                        raise
             return ""
         return self.answer(change)
 
@@ -6781,13 +6793,29 @@ class AzureTracker(AzureSide):
         return None
 
 
+def utf16_units(text):
+    """text's length as .NET counts it, in UTF-16 code units: a character past U+FFFF is two."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def utf16_head(text, units):
+    """The longest start of text that takes at most units UTF-16 code units, never half a character."""
+    taken = 0
+    for at, char in enumerate(text):
+        taken += 2 if ord(char) > 0xFFFF else 1
+        if taken > units:
+            return text[:at]
+    return text
+
+
 class AzureCodeHost(AzureSide):
     """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
     repository permissions a run needs."""
 
     STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
-    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
-    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
+    # The most a description takes, in UTF-16 code units, which is how Azure Repos counts it: a character past
+    # U+FFFF, such as an emoji, counts twice. Measured 2026-12-21 (T020): 4,000 code points holding one 🟢 were
+    # refused, "A description for a pull request must not be longer than 4000 characters".
     DESCRIPTION_MOST = 4000
     PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
     # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
@@ -6916,7 +6944,8 @@ class AzureCodeHost(AzureSide):
             return 1, "azure-devops: a pull request is opened linked to its work item, and none was named"
         cut = ("\n\n*Cut to fit Azure Repos. The whole description is in `.loop/issue-{}/` where the loop ran.*"
                .format(issue))
-        text = body if len(body) <= self.DESCRIPTION_MOST else body[:self.DESCRIPTION_MOST - len(cut)] + cut
+        text = body if utf16_units(body) <= self.DESCRIPTION_MOST else \
+            utf16_head(body, self.DESCRIPTION_MOST - utf16_units(cut)) + cut
 
         def open_one():
             made = self.client.call("create_pull_request", body={
