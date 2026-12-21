@@ -118,10 +118,10 @@ branch, so a pull request can't change the script that judges it. That also
 means the pull request adding the script isn't compared: the job ends with a
 notice saying so, and every pull request after it merges is compared.
 
-**Protect [`.github/`](../.github/) too.** GitHub runs the workflow file from the pull request
-itself, so someone who can push a branch can edit or delete it there. Put
-[`.github/`](../.github/) in `CODEOWNERS` and require a code owner's review, and that edit
-needs a person's yes.
+**Protect the workflow too.** GitHub runs the workflow file from the pull request
+itself, so someone who can push a branch can edit or delete it there. Put the
+project's workflow and script folders in `CODEOWNERS` and require a code
+owner's review, and that edit needs a person's yes.
 
 The copy doesn't follow the factory. When the factory's script or workflow
 changes, copy them again. The osv-scanner version and checksum are written in
