@@ -45,17 +45,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 ## 2026-12-21: A CI check that reports a pull request's npm dependency changes
 
 [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) and [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) compare a pull
-request's `package.json`, `package-lock.json` and `.npmrc` with the base's. The
-check lists each package added, removed or bumped, with the direct dependency
-behind each indirect one. It also lists OSV advisories the pull request
-introduced (`MAL-` ones included), packages whose source, registry or
-integrity hash changed, git and tarball dependencies, registry setting
-changes, and `package.json` and lockfile changes that don't match. Each
-finding carries a fixed rule ID in a versioned JSON report, kept as an
-artifact, and a summary goes on the pull request as one comment. It runs
-nothing from the pull request, fetches nothing it names, and never fails the
-build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the setup, approved
-mirrors, and a table for the replay against recent pull requests.
+request's `package.json`, `.npmrc` and lockfile (`npm-shrinkwrap.json` or
+`package-lock.json`, whichever npm would read) with the base's. The check lists
+each package added, removed or bumped, with the direct dependency behind each
+indirect one. It also lists OSV advisories the pull request introduced (`MAL-`
+ones included), packages whose source, registry or integrity hash changed,
+packages whose tarball isn't what their name says, aliases, local links, git
+and tarball dependencies, registry setting changes, and `package.json` and
+lockfile changes that don't match. Each finding carries a fixed rule ID in a
+versioned JSON report, kept as an artifact, and a summary goes on the pull
+request as one comment. It runs nothing from the pull request and fetches
+nothing it names, and no finding fails the build.
+[`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the setup, approved mirrors,
+what the check can't tell you, and a table for the replay against recent pull
+requests.
 
 **Controls:** AC-5
 

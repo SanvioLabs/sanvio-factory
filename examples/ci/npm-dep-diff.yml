@@ -2,50 +2,64 @@
 # packages added, removed or moved to another version, advisories the pull
 # request brings in, packages that now come from somewhere else, and changed
 # registry settings. It reports, as one comment on the pull request, the job
-# summary and a JSON artifact, and never fails the build.
+# summary and a JSON artifact. No finding fails the build.
 #
 # Copy this file to .github/workflows/ and scripts/npm_dep_diff.py from
 # Sanvio Factory to .github/scripts/. docs/npm-dependency-diff.md there has
 # the steps, the rules and the approved-mirror setting.
 #
 # Nothing here installs, builds or runs the pull request's code. The script
-# runs from the base branch, so a pull request can't change what judges it.
-# osv-scanner reads each lockfile as data and asks the OSV database about the
-# packages it lists. No package, tarball or git URL the pull request names is
-# downloaded.
+# runs from the base branch, so a pull request can't change it. This file is
+# another matter: GitHub runs the pull request's copy, so put .github/ under
+# CODEOWNERS with a required review. osv-scanner reads each lockfile as data
+# and asks the OSV database about the packages it lists. No package, tarball
+# or git URL the pull request names is downloaded.
 name: npm dependency diff
 
+# No paths filter. GitHub matches one against a limited number of changed
+# files, so a large pull request could slip past it, and a comment would stay
+# up after a later push undid the change. A pull request that leaves the npm
+# files alone ends after the comparison, with no scan and no new comment.
+# "edited" covers a pull request moved to another base branch.
 on:
   pull_request:
-    paths:
-      - "package.json"
-      - "package-lock.json"
-      - ".npmrc"
-      - ".npm-dep-diff.json"
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
   pull-requests: write
 
+# A newer push stops the older run, so an old report can't land on top.
+concurrency:
+  group: npm-dep-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   diff:
     name: npm dependency diff
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Check out the base
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          persist-credentials: false
-
-      # The pull request merged into the base, as it would land, so a change
-      # that reached the base after the branch was cut isn't counted as the
-      # pull request's.
+      # The pull request merged into the base, as it would land. Depth 2
+      # brings that merge's first parent, which is the base it was merged
+      # into. The event's own base commit can be older, and then a change
+      # someone else merged since would be counted as this pull request's.
       - name: Check out the pull request
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: head
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Find the base it merges into
+        id: base
+        run: echo "sha=$(git -C head rev-parse --verify 'HEAD^1')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the base
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: base
           persist-credentials: false
 
       # On the pull request that adds the script, the base doesn't have it
@@ -60,8 +74,27 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install osv-scanner
+      - name: Does it change the npm files
+        id: changed
         if: steps.ready.outputs.ready == 'true'
+        run: |
+          changed=false
+          for file in package.json npm-shrinkwrap.json package-lock.json .npmrc .npm-dep-diff.json; do
+            if [ -L "base/$file" ] || [ -L "head/$file" ]; then
+              changed=true
+            elif [ -e "base/$file" ] || [ -e "head/$file" ]; then
+              cmp -s "base/$file" "head/$file" || changed=true
+            fi
+          done
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Install osv-scanner
+        id: install
+        if: steps.ready.outputs.ready == 'true' && steps.changed.outputs.changed == 'true'
+        # A download that fails, or doesn't match its checksum, leaves the
+        # binary not executable. The scan then can't run, the report says so,
+        # and the packages are still compared.
+        continue-on-error: true
         # The same version and checksum as Sanvio Factory's deps.yml. The
         # binary is checked against the checksum before it runs. To move the
         # version, take the osv-scanner_linux_amd64 line from that release's
@@ -73,29 +106,40 @@ jobs:
           echo "${SHA256}  /tmp/osv-scanner" | sha256sum -c -
           chmod +x /tmp/osv-scanner
 
+      # npm reads npm-shrinkwrap.json before package-lock.json, so that's the
+      # one scanned when it's there, under the name osv-scanner knows.
       # osv-scanner reads an osv-scanner.toml beside the lockfile it scans,
       # and one can ignore an advisory. So each lockfile is copied alone into
       # an empty folder, with the base's osv-scanner.toml beside it when the
       # base has one: a pull request that adds its own can't hide the
-      # advisory it brings in. Exit 0 means nothing found and 1 means
-      # advisories found. Anything else is an error: the output is removed,
-      # and the script reports NPM-INPUT-ERROR rather than "nothing new".
+      # advisory it brings in. Exit 0 means nothing found, 1 means advisories
+      # found, and 128 means the lockfile lists no packages. Anything else is
+      # an error: the output is removed, and the script reports
+      # NPM-INPUT-ERROR rather than "nothing new".
       - name: Scan the base and head lockfiles
-        if: steps.ready.outputs.ready == 'true'
+        if: steps.ready.outputs.ready == 'true' && steps.changed.outputs.changed == 'true'
+        env:
+          INSTALLED: ${{ steps.install.outcome }}
         run: |
           for side in base head; do
             dir="$RUNNER_TEMP/scan-$side"
             out="$RUNNER_TEMP/osv-$side.json"
             rm -rf "$dir" "$out"
             mkdir -p "$dir"
-            if [ -f "$side/package-lock.json" ] && [ ! -L "$side/package-lock.json" ]; then
-              cp "$side/package-lock.json" "$dir/package-lock.json"
+            lock="$side/package-lock.json"
+            if [ -e "$side/npm-shrinkwrap.json" ] || [ -L "$side/npm-shrinkwrap.json" ]; then
+              lock="$side/npm-shrinkwrap.json"
+            fi
+            if [ "$INSTALLED" = "success" ] && [ -f "$lock" ] && [ ! -L "$lock" ]; then
+              cp "$lock" "$dir/package-lock.json"
               if [ -f base/osv-scanner.toml ] && [ ! -L base/osv-scanner.toml ]; then
                 cp base/osv-scanner.toml "$dir/osv-scanner.toml"
               fi
               rc=0
               /tmp/osv-scanner scan source --format json -L "$dir/package-lock.json" > "$out" || rc=$?
-              if [ "$rc" -gt 1 ]; then
+              if [ "$rc" -eq 128 ]; then
+                echo '{"results": []}' > "$out"
+              elif [ "$rc" -gt 1 ]; then
                 rm -f "$out"
                 echo "::warning::osv-scanner stopped with exit code $rc on the $side lockfile, so its advisories aren't compared."
               fi
@@ -107,24 +151,36 @@ jobs:
       # only, and always exits 0.
       - name: Compare the base and the pull request
         if: steps.ready.outputs.ready == 'true'
+        env:
+          CHANGED: ${{ steps.changed.outputs.changed }}
         run: |
-          python3 -I base/.github/scripts/npm_dep_diff.py --base base --head head \
-            --osv-base "$RUNNER_TEMP/osv-base.json" --osv-head "$RUNNER_TEMP/osv-head.json" \
-            --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md"
+          if [ "$CHANGED" = "true" ]; then
+            python3 -I base/.github/scripts/npm_dep_diff.py --base base --head head \
+              --osv-base "$RUNNER_TEMP/osv-base.json" --osv-head "$RUNNER_TEMP/osv-head.json" \
+              --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md"
+          else
+            printf '### npm dependency changes\n\nThis pull request leaves the npm files as they are.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
+          fi
+          if [ ! -s "$RUNNER_TEMP/npm-dep-diff.md" ]; then
+            printf '### npm dependency changes\n\nThe comparison wrote no report, so nothing was checked. The job log says why.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
+          fi
           cat "$RUNNER_TEMP/npm-dep-diff.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the JSON report
-        if: steps.ready.outputs.ready == 'true'
+        if: steps.ready.outputs.ready == 'true' && steps.changed.outputs.changed == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-dep-diff
           path: ${{ runner.temp }}/npm-dep-diff.json
 
-      # One comment, edited on each push. Only a comment this workflow posted
-      # (by github-actions[bot], starting with the marker) is ever edited. A
-      # fork's pull request gets a read-only token, so the comment can fail
-      # there: the job summary and the artifact still hold the report, and
-      # the build doesn't fail.
+      # One comment, edited on each push, that names the commit it's about.
+      # Only a comment this workflow posted (by github-actions[bot], starting
+      # with the marker) is ever edited. If the report can't be posted, a
+      # short one that says so takes its place, so an older report never
+      # stands as this commit's. A fork's pull request gets a read-only
+      # token, so the comment can fail there: the job summary and the
+      # artifact still hold the report, and the build doesn't fail.
       - name: Post the summary as one comment
         if: steps.ready.outputs.ready == 'true'
         continue-on-error: true
@@ -132,19 +188,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED: ${{ steps.changed.outputs.changed }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -o pipefail
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- npm-dep-diff -->"))) | .id' \
+            | tail -n 1)
+          if [ "$CHANGED" != "true" ] && [ -z "$id" ]; then
+            exit 0
+          fi
+          post() {
+            if [ -n "$id" ]; then
+              gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@"$1" > /dev/null
+            else
+              gh pr comment "$PR" --repo "$REPO" --body-file "$1"
+            fi
+          }
           {
             echo "<!-- npm-dep-diff -->"
             echo
             cat "$RUNNER_TEMP/npm-dep-diff.md"
+            echo
+            echo "For commit $SHA. [The run and its full report]($RUN)."
           } > "$RUNNER_TEMP/comment.md"
-          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- npm-dep-diff -->"))) | .id' \
-            | tail -n 1)
-          if [ -n "$id" ]; then
-            gh api --method PATCH "repos/$REPO/issues/comments/$id" \
-              -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
-          else
-            gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
-          fi
+          {
+            echo "<!-- npm-dep-diff -->"
+            echo
+            echo "The npm dependency report for commit $SHA couldn't be posted here. [Read it in the run's summary]($RUN)."
+          } > "$RUNNER_TEMP/short.md"
+          post "$RUNNER_TEMP/comment.md" || post "$RUNNER_TEMP/short.md"

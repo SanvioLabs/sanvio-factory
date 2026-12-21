@@ -6,6 +6,7 @@ and that neither runs or fetches anything the pull request names.
 import ast
 import copy
 import importlib.util
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "npm_dep_diff.py"
@@ -107,6 +109,15 @@ class Case(unittest.TestCase):
                         str(self.dir / "osv-head.json"), str(out), str(summary), npmrc_name=NPMRC_STAND_IN)
         self.assertEqual(code, 0)
         return json.loads(out.read_text()), summary.read_text()
+
+    def cli(self, base, head):
+        out, summary = self.dir / "report.json", self.dir / "summary.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--base", str(base), "--head", str(head),
+             "--osv-base", str(self.dir / "osv-base.json"), "--osv-head", str(self.dir / "osv-head.json"),
+             "--out", str(out), "--summary", str(summary)],
+            capture_output=True, text=True, timeout=60)
+        return result, json.loads(out.read_text()), summary.read_text()
 
     @staticmethod
     def of(report, rule):
@@ -282,7 +293,7 @@ class RegistrySettings(Case):
     def test_a_line_without_a_key_is_counted_and_not_shown(self):
         report, summary = self.compare(tree(), tree(**{NPMRC_STAND_IN: "bare-line-value-7731\n"}))
         self.assertNotIn("bare-line-value-7731", json.dumps(report) + summary)
-        self.assertEqual([f["detail"] for f in report["findings"]], ["setting (line 1 without a key) added"])
+        self.assertEqual([f["detail"] for f in report["findings"]], ["the setting on line 1 added"])
 
     def test_the_script_reads_the_real_npmrc_name(self):
         self.assertEqual(diff.NPMRC, "." + "npmrc")
@@ -326,15 +337,6 @@ class ManifestAndLockfile(Case):
 
 
 class Inputs(Case):
-    def cli(self, base, head):
-        out, summary = self.dir / "report.json", self.dir / "summary.md"
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--base", str(base), "--head", str(head),
-             "--osv-base", str(self.dir / "osv-base.json"), "--osv-head", str(self.dir / "osv-head.json"),
-             "--out", str(out), "--summary", str(summary)],
-            capture_output=True, text=True, timeout=60)
-        return result, json.loads(out.read_text()), summary.read_text()
-
     def test_malformed_json_is_an_input_error_and_exit_0(self):
         self.write_side("base", tree(), None)
         self.write_side("head", tree(**{"package-lock.json": "{not json"}), None)
@@ -382,6 +384,404 @@ class Inputs(Case):
         self.assertTrue(summary.startswith("### npm dependency changes\n"))
 
 
+class HidingAChange(Case):
+    """Ways a pull request could make a dangerous change read as an ordinary one, or as none (#1036's review)."""
+
+    BUMP = {"express": pkg("express", "4.18.1", {"accepts": "~1.3.8"}), "accepts": pkg("accepts", "1.3.8")}
+
+    def bumped(self, **entry):
+        return tree(packages=dict(self.BUMP, express=dict(self.BUMP["express"], **entry)))
+
+    def unexpected(self, resolved):
+        report, summary = self.compare(tree(), self.bumped(resolved=resolved))
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-SOURCE-UNEXPECTED")], ["express"], report)
+        return self.of(report, "NPM-SOURCE-UNEXPECTED")[0]["detail"], summary
+
+    def test_another_packages_tarball(self):
+        detail, _ = self.unexpected(tgz("evil", "1.0.0"))
+        self.assertEqual(detail, "says it's express 4.18.1, and its tarball is " + tgz("evil", "1.0.0"))
+
+    def test_another_versions_tarball(self):
+        self.unexpected(tgz("express", "4.0.0"))
+
+    def test_a_backslash_that_npm_reads_as_a_slash(self):
+        detail, summary = self.unexpected("https://evil.example\\@registry.npmjs.org/express/-/express-4.18.1.tgz")
+        self.assertIn("evil.example", detail)
+        self.assertIn("evil.example", summary)
+
+    def test_spellings_tools_read_differently(self):
+        good = tgz("express", "4.18.1")
+        self.assertEqual(diff.source_of({"version": "4.18.1", "resolved": good}, "express", []), ("registry", NPM))
+        for url in ("https:/evil.example/x.tgz", "https:evil.example/x.tgz", "https:///evil.example/x.tgz",
+                    "https://registry.npmjs.org/a/../../express/-/express-4.18.1.tgz",
+                    "https://registry.npmjs.org/%2e%2E/express/-/express-4.18.1.tgz",
+                    "https://evil.example\\@registry.npmjs.org/express/-/express-4.18.1.tgz", " " + good, good + "\n", good.replace("npmjs.org", "npmjs.or\uff47")):
+            with self.subTest(url=url):
+                self.assertEqual(diff.source_of({"version": "4.18.1", "resolved": url}, "express", [])[0], "odd")
+                self.assertEqual(diff.canonical(url, [NPM]), url)
+
+    def test_a_source_that_isnt_text(self):
+        self.assertEqual(diff.source_of({"version": "1.0.0", "resolved": ["x"]}, "x", [])[0], "odd")
+
+    def test_a_path_out_of_an_approved_mirror(self):
+        config = {diff.CONFIG: {"registry_mirrors": [MIRROR]}}
+        head = self.bumped(resolved=MIRROR + "/../other/express/-/express-4.18.1.tgz")
+        head.update(config)
+        report, _ = self.compare(tree(**config), head)
+        self.assertEqual(len(self.of(report, "NPM-SOURCE-UNEXPECTED")), 1)
+
+    def test_a_url_with_a_registrys_path_in_its_fragment(self):
+        report, _ = self.compare(tree(), self.bumped(resolved="https://evil.example/x.tgz#/-/"))
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-GIT-OR-URL")],
+                         ["taken from a tarball URL: https://evil.example/x.tgz#/-/"])
+
+    def test_a_registry_tarball_named_in_package_json_is_still_a_url(self):
+        head = tree()
+        head["package.json"] = manifest(dict(DIRECT, thing=tgz("evil", "1.0.0")))
+        report, _ = self.compare(tree(), head)
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-GIT-OR-URL")], ["thing"])
+
+    def test_a_local_tarball(self):
+        head = dict(PACKAGES, thing={"version": "1.0.0", "resolved": "file:thing.tgz"})
+        report, _ = self.compare(tree(), tree(dict(DIRECT, thing="file:thing.tgz"), head))
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-GIT-OR-URL")],
+                         ["taken from a local file: file:thing.tgz"])
+
+    def test_a_new_package_from_an_unapproved_registry(self):
+        head = dict(PACKAGES, thing=pkg("thing", "1.0.0", registry=ELSEWHERE))
+        report, _ = self.compare(tree(), tree(dict(DIRECT, thing="^1.0.0"), head))
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-SOURCE-UNEXPECTED")], ["thing"])
+
+    def test_every_version_that_moved_is_reported(self):
+        direct = {"f": "^1.0.0", "g": "^1.0.0"}
+
+        def two(first, second):
+            return {"f": pkg("f", "1.0.0", registry=first), "g": pkg("g", "1.0.0"),
+                    "g/node_modules/f": pkg("f", "2.0.0", registry=second)}
+        report, _ = self.compare(tree(direct, two(NPM, NPM)),
+                                 tree(direct, two(ELSEWHERE, "https://evil.example")))
+        text = " ".join(f["detail"] for f in self.of(report, "NPM-SOURCE-CHANGED"))
+        self.assertIn(ELSEWHERE, text)
+        self.assertIn("https://evil.example", text)
+
+    def test_an_alias_names_the_real_package(self):
+        report, summary = self.compare(tree(), self.bumped(name="evil", resolved=tgz("evil", "4.18.1")))
+        self.assertEqual([(f["package"], f["detail"]) for f in self.of(report, "NPM-ALIAS")],
+                         [("express", "installs evil under this name")])
+        self.assertIn("`evil`", summary)
+        self.assertEqual(self.of(report, "NPM-SOURCE-UNEXPECTED"), [])
+
+    def test_an_alias_the_base_had_isnt_reported(self):
+        packages = dict(PACKAGES, **{"string-width-cjs": dict(pkg("string-width", "4.2.3"), name="string-width")})
+        report, _ = self.compare(tree(packages=packages), tree(packages=packages))
+        self.assertEqual(report["findings"], [])
+
+    def test_an_alias_in_package_json_alone(self):
+        head = tree()
+        head["package.json"] = manifest({"express": "npm:@evil/express@^4.18.0"})
+        report, _ = self.compare(tree(), head)
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-ALIAS")],
+                         ["dependencies in package.json installs @evil/express under this name"])
+
+    def test_a_link_whose_folder_calls_itself_an_installed_package(self):
+        head = tree(dict(DIRECT, **{"left-pad": "file:vendor/evil"}))
+        entries = head["package-lock.json"]["packages"]
+        entries["node_modules/left-pad"] = {"resolved": "vendor/evil", "link": True}
+        entries["vendor/evil"] = dict(PACKAGES["express"], name="express")
+        report, _ = self.compare(tree(), head)
+        self.assertEqual([(f["package"], f["detail"]) for f in self.of(report, "NPM-LINK")],
+                         [("left-pad", "links to the local folder vendor/evil")])
+        self.assertEqual(self.rules(report), ["NPM-LINK"])
+
+    def test_a_link_in_an_installed_packages_place(self):
+        for link in (True, [], "x"):  # JavaScript takes [] as true
+            with self.subTest(link=link):
+                findings, head = diff.Findings(), {"node_modules/a": {"resolved": "vendor/a", "link": link}}
+                diff.compare_links({"packages": {"node_modules/a": pkg("a", "1.0.0")}, "lock_status": "ok"},
+                                   {"packages": head, "lock_status": "ok"}, findings, set())
+                self.assertEqual([item["detail"] for item, _t, _v in findings.items],
+                                 ["was an installed package, and now links to the local folder vendor/a"])
+
+    def test_a_retargeted_link(self):
+        base, head = tree(), tree()
+        base["package-lock.json"]["packages"]["node_modules/w"] = {"resolved": "packages/w", "link": True}
+        head["package-lock.json"]["packages"]["node_modules/w"] = {"resolved": "packages/evil", "link": True}
+        report, _ = self.compare(base, head)
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-LINK")],
+                         ["now links to the local folder packages/evil, was packages/w"])
+
+    def test_a_shrinkwrap_file_npm_reads_instead(self):
+        evil = lockfile(dict(DIRECT, evil="1.0.0"), dict(PACKAGES, evil=pkg("evil", "1.0.0")))
+        report, _ = self.compare(tree(), tree(**{"npm-shrinkwrap.json": evil}))
+        self.assertEqual(len(self.of(report, "NPM-LOCKFILE-CHANGED")), 1)
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-ADDED")], ["evil"])
+
+    def test_a_deleted_lockfile_and_a_new_dependency(self):
+        report, _ = self.compare(tree(), {"package.json": manifest(dict(DIRECT, evil="^1.0.0"))})
+        self.assertEqual(self.rules(report), ["NPM-LOCKFILE-CHANGED", "NPM-MANIFEST-WITHOUT-LOCK"])
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-MANIFEST-WITHOUT-LOCK")], ["evil"])
+
+    def test_a_new_dependency_with_no_lockfile_on_either_side(self):
+        report, _ = self.compare({"package.json": manifest({})}, {"package.json": manifest({"evil": "^1.0.0"})})
+        self.assertEqual([(f["rule"], f["package"]) for f in report["findings"]],
+                         [("NPM-MANIFEST-WITHOUT-LOCK", "evil")])
+
+    def test_package_json_and_the_lockfile_moving_to_different_specs(self):
+        head = tree({"express": "npm:evil@^9"})
+        head["package.json"] = manifest({"express": "^4.19.0"})
+        report, _ = self.compare(tree(), head)
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-MANIFEST-WITHOUT-LOCK")],
+                         ["dependencies is now ^4.19.0 in package.json and npm:evil@^9 in package-lock.json, "
+                          "which don't match"])
+
+    @staticmethod
+    def settings_changed(was, now):
+        findings = diff.Findings()
+        diff.compare_npmrc({"npmrc_status": "ok", "npmrc": was}, {"npmrc_status": "ok", "npmrc": now}, findings)
+        return [item["detail"] for item, _t, _v in findings.ordered()]
+
+    def test_a_registry_setting_behind_a_comment_only_python_would_split(self):
+        for separator in "\u2028\u2029\x85\x0b\x0c":
+            with self.subTest(separator=separator):
+                self.assertEqual(self.settings_changed("registry=a\n", "registry=b\n; x" + separator + "registry=a\n"),
+                                 ["setting registry changed"])
+                self.assertEqual(self.settings_changed("registry=a\n", "registry=a\n; x" + separator + "registry=a\n"),
+                                 [])
+
+    def test_the_npmrc_text_reaches_the_script_with_its_own_line_ends(self):
+        head = "registry=https://evil.example/\n; x\u2028registry=" + NPM + "/\n"
+        (self.dir / "x").write_text(head, encoding="utf-8")
+        self.assertEqual(diff.read_text(str(self.dir), "x", "x", diff.Findings()), ("ok", head))
+
+    def test_a_registry_setting_put_back_under_a_section_or_in_another_order(self):
+        self.assertIn("setting registry changed",
+                      self.settings_changed("registry=a\n", "registry=b\n[x]\nregistry=a\n"))
+        self.assertIn("setting registry removed", self.settings_changed("registry=a\n", "[x]\nregistry=a\n"))
+        self.assertEqual(self.settings_changed("registry=a\nregistry=b\n", "registry=b\nregistry=a\n"),
+                         ["setting registry changed"])
+        self.assertEqual(self.settings_changed('registry=a\n"registry"=b\n', '"registry"=b\nregistry=a\n'),
+                         ["the settings are in another order, and npm takes the last of two"])
+        self.assertEqual(self.settings_changed("registry=a\n", "# why\r\n\r\nregistry = a\r\n"), [])
+
+    def test_one_impossible_value_costs_no_other_finding(self):
+        head = self.bumped(resolved=tgz("evil", "1.0.0"))
+        head["package.json"] = manifest(DIRECT, publishConfig={"registry": "https://x:" + "9" * 5000 + "/"})
+        report, _ = self.compare(tree(), head)
+        self.assertEqual(self.rules(report), ["NPM-REGISTRY-CONFIG", "NPM-SOURCE-UNEXPECTED", "NPM-VERSION"])
+
+    def test_a_number_too_long_for_python_doesnt_stop_the_lockfile_being_read(self):
+        head = json.dumps(self.bumped(resolved=tgz("evil", "1.0.0"))["package-lock.json"])
+        head = '{"x": ' + "9" * 5000 + "," + head[1:]
+        report, _ = self.compare(tree(), tree(**{"package-lock.json": head}))
+        self.assertEqual(self.rules(report), ["NPM-SOURCE-UNEXPECTED", "NPM-VERSION"])
+
+    def test_a_part_that_breaks_leaves_the_others(self):
+        with mock.patch.object(diff, "compare_osv", side_effect=RuntimeError):
+            report, _ = self.compare(tree(), self.bumped(resolved=tgz("evil", "1.0.0")))
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-INPUT-ERROR")],
+                         ["comparing the advisories stopped early (RuntimeError)"])
+        self.assertEqual(len(self.of(report, "NPM-SOURCE-UNEXPECTED")), 1)
+
+    def test_a_report_that_cant_be_made_still_exits_0(self):
+        with mock.patch.object(diff, "compare", side_effect=RuntimeError), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(diff.run("a", "b", "c", "d", str(self.dir / "o"), str(self.dir / "s")), 0)
+
+    def test_a_byte_order_mark_and_a_version_in_quotes_are_read_as_npm_reads_them(self):
+        head = json.dumps(lockfile(DIRECT, dict(PACKAGES, accepts=pkg("accepts", "1.3.9")), version="3"))
+        self.write_side("base", tree(), None)
+        self.write_side("head", tree(), None)
+        (self.dir / "head" / "package-lock.json").write_text("\ufeff" + head, encoding="utf-8")
+        _, report, _ = self.cli(self.dir / "base", self.dir / "head")
+        self.assertEqual(self.rules(report), ["NPM-VERSION"])
+
+    def test_a_key_a_scanner_reads_and_npm_doesnt(self):
+        report, _ = self.compare(tree(), self.bumped(Version="4.0.0"))
+        self.assertEqual(self.rules(report), ["NPM-INPUT-ERROR", "NPM-VERSION"])
+        self.assertIn("a key spelled Version", self.of(report, "NPM-INPUT-ERROR")[0]["detail"])
+
+    def test_the_same_key_twice(self):
+        report, _ = self.compare(tree(), tree(**{"package.json": '{"name": "a",' + json.dumps(manifest(DIRECT))[1:]}))
+        self.assertEqual(self.rules(report), ["NPM-INPUT-ERROR"])
+
+    def test_the_summary_fits_a_comment(self):
+        added = {"p{:02d}".format(i) + "x" * 300: dict(pkg("x", "1" * 300), resolved="https://" + "e" * 300 + "/x")
+                 for i in range(60)}
+        directs = {"d" * 300 + str(i): "1.0.0" for i in range(9)}
+        packages = {name: pkg(name, "1.0.0", {a: "1" for a in added}) for name in directs}
+        packages.update(added)
+        report, summary = self.compare(tree({}, {}), tree(directs, packages))
+        self.assertLess(len(summary.encode("utf-8")), 60000)
+        shown = len([line for line in summary.splitlines() if line.startswith("- **")])
+        self.assertLess(shown, 50)
+        self.assertIn("- and {} more in the JSON report.".format(len(report["findings"]) - shown), summary)
+
+    def test_a_lockfile_too_large_to_trace_still_gets_its_findings(self):
+        with mock.patch.object(diff, "VIA_STEPS", 1):
+            report, _ = self.compare(tree(), self.bumped(resolved=tgz("evil", "1.0.0")))
+        self.assertEqual(self.rules(report), ["NPM-INPUT-ERROR", "NPM-SOURCE-UNEXPECTED", "NPM-VERSION"])
+        self.assertEqual(len(self.of(report, "NPM-INPUT-ERROR")), 1)
+
+
+class SecretsStayOut(Case):
+    PART = "-".join(["made", "up", "7731"])
+
+    def test_a_password_in_a_git_spec(self):
+        def spec(ref):
+            return "git+https://" + ":".join(["someone", self.PART]) + "@github.com/a/b.git#" + ref
+        base, head = tree(), tree()
+        base["package.json"] = manifest({"express": spec("v1")})
+        head["package.json"] = manifest({"express": spec("v2")})
+        report, summary = self.compare(base, head)
+        self.assertEqual(self.rules(report), ["NPM-GIT-OR-URL", "NPM-MANIFEST-WITHOUT-LOCK"])
+        self.assertNotIn(self.PART, json.dumps(report) + summary)
+
+    def test_a_token_in_a_query(self):
+        source = "https://files.example.com/x.tgz?token=" + self.PART
+        report, summary = self.compare(tree(), tree(dict(DIRECT, x=source),
+                                                    dict(PACKAGES, x=pkg("x", "1.0.0", resolved=source))))
+        self.assertEqual(len(self.of(report, "NPM-GIT-OR-URL")), 1)
+        self.assertNotIn(self.PART, json.dumps(report) + summary)
+
+    def test_a_value_on_the_wrong_side_of_the_equals_sign(self):
+        for line in (self.PART + "==", "_auth " + self.PART + "==", "//someone:" + self.PART + "@x.example/:_auth=x"):
+            with self.subTest(line=line):
+                key, _value, number = diff.npmrc_settings(line)[0]
+                self.assertEqual(diff.shown_key(key, number), "the setting on line 1")
+
+    def test_an_alias_and_a_scope_arent_taken_for_a_password(self):
+        for text in ("npm:evil@^1.0.0", "npm:@a/b@1.0.0", "@a/b", "^1.0.0"):
+            self.assertEqual(diff.redact(text), text)
+
+
+class RealTrees(Case):
+    """Shapes npm writes that a small made-up lockfile doesn't have."""
+
+    def workspace(self, **member):
+        out = tree()
+        entries = out["package-lock.json"]["packages"]
+        entries["packages/web"] = dict({"name": "web", "version": "1.0.0"}, **member)
+        entries["node_modules/web"] = {"resolved": "packages/web", "link": True}
+        return out, entries
+
+    def test_what_a_workspace_names_is_direct_and_what_that_needs_isnt(self):
+        base, _ = self.workspace()
+        head, entries = self.workspace(devDependencies={"tool": "^1.0.0"})
+        entries["node_modules/tool"] = pkg("tool", "1.0.0", {"part": "^1.0.0"})
+        entries["node_modules/part"] = pkg("part", "1.0.0")
+        report, _ = self.compare(base, head)
+        self.assertEqual({f["package"]: f.get("via") for f in report["findings"]}, {"tool": None, "part": ["tool"]})
+
+    def test_via_follows_a_link_into_its_workspace(self):
+        sides = []
+        for _ in range(2):
+            side, entries = self.workspace(dependencies={"mid": "1"})
+            side["package.json"]["dependencies"]["web"] = entries[""]["dependencies"]["web"] = "*"
+            entries["node_modules/mid"] = pkg("mid", "1.0.0")
+            sides.append((side, entries))
+        (base, _), (head, entries) = sides
+        entries["node_modules/mid"]["dependencies"] = {"deep": "1"}
+        entries["node_modules/deep"] = pkg("deep", "1.0.0")
+        report, _ = self.compare(base, head)
+        self.assertEqual(report["findings"], [{"rule": "NPM-ADDED", "package": "deep", "detail": "added at 1.0.0",
+                                               "via": ["mid", "web"]}])
+
+    def test_dev_optional_and_peer_dependencies_are_read(self):
+        for section in ("devDependencies", "optionalDependencies", "peerDependencies"):
+            self.assertEqual(diff.specs({section: {"x": "^1"}}), {(section, "x"): "^1"})
+            self.assertEqual(diff.dependency_names({section: {"x": "^1"}}), {"x"})
+
+    def test_a_nested_copy_of_a_direct_dependency_names_what_brought_it(self):
+        direct = {"lodash": "^4.17.0", "a": "^1.0.0"}
+        base = {"lodash": pkg("lodash", "4.17.21"), "a": pkg("a", "1.0.0")}
+        head = {"lodash": pkg("lodash", "4.17.21"), "a": pkg("a", "1.0.0", {"lodash": "^3.0.0"}),
+                "a/node_modules/lodash": pkg("lodash", "3.10.1")}
+        report, _ = self.compare(tree(direct, base), tree(direct, head))
+        self.assertEqual(report["findings"], [{"rule": "NPM-VERSION", "package": "lodash",
+                                               "detail": "4.17.21 to 3.10.1, 4.17.21", "via": ["a"]}])
+
+    def test_only_what_brought_the_new_version_is_named(self):
+        direct = {"a": "^1.0.0", "b": "^1.0.0"}
+        base = {"a": pkg("a", "1.0.0", {"debug": "^2.6.0"}), "a/node_modules/debug": pkg("debug", "2.6.9"),
+                "b": pkg("b", "1.0.0")}
+        head = dict(base, b=pkg("b", "1.0.0", {"debug": "^4.3.0"}), debug=pkg("debug", "4.3.4"))
+        report, _ = self.compare(tree(direct, base), tree(direct, head))
+        self.assertEqual([f["via"] for f in report["findings"]], [["b"]])
+
+    def test_a_bundled_copy_with_no_hash_or_url_isnt_a_change(self):
+        head = dict(PACKAGES, **{"express/node_modules/accepts": {"version": "1.3.8", "inBundle": True}})
+        report, _ = self.compare(tree(), tree(packages=head))
+        self.assertEqual(report["findings"], [])
+
+    def test_a_hash_or_a_url_taken_away_is_reported(self):
+        report, _ = self.compare(tree(), tree(packages=dict(PACKAGES, accepts={"version": "1.3.8"})))
+        self.assertEqual(self.rules(report), ["NPM-INTEGRITY-CHANGED", "NPM-SOURCE-CHANGED"])
+
+    def test_a_hash_the_base_never_had_isnt_a_change(self):
+        base = dict(PACKAGES, accepts={"version": "1.3.8", "resolved": tgz("accepts", "1.3.8")})
+        report, _ = self.compare(tree(packages=base), tree())
+        self.assertEqual(report["findings"], [])
+
+    def test_a_scope_written_with_a_percent_sign_is_the_same_url(self):
+        scoped = pkg("@a/b", "1.0.0")
+        escaped = dict(scoped, resolved=scoped["resolved"].replace("@a/b", "@a%2fb"))
+        self.assertNotEqual(scoped, escaped)
+        report, _ = self.compare(tree(packages=dict(PACKAGES, **{"@a/b": scoped})),
+                                 tree(packages=dict(PACKAGES, **{"@a/b": escaped})))
+        self.assertEqual(report["findings"], [])
+
+    def test_a_package_added_from_an_approved_mirror(self):
+        hub = "https://npm.pkg.github.com"
+        mirrors = diff.mirrors_from({"registry_mirrors": [MIRROR + "/", hub]}, "x", diff.Findings())
+
+        def kind(resolved, approved):
+            return diff.source_of({"version": "1.0.0", "resolved": resolved}, "@acme/ui", approved)[0]
+        for resolved in (tgz("@acme/ui", "1.0.0", MIRROR), MIRROR + "/@acme/ui/-/@acme/ui-1.0.0.tgz",
+                         hub + "/download/@acme/ui/1.0.0/abc123"):
+            with self.subTest(resolved=resolved):
+                self.assertEqual(kind(resolved, mirrors), "registry")
+                self.assertNotEqual(kind(resolved, []), "registry")
+        self.assertEqual(kind(hub + "/download/@acme/evil/1.0.0/abc123", mirrors), "mismatch")
+        self.assertEqual(kind(NPM + "/download/@acme/ui/1.0.0/abc123", mirrors), "mismatch")
+
+    def test_a_package_added_from_an_approved_mirror_is_only_an_addition(self):
+        config = {diff.CONFIG: {"registry_mirrors": [MIRROR]}}
+        head = dict(PACKAGES, thing=pkg("thing", "1.0.0", registry=MIRROR))
+        report, _ = self.compare(tree(**config), tree(dict(DIRECT, thing="^1.0.0"), head, **config))
+        self.assertEqual(self.rules(report), ["NPM-ADDED"])
+
+    def test_a_mirror_list_that_isnt_urls_is_an_input_error(self):
+        config = {diff.CONFIG: {"registry_mirrors": ["npm.example"]}}
+        report, _ = self.compare(tree(**config), tree(**config))
+        self.assertEqual(self.rules(report), ["NPM-INPUT-ERROR"])
+
+    def test_an_advisory_on_an_aliased_package_names_what_brought_it(self):
+        packages = dict(PACKAGES, express=pkg("express", "4.18.0", {"accepts": "~1.3.8", "old-accepts": "1"}))
+        packages["old-accepts"] = dict(pkg("lodash", "1.0.0"), name="lodash")
+        report, _ = self.compare(tree(packages=packages), tree(packages=packages),
+                                 osv_head=osv(("lodash", "1.0.0", "GHSA-new2-0000-0000", [])))
+        self.assertEqual([f.get("via") for f in self.of(report, "NPM-OSV-NEW")], [["express"]])
+
+    def test_a_missing_base_scan_is_an_input_error(self):
+        report, _ = self.compare(tree(), tree(), osv_base=MISSING)
+        self.assertEqual(self.rules(report), ["NPM-INPUT-ERROR"])
+
+    def test_a_removed_npmrc_setting_and_a_scoped_publish_registry(self):
+        head = tree()
+        head["package.json"] = manifest(DIRECT, publishConfig={"@a:registry": ELSEWHERE, "access": "public"})
+        report, _ = self.compare(tree(**{NPMRC_STAND_IN: "ignore-scripts=true\n"}), dict(head, **{NPMRC_STAND_IN: ""}))
+        self.assertEqual([f["detail"] for f in report["findings"]],
+                         ["setting ignore-scripts removed",
+                          "publishConfig.@a:registry changed to {}, was none".format(ELSEWHERE)])
+
+    def test_specs_that_arent_versions(self):
+        for spec, taken in (("^1.0.0", None), (">=1 <2 || 3.x", None), ("latest", None), ("npm:a@1", None),
+                            ("../loc", "a local path"), ("./x.tgz", "a local path"), ("file:x", "a local path"),
+                            ("a/b", "git"), ("github:a/b#c", "git"), ("https://x.example/a.tgz", "a tarball URL"),
+                            ("https:/x.example/a.tgz", "a tarball URL"),
+                            ("host:a/b", "somewhere other than a registry")):
+            self.assertEqual(diff.spec_taken_from(spec), taken, spec)
+
+
 class Summary(Case):
     def test_a_hostile_package_name_comes_out_inert(self):
         name = "evil`pkg<!-- hidden -->\n@someone"
@@ -417,7 +817,8 @@ class Summary(Case):
         self.assertEqual(set(diff.RULES), {
             "NPM-ADDED", "NPM-REMOVED", "NPM-VERSION", "NPM-OSV-NEW", "NPM-SOURCE-CHANGED", "NPM-GIT-OR-URL",
             "NPM-INTEGRITY-CHANGED", "NPM-REGISTRY-CONFIG", "NPM-MANIFEST-WITHOUT-LOCK",
-            "NPM-LOCK-WITHOUT-MANIFEST", "NPM-LOCK-UNSUPPORTED", "NPM-INPUT-ERROR"})
+            "NPM-LOCK-WITHOUT-MANIFEST", "NPM-LOCK-UNSUPPORTED", "NPM-INPUT-ERROR",
+            "NPM-SOURCE-UNEXPECTED", "NPM-ALIAS", "NPM-LINK", "NPM-LOCKFILE-CHANGED"})
 
 
 class RunsNothingAndFetchesNothing(unittest.TestCase):
@@ -464,13 +865,51 @@ class Workflow(unittest.TestCase):
         self.text = WORKFLOW.read_text()
         self.code = code_lines(self.text)
 
-    def test_it_runs_on_a_pull_request_that_touches_the_npm_files(self):
+    def step(self, name):
+        found = [s for s in steps(self.text) if "- name: " + name + "\n" in s]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_it_runs_on_every_pull_request_and_when_its_base_branch_changes(self):
         triggers = top_level_block(self.text, "on")
         self.assertIsNotNone(triggers)
         self.assertRegex(triggers, r"(?m)^  pull_request:\s*$")
-        self.assertEqual(re.findall(r'^\s+- "([^"]+)"\s*$', triggers, re.M),
-                         ["package.json", "package-lock.json", ".npmrc", ".npm-dep-diff.json"])
+        self.assertIn("types: [opened, synchronize, reopened, edited]", triggers)
+        self.assertNotIn("paths", triggers)  # GitHub holds only so many changed files against a filter
         self.assertNotIn("pull_request_target", self.code)
+
+    def test_it_looks_at_every_file_the_script_reads(self):
+        listed = re.search(r"for file in ([^;]+);", self.step("Does it change the npm files")).group(1).split()
+        self.assertEqual(sorted(listed), sorted(["package.json", diff.NPMRC, diff.CONFIG] + list(diff.LOCKFILES)))
+
+    def test_an_older_run_cant_finish_last_and_a_stuck_one_ends(self):
+        self.assertIn("cancel-in-progress: true", top_level_block(self.text, "concurrency"))
+        self.assertRegex(self.code, r"timeout-minutes: \d+")
+
+    def test_the_base_is_the_one_the_pull_request_is_merged_into(self):
+        self.assertIn("fetch-depth: 2", self.step("Check out the pull request"))
+        self.assertIn("HEAD^1", self.step("Find the base it merges into"))
+        self.assertIn("ref: ${{ steps.base.outputs.sha }}", self.step("Check out the base"))
+
+    def test_a_failed_download_or_upload_doesnt_fail_the_build(self):
+        for name in ("Install osv-scanner", "Keep the JSON report", "Post the summary as one comment"):
+            self.assertRegex(self.step(name), r"(?m)^        continue-on-error: true$", name)
+        install = self.step("Install osv-scanner")
+        self.assertLess(install.index("sha256sum -c"), install.index("chmod +x"))
+        self.assertIn('[ "$INSTALLED" = "success" ]', self.step("Scan the base and head lockfiles"))
+
+    def test_the_scan_reads_the_lockfile_npm_would(self):
+        scan = self.step("Scan the base and head lockfiles")
+        self.assertIn('lock="$side/npm-shrinkwrap.json"', scan)
+        self.assertIn('cp "$lock" "$dir/package-lock.json"', scan)
+
+    def test_a_lockfile_with_no_packages_counts_as_nothing_found(self):
+        self.assertRegex(self.code, r'if \[ "\$rc" -eq 128 \]; then\s+echo \'\{"results": \[\]\}\' > "\$out"')
+
+    def test_an_old_report_never_stands_for_a_new_commit(self):
+        post = self.step("Post the summary as one comment")
+        self.assertIn("For commit $SHA", post)
+        self.assertIn('post "$RUNNER_TEMP/comment.md" || post "$RUNNER_TEMP/short.md"', post)
 
     def test_it_asks_for_read_and_one_comment_and_nothing_else(self):
         block = top_level_block(self.text, "permissions")
@@ -512,7 +951,7 @@ class Workflow(unittest.TestCase):
     def test_a_scanner_error_isnt_read_as_nothing_found(self):
         self.assertIn("|| rc=$?", self.code)
         self.assertNotIn("|| true", self.code)
-        self.assertRegex(self.code, r'if \[ "\$rc" -gt 1 \]; then\s+rm -f "\$out"')
+        self.assertRegex(self.code, r'elif \[ "\$rc" -gt 1 \]; then\s+rm -f "\$out"')
 
     def test_a_base_without_the_script_skips_with_a_notice(self):
         ready = [s for s in steps(self.text) if "id: ready" in s]
