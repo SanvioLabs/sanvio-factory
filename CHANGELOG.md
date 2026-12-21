@@ -61,7 +61,7 @@ mirrors, and a table for the replay against recent pull requests.
 
 Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/README.md`](examples/ci/README.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/fixtures/npm_dep_diff/`](tests/fixtures/npm_dep_diff/), `CHANGELOG.md`.
 
-**Do:** nothing in the factory. To use it in a project, copy the script into the project's `.github/scripts/` and the workflow into the project's `.github/workflows/`, as the docs page says.
+**Do:** nothing in the factory. To use it in a project, copy the script and the workflow into it, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
 
 ## 2026-12-21: The planted eval grades the review, not its wording
 
