@@ -123,7 +123,7 @@ without starting anything.
 | ID | Requirements | Criterion | Check |
 |---|---|---|---|
 | AC-001 | REQ-001 to REQ-005 | A well-formed `triggers` passes; each malformed form, a missing `schedule` in `runs`, and restricted data each fail naming the trigger | [`tests/test_check_workflow.py`](../../../tests/test_check_workflow.py) |
-| AC-002 | REQ-006, REQ-007, REQ-010 | With the clock and the records answered for it, `due` starts a run at its time, not again for the same time, one per new inbox file, and none while one is in progress | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
+| AC-002 | REQ-006, REQ-007, REQ-010 | With the clock and the records answered for it, `due` starts a run at its time, not again for the same time, one run taking every new file for a due inbox trigger, and none while one is in progress | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
 | AC-003 | REQ-008, REQ-009 | `--dry-run` starts nothing; `list` shows triggers and last-fired times | [`tests/test_workflows_script.py`](../../../tests/test_workflows_script.py) |
 | AC-004 | REQ-001 | One example workflow carries `triggers`, and passes `check_workflow.py` | [`tests/test_example_workflows.py`](../../../tests/test_example_workflows.py) |
 
