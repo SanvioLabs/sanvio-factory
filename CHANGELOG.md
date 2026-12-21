@@ -51,8 +51,8 @@ each package added, removed or bumped, with the direct dependency behind each
 indirect one. It also lists OSV advisories the pull request introduced (`MAL-`
 ones included), packages whose source, registry or integrity hash changed,
 packages whose tarball isn't what their name says, dependencies the lockfile
-has no copy of, aliases, local links, git and tarball dependencies, registry setting changes, and `package.json` and
-lockfile changes that don't match. Each finding carries a fixed rule ID in a
+has no copy of, aliases, local links, git and tarball dependencies, registry setting changes,
+`overrides` changes, and `package.json` and lockfile changes that don't match. Each finding carries a fixed rule ID in a
 versioned JSON report, kept as an artifact, and a summary goes on the pull
 request as one comment. It runs nothing from the pull request and fetches
 nothing it names, and no finding fails the build.

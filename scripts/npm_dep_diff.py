@@ -308,7 +308,10 @@ def resolve(packages, start, name):
         if not base:
             return None
         cut = base.rfind("/node_modules/")
-        base = base[:cut] if cut != -1 else ""
+        if cut != -1:
+            base = base[:cut]
+            continue
+        base = base.rpartition("/")[0]  # a workspace can sit in another one's folder
 
 
 class TooMuch(Exception):
@@ -468,7 +471,7 @@ def spec_taken_from(spec):
     if GITHUB_SHORTHAND.match(text) or GIT_SOURCE.match(text) or GIT_SUFFIX.search(text):
         return "git"
     if HTTP.match(text):
-        return "a tarball URL"
+        return "a URL"
     if ARCHIVE.search(text):
         return "a local path"
     if any(ch in text for ch in "/:\\"):
@@ -527,6 +530,8 @@ def bounds(part):
         return [(">=", low), ("<", (after(first), LOWEST))]
     if op.startswith("~"):
         return [(">=", low), ("<", (after(min(1, known - 1)), LOWEST))]
+    if op == ">=" and low == ((0, 0, 0), prerelease("")):
+        return []  # npm takes this for a *
     if known == 3:
         return [(op, low)]
     if op == "=":
@@ -540,15 +545,17 @@ def bounds(part):
 
 def fits(version, spec):
     """Whether npm takes this version for this range. None when no well-formed part of it does, and some of it isn't."""
-    if not re.match(r"[ -~]*\Z", spec) or re.search("[0-9]{16}", spec):
-        return None  # what counts as a space isn't the same here as in npm, and npm refuses a number this long
+    if not re.match(r"[ -~]*\Z", spec):
+        return None  # what counts as a space isn't the same here as in npm
     match = VERSION.match(version)
     options, unread = [], False
     for option in spec.split("||"):
         option = re.sub(r"^\s*(\S+)\s+-\s+(\S+)\s*\Z", r">=\1 <=\2", option)
         parts = [bounds(part) for part in re.sub(r"(\^|~>?|>=|<=|>|<|=)\s+", r"\1", option).split()]
-        if None in parts:
-            unread = True
+        if None in parts or re.search(r"[<>=^~] +[<>=^~]", option):
+            if not TAG.match(option.strip()):
+                return None
+            unread = True  # npm drops a word such as next from a range
         else:
             options.append([bound for part in parts for bound in part])
     if spec in ("", "*"):
@@ -689,7 +696,7 @@ def compare_declared(base, head, via, findings):
 
     def published(name, path, entry):
         source = text_field(entry, "resolved")
-        return (name, text_field(entry, "name") or name, version_of((path, entry)), source if GIT_SOURCE.match(source) else "")
+        return (name, text_field(entry, "name") or name, version_of((path, entry)), canonical(source) if GIT_SOURCE.match(source) else "")
     old = {}
     for name, copies in index(base["packages"]).items():
         for path, entry in copies:
@@ -729,7 +736,7 @@ def satisfied(copy, needed, spec):
         if alias != (text_field(copy, "name") or needed) or spec != spec.strip():
             return False
         spec = spec[len("npm:" + alias):][1:]
-        if spec_taken_from(spec) or alias_of(spec) is not None:
+        if spec_taken_from(spec):
             return False
     fit = fits(text_field(copy, "version"), spec)
     return bool(TAG.match(spec) and HTTP.match(text_field(copy, "resolved"))) if fit is None else fit
@@ -758,7 +765,11 @@ def unmet_needs(packages, steps):
                 continue
             steps.take(len(spec) // 200)
             copy = packages[found]
-            if spec_taken_from(spec) or not satisfied(copy, needed, spec):
+            if spec_taken_from(spec):
+                yield name or who, needed, spec, "a copy"  # no versions, so the same request again isn't new
+            elif not satisfied(copy, needed, spec) or (
+                    name and section == "peerDependencies" and found == path + "/node_modules/" + needed):
+                # npm doesn't take a package's own nested copy for its peer.
                 yield who, needed, spec, (text_field(copy, "name") or needed) + " " + (
                     text_field(copy, "version") or "with no version")
 
@@ -958,6 +969,24 @@ def new_specs(base, head):
     old = {(name, spec) for (_section, name), spec in specs(base["manifest"]).items()}
     return {(name, spec): section for (section, name), spec in sorted(specs(head["manifest"]).items(), reverse=True)
             if (name, spec) not in old}
+
+
+def compare_overrides(base, head, findings):
+    """What package.json tells npm to do with packages the lockfile lists, which the lockfile doesn't record."""
+    if "error" in (base["manifest_status"], head["manifest_status"]):
+        return
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {redact(key): clean(inner) for key, inner in value.items()}
+        return [clean(inner) for inner in value] if isinstance(value, list) else (
+            redact(value) if isinstance(value, str) else value)
+    for key in ("overrides", "allowScripts"):
+        was, now = base["manifest"].get(key), head["manifest"].get(key)
+        if (was or None) != (now or None):
+            findings.add("NPM-MANIFEST-WITHOUT-LOCK", "package.json", "{} changed from {} to {}, and the lockfile doesn't "
+                         "say so. npm acts on it, so read what it changes", key, *(
+                             json.dumps(clean(value), sort_keys=True) if value else "none" for value in (was, now)))
 
 
 def compare_specs(base, head, findings, flagged):
@@ -1191,6 +1220,7 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     attempt("comparing the registry settings", None, compare_registry_config, base, head,
             (base_config or {}) if base_status != "error" else None,
             (head_config or {}) if head_status != "error" else None, findings)
+    attempt("comparing the overrides", None, compare_overrides, base, head, findings)
     attempt("comparing package.json with the lockfile", None, compare_manifest_and_lock, base, head, findings)
     attempt("comparing what the packages need", None, compare_needs, base, head, findings)
     attempt("comparing the packages", None, compare_packages, base, head, via, findings)
