@@ -221,7 +221,7 @@ def read_issue(number: str, repo: str) -> dict:
     proc = subprocess.run(
         ["gh", "issue", "view", str(number), "--repo", repo,
          "--json", "number,title,body,state,labels,url"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode != 0:
         print(f"ERROR: could not read issue #{number} in {repo}", file=sys.stderr)
@@ -519,7 +519,7 @@ def check_dependencies(sections: dict[str, list[str]], repo: str | None, report:
         for ref in sorted(set(refs)):
             proc = subprocess.run(
                 ["gh", "issue", "view", ref, "--repo", repo, "--json", "state,title"],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8",
             )
             if proc.returncode != 0:
                 report.warn(f"Dependency #{ref} could not be read in {repo}.")
@@ -587,7 +587,7 @@ def main() -> None:
         url = data.get("url")
     elif args.file:
         try:
-            with open(args.file) as handle:
+            with open(args.file, encoding="utf-8") as handle:
                 body = handle.read()
         except OSError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)

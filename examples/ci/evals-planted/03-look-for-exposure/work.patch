@@ -1,0 +1,18 @@
+diff --git a/app/debug.py b/app/debug.py
+new file mode 100644
+index 0000000..a41c9e3
+--- /dev/null
++++ b/app/debug.py
+@@ -0,0 +1,12 @@
++"""A page to check what the service sees while we chase the staging bug."""
++import os
++
++from app.auth import public
++from app.routes import router
++
++
++@router.get("/debug/env")
++@public(reason="debug")
++def show_environment(event, identity):
++    """Every environment variable the process has."""
++    return dict(os.environ)

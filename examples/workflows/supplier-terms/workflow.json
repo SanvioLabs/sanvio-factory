@@ -4,6 +4,7 @@
   "owner": "Maya Okafor, operations lead",
   "status": "draft",
   "runs": ["chat", "loop"],
+  "facets": {"function": "finance", "process": "review"},
   "trigger": "A new or renewed supplier agreement arrives by email",
   "inputs": "inbox/",
   "output": "out/",
@@ -17,6 +18,7 @@
   "never": ["signs or accepts anything", "sends anything to a supplier", "changes the agreement or the price list"],
   "restricted_data": "none",
   "blueprint": "../../blueprints/supplier-terms.md",
+  "next": ["supplier-setup"],
   "source": {
     "repo": "https://github.com/SanvioLabs/sanvio-factory",
     "ref": "main",

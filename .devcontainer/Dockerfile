@@ -2,7 +2,10 @@
 FROM mcr.microsoft.com/devcontainers/python:1-3.12-bookworm
 
 # git for the worktrees, tmux for the loop's session. No official feature installs tmux.
-RUN apt-get update \
+# The base image lists Yarn's package source, whose signing key apt can't check, so apt-get update
+# fails on it. Nothing here uses Yarn, so its source goes first.
+RUN rm -f /etc/apt/sources.list.d/yarn.list \
+    && apt-get update \
     && apt-get install -y --no-install-recommends git tmux \
     && rm -rf /var/lib/apt/lists/*
 

@@ -18,13 +18,15 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 import check_setup  # noqa: E402 (the import needs scripts/ on the path first)
 import guard  # noqa: E402 (the same, for .claude/hooks/)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 # A tool name of the server's, as the README writes one in backticks.
 TOOL = re.compile(r"`((?:core|wit|repo|search|work|wiki|pipelines|testplan|advsec)(?:_[a-z_]+)?)`")
 
 
 def readme():
-    return (EXAMPLE / "README.md").read_text()
+    return (EXAMPLE / "README.md").read_text(encoding="utf-8")
 
 
 def section(heading):
@@ -36,7 +38,7 @@ def section(heading):
 
 
 def server():
-    return json.loads((EXAMPLE / "mcp-config.json").read_text())["mcpServers"]["azure-devops"]
+    return json.loads((EXAMPLE / "mcp-config.json").read_text(encoding="utf-8"))["mcpServers"]["azure-devops"]
 
 
 class Example(unittest.TestCase):
@@ -58,20 +60,19 @@ class Example(unittest.TestCase):
         return "\n".join(line.strip() for line in table) + "\n"
 
     def test_the_config_names_one_server_and_passes_the_setup_check(self):
-        config = json.loads((EXAMPLE / "mcp-config.json").read_text())
+        config = json.loads((EXAMPLE / "mcp-config.json").read_text(encoding="utf-8"))
         self.assertEqual(list(config["mcpServers"]), [guard.ADO_SERVER])
-        (self.root / ".mcp.json").write_text((EXAMPLE / "mcp-config.json").read_text())
+        (self.root / ".mcp.json").write_text((EXAMPLE / "mcp-config.json").read_text(encoding="utf-8"), encoding="utf-8")
         (self.root / "company").mkdir()
-        (self.root / "company" / "DATA.md").write_text(self.data_row())
+        (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
         az = self.root / "az"
-        az.write_text("#!/bin/sh\nexit 0\n")
-        az.chmod(0o755)
-        status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(az))
+        run = stand_ins.install(az.parent, az.name, "#!/bin/sh\nexit 0\n", test=self)
+        status, line, fix = check_setup.check_azure_devops(self.root, which=lambda name: str(run))
         self.assertEqual(status, "PASS", (line, fix))
 
     def test_the_row_the_readme_shows_clears_the_project_its_ask_names(self):
         (self.root / "company").mkdir()
-        (self.root / "company" / "DATA.md").write_text(self.data_row())
+        (self.root / "company" / "DATA.md").write_text(self.data_row(), encoding="utf-8")
         organisation = server()["args"][server()["args"].index("@azure-devops/mcp@" + self.version()) + 1]
         self.assertEqual(guard.ado_cleared(organisation, str(self.root)), {"website"})
         self.assertIn("in the Website project", readme())
@@ -112,14 +113,14 @@ class Example(unittest.TestCase):
         file's contents."""
         self.assertIn("fabrikam-example", server()["args"])
         for name in check_setup.MCP_SOURCES:
-            tracked = subprocess.run(["git", "-C", str(ROOT), "show", ":" + name], capture_output=True, text=True)
+            tracked = subprocess.run(["git", "-C", str(ROOT), "show", ":" + name], capture_output=True, text=True, encoding="utf-8")
             if tracked.returncode == 0:
                 self.assertFalse("@azure-devops/mcp" in tracked.stdout,
                                  "{} is tracked and names an Azure DevOps server".format(name))
 
     def test_the_example_is_listed_in_agents_md(self):
         """T008: AGENTS.md's Examples table points an agent at this folder, and says when to read it."""
-        text = (ROOT / "AGENTS.md").read_text()
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         examples = text.split("## Examples", 1)[1]
         rows = [line for line in examples.splitlines() if line.startswith("| [`examples/azure-devops/`]")]
         self.assertEqual(len(rows), 1, "no row for examples/azure-devops/ in AGENTS.md's Examples table")
@@ -166,7 +167,7 @@ class LoopDocs(unittest.TestCase):
         self.assertIn("`azure-devops loop` line", self.text)
 
     def test_how_it_works_names_everything_the_loop_refuses_at_start(self):
-        text = (ROOT / "HOW-IT-WORKS.md").read_text()
+        text = (ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8")
         start = text.index("**On a project on Azure Repos.**")
         part = text[start:text.index("\n**From a conversation,**", start)]
         for key in ("fork", "auto_merge", "review_label", "label_own_prs", "caller mode", "company/DATA.md",
@@ -174,10 +175,10 @@ class LoopDocs(unittest.TestCase):
             self.assertIn(key, part)
 
     def test_the_ticket_steering_and_the_loop_skill_cover_a_work_item(self):
-        tickets = (ROOT / "steering" / "tickets.md").read_text()
+        tickets = (ROOT / "steering" / "tickets.md").read_text(encoding="utf-8")
         self.assertIn("**On Azure Boards,**", tickets)
         self.assertIn("Description", tickets)
-        skill = (ROOT / "skills" / "loop-control" / "SKILL.md").read_text()
+        skill = (ROOT / "skills" / "loop-control" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("A project whose `origin` is on Azure Repos", skill)
         self.assertIn("ready tag", skill)
 

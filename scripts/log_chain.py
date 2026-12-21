@@ -13,12 +13,22 @@ from pathlib import Path
 
 
 def digest(raw):
-    """The SHA-256 hex of a raw line, bytes or text, with one trailing newline removed first."""
+    """The SHA-256 hex of a raw line, bytes or text, with one trailing newline removed first, \\n or \\r\\n, so a
+    line hashes the same whichever ending Windows gave it (#1052)."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8")
     if raw.endswith(b"\n"):
         raw = raw[:-1]
+    if raw.endswith(b"\r"):
+        raw = raw[:-1]
     return hashlib.sha256(raw).hexdigest()
+
+
+def digests(raw):
+    """The hashes a line after raw may carry as prev: digest(raw), and for a line ending in \\r, the hash of it with
+    the \\r kept, which is what a log written on Windows before #1052 carries."""
+    raw = raw.encode("utf-8") if isinstance(raw, str) else raw
+    return {digest(raw), hashlib.sha256(raw[:-1] if raw.endswith(b"\n") else raw).hexdigest()}
 
 
 def link(previous_line, entry):
@@ -57,7 +67,7 @@ def verify(path):
     if start is None:
         return "unchained"
     for n in range(start + 1, len(lines)):
-        if prev_of(lines[n]) != digest(lines[n - 1]):
+        if prev_of(lines[n]) not in digests(lines[n - 1]):
             return n + 1
     return "intact"
 
@@ -69,7 +79,7 @@ def locked(path):
     on Windows. A lock that can't be taken is skipped rather than blocking whoever writes."""
     lock_path = Path(path).with_name(Path(path).name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, "a")
+    handle = open(lock_path, "a", encoding="utf-8")
     try:
         try:
             import fcntl
@@ -111,6 +121,6 @@ def append(path, entry):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with locked(path):
         line = json.dumps(link(last_line(path), entry))
-        with open(path, "a", encoding="utf-8") as out:
+        with open(path, "a", encoding="utf-8", newline="\n") as out:  # \n on Windows too
             out.write(line + "\n")
 

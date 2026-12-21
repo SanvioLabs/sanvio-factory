@@ -119,12 +119,12 @@ class Lock(Folder):
 
     def take(self, k32, windows=True):
         lp = self.loop()
-        (lp.dir / "lock").write_text("4242")
+        (lp.dir / "lock").write_text("4242", encoding="utf-8")
         with mock.patch.object(loop, "on_windows", return_value=windows), \
                 mock.patch.object(loop, "kernel32", return_value=k32), \
                 mock.patch.object(os, "kill") as kill:
             took = lp.take_lock()
-        return took, (lp.dir / "lock").read_text(), kill
+        return took, (lp.dir / "lock").read_text(encoding="utf-8"), kill
 
     def test_a_live_pid_on_windows_keeps_the_lock_and_never_calls_os_kill(self):
         k32 = Kernel32(exit_code=STILL_ACTIVE)
@@ -164,22 +164,22 @@ class Lock(Folder):
     def test_on_posix_another_users_process_keeps_the_lock(self):
         k32 = Kernel32()
         lp = self.loop()
-        (lp.dir / "lock").write_text("4242")
+        (lp.dir / "lock").write_text("4242", encoding="utf-8")
         with mock.patch.object(loop, "on_windows", return_value=False), \
                 mock.patch.object(loop, "kernel32", return_value=k32), \
                 mock.patch.object(os, "kill", side_effect=PermissionError()) as kill:
             self.assertFalse(lp.take_lock())
         kill.assert_called_once_with(4242, 0)
-        self.assertEqual((lp.dir / "lock").read_text(), "4242")
+        self.assertEqual((lp.dir / "lock").read_text(encoding="utf-8"), "4242")
         self.assertEqual(k32.calls, [])
 
     def test_on_posix_a_gone_process_is_replaced(self):
         lp = self.loop()
-        (lp.dir / "lock").write_text("4242")
+        (lp.dir / "lock").write_text("4242", encoding="utf-8")
         with mock.patch.object(loop, "on_windows", return_value=False), \
                 mock.patch.object(os, "kill", side_effect=ProcessLookupError()):
             self.assertTrue(lp.take_lock())
-        self.assertEqual((lp.dir / "lock").read_text(), str(os.getpid()))
+        self.assertEqual((lp.dir / "lock").read_text(encoding="utf-8"), str(os.getpid()))
 
 
 class AgentStart(Folder):
@@ -191,7 +191,9 @@ class AgentStart(Folder):
         real = subprocess.Popen
 
         def popen(*args, **kwargs):
-            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+            # The loop's own reads: git's of .gitmodules, before the agent (#843), and, off Windows, ps's of the
+            # agent's start time for its record (note_agent()).
+            if Path(args[0][0]).name in ("git", "ps"):
                 return real(*args, **kwargs)
             seen.append(kwargs)
             raise FileNotFoundError()  # stream returns 127 at once, with nothing to stop
@@ -239,6 +241,18 @@ class KillTree(unittest.TestCase):
         self.assertEqual(run.call_count, 0)
 
 
+class LeftAgents(Folder):
+    """A loop killed outright leaves an agent end_left_agents() can't confirm on Windows, so none is recorded."""
+
+    def test_on_windows_no_agent_is_recorded_and_ps_never_runs(self):
+        lp = self.loop()
+        with mock.patch.object(loop, "on_windows", return_value=True), \
+                mock.patch.object(loop, "process_seen") as seen:
+            self.assertIsNone(lp.note_agent(types.SimpleNamespace(pid=4242), "agent", 12, self.root))
+        seen.assert_not_called()
+        self.assertEqual(sorted(lp.dir.glob("agent-*.json")), [])
+
+
 class StopSites(Folder):
     """Both places the loop ends an agent go through kill_tree, with that agent alone."""
 
@@ -247,7 +261,9 @@ class StopSites(Folder):
         real = subprocess.Popen
 
         def popen(*args, **kwargs):
-            if Path(args[0][0]).name == "git":  # the loop's own read of .gitmodules, before the agent (#843)
+            # The loop's own reads: git's of .gitmodules, before the agent (#843), and, off Windows, ps's of the
+            # agent's start time for its record (note_agent()).
+            if Path(args[0][0]).name in ("git", "ps"):
                 return real(*args, **kwargs)
             started.append(real(*args, **kwargs))
             return started[-1]
@@ -586,7 +602,7 @@ class Multiplexer(Folder):
         with a, b, mock.patch.object(lp, "tmux_session", return_value=session), \
                 mock.patch.object(lp, "write_watch"), mock.patch("builtins.print"):
             self.assertEqual(lp.locked(lambda: None), 0)
-        lines = [line for line in (lp.dir / "loop.log").read_text().splitlines() if " START " in line]
+        lines = [line for line in (lp.dir / "loop.log").read_text(encoding="utf-8").splitlines() if " START " in line]
         self.assertEqual(len(lines), 1)
         return lines[0]
 
@@ -674,7 +690,7 @@ class RealWindows(unittest.TestCase):
             child = subprocess.Popen(
                 [sys.executable, "-c", CHILD_PATH + "import loop; lock = loop.FileLock(sys.argv[1]); "
                  "print(lock.acquire(), flush=True); sys.stdin.read()", str(path)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
             try:
                 self.assertEqual(child.stdout.readline().strip(), "True")
                 lock = loop.FileLock(path)
@@ -698,7 +714,7 @@ class RealWindows(unittest.TestCase):
             [sys.executable, "-c", "import subprocess, sys, time; "
              "p = subprocess.Popen([sys.executable, '-c', {!r}]); print(p.pid, flush=True); "
              "time.sleep(60)".format(grandchild)],
-            stdout=subprocess.PIPE, text=True, creationflags=0x200)
+            stdout=subprocess.PIPE, text=True, creationflags=0x200, encoding="utf-8")
         try:
             grandchild_pid = int(child.stdout.readline())
             loop.kill_tree(child)
@@ -714,5 +730,70 @@ class RealWindows(unittest.TestCase):
                 child.kill()
 
 
+
+class Commands(unittest.TestCase):
+    """A command line from loop.json, split and named the way Windows runs it (#1063)."""
+
+    def test_on_windows_a_command_keeps_its_backslashes_and_loses_its_quotes(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertEqual(loop.split_command('"C:\\Program Files\\Claude\\claude.exe" -p --model x'),
+                             ["C:\\Program Files\\Claude\\claude.exe", "-p", "--model", "x"])
+            self.assertEqual(loop.split_command("C:\\tools\\agent.exe -p"), ["C:\\tools\\agent.exe", "-p"])
+
+    def test_on_posix_a_command_splits_as_a_shell_would(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.split_command("claude -p --allowedTools 'Bash(git diff:*)'"),
+                             ["claude", "-p", "--allowedTools", "Bash(git diff:*)"])
+
+    def test_on_windows_claude_exe_and_claude_cmd_are_claude(self):
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            for word in ("claude", "claude.exe", "C:\\bin\\Claude.EXE", "C:\\npm\\claude.cmd"):
+                self.assertEqual(loop.tool_name(word), "claude", word)
+            self.assertEqual(loop.tool_name("C:\\bin\\claude.py"), "claude.py")
+            self.assertEqual(loop.tool_name("git.exe"), "git")
+
+    def test_on_posix_a_name_is_its_last_path_part_as_it_was(self):
+        with mock.patch.object(loop, "on_windows", return_value=False):
+            self.assertEqual(loop.tool_name("/usr/local/bin/claude"), "claude")
+            self.assertEqual(loop.tool_name("claude.exe"), "claude.exe")
+
+    def test_a_windows_command_line_agent_is_run_as_written(self):
+        cfg = dict(loop.DEFAULTS, agent='"C:\\Program Files\\Claude\\claude.exe" -p')
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            argv, why = loop.command(cfg, "agent")
+            self.assertIsNone(why)
+            self.assertEqual(argv, ["C:\\Program Files\\Claude\\claude.exe", "-p"])
+            self.assertEqual(loop.command_name(cfg["agent"]), "claude")
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TokenCommandOnWindows(unittest.TestCase):
+    """github_token_command is refused on Windows before anything starts, where git can't be handed a pipe."""
+
+    def test_it_is_refused_on_windows_alone(self):
+        run = loop.Loop.__new__(loop.Loop)
+        run.cfg = {"github_token_command": "op read x"}
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertEqual(run.token_start_problem(), "the loop can't hand git a token through a pipe on Windows")
+        run.cfg = {"github_token_command": ""}
+        with mock.patch.object(loop, "on_windows", return_value=True):
+            self.assertIsNone(run.token_start_problem())
+
+
+class LogLine(unittest.TestCase):
+    """One event, one log line: a failure's output, or a Windows tool's \\r\\n, never splits it (#1052)."""
+
+    def test_a_crlf_in_the_text_leaves_no_cr_in_the_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = loop.Loop.__new__(loop.Loop)
+            run.dir, run.write_lock, run.only_pr = Path(tmp), loop.threading.Lock(), None
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.log("WARN", "gh said: HTTP 502\r\nretry later\r", 12)
+            data = (Path(tmp) / "loop.log").read_bytes()
+        self.assertNotIn(b"\r\n" if os.name != "nt" else b"\r\r", data)
+        lines = data.decode("utf-8").splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(lines[0].split()[1:3], ["#12", "WARN"])
+        self.assertTrue(lines[0].endswith("gh said: HTTP 502  retry later "), lines)

@@ -150,6 +150,7 @@ you name. Every path is from the workflow's folder.
   "owner": "Operations lead",
   "status": "draft",
   "runs": ["chat", "loop"],
+  "facets": {"function": "finance", "process": "review"},
   "trigger": "A new or renewed supplier agreement arrives",
   "inputs": "inbox/",
   "output": "out/",
@@ -177,7 +178,10 @@ you name. Every path is from the workflow's folder.
 | `name` | Matches the folder name |
 | `status` | `draft` until someone owns it and it has run for real, then `live`, and `retired` when it stops |
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
+| `facets` | An object of facet name to one value, from the facets file's lists (below). Every required facet has a value |
 | `never` | A list; the rest are strings |
+| `next` | Optional. A list of one or more workflow names, each a folder beside this one, that take this workflow's approved output (Chains, below) |
+| `on_handoff` | Optional. `ask` or `start`: whether a hand-off in chat asks the person before this workflow's run starts, or starts it. Left out, it asks |
 | `sample_inputs` | Optional. A folder inside the workflow that holds the sample inputs instead of `sample/inputs/`, such as `"sample/quotes"` |
 | `sample_outputs` | Optional. A folder inside the workflow that holds the sample outputs instead of `sample/outputs/`. `sample/standard/` stays where it is either way |
 | `source` | Optional. Where the workflow was installed from: `repo`, an https Git URL with no credentials in it; `ref`, the branch it follows; `path`, its folder in that repo; and `commit`, the full 40-character sha it was installed at. `workflow-updates` reads it, and `scripts/workflows.py show` refuses a workflow whose `source` isn't sound |
@@ -186,6 +190,104 @@ The other keys come from the blueprint. The path keys are `inputs`, `output`,
 `standard`, `skill`, `gate`, `reviewer`, `template` and `blueprint`, and every
 one of them exists. `check-workflow` checks the README exists, not what it
 says.
+
+### Facets
+
+Facets group the workflows, so a factory with many can find the ones for a
+team or a kind of work. The factory declares them in
+[`workflows/facets.json`](../workflows/facets.json): each facet's name maps to a one-line
+`description`, `required` (`true` or `false`; left out, it's optional) and its
+`values`, each value with a one-line description of its own.
+
+```json
+{
+  "function": {
+    "description": "The team the work belongs to",
+    "required": true,
+    "values": {"finance": "Money in and out: invoices, payments, budgets and supplier costs"}
+  }
+}
+```
+
+It ships two. `function`, required, is the team the work belongs to:
+`finance`, `operations`, `sales`, `people`, `compliance` or `customer service`.
+`process`, optional, is the kind of work: `intake`, `review`, `scoring`,
+`drafting` or `reporting`. Edit the file to fit your own teams.
+
+A folder of workflows can hold a `facets.json` of its own. Where it does, that
+file is the one its workflows are checked and filtered against; where it
+doesn't, the factory's [`workflows/facets.json`](../workflows/facets.json) is. `check-workflow` fails a
+workflow with no value for a required facet, a facet the file doesn't
+declare, or a value not on its facet's list, and names the allowed values. Only
+an exact match passes: `Finance` isn't `finance`. It also fails when the
+facets file is missing or can't be read.
+
+`python3 scripts/workflows.py list` shows each workflow's facets in its last
+column, and `--facet function=finance` lists only the workflows with that
+value. Repeat `--facet` to match every pair. A facet or value the file doesn't
+declare stops it with one line, rather than listing nothing.
+
+### Chains
+
+A workflow names in `next` the workflows that take its approved output, such
+as `"next": ["supplier-setup"]`. Each is a folder beside this one, in the same
+folder of workflows. `check-workflow` walks every step after this workflow and
+fails it, with one line naming the chain (`a -> b`), when:
+
+- a step isn't a folder beside it holding a `workflow.json` that can be read,
+- a step is `retired`,
+- a step loops back to one before it (`b -> c -> b`), or
+- a step moves restricted data into a workflow that doesn't declare it.
+
+`restricted_data` is read as a set of categories, comma-separated, with `none`
+the empty set, and a receiver that doesn't state it accepts none of them. Every category the sender
+declares must be in the receiver's, exactly as written: `personal` can go to
+`personal, health`, but not to `none`. The line names both workflows and the
+categories missing.
+
+Only the chain from this workflow down is checked. A sibling's broken `next`
+fails that sibling, not this workflow. A restricted step fails its sender and
+every workflow before it. Its receiver fails for it only when the receiver
+also comes before the sender, as when the step closes a loop.
+
+`python3 scripts/workflows.py chain <name>` prints the chain through a
+workflow, one tab-separated line per step: name, owner, `approves` and `runs`.
+It starts with the workflows that lead to it and ends with the ones it leads
+to, in the order the work passes. It writes nothing, and exits 1 when there's
+no workflow by that name.
+
+### The hand-off
+
+When a person approves a run of a workflow with `next`, its approved file
+moves on by itself. `run-workflow` records the yes with
+`python3 scripts/workflow_runs.py record` or `approve`, adding
+`--output <file>`, the file's path inside the workflow's `output` folder. A
+yes needs it when there's a `next`, and it's refused anywhere else: with no
+`next`, or with an answer other than yes.
+
+Before anything is written, every workflow in `next` is checked again: it's
+there and not retired, it declares every `restricted_data` category the
+sender does, its `inputs` folder is inside its own folder, and nothing is
+already at the copy's name. Neither path may go through a symbolic link, and
+a copy is never written over a file. One refusal copies nothing and records
+nothing, and a run being approved with `approve` stays waiting, to approve
+again once the line's problem is fixed.
+
+Then each receiver gets its own copy in its `inputs`, named
+`from-<workflow>-<run>-<file>`, and both workflows' run records get a
+`handoff` line: the two names, the run, the copy's path and its SHA-256,
+never its content. One tab-separated line per receiver says what starts
+next, as its `runs` allows:
+
+| Receiver's `runs` | What happens |
+|---|---|
+| Lists `chat` | `ask`, or `start` when its `on_handoff` is `start`. `run-workflow` asks the person first, or runs it at once, through its own approval either way |
+| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow and the copy, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand. If `gh` exits 0 with no issue link, it exits 1 too, and says to look for the issue first, since it may be there |
+| `schedule` only | `waits`: the schedule picks the copy up |
+
+A declined or waiting run hands nothing on. A loop run, approved by its
+merge through `settle`, hands nothing on yet: approve the next workflow's run
+by hand.
 
 ### How the parts connect
 
@@ -298,9 +400,8 @@ person says yes twice, and a person merges.
    touches anything else, changes the manifest, the evals or the tests, or
    fails `check_workflow.py`. Set it in the environment Claude Code starts in.
    It switches the pass on for every workflow that isn't retired. Leave it off
-   until every case in
-   [`examples/workflow-learning/`](../examples/workflow-learning/) passes; with it off the daily run only lists
-   the patterns.
+   until every case in its eval passes, as the `factory-trends` skill says;
+   with it off the daily run only lists the patterns.
 4. **Standup asks you.** Your next `standup` asks whether to put the change to
    the team's pulse. If the team votes yes, it asks whether to open the pull
    request. Each answer gives you the command, and you run it. The pull request

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from unittest import mock
 import sys
 import tempfile
 import unittest
@@ -46,7 +47,7 @@ class Case(unittest.TestCase):
                 "m.STATE = Path(os.environ['UNTIL_DONE_TEST_STATE']);"
                 "sys.exit(m.run(sys.argv[1:]))").format(hook=str(HOOK))
         return subprocess.run([sys.executable, "-c", code] + list(args), cwd=str(self.repo), input=stdin,
-                              capture_output=True, text=True, timeout=60, env=self.env(**extra))
+                              capture_output=True, text=True, timeout=60, env=self.env(**extra), encoding="utf-8")
 
     def arm(self, *args):
         done = self.run_hook(["--set"] + list(args))
@@ -91,9 +92,16 @@ class NotArmed(Case):
         self.assertIsNone(self.stop(SANVIO_HEADLESS="1"))
 
 
+
+def says_then_fails(text):
+    """A check that prints text then exits 1, in a form both sh and Windows' cmd.exe run: neither ; nor false means
+    the same to both."""
+    return '"{}" -c "print(\'{}\'); raise SystemExit(1)"'.format(sys.executable, text)
+
+
 class Blocks(Case):
     def test_a_failing_check_refuses_the_stop_and_hands_back_its_output(self):
-        self.arm("--check", "echo 3 tests failing; false")
+        self.arm("--check", says_then_fails("3 tests failing"))
         out = self.stop()
         self.assertEqual(out["decision"], "block")
         self.assertIn("3 tests failing", out["reason"])
@@ -102,7 +110,7 @@ class Blocks(Case):
     def test_stop_hook_active_doesnt_let_it_go(self):
         self.arm("--check", "false")
         self.assertEqual(self.stop()["decision"], "block")
-        (self.repo / "progress.txt").write_text("moved")
+        (self.repo / "progress.txt").write_text("moved", encoding="utf-8")
         self.assertEqual(self.stop()["decision"], "block")
 
 
@@ -128,7 +136,7 @@ class LetsItStop(Case):
         self.assertTrue(self.armed())
 
     def test_no_progress_hands_it_back(self):
-        self.arm("--check", "echo same; false")
+        self.arm("--check", says_then_fails("same"))
         outs = [self.stop() for _ in range(5)]
         self.assertEqual([out.get("decision") for out in outs[:3]], ["block"] * 3)
         self.assertNotIn("decision", outs[3])
@@ -138,16 +146,16 @@ class LetsItStop(Case):
     def test_the_cap_hands_it_back(self):
         self.arm("--check", "false", "--max", "2")
         for i in range(2):
-            (self.repo / "step{}.txt".format(i)).write_text(str(i))
+            (self.repo / "step{}.txt".format(i)).write_text(str(i), encoding="utf-8")
             self.assertEqual(self.stop()["decision"], "block")
-        (self.repo / "last.txt").write_text("x")
+        (self.repo / "last.txt").write_text("x", encoding="utf-8")
         out = self.stop()
         self.assertNotIn("decision", out)
         self.assertIn("2 continuations", out["systemMessage"])
 
     def test_a_broken_state_file_fails_open_and_says_so(self):
         self.state.mkdir(parents=True)
-        (self.state / (self.session + ".json")).write_text("{not json")
+        (self.state / (self.session + ".json")).write_text("{not json", encoding="utf-8")
         out = self.stop()
         self.assertNotIn("decision", out)
         self.assertIn("failed open", out["systemMessage"])
@@ -174,7 +182,7 @@ class TokenCeiling(Case):
         subagents = self.transcript.with_suffix("") / "subagents"
         subagents.mkdir(parents=True)
         (subagents / "agent-x.jsonl").write_text(json.dumps(
-            {"message": {"role": "assistant", "id": "m2", "usage": {"input_tokens": 50}}}) + "\n")
+            {"message": {"role": "assistant", "id": "m2", "usage": {"input_tokens": 50}}}) + "\n", encoding="utf-8")
         self.assertEqual(until_done.session_tokens(self.transcript), 150)
 
     def test_zero_means_no_ceiling(self):
@@ -222,8 +230,24 @@ class TheShellCall(unittest.TestCase):
         self.assertRegex(marked[0], r"subprocess\.run\(command, shell=True.*# nosec B602\s*$")
 
     def test_its_state_folder_is_ignored(self):
-        self.assertTrue(re.search(r"(?m)^local-data/$", (ROOT / ".gitignore").read_text()))
+        self.assertTrue(re.search(r"(?m)^local-data/$", (ROOT / ".gitignore").read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsShell(unittest.TestCase):
+    """On Windows, shell=True is cmd.exe, which exits 1, not 127, for a name it can't find (#1052)."""
+
+    def run_on(self, name, code, output):
+        done = subprocess.CompletedProcess([], code, stdout="", stderr=output)
+        with mock.patch.object(until_done.subprocess, "run", return_value=done), \
+                mock.patch.object(until_done.os, "name", name):
+            return until_done.run_command("x", ".")
+
+    def test_cmd_s_not_found_is_a_check_that_couldnt_run(self):
+        said = "'x' is not recognized as an internal or external command,\noperable program or batch file."
+        self.assertEqual(self.run_on("nt", 1, said)[0], None)
+        self.assertEqual(self.run_on("posix", 1, said)[0], 1)
+        self.assertEqual(self.run_on("nt", 1, "2 tests failed")[0], 1)

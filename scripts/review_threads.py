@@ -84,8 +84,12 @@ class GitHub:
 
     def call(self, endpoint, payload):
         try:
-            done = self.run(["gh", "api", "--method", "POST", endpoint, "--input", "-"],
-                            input=json.dumps(payload), capture_output=True, text=True, check=False)
+            import loop  # here, so a loop.py that won't load is a failed call: a warning, never the exit code
+        except Exception as error:  # noqa: BLE001 (whatever stops it loading)
+            raise GitHubError("loop.py didn't load: {}".format(error)) from None
+        try:
+            done = self.run(loop.gh_argv(["api", "--method", "POST", endpoint, "--input", "-"]),
+                            input=json.dumps(payload), capture_output=True, text=True, check=False, encoding="utf-8")
         except (OSError, subprocess.SubprocessError) as error:
             raise GitHubError(type(error).__name__) from None
         if done.returncode != 0:
@@ -312,7 +316,7 @@ def sync(report, threads, diff, gh, head_sha="", warn=print, agent=DEFAULT_AGENT
 def read_report(temp):
     """(the report, None) or (None, why it can't be read), through review_report's own check."""
     try:
-        text = (temp / "report.json").read_text()
+        text = (temp / "report.json").read_text(encoding="utf-8")
     except (OSError, ValueError) as error:
         return None, "report.json couldn't be read ({})".format(type(error).__name__)
     try:
@@ -341,7 +345,7 @@ def main(environ=None, gh=None, out=print):
             ", so no thread is opened or resolved" if threads_on else "", why))
     if threads_on and report is not None:
         try:
-            diff = (temp / "diff.patch").read_text(errors="replace")
+            diff = (temp / "diff.patch").read_text(errors="replace", encoding="utf-8")
         except OSError:
             diff = ""
         head_sha = environ.get("HEAD_SHA", "")

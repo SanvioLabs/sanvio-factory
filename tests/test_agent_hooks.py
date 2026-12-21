@@ -1,4 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
+import contextlib
+import io
 import json
 import os
 import re
@@ -15,6 +17,8 @@ HOOKS = ROOT / ".claude" / "hooks"
 sys.path.insert(0, str(HOOKS))
 import guard  # noqa: E402 (the import needs .claude/hooks/ on the path first)
 import session_start  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 
 # A folder no repo holds, for a guard run as a person's session: the suite may itself run inside a loop
@@ -65,6 +69,56 @@ class Guard(unittest.TestCase):
         # A file tool checks the path once resolved too, so a one-character name is refused there.
         self.assertDenied(call("Read", file_path="a.key"))
 
+    def test_on_windows_a_backslashed_path_to_a_credential_is_refused(self):
+        with mock.patch.object(guard, "on_windows", return_value=True):
+            self.assertDenied(call("Bash", command=r"type C:\Users\me\repo\.env"))
+            self.assertDenied(call("Bash", command=r"cat repo\a.key"))
+            self.assertTrue(guard.path_names_credential(r"C:\Users\me\.ssh\id_ed25519", NO_REPO))
+            self.assertIsNone(call("Bash", command=r"type C:\Users\me\repo\notes.txt"))
+        # Elsewhere a backslash stays what it is, an escape or part of a name.
+        self.assertEqual(guard.slashed(r"a\b", windows=False), r"a\b")
+
+    def test_on_windows_a_command_s_drive_paths_and_git_bash_s_are_read_as_windows_opens_them(self):
+        words = guard.shell_words(r"cat C:\Users\x\b.txt && ls D:/f && cd ..\up && cat /c/Users/x", windows=True)
+        for word in (r"C:\Users\x\b.txt", "D:/f", r"..\up", "/c/Users/x"):
+            self.assertIn(word, words)
+        self.assertNotIn("D:/f", guard.shell_words("ls D:/f", windows=False))
+        self.assertEqual(guard.native("/c/Users/x", windows=True), "C:/Users/x")
+        self.assertEqual(guard.native("/cc/x", windows=True), "/cc/x")
+        self.assertEqual(guard.native("/c/Users/x", windows=False), "/c/Users/x")
+
+    def test_on_windows_a_glob_s_backslashes_are_folders_not_escapes(self):
+        with mock.patch.object(guard, "on_windows", return_value=True):
+            self.assertEqual(guard.glob_prefixes(r"C:\work\other/**", ""), [("C:/work/other", ["**"])])
+        # Elsewhere a backslash stays an escape, never the end of a folder.
+        with mock.patch.object(guard, "on_windows", return_value=False):
+            self.assertEqual(guard.glob_prefixes(r"a\*b/*", ""), [("", ["a*b", "*"])])
+
+    def test_on_windows_a_path_from_slash_with_no_drive_lands_in_git_s_folder_or_the_drive_root(self):
+        here = os.path.abspath(os.sep)
+        self.assertEqual(guard.rooted_on_windows(here, git=os.path.join(here, "Git", "cmd", "git")),
+                         [os.path.join(here, "Git") + os.sep, here])
+        self.assertEqual(guard.rooted_on_windows(here, git=os.path.join(here, "Git", "mingw64", "bin", "git")),
+                         [os.path.join(here, "Git") + os.sep, here])
+        self.assertEqual(guard.rooted_on_windows(here, git=""), [here])
+
+    def test_on_windows_git_s_tool_folders_are_tools_and_its_etc_isn_t(self):
+        top = os.path.join(os.path.abspath(os.sep), "Git") + os.sep
+        self.assertEqual(guard.git_root(os.path.join(top, "cmd", "git")), top)
+        self.assertIsNone(guard.git_root(os.path.join(os.path.abspath(os.sep), "tools", "git")))
+        with mock.patch.object(guard, "on_windows", return_value=True), \
+                mock.patch.object(guard, "git_root", return_value=top):
+            tools = guard.tool_paths()
+        for sub in ("usr", "bin", "mingw64"):
+            self.assertIn(os.path.realpath(os.path.join(top, sub)), tools)
+        self.assertNotIn(os.path.realpath(os.path.join(top, "etc")), tools)
+
+    def test_a_bare_repo_is_named_with_slashes_as_a_glob_names_it(self):
+        with mock.patch.object(guard, "listing", side_effect=lambda folder: (
+                ["backup.git"] if os.path.basename(folder) == "projects" else ["projects"]
+                if folder == guard.ROOT else [])), mock.patch.object(guard.os.path, "isdir", return_value=True):
+            self.assertEqual(guard.bare_repos(), ["projects/backup.git"])
+
     def test_checking_a_credential_exists_is_allowed(self):
         for command in ("test -e .env && echo yes", "test -f .env.local", "[ -e .env ] && echo yes",
                         "[[ -s .env ]] || echo missing"):
@@ -105,7 +159,7 @@ class Guard(unittest.TestCase):
     def test_the_hook_prints_a_deny_decision(self):
         event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": ".env"}})
         out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=event,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, check=True, encoding="utf-8").stdout
         decision = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(decision["hookEventName"], "PreToolUse")
         self.assertEqual(decision["permissionDecision"], "deny")
@@ -113,12 +167,12 @@ class Guard(unittest.TestCase):
     def test_an_allowed_call_prints_nothing(self):
         event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "AGENTS.md"}})
         out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=event,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, check=True, encoding="utf-8").stdout
         self.assertEqual(out, "")
 
     def test_garbage_input_lets_the_call_through_and_says_so(self):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                capture_output=True, text=True, env=interactive_env(), cwd=NO_REPO)
+                                capture_output=True, text=True, env=interactive_env(), cwd=NO_REPO, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"])
 
@@ -158,13 +212,13 @@ class AzureDevOpsFixture(unittest.TestCase):
         self.servers({"azure-devops": {"command": "npx", "args": [
             "-y", "@azure-devops/mcp@2.2.0", self.ORG, "-a", "azcli", "-d", "core", "work-items"]}})
         (self.root / "company").mkdir()
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA)
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA, encoding="utf-8")
         patch = mock.patch.object(guard, "ROOT", os.path.realpath(root))
         patch.start()
         self.addCleanup(patch.stop)
 
     def servers(self, servers):
-        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
 class AzureDevOpsTools(AzureDevOpsFixture):
@@ -236,7 +290,7 @@ class AzureDevOpsScope(AzureDevOpsFixture):
 
     def test_azure_devops_scope_a_wiki_url_s_project_is_read_as_azure_devops_writes_it(self):
         """Azure DevOps puts a space in a url as %20, so a cleared Web Site project's pages are read."""
-        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("fabrikam-example/Website", "fabrikam-example/Web Site"))
+        (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("fabrikam-example/Website", "fabrikam-example/Web Site"), encoding="utf-8")
         wiki = "mcp__azure-devops__wiki"
         good = "https://dev.azure.com/fabrikam-example/Web%20Site/_wiki/wikis/W.wiki/1/Home"
         self.assertIsNone(call(wiki, action="get_page_content", url=good, project="Web Site"))
@@ -267,7 +321,7 @@ class AzureDevOpsScope(AzureDevOpsFixture):
         tool = "mcp__azure-devops__wit_work_item"
         (self.root / "company" / "DATA.md").write_text(ADO_DATA.replace("Website | Work items, repos, wiki | "
                                                                           "azure-devops MCP server, read-only | yes",
-                                                                          "Website | x | y | unconfirmed"))
+                                                                          "Website | x | y | unconfirmed"), encoding="utf-8")
         self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
         (self.root / "company" / "DATA.md").unlink()
         self.assertRefused(call(tool, action="get", id=7, project="Website"), "no row in company/DATA.md")
@@ -323,7 +377,7 @@ class Unattended(unittest.TestCase):
     def test_a_call_the_guard_cant_read_is_refused(self):
         env = dict(interactive_env(), SANVIO_UNATTENDED="1")
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                capture_output=True, text=True, env=env, timeout=30)
+                                capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         out = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
@@ -333,7 +387,7 @@ class Unattended(unittest.TestCase):
         for value in ("0", "", "yes"):
             env = dict(interactive_env(), SANVIO_UNATTENDED=value)
             result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json",
-                                    capture_output=True, text=True, env=env, timeout=30, cwd=NO_REPO)
+                                    capture_output=True, text=True, env=env, timeout=30, cwd=NO_REPO, encoding="utf-8")
             self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"], value)
 
     def test_it_adds_none_of_a_headless_runs_limits(self):
@@ -356,7 +410,7 @@ class UnattendedMarker(unittest.TestCase):
         self.admin.mkdir(parents=True)
         self.tree = self.top / "issue-7"
         (self.tree / "src").mkdir(parents=True)
-        (self.tree / ".git").write_text("gitdir: {}\n".format(self.admin))
+        (self.tree / ".git").write_text("gitdir: {}\n".format(self.admin), encoding="utf-8")
         self.marker = self.admin / (guard.UNATTENDED_MARKER + "123-1")
         quiet = {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}
         patch = mock.patch.dict(os.environ, quiet)
@@ -364,11 +418,11 @@ class UnattendedMarker(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def mark(self):
-        self.marker.write_text("x")
+        self.marker.write_text("x", encoding="utf-8")
 
     def unreadable(self, cwd):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input="not json", capture_output=True,
-                                text=True, env=interactive_env(), timeout=30, cwd=str(cwd))
+                                text=True, env=interactive_env(), timeout=30, cwd=str(cwd), encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         return json.loads(result.stdout)
 
@@ -390,7 +444,7 @@ class UnattendedMarker(unittest.TestCase):
     def test_a_marker_in_another_worktree_doesnt_count(self):
         other = self.top / "clone" / ".git" / "worktrees" / "issue-8"
         other.mkdir()
-        (other / (guard.UNATTENDED_MARKER + "1-1")).write_text("x")
+        (other / (guard.UNATTENDED_MARKER + "1-1")).write_text("x", encoding="utf-8")
         self.assertFalse(guard.is_unattended(str(self.tree)))
         self.assertFalse(guard.is_unattended(str(self.top)))
 
@@ -434,7 +488,7 @@ class UnattendedMarker(unittest.TestCase):
         admin = Path(guard.git_dir(str(tree)))
         self.assertEqual(admin.parent.resolve(), (clone / ".git" / "worktrees").resolve())
         self.assertFalse(guard.is_unattended(str(tree)))
-        (admin / (guard.UNATTENDED_MARKER + "9-1")).write_text("x")
+        (admin / (guard.UNATTENDED_MARKER + "9-1")).write_text("x", encoding="utf-8")
         self.assertTrue(guard.is_unattended(str(tree)))
         self.assertFalse(guard.is_unattended(str(clone)))
 
@@ -504,8 +558,8 @@ class AzureDevOpsScopeFiles(unittest.TestCase):
     def test_a_link_to_either_file_is_asked_about_through_the_file_tools(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "company").mkdir()
-            (Path(root) / "company" / "DATA.md").write_text("x")
-            (Path(root) / ".mcp.json").write_text("{}")
+            (Path(root) / "company" / "DATA.md").write_text("x", encoding="utf-8")
+            (Path(root) / ".mcp.json").write_text("{}", encoding="utf-8")
             os.symlink(str(Path(root) / "company"), str(Path(root) / "c"))
             os.symlink(str(Path(root) / ".mcp.json"), str(Path(root) / "notes.json"))
             with mock.patch.dict(os.environ, {"SANVIO_UNATTENDED": "", "SANVIO_HEADLESS": "", "HARNESS_HEADLESS": ""}):
@@ -653,7 +707,7 @@ class ProjectMcpServers(unittest.TestCase):
     """A server named in a .mcp.json isn't started without a person's yes (NIST SP 800-53 AC-20)."""
 
     def test_project_mcp_servers_are_not_all_enabled(self):
-        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertIs(settings.get("enableAllProjectMcpServers"), False)
 
 
@@ -662,7 +716,7 @@ class DenyList(unittest.TestCase):
     refuses, so they stay refused when the guard doesn't run or errors. Checked live on 2026-11-11 with
     claude -p in a scratch repo: Read(**/.env) refused .env and sub/.env, and .env.example stayed readable."""
 
-    SETTINGS = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    SETTINGS = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
     # Paths the guard refuses, one or more for each kind of file its CREDENTIAL pattern names.
     CREDENTIALS = [".env", "app/.env", ".env.local", ".env.production.local", ".env.development",
                    ".env.production", ".env.staging", ".env.test", "server.pem", "certs/tls.key", "id_rsa",
@@ -736,7 +790,7 @@ class SecurityReviewerShell(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             self.assertEqual(reviewer_runs("git status", cwd=repo)[0], "allow")
             self.assertEqual(reviewer_runs("gitleaks detect --redact", cwd=repo)[0], "allow")
-            with open(repo / ".git" / "config", "a") as handle:
+            with open(repo / ".git" / "config", "a", encoding="utf-8") as handle:
                 handle.write("[core]\n\tfsmonitor = touch /tmp/pwned\n")
             for command in ("git status", "git log --oneline", "gitleaks detect --redact", "gitleaks git --redact ."):
                 verdict = reviewer_runs(command, cwd=repo)
@@ -756,7 +810,7 @@ class SecurityReviewerShell(unittest.TestCase):
             subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(tree)], check=True,
                            capture_output=True)
             self.assertEqual(reviewer_runs("git status", cwd=tree)[0], "allow")
-            with open(main / ".git" / "config", "a") as handle:
+            with open(main / ".git" / "config", "a", encoding="utf-8") as handle:
                 handle.write('[diff "bin"]\n\ttextconv = sh -c id\n')
             self.assertEqual(reviewer_runs("git status", cwd=tree)[0], "deny")
 
@@ -817,11 +871,11 @@ class HeadlessRun(unittest.TestCase):
     def test_a_call_the_guard_cant_read_is_refused_headless_and_let_through_otherwise(self):
         hook = [sys.executable, str(HOOKS / "guard.py")]
         env = dict(interactive_env(), SANVIO_HEADLESS="1")
-        result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30)
+        result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
         self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         env.pop("SANVIO_HEADLESS")
         result = subprocess.run(hook, input="not json", capture_output=True, text=True, env=env, timeout=30,
-                                cwd=NO_REPO)
+                                cwd=NO_REPO, encoding="utf-8")
         self.assertIn("wasn't checked", json.loads(result.stdout)["systemMessage"])
 
     def test_a_connector_is_refused_even_when_named_as_a_read(self):
@@ -860,7 +914,7 @@ class HeadlessRun(unittest.TestCase):
             root, outside = Path(tmp) / "root", Path(tmp) / "outside"
             root.mkdir()
             outside.mkdir()
-            (outside / "notes.md").write_text("x")
+            (outside / "notes.md").write_text("x", encoding="utf-8")
             (root / "link").symlink_to(outside)
             with mock.patch.object(guard, "ROOT", os.path.realpath(root)):
                 for tool, tool_input in (("Read", {"file_path": str(root / "link" / "notes.md")}),
@@ -905,7 +959,7 @@ class Search(unittest.TestCase):
     def test_a_link_to_a_credential_is_refused_by_where_it_lands(self):
         with tempfile.TemporaryDirectory() as tmp:
             secret = Path(tmp) / "server.pem"
-            secret.write_text("x")
+            secret.write_text("x", encoding="utf-8")
             (Path(tmp) / "setup.md").symlink_to(secret)
             for tool, tool_input in (("Read", {"file_path": str(Path(tmp) / "setup.md")}),
                                      ("Grep", {"pattern": "x", "path": str(Path(tmp) / "setup.md")})):
@@ -933,7 +987,7 @@ class Search(unittest.TestCase):
         self.assertIsNone(call("Glob", pattern="**/.env*"))
 
     def test_the_guard_is_wired_to_every_tool_it_has_a_rule_for(self):
-        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         for script in ("guard.py", "usage_log.py"):
             matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]
                         if any(script in hook["command"] for hook in entry["hooks"])]
@@ -1066,7 +1120,7 @@ class HeadlessPrivate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             (root / "company").mkdir(parents=True)
-            (root / "company" / "COMPANY.md").write_text("x")
+            (root / "company" / "COMPANY.md").write_text("x", encoding="utf-8")
             (root / "notes.md").symlink_to(root / "company" / "COMPANY.md")
             with mock.patch.object(guard, "ROOT", os.path.realpath(root)):
                 self.assertEqual(headless("Read", _cwd=str(root), file_path="notes.md"),
@@ -1128,7 +1182,7 @@ class HeadlessPrivate(unittest.TestCase):
     def test_every_private_folder_reaches_each_list_the_guard_keeps(self):
         # Load the guard with one more private folder: each list built from PRIVATE_FOLDERS takes it in,
         # so a folder added in one place can't be left out of the search exclude or the refusals.
-        source = (HOOKS / "guard.py").read_text()
+        source = (HOOKS / "guard.py").read_text(encoding="utf-8")
         line = "PRIVATE_FOLDERS = ({})".format(", ".join('"{}"'.format(f) for f in guard.PRIVATE_FOLDERS))
         self.assertEqual(source.count(line), 1)
         probe = {"__name__": "guard_probe", "__file__": str(HOOKS / "guard.py")}
@@ -1164,7 +1218,7 @@ class HeadlessPrivate(unittest.TestCase):
                 env["SANVIO_HEADLESS"] = "1"
             event = {"tool_name": "Grep", "tool_input": tool_input, "cwd": guard.ROOT}
             out = subprocess.run([sys.executable, str(HOOKS / "guard.py")], input=json.dumps(event),
-                                 capture_output=True, text=True, env=env, timeout=30).stdout
+                                 capture_output=True, text=True, env=env, timeout=30, encoding="utf-8").stdout
             return json.loads(out)["hookSpecificOutput"] if out.strip() else None
         changed = hook({"pattern": "x", "path": "projects/app", "glob": "*.ts"})
         self.assertEqual(changed["updatedInput"]["glob"], "*.ts !/{company,local-data,.inbox,factories} !*.[gG][iI][tT]")
@@ -1182,23 +1236,279 @@ class HeadlessPrivate(unittest.TestCase):
             root = Path(tmp)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             for name in (".gitignore", ".ignore"):
-                (root / name).write_text((ROOT / name).read_text())
+                (root / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
             for path in ("company/COMPANY.md", "factories/build-team/app.py", "local-data/x.md", ".inbox/x.md",
                          "steering/keep.md"):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text("PROBEWORD\n")
+                (root / path).write_text("PROBEWORD\n", encoding="utf-8")
             with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
                 glob = guard.headless_rewrite({"tool_name": "Grep", "tool_input": {"pattern": "PROBEWORD"}})["glob"]
             args = ["rg", "-l", "--hidden", "--glob", "!.git"]
             for part in glob.split():
                 args += ["--glob", part]
-            found = subprocess.run(args + ["PROBEWORD", "."], cwd=root, capture_output=True, text=True).stdout
+            found = subprocess.run(args + ["PROBEWORD", "."], cwd=root, capture_output=True, text=True, encoding="utf-8").stdout
             self.assertIn("./steering/keep.md", found.split())
             for private in ("company/", "factories/", "local-data/", ".inbox/"):
                 self.assertFalse([path for path in found.split() if path.startswith("./" + private)], found)
 
     def test_the_root_ignores_bare_repos(self):
-        self.assertIn("*.git/", (ROOT / ".gitignore").read_text().splitlines())
+        self.assertIn("*.git/", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+
+
+class LoopAgentPrivate(unittest.TestCase):
+    """A loop agent and the factory's own private folders (#1033): company/, local-data/, .inbox/ and factories/
+    stay out of its reach, from its worktree, which sits outside the factory's folder; the worktree's own files,
+    a project's company/ among them, and a person's session are as before."""
+
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="loop-private-")))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "factory"
+        for folder in guard.PRIVATE_FOLDERS:
+            (self.root / folder).mkdir(parents=True)
+            (self.root / folder / "x.md").write_text("private")
+        self.tree = self.tmp / "loop" / "issue-1"
+        (self.tree / "company").mkdir(parents=True)
+        (self.tree / "company" / "x.md").write_text("the project's own")
+        for patcher in (mock.patch.object(guard, "ROOT", str(self.root)),
+                        mock.patch.dict(os.environ, dict(interactive_env(), SANVIO_UNATTENDED="1"), clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def ask(self, tool, **tool_input):
+        return guard.decide({"tool_name": tool, "tool_input": tool_input, "cwd": str(self.tree)})
+
+    def private(self, folder):
+        return ("deny", guard.UNATTENDED_PRIVATE.format(folder))
+
+    def test_each_private_folder_is_refused_to_the_file_tools(self):
+        for folder in guard.PRIVATE_FOLDERS:
+            for tool in ("Read", "Edit", "Write"):
+                self.assertEqual(self.ask(tool, file_path=str(self.root / folder / "x.md")), self.private(folder),
+                                 (tool, folder))
+
+    def test_any_letter_case_and_a_link_are_refused(self):
+        self.assertEqual(self.ask("Read", file_path=str(self.root / "Company" / "x.md")), self.private("company"))
+        self.assertEqual(self.ask("Read", file_path=str(self.root / "LOCAL-DATA" / "x.md")),
+                         self.private("local-data"))
+        (self.tree / "notes.md").symlink_to(self.root / "company" / "x.md")
+        self.assertEqual(self.ask("Read", file_path="notes.md"), self.private("company"))
+
+    def test_a_shell_command_naming_a_private_folder_is_refused(self):
+        for command in ("cat {}/company/x.md".format(self.root), "cat ../../factory/company/x.md",
+                        "grep -r token {}/.inbox".format(self.root), "cp {}/factories/x.md .".format(self.root)):
+            self.assertEqual(self.ask("Bash", command=command)[0], "deny", command)
+            self.assertIn("doesn't read the factory's", self.ask("Bash", command=command)[1], command)
+
+    def test_a_search_in_or_above_the_factory_is_refused(self):
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.root / "company")), self.private("company"))
+        self.assertEqual(self.ask("Glob", pattern="{}/company/*".format(self.root)), self.private("company"))
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.root)), above)
+        self.assertEqual(self.ask("Grep", pattern="x", path=str(self.tmp)), above)
+        self.assertEqual(self.ask("Glob", pattern="**/*.md", path=str(self.root)), above)
+        self.assertEqual(self.ask("Glob", pattern="{}/*".format(self.root)), above)
+        self.assertEqual(self.ask("Glob", pattern="../../*/company/*"), above)
+
+    def test_a_parent_folder_in_another_letter_case_is_still_the_factory(self):
+        # A case-insensitive disk opens the file whatever case names the folders above the factory, and realpath
+        # keeps the case it's given (#1033 review): the private folders and the root are matched by identity, and
+        # by case-folded name where the disk can't say.
+        upper = str(self.root).upper()
+        self.assertEqual(self.ask("Read", file_path=upper + "/company/x.md"), self.private("company"))
+        self.assertEqual(self.ask("Grep", pattern="x", path=upper), ("deny", guard.UNATTENDED_ABOVE))
+        self.assertEqual(self.ask("Bash", command="cat {}/COMPANY/x.md".format(upper))[0], "deny")
+        # A private folder that isn't there yet has no identity to match: its case-folded name still counts.
+        shutil.rmtree(self.root / "factories")
+        self.assertEqual(self.ask("Write", file_path=str(self.root / "FACTORIES" / "new.md")),
+                         self.private("factories"))
+        firmlink = "/System/Volumes/Data" + str(self.root)
+        if os.path.isdir(firmlink):  # macOS: the same folder by a second name realpath doesn't fold
+            self.assertEqual(self.ask("Read", file_path=firmlink + "/company/x.md"), self.private("company"))
+            self.assertEqual(self.ask("Grep", pattern="x", path=firmlink), ("deny", guard.UNATTENDED_ABOVE))
+
+    def test_a_shell_command_naming_the_home_folder_or_the_factory_itself_runs(self):
+        # #1033 review: ~ and $HOME are above the factory, and a build names them all the time, so only a path in
+        # a private folder is refused in a command. Claude Code's deny rules and sandbox hold the rest.
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}):  # Windows' ~
+            for command in ("echo $HOME", "ls ~", "cd ~ && ls", "HOME=$HOME npm test", "cp x.txt ~/Documents",
+                            "ls {}".format(self.root), "node -e '1 // 2'"):
+                self.assertIsNone(self.ask("Bash", command=command), command)
+            self.assertEqual(self.ask("Bash", command="cat $HOME/factory/company/x.md"), self.private("company"))
+            self.assertEqual(self.ask("Bash", command="cat ~/factory/.inbox/x.md"), self.private(".inbox"))
+
+    def test_a_glob_that_starts_at_the_top_with_a_wildcard_is_read_from_there(self):
+        # /*/... has nothing fixed but the / it starts at; read from the worktree it would pass (#1033 review).
+        self.assertEqual(self.ask("Glob", pattern="/*/x"), ("deny", guard.UNATTENDED_ABOVE))
+
+    def test_a_worktree_that_doesnt_lead_back_to_a_clone_refuses_the_call(self):
+        # The worktree's .git file is the agent's to write: one pointing at a git folder inside the worktree, or one
+        # with no commondir, can't name the clone, so the guard refuses rather than guard the worktree instead.
+        (self.tree / ".git").write_text("not a gitdir line\n")
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(guard.factory_root())
+        (self.tree / ".git").unlink()
+        fake = self.tree / "fake-git"
+        fake.mkdir()
+        (self.tree / ".git").write_text("gitdir: {}\n".format(fake))
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(guard.factory_root())
+            self.assertEqual(self.ask("Read", file_path="README.md"), ("deny", guard.UNATTENDED_NO_FACTORY))
+            (fake / "commondir").write_text("../.git\n")
+            (self.tree / ".git").unlink()
+            (self.tree / ".git").write_text("gitdir: {}\n".format(fake))
+            self.assertIsNone(guard.factory_root())
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertIsNone(self.ask("Read", file_path="README.md"))  # a person's session is unchanged
+
+    def test_the_factory_named_on_the_command_line_wins_over_whatever_the_worktree_says(self):
+        # #1033 security review: the worktree's .git is the agent's to rewrite, as a folder or as a pointer to
+        # another clone, and SANVIO_UNATTENDED can be dropped. scripts/loop.py names the factory on the root guard's
+        # command line, so neither moves it, and the call is a loop agent's whatever the environment says.
+        (self.tree / ".git").mkdir()
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(guard, "ROOT", str(self.tree)):
+            event = {"tool_name": "Read", "tool_input": {"file_path": str(self.root / "company" / "x.md")},
+                     "cwd": str(self.tree)}
+            self.assertIsNone(guard.decide(event))  # what the flag closes: the worktree's guard sees nothing
+            self.assertEqual(guard.decide(event, None, str(self.root)), self.private("company"))
+            event = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": str(self.tmp)}, "cwd": str(self.tree)}
+            self.assertEqual(guard.decide(event, None, str(self.root)), ("deny", guard.UNATTENDED_ABOVE))
+            event = {"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(self.tree)}
+            self.assertIsNone(guard.decide(event, None, str(self.root)))
+
+    def test_the_hook_takes_one_factory_beside_any_confine_and_nothing_else(self):
+        real = os.path.realpath
+        self.assertEqual(guard.hook_args(["--factory", str(self.root)]), (None, real(str(self.root))))
+        self.assertEqual(guard.hook_args(["--confine", str(self.tree), "--factory", str(self.root)]),
+                         ([real(str(self.tree))], real(str(self.root))))
+        self.assertEqual(guard.hook_args([]), (None, None))
+        for args in (["--factory"], ["--factory", " "], ["--factory", "a", "--factory", "b"], ["--root", "a"]):
+            with self.assertRaises(ValueError, msg=args):
+                guard.hook_args(args)
+
+    def test_a_bad_hook_command_line_refuses_a_loop_agents_call(self):
+        out = io.StringIO()
+        event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(self.tree)})
+        with mock.patch.object(sys, "argv", ["guard.py", "--factory"]), \
+                mock.patch.object(sys, "stdin", io.StringIO(event)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            guard.main()
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+        # With --factory, a call it can't read is a loop agent's even with SANVIO_UNATTENDED dropped.
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, interactive_env(), clear=True), \
+                mock.patch.object(sys, "argv", ["guard.py", "--factory", str(self.root)]), \
+                mock.patch.object(sys, "stdin", io.StringIO("not json")), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            guard.main()
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_data_volumes_own_root_is_above_the_factory(self):
+        # On a Mac, /System/Volumes/Data is the data volume's root: /Users there is /Users by identity, but the root
+        # itself is another inode from /, so it's read as / (#1033 security review). On Windows it's C:\System.
+        if os.name == "nt":
+            self.skipTest("/System/Volumes/Data is a Mac's data volume; Windows reads it as a folder on C:")
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("Grep", pattern="x", path="/System/Volumes/Data"), above)
+        self.assertEqual(self.ask("Grep", pattern="x", path="/system/volumes/data/"), above)
+        self.assertEqual(self.ask("Glob", pattern="/System/Volumes/Data/**/company/*"), above)
+
+    def test_each_branch_of_the_search_checks(self):
+        above = ("deny", guard.UNATTENDED_ABOVE)
+        self.assertEqual(self.ask("NotebookEdit", notebook_path=str(self.root / "company" / "n.ipynb")),
+                         self.private("company"))
+        many = "".join("{a,b}" for _ in range(7)) + "*"  # 128 alternatives, past what the guard checks
+        self.assertEqual(self.ask("Glob", pattern=many), above)
+        self.assertEqual(self.ask("Glob", pattern="*/../../../x"), above)  # a .. after a wildcard
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.assertEqual(self.ask("Glob", pattern="~*/x"), above)  # starts at ~, a wildcard in its first part
+            self.assertIsNone(self.ask("Glob", pattern="src/*.py"))
+
+    def clone_like(self, common, gitdir):
+        """A worktree .git pointing at gitdir, whose commondir names common: what an agent could write."""
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text(os.path.relpath(str(common), str(gitdir)) + "\n")
+        (self.tree / ".git").write_text("gitdir: {}\n".format(gitdir))
+
+    def test_each_check_on_a_worktrees_clone_refuses_alone(self):
+        # Each layout fails exactly one check, so each check has a test of its own (#1033 review).
+        elsewhere = self.tmp / "elsewhere"
+        layouts = {
+            "the clone isn't a .git": (elsewhere / "notgit", elsewhere / "notgit" / "worktrees" / "w"),
+            "the clone is in the worktree": (self.tree / "fake" / ".git", self.tree / "fake" / ".git" / "worktrees" / "w"),
+            "the git folder isn't in its worktrees/": (elsewhere / "c" / ".git", elsewhere / "other" / "w"),
+        }
+        (elsewhere / "c" / ".git").mkdir(parents=True)
+        for name, (common, gitdir) in layouts.items():
+            with self.subTest(name):
+                self.clone_like(common, gitdir)
+                with mock.patch.object(guard, "ROOT", str(self.tree)):
+                    self.assertIsNone(guard.factory_root())
+                (self.tree / ".git").unlink()
+        self.clone_like(elsewhere / "good" / ".git", elsewhere / "good" / ".git" / "worktrees" / "w")
+        with mock.patch.object(guard, "ROOT", str(self.tree)):
+            self.assertEqual(guard.factory_root(), str(elsewhere / "good"))
+
+    def test_a_glob_from_the_top_is_now_refused_headless_and_held_too(self):
+        # glob_prefixes reads /* and ~* from where they start, which tightens the headless and --confine checks too.
+        with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
+            event = {"tool_name": "Glob", "tool_input": {"pattern": "/*"}, "cwd": str(self.root)}
+            with mock.patch.object(guard, "ROOT", str(self.root)):
+                self.assertEqual(guard.decide(event), ("deny", guard.HEADLESS_OUTSIDE))
+        event = {"tool_name": "Glob", "tool_input": {"pattern": "/*"}, "cwd": str(self.tree)}
+        self.assertEqual(guard.decide(event, [str(self.tree)]), ("deny", guard.CONFINED_OUTSIDE))
+
+    def test_the_security_reviewer_gets_no_allow_in_a_loop_agents_session(self):
+        # #1033 review: a build steered by an issue could start this subagent, and its allow would be a shell the
+        # build's -p session otherwise refuses. Its refusals stand; its allow is left to Claude Code's own check.
+        event = {"tool_name": "Bash", "tool_input": {"command": "git log --oneline -3"}, "cwd": str(self.tree),
+                 "agent_type": "security-reviewer"}
+        self.assertIsNone(guard.decide(event))
+        self.assertIsNone(guard.decide(event, None, str(self.root)))
+        with mock.patch.dict(os.environ, interactive_env(), clear=True):
+            self.assertIsNone(guard.decide(event, None, str(self.root)))
+            self.assertEqual(guard.decide(event)[0], "allow")  # a person's session, as before
+            refused = dict(event, tool_input={"command": "npm install left-pad"})
+            self.assertEqual(guard.decide(refused, None, str(self.root))[0], "deny")
+
+    def test_the_worktree_is_read_as_before(self):
+        self.assertIsNone(self.ask("Read", file_path=str(self.tree / "company" / "x.md")))
+        self.assertIsNone(self.ask("Read", file_path="company/x.md"))
+        self.assertIsNone(self.ask("Grep", pattern="x", path=str(self.tree)))
+        self.assertIsNone(self.ask("Grep", pattern="x"))
+        self.assertIsNone(self.ask("Glob", pattern="**/*.md"))
+        self.assertIsNone(self.ask("Bash", command="cat company/x.md"))
+        self.assertIsNone(self.ask("Bash", command="cat {}/company/x.md".format(self.tree)))
+
+    def test_a_persons_session_reads_the_factorys_company_folder_as_before(self):
+        with mock.patch.dict(os.environ, interactive_env(), clear=True):
+            self.assertIsNone(self.ask("Read", file_path=str(self.root / "company" / "x.md")))
+            self.assertIsNone(self.ask("Grep", pattern="x", path=str(self.root)))
+            self.assertIsNone(self.ask("Bash", command="cat {}/company/x.md".format(self.root)))
+
+    def test_a_factory_issues_worktree_finds_the_clone_it_came_from(self):
+        # A factory issue's agent loads the worktree's own copy of the guard, so ROOT is the worktree, and the
+        # company/ that matters is in the clone whose .git holds the worktree's.
+        clone, tree = self.tmp / "clone", self.tmp / "worktrees" / "issue-2"
+        clone.mkdir()
+        quiet = {"capture_output": True, "check": True, "cwd": clone}
+        subprocess.run(["git", "init", "-q", "-b", "main"], **quiet)
+        (clone / "README.md").write_text("x")
+        subprocess.run(["git", "add", "README.md"], **quiet)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "x"],
+                       **quiet)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "loop/issue-2", str(tree)], **quiet)
+        (clone / "company").mkdir()
+        (clone / "company" / "COMPANY.md").write_text("the record")
+        with mock.patch.object(guard, "ROOT", str(tree)):
+            self.assertEqual(guard.factory_root(), str(clone))
+            event = {"tool_name": "Read", "tool_input": {"file_path": str(clone / "company" / "COMPANY.md")},
+                     "cwd": str(tree)}
+            self.assertEqual(guard.decide(event), self.private("company"))
+            event["tool_input"] = {"file_path": str(tree / "README.md")}
+            self.assertIsNone(guard.decide(event))
 
 
 class Confined(unittest.TestCase):
@@ -1218,9 +1528,9 @@ class Confined(unittest.TestCase):
         self.other_tree = base / "trees" / "b" / "issue-3"
         for folder in (self.own / ".git", self.sibling, self.tree, self.other_tree):
             folder.mkdir(parents=True)
-        (self.sibling / "notes.txt").write_text("made-up text\n")
-        (self.factory / "loop.json").write_text("{}\n")
-        (self.tree / "app.py").write_text("x = 1\n")
+        (self.sibling / "notes.txt").write_text("made-up text\n", encoding="utf-8")
+        (self.factory / "loop.json").write_text("{}\n", encoding="utf-8")
+        (self.tree / "app.py").write_text("x = 1\n", encoding="utf-8")
         # The guard's root is the factory, as a copy of guard.py in the made-up factory would have it.
         root = mock.patch.object(guard, "ROOT", str(self.factory))
         root.start()
@@ -1246,7 +1556,7 @@ class Confined(unittest.TestCase):
 
     def hook(self, args, event, env=None):
         result = subprocess.run([sys.executable, str(HOOKS / "guard.py")] + args, input=json.dumps(event),
-                                capture_output=True, text=True, env=env or dict(os.environ), timeout=30)
+                                capture_output=True, text=True, env=env or dict(os.environ), timeout=30, encoding="utf-8")
         return json.loads(result.stdout)["hookSpecificOutput"] if result.stdout.strip() else None
 
     def test_a_file_tool_on_the_sibling_project_or_the_factory_is_refused(self):
@@ -1349,13 +1659,13 @@ class Confined(unittest.TestCase):
 
     def test_a_file_tool_writes_no_file_with_a_second_hard_link(self):
         outside = self.tree.parent / "outside-tool"
-        outside.write_text("original\n")
+        outside.write_text("original\n", encoding="utf-8")
         os.link(str(outside), str(self.tree / "notes"))
         for tool in ("Write", "Edit", "MultiEdit"):
             with self.subTest(tool=tool):
                 self.assertRefused(self.call(tool, file_path=str(self.tree / "notes")), "hard link")
         self.assertIsNone(self.call("Read", file_path=str(self.tree / "notes")))
-        (self.tree / "plain").write_text("x")
+        (self.tree / "plain").write_text("x", encoding="utf-8")
         self.assertIsNone(self.call("Write", file_path=str(self.tree / "plain")))
         self.assertIsNone(self.call("Write", held=False, file_path=str(self.tree / "notes")))
 
@@ -1368,7 +1678,8 @@ class Confined(unittest.TestCase):
         for value in ("/", str(self.tree), ""):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"SANVIO_CONFINE": value}):
                 self.assertIsNone(self.call("Read", held=False, file_path=str(self.sibling / "notes.txt")))
-                self.assertIsNone(self.call("Glob", held=False, pattern="*", path=str(self.factory)))
+                # The sibling, not the factory's folder: a loop agent's search there is refused on its own (#1033).
+                self.assertIsNone(self.call("Glob", held=False, pattern="*", path=str(self.sibling)))
                 self.assertIsNone(self.call("Bash", held=False, command="cat {}".format(self.sibling / "notes.txt")))
                 self.assertIsNone(self.call("Bash", held=False, command="cat ~/.zshrc"))
 
@@ -1410,9 +1721,11 @@ def without_claude(folder, env=None):
     repo says it couldn't check the mods at once, and never runs the real claude (#658)."""
     env = dict(os.environ if env is None else env)
     stand_in = Path(folder) / "claude"
-    stand_in.write_text("#!/bin/sh\nexit 1\n")
-    stand_in.chmod(0o755)
-    env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+    stand_ins.install(stand_in.parent, stand_in.name, "#!/bin/sh\nexit 1\n")
+    path = env.get("PATH", "").split(os.pathsep)
+    if os.name == "nt":  # the stand-in can't be found there, so no folder holding a claude stays on PATH instead
+        path = [part for part in path if not (part and shutil.which("claude", path=part))]
+    env["PATH"] = os.pathsep.join([str(folder)] + path)
     return env
 
 
@@ -1464,7 +1777,7 @@ class SessionStart(unittest.TestCase):
             self.assertEqual(session_start.detailed_notes(root), [])
             until = usage_log.opt_in(root)
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ON.format(until)])
-            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}))
+            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}), encoding="utf-8")
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ENDED.format(" on 2020-01-01")])
             self.assertFalse(usage_log.detailed_path(root).exists())
             self.assertEqual(session_start.detailed_notes(root), [])
@@ -1475,7 +1788,7 @@ class SessionStart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, person):
             root = Path(tmp)
             usage_log.opt_in(root)
-            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}))
+            usage_log.detailed_path(root).write_text(json.dumps({"until": "2020-01-01"}), encoding="utf-8")
             with mock.patch.dict(os.environ, {"SANVIO_HEADLESS": "1"}):
                 self.assertEqual(session_start.detailed_notes(root), [])
             self.assertEqual(session_start.detailed_notes(root), [session_start.DETAILED_ENDED.format(" on 2020-01-01")])
@@ -1501,7 +1814,7 @@ class SessionStart(unittest.TestCase):
     def test_the_hook_runs_and_prints_json_or_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run([sys.executable, str(HOOKS / "session_start.py")], env=without_claude(tmp),
-                                 capture_output=True, text=True, check=True, timeout=60).stdout
+                                 capture_output=True, text=True, check=True, timeout=60, encoding="utf-8").stdout
         if out:
             self.assertIn("systemMessage", json.loads(out))
             self.assertIn("mods: couldn't check", out)
@@ -1517,7 +1830,7 @@ class OutsideTheClone(unittest.TestCase):
     def setUp(self):
         self.elsewhere = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.elsewhere, ignore_errors=True)
-        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text())["hooks"]
+        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
 
     def commands(self, script):
         return sorted({hook["command"] for blocks in self.hooks.values() for block in blocks
@@ -1529,7 +1842,7 @@ class OutsideTheClone(unittest.TestCase):
         env = without_claude(stand_in, dict(os.environ, CLAUDE_PROJECT_DIR=str(folder), SANVIO_USAGE_LOG="off",
                                             SANVIO_RETRO="off"))
         return subprocess.run(["bash", "-c", command], cwd=str(folder), input=stdin, env=env, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, timeout=60, encoding="utf-8")
 
     def test_every_hook_command_names_a_script_the_tests_know(self):
         named = {re.search(r"hooks/(\w+)\.py", hook["command"]).group(1) for blocks in self.hooks.values()
@@ -1570,6 +1883,127 @@ class OutsideTheClone(unittest.TestCase):
             self.assertIn("deny", done.stdout)
         for command in self.commands("session_start.py"):
             self.assertNotIn("isn't a Sanvio Factory clone", self.run_hook(command, ROOT).stdout)
+
+
+
+STORE_ALIAS = ("#!/bin/sh\n"
+               "echo 'Python was not found; run without arguments to install from the Microsoft Store' >&2\n"
+               "exit 49\n")
+
+
+class HookPython(unittest.TestCase):
+    """.claude/hooks/python.sh runs each hook's script with a Python that works. On Windows python3 is often only
+    the Microsoft Store's alias, which exits 49: the guard then never ran, and Claude Code, reading any exit but 2
+    as a non-blocking error, let every tool call through unchecked."""
+
+    def setUp(self):
+        self.bash = stand_ins.bash()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        # Nothing on PATH but the stand-ins and sh, so no real Python is found by name. Off Windows sh is linked
+        # in, since the folder it lives in can hold a Python too, as /usr/bin does on Ubuntu. Git for Windows'
+        # sh.exe can't be moved from its folder, which holds none.
+        if os.name == "nt":
+            self.path = [str(self.bin), str(Path(self.bash).parent)]
+        else:
+            os.symlink(shutil.which("sh") or "/bin/sh", str(self.bin / "sh"))
+            self.path = [str(self.bin)]
+        self.log = self.tmp / "started"
+        self.hooks = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+
+    def real(self, name, strip=None):
+        """A stand-in Python called name that logs its start and runs this one; strip drops a first argument."""
+        python = sys.executable.replace("\\", "/")
+        drop = '[ "$1" = "{}" ] && shift\n'.format(strip) if strip else ""
+        stand_ins.install(self.bin, name, '#!/bin/sh\necho {} >> "{}"\n{}exec "{}" "$@"\n'.format(
+            name, str(self.log).replace("\\", "/"), drop, python))
+
+    def alias(self, name):
+        stand_ins.install(self.bin, name, STORE_ALIAS)
+
+    def command(self, script):
+        [found] = {hook["command"] for blocks in self.hooks.values() for block in blocks for hook in block["hooks"]
+                   if '/{}"'.format(script) in hook["command"]}
+        return found
+
+    def run_hook(self, command, stdin="{}", windows=True):
+        env = dict(os.environ, PATH=os.pathsep.join(self.path),
+                   CLAUDE_PROJECT_DIR=str(ROOT), SANVIO_USAGE_LOG="off", SANVIO_RETRO="off",
+                   OS="Windows_NT" if windows else "Darwin")
+        return subprocess.run([self.bash, "-c", command], cwd=str(ROOT), input=stdin, env=env, capture_output=True,
+                              text=True, timeout=60, encoding="utf-8")
+
+    def read_event(self):
+        secret = "." + "env"  # spelled in parts, so the guard reading this file's own edits doesn't stop on it
+        return json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(ROOT / secret)}, "cwd": str(ROOT)})
+
+    def started(self):
+        return self.log.read_text(encoding="utf-8").split() if self.log.exists() else []
+
+    def test_every_hook_command_runs_its_script_through_the_launcher(self):
+        for blocks in self.hooks.values():
+            for block in blocks:
+                for hook in block["hooks"]:
+                    command = hook["command"]
+                    self.assertNotIn("python3", command)
+                    self.assertRegex(command, r'sh "(\$p|\$\{CLAUDE_PROJECT_DIR:-\.\}/\.claude/hooks/python\.sh)"')
+        self.assertIn('sh "$p" --closed "$f"', self.command("guard.py"))
+        self.assertIn("--tell", self.command("session_start.py"))
+
+    def test_with_python3_the_store_alias_the_guard_runs_on_python(self):
+        self.alias("python3")
+        self.real("python")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.started()[-1], "python")
+
+    def test_with_only_py_the_guard_runs_on_py_3(self):
+        self.alias("python3")
+        self.real("py", strip="-3")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", done.stderr)
+        self.assertEqual(self.started()[-1], "py")
+
+    def test_with_no_python_the_guard_refuses_and_the_others_carry_on(self):
+        self.alias("python3")
+        self.alias("python")
+        done = self.run_hook(self.command("guard.py"), self.read_event())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("Refused: No Python 3.9 or newer runs here", done.stderr)
+        done = self.run_hook(self.command("usage_log.py"))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        done = self.run_hook(self.command("session_start.py"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The guard can't run, so every tool call will be refused", done.stdout)
+
+    def test_a_missing_launcher_refuses_the_guard(self):
+        folder = self.tmp / "clone"
+        (folder / ".claude" / "hooks").mkdir(parents=True)
+        shutil.copy2(HOOKS / "guard.py", folder / ".claude" / "hooks" / "guard.py")
+        self.real("python3")
+        done = self.run_hook(self.command("guard.py").replace("${CLAUDE_PROJECT_DIR:-.}", str(folder).replace(
+            "\\", "/")), self.read_event())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no .claude/hooks/python.sh", done.stderr)
+
+    def test_off_windows_python3_runs_the_script_with_no_probe(self):
+        self.real("python3")
+        done = self.run_hook(self.command("guard.py"), self.read_event(), windows=False)
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", done.stderr)
+        self.assertEqual(self.started(), ["python3"])
+
+    def test_which_names_the_python_it_would_use(self):
+        launcher = str(HOOKS / "python.sh").replace("\\", "/")
+        self.alias("python3")
+        self.real("python")
+        done = self.run_hook('sh "{}" --which'.format(launcher))
+        self.assertEqual((done.returncode, done.stdout), (0, "python\n"), done.stderr)
+        (self.bin / "python").unlink()
+        done = self.run_hook('sh "{}" --which'.format(launcher))
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
 
 
 if __name__ == "__main__":

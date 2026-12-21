@@ -49,7 +49,7 @@ def run(*args, cwd=None, **env):
 
 def run_raw(*args, cwd=None, **env):
     done = subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=cwd, env=dict(clean_env(), **env),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     return done.returncode, done.stdout
 
 
@@ -59,12 +59,12 @@ class Check(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         for name in ("a.md", "b.md"):
-            (self.dir / name).write_text("x\n")
+            (self.dir / name).write_text("x\n", encoding="utf-8")
         (self.dir / "docs").mkdir()
 
     def check(self, entries, name="fixture.json"):
         path = self.dir / name
-        path.write_text(json.dumps(entries))
+        path.write_text(json.dumps(entries), encoding="utf-8")
         return run("check", "--file", str(path))
 
     def test_a_good_register_passes_with_its_name_and_count(self):
@@ -139,7 +139,7 @@ class Check(unittest.TestCase):
         self.assertTrue(any("AC-5" in line and "a.md/" in line and "isn't a folder" in line for line in out), out)
 
     def test_a_path_outside_the_register_folder_fails_even_when_it_exists(self):
-        (self.dir / "outside.md").write_text("x\n")
+        (self.dir / "outside.md").write_text("x\n", encoding="utf-8")
         (self.dir / "inner").mkdir()
         code, out = self.check([control("AC-5", evidence=("../outside.md",))], name="inner/fixture.json")
         self.assertEqual(code, 1)
@@ -158,7 +158,7 @@ class Check(unittest.TestCase):
 
     def test_the_example_a_project_copies_is_empty_and_passes(self):
         path = ROOT / "examples" / "controls" / "controls.json"
-        self.assertEqual(json.loads(path.read_text()), [])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [])
         self.assertEqual(run("check", "--file", str(path)), (0, ["controls.json: 0 controls, all evidence present"]))
 
 
@@ -176,10 +176,10 @@ class Touched(unittest.TestCase):
         self.repo = Path(self.tmp.name) / "repo"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        (self.repo / "controls.json").write_text(json.dumps(self.REGISTER))
+        (self.repo / "controls.json").write_text(json.dumps(self.REGISTER), encoding="utf-8")
         (self.repo / "scripts").mkdir()
         for name in ("AGENTS.md", "old.md", "README.md", "scripts/loop.py", "scripts/other.py"):
-            (self.repo / name).write_text("x\n")
+            (self.repo / name).write_text("x\n", encoding="utf-8")
         self.commit("base")
         self.git("checkout", "-q", "-b", "change")
 
@@ -196,7 +196,7 @@ class Touched(unittest.TestCase):
         for name in names:
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("changed\n")
+            path.write_text("changed\n", encoding="utf-8")
         self.commit("change")
 
     def touched(self):
@@ -242,7 +242,7 @@ class Touched(unittest.TestCase):
         self.assertEqual(run("touched", "main", cwd=self.repo), (0, ["no controls.json"]))
 
     def test_with_no_file_check_reads_the_register_at_the_git_root(self):
-        (self.repo / "controls.json").write_text(json.dumps([control("only", evidence=("AGENTS.md",))]))
+        (self.repo / "controls.json").write_text(json.dumps([control("only", evidence=("AGENTS.md",))]), encoding="utf-8")
         self.assertEqual(run("check", cwd=self.repo / "scripts"),
                          (0, ["controls.json: 1 control, all evidence present"]))
 
@@ -262,8 +262,8 @@ class OutsideGit(unittest.TestCase):
         return run(*args, cwd=self.dir, GIT_CEILING_DIRECTORIES=self.ceiling)
 
     def test_check_reads_the_register_in_the_current_folder(self):
-        (self.dir / "a.md").write_text("x\n")
-        (self.dir / "controls.json").write_text(json.dumps([control("here")]))
+        (self.dir / "a.md").write_text("x\n", encoding="utf-8")
+        (self.dir / "controls.json").write_text(json.dumps([control("here")]), encoding="utf-8")
         self.assertEqual(self.run_here("check"), (0, ["controls.json: 1 control, all evidence present"]))
 
     def test_touched_with_no_register_in_the_current_folder_says_so(self):
@@ -272,7 +272,7 @@ class OutsideGit(unittest.TestCase):
 
 class ReviewPrSkill(unittest.TestCase):
     def test_review_pr_lists_the_controls_a_change_touches(self):
-        text = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text()
+        text = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/controls.py touched origin/<base>", text)
         self.assertIn("Controls touched:", text)
 
@@ -306,13 +306,13 @@ class Report(unittest.TestCase):
         self.dir = Path(self.tmp.name) / "plain"
         self.dir.mkdir()
         for name in ("a.md", "b.md"):
-            (self.dir / name).write_text("x\n")
+            (self.dir / name).write_text("x\n", encoding="utf-8")
         # git may not look above the temp folder, so these registers are never in git.
         self.ceiling = os.path.realpath(self.tmp.name)
 
     def write(self, entries, name="controls.json"):
         path = self.dir / name
-        path.write_text(entries if isinstance(entries, str) else json.dumps(entries))
+        path.write_text(entries if isinstance(entries, str) else json.dumps(entries), encoding="utf-8")
         return path
 
     def run_report(self, path, *args, raw=False):
@@ -366,7 +366,7 @@ class Report(unittest.TestCase):
             with self.subTest(control=ident):
                 self.assertEqual(len([line for line in rest if line.startswith("- {} ".format(ident))]), 1)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, env=clean_env(), capture_output=True,
-                              text=True).stdout.strip()
+                              text=True, encoding="utf-8").stdout.strip()
         self.assertEqual(out[4], "Commit: " + head)
         # In a repo, the register's path from the repo's top, never the folders above it.
         self.assertEqual(out[3], "Register: controls.json")
@@ -410,7 +410,7 @@ class Report(unittest.TestCase):
                          ["### core: Met as shipped (1)", "### na: Doesn't apply to the factory (1)"])
 
     def test_the_meanings_match_the_docs_status_table(self):
-        text = (ROOT / "docs" / "controls.md").read_text()
+        text = (ROOT / "docs" / "controls.md").read_text(encoding="utf-8")
         table = text.split("## The statuses", 1)[1].split("\n## ", 1)[0]
         found = {}
         for line in table.splitlines():
@@ -466,18 +466,18 @@ class Report(unittest.TestCase):
     def test_evidence_shows_its_last_commit_date_or_not_in_git(self):
         repo = Path(self.tmp.name) / "repo"
         repo.mkdir()
-        (repo / "a.md").write_text("x\n")
+        (repo / "a.md").write_text("x\n", encoding="utf-8")
         (repo / "docs").mkdir()
-        (repo / "docs" / "x.md").write_text("x\n")
-        (repo / "controls.json").write_text(json.dumps([control("AC-5", evidence=("a.md", "docs/", "b.md"))]))
+        (repo / "docs" / "x.md").write_text("x\n", encoding="utf-8")
+        (repo / "controls.json").write_text(json.dumps([control("AC-5", evidence=("a.md", "docs/", "b.md"))]), encoding="utf-8")
         env = dict(clean_env(), GIT_COMMITTER_DATE="2026-01-02T12:00:00+0000",
                    GIT_AUTHOR_DATE="2026-01-02T12:00:00+0000")
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
             subprocess.run(["git"] + identity + args, cwd=repo, env=env, check=True, capture_output=True)
-        (repo / "b.md").write_text("x\n")
+        (repo / "b.md").write_text("x\n", encoding="utf-8")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True,
-                              text=True).stdout.strip()
+                              text=True, encoding="utf-8").stdout.strip()
         code, out = run("report", "--file", str(repo / "controls.json"), cwd=repo,
                         GIT_CEILING_DIRECTORIES=self.ceiling)
         self.assertEqual(code, 0, out)
@@ -511,9 +511,9 @@ class Report(unittest.TestCase):
     def test_a_projects_register_lists_only_its_own_and_out_changes_nothing_else(self):
         repo = Path(self.tmp.name) / "project"
         repo.mkdir()
-        (repo / "policy.md").write_text("x\n")
+        (repo / "policy.md").write_text("x\n", encoding="utf-8")
         (repo / "controls.json").write_text(json.dumps([control("CC6.1", framework="SOC 2",
-                                                                evidence=("policy.md",))]))
+                                                                evidence=("policy.md",))]), encoding="utf-8")
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
             subprocess.run(["git"] + identity + args, cwd=repo, env=clean_env(), check=True, capture_output=True)

@@ -16,9 +16,23 @@ gate passes), and at least six expect "fail". workflow.json may name
 sample_inputs and sample_outputs, folders inside the workflow that stand in
 for sample/inputs/ and sample/outputs/.
 
+workflow.json's `facets` holds one value for each facet the facets file
+declares as required, and may hold the others; every name and value must be on
+the file's lists, exactly. The facets file is facets.json in the folder that
+holds the workflow, else the factory's workflows/facets.json, found and read by
+scripts/workflows.py, as `workflows.py list --facet` does.
+
+workflow.json may name `next`, a list of one or more workflow names, and
+`on_handoff`, ask or start. Each name in `next` must be a folder beside this
+workflow's that holds a workflow.json, and not a retired one, and so must every
+step after it. No step may loop back, and no step may move a restricted_data
+category, read as a comma-separated set with none the empty set, into a
+workflow that doesn't declare it. Each problem names its chain, as a -> b.
+
 Every command runs from the workflow's folder, with this Python, a 120-second
 limit and no bytecode written, so the folder is left exactly as it was. The gate
-runs as a subprocess and is never imported. Standard library only, Python 3.9+.
+runs as a subprocess and is never imported. Standard library and
+scripts/workflows.py only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -29,6 +43,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflows import categories, downstream, facets_file, next_of, read_facets  # noqa: E402 (needs scripts/ on the path)
+
 TIMEOUT = 120
 KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "output", "standard",
         "skill", "gate", "reviewer", "template", "approves", "receives", "never", "restricted_data",
@@ -36,6 +53,7 @@ KEYS = ["name", "description", "owner", "status", "runs", "trigger", "inputs", "
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
 STATUSES = ("draft", "live", "retired")
 RUNS = ("chat", "loop", "schedule")
+ON_HANDOFF = ("ask", "start")
 MIN_GATE_CASES = 6
 MIN_REVIEW_CASES = 2
 EXPECTS = ("fail", "pass")
@@ -52,7 +70,7 @@ def run(folder, args):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
         done = subprocess.run([sys.executable] + args, cwd=str(folder), env=env, capture_output=True,
-                              text=True, timeout=TIMEOUT)
+                              text=True, timeout=TIMEOUT, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "timed out after {} seconds".format(TIMEOUT)
     return done.returncode, done.stdout + done.stderr
@@ -158,7 +176,7 @@ def read_manifest(folder):
     if not path.is_file():
         return None, []  # check_paths names it
     try:
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError) as error:
         return None, ["workflow.json: not valid JSON ({})".format(error)]
     if not isinstance(manifest, dict):
@@ -192,12 +210,65 @@ def check_manifest(folder, manifest):
                              .format(restricted))
     if "never" in manifest and not isinstance(manifest["never"], list):
         found.append("workflow.json: never is not a list")
+    if next_of(manifest) is None:
+        found.append("workflow.json: next is not a list of workflow names")
+    if "on_handoff" in manifest and manifest["on_handoff"] not in ON_HANDOFF:
+        found.append("workflow.json: on_handoff is {}, not one of {}".format(
+            json.dumps(manifest["on_handoff"], ensure_ascii=False), ", ".join(ON_HANDOFF)))
     for key in PATH_KEYS:
         value = manifest.get(key)
         if isinstance(value, str) and value and not (folder / value).exists():
             found.append('workflow.json: {} "{}" does not exist'.format(key, value))
         elif isinstance(value, str) and not value:
             found.append("workflow.json: {} is empty".format(key))
+    return found
+
+
+def check_facets(folder, manifest):
+    """The manifest's facets against the facets file: a required facet with no value, a facet the file doesn't
+    declare, and a value not on its facet's list. Only an exact match passes."""
+    facets, problem = read_facets(facets_file(folder.parent))
+    if problem:
+        return ["workflow.json: facets can't be checked: {}".format(problem)]
+    given = manifest.get("facets", {})
+    if not isinstance(given, dict):
+        return ["workflow.json: facets is not an object of facet name to value"]
+    found = []
+    for name, facet in facets.items():
+        if facet.get("required") is True and name not in given:
+            found.append('workflow.json: facets has no "{}", and it is required: one of {}'.format(
+                name, ", ".join(facet["values"])))
+    for name, value in given.items():
+        if name not in facets:
+            found.append('workflow.json: facet "{}" is not declared; the facets are {}'.format(
+                name, ", ".join(facets)))
+        elif not isinstance(value, str) or value not in facets[name]["values"]:
+            found.append('workflow.json: facet "{}" is {}, not one of {}'.format(
+                name, json.dumps(value, ensure_ascii=False), ", ".join(facets[name]["values"])))
+    return found
+
+
+def check_chain(folder, manifest):
+    """The chain down from this workflow through `next`: each step a workflow beside it that isn't retired, no
+    loop back, and no restricted_data category moved into a workflow that doesn't declare it. A `next` of the
+    wrong shape is check_manifest's, and walked no further. What leads to this workflow is never read."""
+    manifests, steps, missing, retired, loops = downstream(folder.parent, folder.name, manifest)
+    found = []
+    for path in missing:
+        found.append("workflow.json: chain {}: {} is not a workflow beside {}".format(
+            " -> ".join(path), path[-1], path[-2]))
+    for path in retired:
+        found.append("workflow.json: chain {}: {} is retired".format(" -> ".join(path), path[-1]))
+    for path in loops:
+        found.append("workflow.json: chain {} loops back".format(" -> ".join(path)))
+    for sender, receiver in steps:
+        sent = categories(manifests[sender].get("restricted_data"))
+        if sent is None:
+            continue  # its own check names a restricted_data that isn't a string
+        kept = categories(manifests[receiver].get("restricted_data")) or set()
+        if sent - kept:
+            found.append("workflow.json: chain step {} -> {} moves restricted data {} doesn't declare: {}".format(
+                sender, receiver, receiver, ", ".join(sorted(sent - kept))))
     return found
 
 
@@ -212,7 +283,7 @@ def usable(folder, manifest, key):
 def read_case(case):
     """(case.json as a dict, or None, and its problem, or None). A missing case.json is check_paths's."""
     try:
-        spec = json.loads((case / "case.json").read_text())
+        spec = json.loads((case / "case.json").read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError) as error:
         return None, "case.json is not valid JSON ({})".format(error)
     except OSError:
@@ -317,7 +388,7 @@ def check_inputs(folder, inputs_folder):
             continue
         name = rel(folder, path)
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             found.append("{}: no invented: true (it can't be read as text)".format(name))
             continue
@@ -345,7 +416,7 @@ def check_standard_refs(folder, outputs_folder):
             files += [p for p in (case / "case.json", case_output(case)) if p and p.is_file()]
     for path in sorted(files):
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
         for number, line in enumerate(text.splitlines(), 1):
@@ -380,6 +451,9 @@ def check(folder):
     manifest, manifest_problems = read_manifest(folder)
     samples, sample_problems = sample_folders(folder, manifest)
     found = check_paths(folder, folder.name, samples) + manifest_problems + sample_problems
+    if manifest is not None:
+        found += check_facets(folder, manifest)
+        found += check_chain(folder, manifest)
     gate = usable(folder, manifest, "gate")
     template = usable(folder, manifest, "template")
     if gate:

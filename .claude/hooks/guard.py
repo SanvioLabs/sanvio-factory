@@ -3,7 +3,7 @@
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 
-Wired in .claude/settings.json as a PreToolUse hook. Six jobs:
+Wired in .claude/settings.json as a PreToolUse hook. Seven jobs:
 
 1. Credentials stay unread. A Read, Edit or Write on a credential file, a Grep
    whose path or glob names one (or a .ssh, .aws, .gnupg or .kube folder) or
@@ -55,6 +55,22 @@ Wired in .claude/settings.json as a PreToolUse hook. Six jobs:
    config.worktree or hooks/, which the loop's own git reads.
    Unset, nothing here changes.
 
+7. An agent scripts/loop.py started reads none of the factory's company/,
+   local-data/, .inbox/ and factories/ (#1033). The factory is the folder
+   named after --factory on this hook's command line, which scripts/loop.py
+   puts there for a factory issue's build and tester, so nothing in the
+   worktree they write can move it. Without it, the clone this guard sits
+   in, or, where it sits in a loop worktree of the factory, the clone that
+   worktree came from; where a worktree doesn't lead back to a clone, its
+   calls are refused. A file tool, a Grep or Glob, or a shell command
+   naming a path in them is refused, and so is a Grep or Glob searching
+   the factory's folder or one above it, matched by identity so letter
+   case and firmlinks don't get round it. A shell command naming the
+   factory's folder or one above it isn't: ~ and $HOME are both, and a
+   build names them all the time. The worktree's own files are read as
+   before. Only a claude build or tester loads this hook; a codex agent,
+   or any other command line, runs without it.
+
 A call this hook can't check, because its input is unreadable or the hook has a bug, goes through with a
 warning in a person's session. In a headless run, and in an agent scripts/loop.py started, nobody reads the
 warning, so it's refused instead. A loop agent is told by SANVIO_UNATTENDED=1 or by a sanvio-unattended-*
@@ -74,6 +90,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import tempfile
@@ -417,7 +434,7 @@ def git_dir(start):
             break
         if os.path.isfile(dot):
             try:
-                with open(dot) as handle:
+                with open(dot, encoding="utf-8") as handle:
                     line = handle.read().strip()
             except OSError:
                 return None
@@ -439,7 +456,7 @@ def git_dir_configs(start):
         return []
     found = [os.path.join(gitdir, "config"), os.path.join(gitdir, "config.worktree")]
     try:
-        with open(os.path.join(gitdir, "commondir")) as handle:
+        with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
             found.append(os.path.join(gitdir, handle.read().strip(), "config"))
     except OSError:
         pass
@@ -450,7 +467,7 @@ def risky_git_config(start):
     """The config file that could make a git read run a command, or None."""
     for path in git_dir_configs(start):
         try:
-            with open(path, errors="replace") as handle:
+            with open(path, errors="replace", encoding="utf-8") as handle:
                 if RISKY_GIT_CONFIG.search(handle.read()):
                     return path
         except OSError:
@@ -632,6 +649,17 @@ HEADLESS_PRIVATE = ("A headless run doesn't read the files inside the root that 
                     + ", ".join(folder + "/" for folder in PRIVATE_FOLDERS[:-1])
                     + " and " + PRIVATE_FOLDERS[-1] + "/. Say in "
                     "the report what you couldn't read.")
+# A loop agent and the factory's own private folders (#1033): the company's record and the person's data sit in the
+# factory's clone, outside the worktree the agent builds in, and a build has no reason to read them.
+UNATTENDED_PRIVATE = ("A loop agent doesn't read the factory's {}/ folder: it holds the company's own record or the "
+                      "person's data, and a build has no reason to copy it into its work. Work from the issue and "
+                      "the worktree.")
+UNATTENDED_NO_FACTORY = ("This loop agent's worktree doesn't lead back to the factory's clone, so the guard can't "
+                         "tell its company/ apart, and refuses the call. Leave the worktree's .git file as the loop "
+                         "made it.")
+UNATTENDED_ABOVE = ("A loop agent doesn't search the factory's folder or one above it, which would take in its "
+                    + ", ".join(folder + "/" for folder in PRIVATE_FOLDERS[:-1])
+                    + " and " + PRIVATE_FOLDERS[-1] + "/ folders. Search the worktree instead.")
 # ripgrep's file types that take in a credential name: sh lists .env and *.env (rg --type-list, 2026-10-25).
 CREDENTIAL_TYPES = {"sh"}
 
@@ -658,7 +686,7 @@ def path_names_credential(path, cwd):
     counts. Case is ignored, as the Mac's disk ignores it: .ENV opens .env.
     """
     plain = os.path.expanduser(path)
-    forms = (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))
+    forms = [slashed(form) for form in (path, os.path.normpath(plain), os.path.realpath(os.path.join(cwd, plain)))]
     return any(CREDENTIAL.search(" " + form.lower()) or CREDENTIAL_DIR.search(form.lower()) for form in forms)
 
 
@@ -710,7 +738,8 @@ def bare_repos():
     for folder in [ROOT, projects] + sorted(os.path.join(projects, name) for name in listing(projects)):
         for name in listing(folder):
             if name.lower().endswith(".git") and name != ".git" and os.path.isdir(os.path.join(folder, name)):
-                found.append(os.path.relpath(os.path.join(folder, name), ROOT).lower())
+                # With /, as a glob writes it, on Windows too: projects\\backup.git would match no glob (#1052).
+                found.append(os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, "/").lower())
     return found
 
 
@@ -765,6 +794,138 @@ def private_path(full):
         part.endswith(".git") for part in parts)
 
 
+def factory_root(factory=None):
+    """The factory's own clone, or None where it can't be found and the guard can't say what to protect.
+
+    factory, the folder this hook's --factory names, wins whenever it's given: scripts/loop.py writes it, and the
+    agent writes everything below. Without it, ROOT, except where ROOT is a loop worktree of the factory: a factory issue's agent loads the worktree's copy of
+    this guard, and the factory's company/ is in the clone whose .git holds that worktree's, not in the worktree
+    (#1033). A worktree's .git file names its git folder, whose commondir file names the clone's .git. The
+    worktree's own files are the agent's to write, so a git folder or a clone's .git found inside the worktree,
+    a commondir that doesn't name a folder called .git, or a clone whose worktrees/ doesn't hold that git folder,
+    gives None rather than the worktree: decide() then refuses a loop agent's calls instead of guarding the wrong
+    folder."""
+    if factory:
+        return factory
+    dot = os.path.join(ROOT, ".git")
+    if not os.path.isfile(dot):
+        return ROOT  # the clone itself, or no repo at all
+    gitdir = git_dir(ROOT)
+    if gitdir is None:
+        return None
+    gitdir = os.path.realpath(gitdir)
+    try:
+        with open(os.path.join(gitdir, "commondir")) as handle:
+            common = os.path.realpath(os.path.join(gitdir, handle.read().strip()))
+    except OSError:
+        return None
+    # The git folder has to be in the clone's worktrees/, so a clone that isn't a folder, or a git folder in the
+    # worktree, fails one of these three too.
+    inside = within(common.casefold(), [os.path.realpath(ROOT).casefold()])
+    if os.path.basename(common) != ".git" or inside or os.path.dirname(gitdir) != os.path.join(common, "worktrees"):
+        return None
+    return os.path.dirname(common)
+
+
+def file_id(path):
+    """(device, inode) for a path that exists, else None: the same folder whatever letter case or firmlink names
+    it, which a string compare can't see on a case-insensitive disk."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def ancestors(path):
+    """path and each folder above it, nearest first."""
+    while True:
+        yield path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        path = parent
+
+
+def loop_private(full, root):
+    """The private folder of the factory's clone at root (one of PRIVATE_FOLDERS) that a resolved path is, or is
+    inside, or None. By file identity, so a path naming the folder in another letter case or through a firmlink
+    is caught, and by the case-folded name too, for a folder that isn't there yet."""
+    private = {file_id(os.path.join(root, folder)): folder for folder in PRIVATE_FOLDERS}
+    private.pop(None, None)
+    for here in ancestors(full):
+        folder = private.get(file_id(here))
+        if folder:
+            return folder
+    full, root = full.casefold(), root.casefold()
+    if full.startswith(root + os.sep):
+        top = os.path.relpath(full, root).split(os.sep)[0]
+        if top in PRIVATE_FOLDERS:
+            return top
+    return None
+
+
+# A Mac's data volume, mounted here and joined to / by firmlinks: /System/Volumes/Data/Users is /Users, but the
+# volume's own root is a folder of its own, not /, so identity alone misses it (#1033 review). Measured 2026-12-16 on
+# macOS 26: the same device as /, another inode.
+DATA_VOLUME = "/system/volumes/data"
+
+
+def at_or_above(full, root):
+    """Whether a resolved path is root or a folder above it, by file identity and by case-folded name, reading a
+    path on a Mac's data volume as the same path from /."""
+    folded = full.casefold()
+    if folded == DATA_VOLUME or folded.startswith(DATA_VOLUME + "/"):
+        full = full[len(DATA_VOLUME):] or "/"
+    if within(root.casefold(), [full.casefold()]):
+        return True
+    target = file_id(full)
+    return target is not None and target in {file_id(here) for here in ancestors(root)}
+
+
+def loop_agent_private(tool, data, cwd, root):
+    """(UNATTENDED_PRIVATE's folder, None) or (None, True) for a search from above, when a loop agent's call
+    reaches the factory clone's private folders; (None, None) when it doesn't (#1033).
+
+    A file tool by the path it names, after links resolve. A Grep or a Glob by the folder it searches, and a Glob
+    by the fixed part of each pattern too: one in a private folder is refused, and so is one that starts at the
+    factory's folder or above it, since it would take them in. A Bash command by each absolute, ~ or .. path it
+    names, refused only where one is in a private folder: ~ and $HOME name a folder above the
+    factory in ordinary builds, so a command searching from there, as grep -r token ~ does, isn't refused. Nor is
+    a path built at run time, one reached by cd and then a relative path, one split by quotes or escapes, or one
+    that names a folder with wildcards: this is a backstop. Only where Claude Code's sandbox is on, and its denyRead names these folders, is the shell
+    held out of them. root is factory_root()'s."""
+    if tool == "Bash":
+        text = URL.sub(" ", HOME_VAR.sub("~", data.get("command", "")))
+        for word in shell_words(text):  # on Windows, C:\x, C:/x and Git Bash's /c/x too (#1052)
+            full = os.path.realpath(os.path.join(cwd, os.path.expanduser(native(word))))
+            folder = loop_private(full, root)
+            if folder:
+                return folder, None
+        return None, None
+    if tool in FILE_TOOLS:
+        path = data.get("file_path") or data.get("notebook_path") or ""
+        return (loop_private(resolved(path, cwd), root), None) if path else (None, None)
+    base = resolved(data.get("path") or "", cwd)
+    folder = loop_private(base, root)
+    if folder:
+        return folder, None
+    if at_or_above(base, root):
+        return None, True
+    if tool == "Glob":
+        prefixes = glob_prefixes(data.get("pattern") or "", data.get("path") or "")
+        if prefixes is None:
+            return None, True
+        for fixed, rest in prefixes:
+            full = resolved(fixed, cwd)
+            folder = loop_private(full, root)
+            if folder:
+                return folder, None
+            if ".." in rest or (rest and at_or_above(full, root)):
+                return None, True
+    return None, None
+
+
 def glob_prefixes(pattern, base):
     """For each {a,b} alternative of a Glob pattern, \\ escapes undone, the folder its fixed parts name
     and the parts after them. None when there are more alternatives than the guard checks.
@@ -777,13 +938,16 @@ def glob_prefixes(pattern, base):
         return None
     found = []
     for one in spelled:
-        parts = ESCAPE.sub(r"\1", one).split("/")
+        parts = ESCAPE.sub(r"\1", slashed(one)).split("/")  # on Windows \\ is a folder's end, not an escape
         fixed = []
         for part in parts:
             if GLOB_MAGIC.search(part):
                 break
             fixed.append(part)
-        found.append((os.path.join(base, "/".join(fixed)), parts[len(fixed):]))
+        # A pattern that starts at / or ~ with a wildcard in its first part has nothing fixed but where it starts:
+        # keep that, or it would be read from base, as if it searched there (#1033 review).
+        start = "/".join(fixed) or ("/" if one.startswith("/") else "~" if one.startswith("~") else "")
+        found.append((os.path.join(base, start), parts[len(fixed):]))
     return found
 
 
@@ -860,24 +1024,42 @@ HOME_TOOL_PATHS = (".nvm", ".pyenv", ".rbenv", ".rustup", ".volta", ".cargo/bin"
 # one, or one that climbs with ... A : ends one too, so PATH=/a:/b gives both.
 SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>:;|&(,]))(~[^\s'\";|&<>(),:]*|/[^\s'\";|&<>(),:]+"
                         r"|\.\.(?:/[^\s'\";|&<>(),:]*)?)")
+# On Windows, a path a command names can also be a drive's, C:\x or C:/x, or climb with ..\, and Git Bash's /c/x
+# is C:/x. SHELL_PATH reads none of the three as Windows opens them.
+WIN_SHELL_PATH = re.compile(r"(?:^|(?<=[\s'\"=<>;|&(,]))([A-Za-z]:[\\/][^\s'\";|&<>(),]*|\.\.\\[^\s'\";|&<>(),]*)")
+MSYS_DRIVE = re.compile(r"\A/([A-Za-z])(?=/|\Z)")
 URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]*")
 HOME_VAR = re.compile(r"\$\{?HOME\}?(?![A-Za-z0-9_])")
 
 
-def confined_folders(args):
-    """The folders this hook's command line names, each after a --confine, resolved, or None when it names none.
-    scripts/loop.py puts them in the hook command of a caller project's build and tester agents: the issue's
-    worktree and the clone's .git (SPEC-003 REQ-008). The command line, not the environment, since an env block
-    in the caller's own settings could change a variable (#597). Any other argument, or a --confine without a
-    folder, is a ValueError: main() then refuses every call in a loop agent rather than hold it to nothing."""
-    folders = []
+def hook_args(args):
+    """(held, factory) from this hook's command line, each folder resolved.
+
+    held is the folders named each after a --confine, or None when it names none. scripts/loop.py puts them in
+    the hook command of a caller project's build and tester agents: the issue's worktree and the clone's .git
+    (SPEC-003 REQ-008). factory is the folder after --factory, or None: scripts/loop.py names the factory's clone
+    there for a factory issue's build and tester, whose worktree is theirs to write, so the guard doesn't take the
+    factory's place from it (#1033). The command line, not the environment, since an env block in the caller's
+    own settings could change a variable (#597). Any other argument, a flag without a folder, or a second
+    --factory is a ValueError: main() then refuses every call in a loop agent rather than hold it to nothing."""
+    folders, factory = [], None
     rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag != "--confine" or not rest or not rest[0].strip():
-            raise ValueError("guard.py takes only --confine <folder>")
-        folders.append(os.path.realpath(os.path.expanduser(rest.pop(0))))
-    return folders or None
+        if flag not in ("--confine", "--factory") or not rest or not rest[0].strip() or (
+                flag == "--factory" and factory is not None):
+            raise ValueError("guard.py takes only --confine <folder>, and --factory <folder> once")
+        folder = os.path.realpath(os.path.expanduser(rest.pop(0)))
+        if flag == "--factory":
+            factory = folder
+        else:
+            folders.append(folder)
+    return folders or None, factory
+
+
+def confined_folders(args):
+    """The folders this hook's command line names, each after a --confine: hook_args()'s held."""
+    return hook_args(args)[0]
 
 
 def held_git_part(full, folders):
@@ -942,9 +1124,8 @@ def shell_held_git(command, cwd, folders):
     """The first path a held build's shell command names on held_git_part(), or None: absolute, ~ or .. paths, as
     shell_outside() reads them. git config with no path names none, so the loop hashes the files as well."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
-        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
+    for word in shell_words(text):
+        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(native(word))))
         if held_git_part(full, folders):
             return word
     return None
@@ -987,10 +1168,63 @@ def tool_paths():
     found = [os.path.realpath(path) for path in SYSTEM_PATHS]
     found += [os.path.realpath(os.path.join(home, path)) for path in HOME_TOOL_PATHS]
     found.append(os.path.realpath(tempfile.gettempdir()))
+    top = git_root() if on_windows() else None
+    if top:  # Git bash's /usr/bin, /bin and /mingw64, the system tools there; never its /etc
+        found += [os.path.realpath(os.path.join(top, sub)) for sub in ("usr", "bin", "mingw64", "cmd")]
+        # and SYSTEM_PATHS as Git bash finds them under its own folder, such as /dev/null and /tmp (#1052)
+        found += [os.path.realpath(os.path.join(top, path.lstrip("/"))) for path in SYSTEM_PATHS]
     for prefix in {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}:
         if not within(home, [prefix]) and not within(ROOT, [prefix]):
             found.append(prefix)
     return found
+
+
+def on_windows():
+    """Whether paths here are Windows paths. A test can answer it."""
+    return os.name == "nt"
+
+
+def shell_words(text, windows=None):
+    """The path words a command's text names, as SHELL_PATH finds them, and on Windows WIN_SHELL_PATH's too."""
+    windows = on_windows() if windows is None else windows
+    words = [found.group(1) for found in SHELL_PATH.finditer(text)]
+    return words + ([found.group(1) for found in WIN_SHELL_PATH.finditer(text)] if windows else [])
+
+
+def native(word, windows=None):
+    """A path word as this system opens it: on Windows, Git Bash's /c/x is C:/x."""
+    windows = on_windows() if windows is None else windows
+    return MSYS_DRIVE.sub(lambda found: found.group(1).upper() + ":", word) if windows else word
+
+
+def slashed(path, windows=None):
+    """A path with Windows' \\ as /, on Windows, so a pattern written with / reads it. Elsewhere \\ is part of a name,
+    or an escape, and stays."""
+    windows = on_windows() if windows is None else windows
+    return path.replace("\\", "/") if windows else path
+
+
+def git_root(git=None):
+    """Git for Windows' own folder, which its bash takes as /, from where git is: git.exe sits in cmd\\, bin\\
+    or mingw64\\bin\\ under it. None when git isn't found there."""
+    found = git if git is not None else shutil.which("git")
+    if not found:
+        return None
+    parts = os.path.normpath(found).split(os.sep)
+    lowered = [part.lower() for part in parts]
+    for marker in ("mingw64", "cmd", "bin"):
+        if marker in lowered[:-1]:
+            return os.sep.join(parts[:lowered.index(marker)]) + os.sep
+    return None
+
+
+def rooted_on_windows(cwd, git=None):
+    """Where a path written from / with no drive, as /etc/hosts, can land on Windows (#1052): Git for Windows'
+    own folder, which its bash takes as /, then the root of cwd's drive, which cmd.exe takes as \\. Python
+    3.13 doesn't call such a path absolute, so without this it wouldn't be checked at all."""
+    top = git_root(git)
+    drive = os.path.splitdrive(os.path.abspath(cwd or os.sep))[0]
+    return ([top] if top else []) + [drive + os.sep]
 
 
 def shell_outside(command, cwd, folders):
@@ -1004,17 +1238,24 @@ def shell_outside(command, cwd, folders):
     Claude Code's sandbox denyRead is what holds the shell."""
     text = URL.sub(" ", HOME_VAR.sub("~", command))
     tools = None
-    for found in SHELL_PATH.finditer(text):
-        word = found.group(1)
+    for word in shell_words(text):
         climbs = word.startswith("..")
         if climbs:
             full = os.path.realpath(os.path.join(cwd, word))
         else:
-            plain = os.path.normpath(os.path.expanduser(word))
-            top = plain.lstrip(os.sep).split(os.sep)[0]
-            if not os.path.isabs(plain) or not top or not os.path.lexists(os.sep + top):
+            plain = os.path.normpath(os.path.expanduser(native(word)))
+            drive, rest = os.path.splitdrive(plain)  # no drive but on Windows
+            top = rest.lstrip(os.sep).split(os.sep)[0]
+            if os.path.isabs(plain):
+                roots = [drive + os.sep]
+            elif on_windows() and not drive and rest.startswith(os.sep):
+                roots = rooted_on_windows(cwd)  # /etc/hosts: Git bash's own /etc, or cmd.exe's drive
+            else:
+                roots = []
+            root = next((r for r in roots if top and os.path.lexists(os.path.join(r, top))), None)
+            if root is None:
                 continue  # ~someone with no such user, the root alone, or a first folder that isn't there
-            full = os.path.realpath(plain)
+            full = os.path.realpath(os.path.join(root, rest.lstrip(os.sep)))
         if within(full, folders):
             continue
         if tools is None:
@@ -1070,8 +1311,8 @@ def persons_verdict(headless, cwd, ask, deny):
     return ("ask", ask)
 
 
-def decide(event, held=None):
-    """(decision, reason) for one tool call, or None to let it through untouched."""
+def decide(event, held=None, factory=None):
+    """(decision, reason) for one tool call, or None to let it through untouched. held and factory are hook_args()'s."""
     tool = event.get("tool_name", "")
     data = event.get("tool_input") or {}
     headless = is_headless()
@@ -1137,10 +1378,23 @@ def decide(event, held=None):
         if headless_private(tool, data, cwd):
             return ("deny", HEADLESS_PRIVATE)
 
+    # A held build is kept to its worktree above, which keeps it out of these too.
+    if held is None and (tool in FILE_TOOLS or tool in ("Grep", "Glob", "Bash")) and (
+            factory is not None or is_unattended(cwd)):
+        root = factory_root(factory)
+        if root is None:
+            return ("deny", UNATTENDED_NO_FACTORY)
+        folder, above = loop_agent_private(tool, data, cwd, root)
+        if folder:
+            return ("deny", UNATTENDED_PRIVATE.format(folder))
+        if above:
+            return ("deny", UNATTENDED_ABOVE)
+
     if tool == "Bash":
         command = data.get("command", "")
         named = EXISTENCE_CHECK.sub(" ", command)
-        if CREDENTIAL.search(" " + named.lower()) or SECRET_COMMANDS.search(command):
+        if (any(CREDENTIAL.search(" " + form.lower()) for form in {named, slashed(named)})
+                or SECRET_COMMANDS.search(command)):
             return ("deny", "That command reads a credential or prints secrets. Agents never do "
                     "that. Check the secret exists without showing its value, or ask a human.")
         written = log_write(command)
@@ -1176,7 +1430,11 @@ def decide(event, held=None):
             why = audit_refusal(command, event.get("cwd"))
             if why:
                 return ("deny", why)
-            return ("allow", "a read-only audit on the security reviewer's list")
+            # Never in a loop agent's session (#1033 review): a build steered by an issue could start this subagent,
+            # and its allow would be a shell the build's own permission mode refuses. The command then goes to
+            # that permission check like any other.
+            if factory is None and not is_unattended(cwd):
+                return ("allow", "a read-only audit on the security reviewer's list")
 
     if tool.startswith("mcp__"):
         if headless:
@@ -1213,16 +1471,17 @@ def headless_rewrite(event):
 def main():
     headless = is_headless()
     event = None
+    factory = None
     try:
-        held = confined_folders(sys.argv[1:])
+        held, factory = hook_args(sys.argv[1:])
         event = json.load(sys.stdin)
-        verdict = decide(event, held)
+        verdict = decide(event, held, factory)
         if verdict is None and headless_rewrite(event) is not None:
             verdict = ("update", headless_rewrite(event))
     except Exception:
         # The session's folder: the event's, or where Claude Code started this hook when the input never parsed.
         where = (event.get("cwd") if isinstance(event, dict) else None) or os.getcwd()
-        if not headless and not is_unattended(where):
+        if not headless and factory is None and not is_unattended(where):
             # Unreadable input, or a bug here: let the call through and say so, rather than block every
             # tool, and leave the traceback on stderr so a guard bug doesn't fail quietly.
             traceback.print_exc()

@@ -360,9 +360,15 @@ class Inputs(Case):
         self.assertNotIn("from-outside-the-tree", json.dumps(report) + summary)
 
     def test_the_fixture_pull_request_end_to_end(self):
-        for name in ("osv-base.json", "osv-head.json"):
-            (self.dir / name).write_text((FIXTURES / name).read_text())
-        result, report, summary = self.cli(FIXTURES / "base", FIXTURES / "head")
+        # The fixtures' lockfiles are named lockfile.json, so the loop's lockfile check, osv-scanner and
+        # Dependabot don't take them for this repo's own. The copies get the name the script reads.
+        for side in ("base", "head"):
+            (self.dir / side).mkdir()
+            for stored, name in (("package.json", "package.json"), ("lockfile.json", "package-lock.json")):
+                (self.dir / side / name).write_text((FIXTURES / side / stored).read_text())
+            scan = "osv-" + side + ".json"
+            (self.dir / scan).write_text((FIXTURES / scan).read_text())
+        result, report, summary = self.cli(self.dir / "base", self.dir / "head")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(report["version"], 1)
         self.assertEqual([(f["rule"], f["package"]) for f in report["findings"]], [

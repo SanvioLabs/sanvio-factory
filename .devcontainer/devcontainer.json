@@ -12,5 +12,5 @@
     "source=gh-config-${devcontainerId},target=/home/vscode/.config/gh,type=volume"
   ],
   "containerEnv": {"CLAUDE_CONFIG_DIR": "/home/vscode/.claude"},
-  "postCreateCommand": "git config core.hooksPath .githooks && python3 scripts/check_setup.py"
+  "postCreateCommand": "git config --global --add safe.directory ${containerWorkspaceFolder} && git config core.hooksPath .githooks && python3 scripts/check_setup.py"
 }

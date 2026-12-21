@@ -32,12 +32,12 @@ def entry(cwd, usage=None, id=None, req=None, session="s1", ts="2026-10-05T12:00
 def write(folder, relative, lines):
     path = Path(folder) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join((l if isinstance(l, str) else json.dumps(l)) + "\n" for l in lines))
+    path.write_text("".join((l if isinstance(l, str) else json.dumps(l)) + "\n" for l in lines), encoding="utf-8")
     return path
 
 
 def run(*args):
-    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=60, encoding="utf-8")
 
 
 class Harness(unittest.TestCase):
@@ -105,13 +105,13 @@ class Grouping(Harness):
         self.assertEqual(token_report.loop_dir(self.root), names.loop_home() / "harness")
 
     def test_worktree_dir_from_loop_json_is_used(self):
-        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(self.loop)}))
+        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(self.loop)}), encoding="utf-8")
         self.assertEqual(token_report.loop_dir(self.root), self.loop)
         self.assertEqual(token_report.loop_dirs(self.root), [self.loop])
 
     def test_a_worktree_dir_inside_the_root_counts_as_the_loop(self):
         inside = self.root / "checkouts"
-        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(inside)}))
+        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(inside)}), encoding="utf-8")
         loop = token_report.loop_dir(self.root)
         self.assertEqual(token_report.group(entry(inside / "issue-3"), self.root, loop), ("Loop", "issue-3"))
         self.assertEqual(token_report.group(entry(self.root), self.root, loop), ("Conversations", ""))
@@ -145,7 +145,7 @@ class LoopFolders(Harness):
 
     def test_a_worktree_dir_in_loop_json_is_the_only_folder_even_when_the_old_one_is_there(self):
         self.old.mkdir(parents=True)
-        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(self.loop)}))
+        (self.root / "loop.json").write_text(json.dumps({"worktree_dir": str(self.loop)}), encoding="utf-8")
         self.assertEqual(token_report.loop_dirs(self.root, home=self.home), [self.loop])
 
     def test_a_renamed_clones_runs_under_the_repo_s_old_name_count(self):
@@ -196,7 +196,7 @@ class Since(Harness):
     def test_a_bad_date_is_refused_as_usage_report_refuses_it(self):
         mine = run("--since", "last week")
         theirs = subprocess.run([sys.executable, str(ROOT / "scripts" / "usage_report.py"), "--since", "last week"],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=60, encoding="utf-8")
         self.assertEqual((mine.returncode, theirs.returncode), (2, 2))
         self.assertIn("use YYYY-MM-DD, e.g. 2026-10-01", mine.stderr)
         self.assertEqual(mine.stderr.splitlines()[-1].split(": ", 1)[1], theirs.stderr.splitlines()[-1].split(": ", 1)[1])

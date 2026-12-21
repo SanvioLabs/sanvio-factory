@@ -157,7 +157,7 @@ def rendered_verdict(text, schema):
 
 def schema():
     """The factory's own report schema, from beside this file."""
-    return json.loads(SCHEMA.read_text())
+    return json.loads(SCHEMA.read_text(encoding="utf-8"))
 
 
 def main(environ=None):
@@ -165,7 +165,7 @@ def main(environ=None):
     temp = Path(environ.get("RUNNER_TEMP", "."))
     report = None
     try:
-        text = (temp / "report.json").read_text()
+        text = (temp / "report.json").read_text(encoding="utf-8")
     except (OSError, ValueError) as error:  # missing, or not text
         why = "report.json couldn't be read ({})".format(type(error).__name__)
     else:
@@ -179,7 +179,7 @@ def main(environ=None):
     if report is None:
         print("::warning::{} The check said: {}.".format(UNREADABLE, why))
     try:
-        (temp / "report.md").write_text(text)
+        (temp / "report.md").write_text(text, encoding="utf-8")
     except OSError as error:
         print("::error::report.md couldn't be written: {}".format(error))
         return 1

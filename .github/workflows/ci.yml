@@ -64,8 +64,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 scripts/check_mod_versions.py "origin/${{ github.base_ref }}"
 
-  # The loop's lock, signals and agent stops on a real Windows (#480). The rest of
-  # the suite doesn't run there yet.
+  # The loop's lock, signals and agent stops on a real Windows (#480). The whole
+  # suite runs there too, in windows-suite below, without blocking a merge yet.
   windows:
     name: loop on windows (python 3.13)
     runs-on: windows-latest
@@ -78,6 +78,74 @@ jobs:
           python-version: "3.13"
       - name: The loop's Windows tests
         run: python -m unittest tests.test_loop_windows
+
+  # The whole suite on Windows (#1051, #1052). A required check: a failing test fails the job, and the
+  # failures, grouped by the last line of their traceback, go to the run's summary.
+  windows-suite:
+    name: suite on windows (python 3.13)
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Each module, and test_loop.py by class, as a process of its own with 25 minutes each, four at a time,
+      # so a test that hangs costs only its own piece and every other piece prints its tracebacks. The summary
+      # groups the failures by the last line of their traceback.
+      - name: The whole suite, by piece
+        timeout-minutes: 70
+        shell: bash
+        run: python scripts/windows_suite.py --out windows-suite --timeout 1500 --jobs 4 >> "$GITHUB_STEP_SUMMARY"
+      - name: Each piece's output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-suite-output
+          path: windows-suite/
+          retention-days: 30
+
+  # The dev container, built and started on Linux as an editor would, so a base image or a feature that
+  # stops building shows here the day it breaks, not when someone next opens it (#1093). On Linux the CLI
+  # gives the container's user the runner's user id, which Docker Desktop on Windows and macOS doesn't need.
+  devcontainer:
+    name: dev container on linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.18.0
+      - name: Install the dev container CLI
+        # Pinned: a new release changes what runs here. Move the pin after a test run.
+        run: npm install -g --ignore-scripts @devcontainers/cli@0.80.2
+      - name: Build and start it
+        # Its postCreateCommand runs check_setup.py, so a FAIL line there fails this step too.
+        run: devcontainer up --workspace-folder .
+      - name: The setup check passes inside it
+        shell: bash
+        run: |
+          devcontainer exec --workspace-folder . python3 scripts/check_setup.py | tee "$RUNNER_TEMP/setup.txt"
+          if grep -q '^FAIL' "$RUNNER_TEMP/setup.txt"; then
+            echo "::error::check_setup.py printed a FAIL line inside the dev container"
+            exit 1
+          fi
+      - name: The checkout stays clean inside it
+        shell: bash
+        run: |
+          changed=$(devcontainer exec --workspace-folder . git status --short --untracked-files=no)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "::error::git inside the dev container sees tracked files as changed"
+            exit 1
+          fi
+      - name: Tests inside it
+        run: devcontainer exec --workspace-folder . python3 -m unittest tests.test_line_endings tests.test_agent_hooks
 
   # The TypeScript example on the lowest Node it supports. The last step runs its
   # Python test here, where Node is new enough that the test can't skip.

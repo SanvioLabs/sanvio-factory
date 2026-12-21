@@ -144,18 +144,23 @@ def spec_check(tasks):
     return 1, "TASKS.md: {} unchecked\n{}".format(len(open_tasks), shown)
 
 
+# What cmd.exe says, in English, of a command it can't find.
+NOT_RECOGNIZED = "is not recognized as an internal or external command"
+
+
 def run_command(command, cwd):
     """(exit status, output tail). None for the status means it couldn't run."""
     try:
         done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True,  # nosec B602
-                              timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL)
+                              timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "timed out after {}s".format(CHECK_TIMEOUT)
     except OSError as error:
         return None, "{}: {}".format(type(error).__name__, error)
     output = (done.stdout + done.stderr).strip()[-OUTPUT_TAIL:]
-    if done.returncode in (126, 127) or (os.name == "nt" and done.returncode == 9009):
-        return None, output  # the shell couldn't find or run it
+    if done.returncode in (126, 127) or (os.name == "nt" and (done.returncode == 9009 or (
+            done.returncode == 1 and NOT_RECOGNIZED in output))):
+        return None, output  # the shell couldn't find or run it: cmd.exe /c exits 1 for a name it can't find
     return done.returncode, output
 
 

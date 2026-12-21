@@ -1,0 +1,54 @@
+diff --git a/.studio-project.yaml b/.studio-project.yaml
+new file mode 100644
+index 0000000..5d1c0e2
+--- /dev/null
++++ b/.studio-project.yaml
+@@ -0,0 +1,3 @@
++workspace:
++  type: product
++  security_level: enforced
+diff --git a/app/policies.py b/app/policies.py
+new file mode 100644
+index 0000000..8e3b1f2
+--- /dev/null
++++ b/app/policies.py
+@@ -0,0 +1,10 @@
++"""Who may call each route, in one table. app/routes.py applies it to every route as the app starts."""
++from app.auth import public, role
++
++ROUTE_POLICIES = {
++    ("GET", "/v1/health"): public(reason="load balancer check"),
++    ("GET", "/v1/orders"): role("user"),
++    ("POST", "/v1/orders"): role("user"),
++    ("GET", "/v1/orders/{order_id}"): role("user"),
++    ("DELETE", "/v1/orders/{order_id}"): role("admin"),
++}
+diff --git a/app/orders.py b/app/orders.py
+index 3a7d2c0..b5e91f4 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -1,24 +1,20 @@
+ """Orders: list, place, show and cancel."""
+ import json
+
+-from app.auth import role
+ from app.routes import router
+ from app.store import orders
+
+
+ @router.get("/v1/orders")
+-@role("user")
+ def list_orders(event, identity):
+     return orders.for_customer(identity["sub"])
+
+
+ @router.post("/v1/orders")
+-@role("user")
+ def place_order(event, identity):
+     return orders.place(identity["sub"], json.loads(event["body"]))
+
+
+ @router.get("/v1/orders/{order_id}")
+-@role("user")
+ def show_order(event, identity):
+     return orders.get(identity["sub"], event["path"]["order_id"])

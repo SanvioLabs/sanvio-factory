@@ -17,14 +17,14 @@ HISTORY = ("CHANGELOG.md", "docs/upgrading-to-sanvio-factory.md", "tests/test_fa
 
 def tracked():
     out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True,
-                         check=True, timeout=30).stdout
+                         check=True, timeout=30, encoding="utf-8").stdout
     return [name for name in out.split("\0") if name]
 
 
 class Marketplace(unittest.TestCase):
     def setUp(self):
-        self.market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
-        self.settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        self.market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
 
     def test_the_marketplace_has_its_new_name(self):
         self.assertEqual(self.market["name"], MARKET)
@@ -44,9 +44,9 @@ class Marketplace(unittest.TestCase):
 
 class Dashboard(unittest.TestCase):
     def test_the_mod_has_its_new_name_and_command(self):
-        manifest = json.loads((DASHBOARD / ".claude-plugin" / "plugin.json").read_text())
+        manifest = json.loads((DASHBOARD / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "factory-dashboard")
-        register = (DASHBOARD / "hooks" / "register.tsx").read_text()
+        register = (DASHBOARD / "hooks" / "register.tsx").read_text(encoding="utf-8")
         self.assertIn("'factory-dashboard'", register)
         self.assertFalse((ROOT / "examples" / "mods" / "harness-dashboard").exists())
 
@@ -63,7 +63,7 @@ class NoOldName(unittest.TestCase):
                 self.assertNotIn(old, name)
                 if name in HISTORY or name.startswith("docs/specs/") or not path.is_file():
                     continue
-                self.assertNotIn(old, path.read_text(errors="replace"), (name, old))
+                self.assertNotIn(old, path.read_text(errors="replace", encoding="utf-8"), (name, old))
 
 
 if __name__ == "__main__":

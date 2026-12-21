@@ -1,0 +1,25 @@
+{
+  "function": {
+    "description": "The team the work belongs to",
+    "required": true,
+    "values": {
+      "finance": "Money in and out: invoices, payments, budgets and supplier costs",
+      "operations": "Running the day to day: orders, stock, suppliers and how the work gets done",
+      "sales": "Finding and winning customers: leads, contacts, quotes and deals",
+      "people": "Hiring, onboarding and looking after the team",
+      "compliance": "Meeting the rules the company is held to, and showing it does",
+      "customer service": "Helping customers once they're customers: questions, complaints and requests"
+    }
+  },
+  "process": {
+    "description": "The kind of work the workflow does",
+    "required": false,
+    "values": {
+      "intake": "Takes something that arrived and records it in a set shape",
+      "review": "Checks something against a standard and says what doesn't meet it",
+      "scoring": "Rates something against set criteria, such as a lead or a bid",
+      "drafting": "Writes a first version of a document for a person to finish",
+      "reporting": "Sums up what happened over a period for someone to read"
+    }
+  }
+}
