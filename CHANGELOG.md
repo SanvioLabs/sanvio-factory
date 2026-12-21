@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
+
+On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), `CHANGELOG.md`.
+
+**Do:** nothing. A work item that blocked with `create_pull_request: HTTP 400` can go back on the loop once you have this: take `loop:blocked` off, and put `loop-ready` back if it isn't there.
+
 ## 2026-12-21: Fixed findings aren't reversals
 
 The loop's reviewer, from round 2 on, is now told that a finding the build has since fixed isn't a reversal and doesn't go on its `REVERSES:` line: only an earlier finding the review now judges was wrong goes there. A review that listed its round 1 findings paired with the build's fixes had stopped an issue whose one real finding was an ordinary fix. The wording is in `previous_review()` in [`scripts/loop.py`](scripts/loop.py). How the loop reads the line and blocks on it is unchanged.
