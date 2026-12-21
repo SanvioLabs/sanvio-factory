@@ -18,6 +18,7 @@ Standard library only, so a project copies this one file.
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import unicodedata
@@ -66,6 +67,8 @@ HTTP = re.compile(r"^https?:", re.I)
 HTTP_WELL_FORMED = re.compile(r"^https?://[^/]", re.I)
 DOT_SEGMENT = re.compile(r"/(?:\.|%2e){1,2}(?:[/?#]|$)", re.I)
 ESCAPED_SCOPE = re.compile(r"/(@[^/%]+)%2f", re.I)
+PLAIN = re.compile(r"^(?:git\+)?(?:http|git|ftp)://", re.I)  # no encryption
+COMMIT = re.compile(r"^[0-9a-f]{40,64}\Z", re.I)
 LOCAL = re.compile(r"^(?:file:|link:|\.{1,2}(?:/|$)|/|~/)", re.I)
 # user/repo, npm's shorthand for a GitHub repository. No semver range has a /.
 GITHUB_SHORTHAND = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
@@ -232,10 +235,10 @@ def parse_lock(lock, label, findings):
                      "{} is lockfileVersion {}, and only 2 and 3 are read, so its packages weren't compared",
                      label, json.dumps(version))
         return None
-    for key in sorted(lock):
-        if key not in LOCK_KEYS and key.casefold() in FOLDED_LOCK_KEYS:
-            findings.add("NPM-INPUT-ERROR", label, "{} has a key spelled {}, which npm ignores and a scanner may not",
-                         label, key)
+    near = [key for key in sorted(lock) if key not in LOCK_KEYS and key.casefold() in FOLDED_LOCK_KEYS]
+    if near:
+        findings.add("NPM-INPUT-ERROR", label, "{} has a key spelled {}, which npm ignores and a scanner may not",
+                     label, ", ".join(near))
     return {path: entry if isinstance(entry, dict) else {"not an object": entry} for path, entry in packages.items()}
 
 
@@ -486,8 +489,9 @@ HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket
 
 def place(source):
     """The host and path a source names, however it's written: github:a/b, a/b and
-    git+ssh://git@github.com/a/b.git#1234 are all github.com/a/b."""
+    git+ssh://git@github.com/a/b.git#1234 are all github.com/a/b. One without encryption is another place."""
     text = source.strip().split("#", 1)[0]
+    plain = "unencrypted " if PLAIN.match(text) else ""
     if GITHUB_SHORTHAND.match(text) and not LOCAL.match(text):
         text = "github:" + text
     host, _colon, rest = text.partition(":")
@@ -497,21 +501,36 @@ def place(source):
         text = re.sub(r"^(?:git\+)?[a-z]+://", "", canonical(re.sub(r"^git\+", "", text, flags=re.I)), flags=re.I)
         text = re.sub(r"^[^/@]*@", "", text)
         text = re.sub(r"^([^/:]+):(?![0-9]+/)", r"\1/", text)  # git@host:a/b
-    return re.sub(r"\.git\Z", "", text)
+    return plain + re.sub(r"\.git\Z", "", text)
+
+
+def after_hash(source):
+    """What a source has after its #: a commit, a branch or tag, or semver:<range>."""
+    return source.strip().partition("#")[2]
+
+
+def folder(spec, start=""):
+    """The path a file: or link: spec names, going from the folder that asks for it."""
+    return posixpath.normpath(posixpath.join(start, re.sub(r"^(?:file:|link:)(?://(?=/))?", "", spec.strip(), flags=re.I)))
 
 
 def same_source(spec, said):
-    """Whether a package.json spec is a source a lockfile finding already gave."""
+    """Whether a package.json spec is a source a lockfile finding already gave, down to the commit."""
     if LOCAL.match(spec.strip()):
-        return any(re.sub(r"^(?:file:|link:|\./)+", "", spec.strip()) == re.sub(r"^(?:file:|link:|\./)+", "", text)
-                   for text in said)
-    return alias_of(spec) in said or not odd(spec.strip()) and place(spec) in [place(text) for text in said]
+        return folder(spec) in [folder(text) for text in said]
+    return alias_of(spec) in said or not odd(spec.strip()) and any(
+        place(spec) == place(text) and after_hash(spec).lower() in ("", after_hash(text).lower()) for text in said)
 
 
 # npm's version ranges.
 
-PART = re.compile(r"^(\^|~>?|>=|<=|>|<|=)?v?([0-9]{1,16}|[xX*])?(?:\.([0-9]{1,16}|[xX*]))?(?:\.([0-9]{1,16}|[xX*]))?"
-                  r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\Z")
+NUMBER = r"(0|[1-9][0-9]{0,15})"
+WORD = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+# Only a well-formed part. npm reads some of what's left in ways of its own, so that counts as unread.
+PART = re.compile(r"^(\^|~>?|>=|<=|>|<|=)?v?(?:[xX*]|" + NUMBER + r"(?:\.(?:[xX*](?:\.[xX*])?|" + NUMBER + r"(?:\.(?:[xX*]|"
+                  + NUMBER + "(?:-(" + WORD + r"(?:\." + WORD + r")*))?(?:\+[0-9A-Za-z.-]+)?))?))?)\Z")
+# A tag, such as latest: one word npm can't take for a version.
+TAG = re.compile(r"^(?![vV]*(?:[0-9xX]|\Z))[A-Za-z][A-Za-z0-9._-]*\Z")
 LOWEST = ((0, 0, ""),)  # the prerelease that sorts before every other: 2.0.0-0
 
 
@@ -528,16 +547,13 @@ def bounds(part):
     match = PART.match(part)
     if not match:
         return None
-    op, numbers, pre = match.group(1) or "=", [], match.group(5)
-    for number in match.groups()[1:4]:
-        if number is None or number in "xX*":
-            break
-        numbers.append(int(number))
+    op, pre = match.group(1) or "=", match.group(5)
+    numbers = [int(number) for number in match.groups()[1:4] if number is not None]
     known = len(numbers)
     if not known:
         return [("<", ((0, 0, 0), LOWEST))] if op in "<>" else []
     release = tuple(numbers + [0] * (3 - known))
-    low = (release, prerelease(pre if known == 3 else ""))
+    low = (release, prerelease(pre))
 
     def after(position):
         """The first release past every one that shares the numbers up to this position."""
@@ -559,19 +575,20 @@ def bounds(part):
 
 
 def fits(version, spec):
-    """Whether npm takes this version for this range. None for a spec that isn't a range, such as a tag."""
+    """Whether npm takes this version for this range. None when no well-formed part of it does, and some of it isn't."""
     match = VERSION.match(version)
-    options = []
+    options, unread = [], False
     for option in spec.split("||"):
         option = re.sub(r"^\s*(\S+)\s+-\s+(\S+)\s*\Z", r">=\1 <=\2", option)
         parts = [bounds(part) for part in re.sub(r"(\^|~>?|>=|<=|>|<|=)\s+", r"\1", option).split()]
         if None in parts:
-            return None
-        options.append([bound for part in parts for bound in part])
+            unread = True
+        else:
+            options.append([bound for part in parts for bound in part])
     if spec.strip() in ("", "*"):
         return True
     if not match:
-        return False
+        return None if unread else False
     have = (tuple(int(n) for n in match.groups()[:3]), prerelease(match.group(4)))
     tests = {"=": have.__eq__, ">=": have.__ge__, ">": have.__gt__, "<": have.__lt__, "<=": have.__le__}
     for option in options:
@@ -579,7 +596,7 @@ def fits(version, spec):
         if all(tests[op](bound) for op, bound in option) and (not match.group(4) or any(
                 bound[0] == have[0] and bound[1] != prerelease("") for _op, bound in option)):
             return True
-    return False
+    return None if unread else False
 
 
 def mirrors_from(config, label, findings):
@@ -685,6 +702,40 @@ def entry_problems(path, entry):
             yield "it has no version and no source{}", ""
 
 
+def declared(entry):
+    """What a package says it needs: {(section, name): text}."""
+    found = specs(entry)
+    metas, inside = entry.get("peerDependenciesMeta"), entry.get("bundleDependencies")
+    for name, meta in (metas.items() if isinstance(metas, dict) else ()):
+        found[("peerDependenciesMeta", name)] = json.dumps(meta, sort_keys=True)
+    for name in (inside if isinstance(inside, list) else ["all of them"] if inside else ()):
+        found[("bundleDependencies", name if isinstance(name, str) else json.dumps(name))] = "bundled"
+    return found
+
+
+def compare_declared(base, head, via, findings):
+    """A published version's dependencies never change, so a lockfile that says they did was edited."""
+    if not compared(base, head):
+        return
+    old = {}
+    for name, copies in index(base["packages"]).items():
+        for path, entry in copies:
+            old.setdefault((name, text_field(entry, "name"), version_of((path, entry))), []).append(declared(entry))
+    found = {}
+    for name, copies in index(head["packages"]).items():
+        for path, entry in copies:
+            before, now = old.get((name, text_field(entry, "name"), version_of((path, entry)))), declared(entry)
+            if before and now not in before:
+                changes = ["{} {} is {}, was {}".format(key[0], key[1], now.get(key, "gone"), before[0].get(key, "not there"))
+                           for key in sorted(set(now) | set(before[0])) if now.get(key) != before[0].get(key)]
+                shown = "; ".join(changes[:VIA_SHOWN]) + (
+                    " and {} more".format(len(changes) - VIA_SHOWN) if len(changes) > VIA_SHOWN else "")
+                found.setdefault((name, version_of((path, entry)), shown), []).append(path)
+    for (name, version, shown), paths in sorted(found.items()):
+        findings.add("NPM-SOURCE-UNEXPECTED", name, "it's still {}, and what it needs changed: {}", version, shown,
+                     via=via["head"].of(paths))
+
+
 def compare_entries(base, head, via, findings, flagged):
     if not compared(base, head):
         return
@@ -699,14 +750,21 @@ def compare_entries(base, head, via, findings, flagged):
                              value, via=via["head"].of([path]))
 
 
-def satisfied(packages, found, needed, spec):
-    """Whether npm would leave the copy at this path in place for this spec, going by its own rule (dep-valid.js).
-    Where that takes a source on trust, this doesn't: an alias has to be of the same package."""
+def satisfied(packages, path, found, needed, spec):
+    """Whether npm would leave the copy it found in place for what the package at `path` asks for, going by its own
+    rule (dep-valid.js). Where that takes a source on trust, this doesn't: an alias has to be of the same package."""
     copy = packages[found]
     local, source = installed_name(found) is None or is_link(copy), text_field(copy, "resolved")
     if LOCAL.match(spec.strip()):
-        return local or bool(LOCAL.match(source))  # what's there is reported by where it comes from
+        have = found if installed_name(found) is None else source if is_link(copy) or LOCAL.match(source) else None
+        return have is not None and folder(have) == folder(spec, path)
     if spec_taken_from(spec):
+        commit = after_hash(spec)
+        if commit.startswith("semver:"):
+            if fits(text_field(copy, "version"), commit[len("semver:"):]) is not True:
+                return False
+        if not COMMIT.match(commit):
+            spec = spec.strip().partition("#")[0]  # a branch or a tag: the lockfile has the commit it was at
         return not local and same_source(spec, [source])
     alias = alias_of(spec)
     if alias:
@@ -714,16 +772,16 @@ def satisfied(packages, found, needed, spec):
             return False
         spec = spec.strip()[len("npm:" + alias):].lstrip("@")
     fit = fits(text_field(copy, "version"), spec)
-    return bool(HTTP.match(source)) if fit is None else fit
+    return bool(TAG.match(spec.strip()) and HTTP.match(source)) if fit is None else fit
 
 
 def unmet_needs(packages, steps):
     """[(who needs it, its name, the spec, what the lockfile has)] for each dependency npm would fetch, the
     project's own first. It yields as it goes, so running out of steps keeps what was found."""
     for path in sorted(packages, key=lambda path: (installed_name(path) is not None, path)):
-        if path.startswith("../"):
-            continue  # a folder outside the project: npm lists what it needs and doesn't install it
         entry, name = packages[path], installed_name(path)
+        if name is None and path.startswith("../"):
+            continue  # a folder outside the project: npm lists what it needs and doesn't install it
         who = name + " " + text_field(entry, "version") if name else path or "the project"
         # What an installed package bundles comes in its own tarball, so npm doesn't look for it.
         inside = entry.get("bundleDependencies") if name else None
@@ -737,7 +795,7 @@ def unmet_needs(packages, steps):
             if found is None:
                 if section != "peerDependencies" or not isinstance(meta, dict) or meta.get("optional") is not True:
                     yield who, needed, spec, None
-            elif not satisfied(packages, found, needed, spec):
+            elif not satisfied(packages, path, found, needed, spec):
                 copy = packages[found]
                 yield who, needed, spec, (text_field(copy, "name") or needed) + " " + (
                     text_field(copy, "version") or "with no version")
@@ -912,6 +970,17 @@ def compare_links(base, head, findings, flagged):
             findings.add("NPM-LINK", name, "was an installed package, and now links to the local folder {}", now[path])
         else:
             findings.add("NPM-LINK", name, "links to the local folder {}", now[path])
+    # npm goes by the version in the folder's own package.json, so the lockfile's can say what isn't so.
+    for path, entry in sorted(head["packages"].items()):
+        version, before = text_field(entry, "version"), text_field((base["packages"] or {}).get(path) or {}, "version")
+        if path and installed_name(path) is None and version != before:
+            findings.add("NPM-LINK", path, "the lockfile now lists this local folder as {}, was {}",
+                         version or "having no version", before or "without one")
+    # Two paths can lead to one folder, and npm keeps the entry it reads last.
+    outside = [{path.split("/node_modules/")[0] for path in side["packages"] or {} if path.startswith("..")}
+               for side in (base, head)]
+    for path in sorted(outside[1] - outside[0]):
+        findings.add("NPM-LINK", path, "the lockfile now has entries for {}, which is outside the project", path)
 
 
 def compare_specs(base, head, findings, flagged):
@@ -1139,6 +1208,7 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     attempt("comparing the advisories", None, compare_osv, base, head, osv_base, osv_head, via, findings)
     attempt("comparing the lockfiles", None, compare_lockfiles, base, head, findings)
     attempt("comparing the lockfile entries", None, compare_entries, base, head, via, findings, flagged)
+    attempt("comparing what each version needs", None, compare_declared, base, head, via, findings)
     attempt("comparing the sources", None, compare_sources, base, head, mirrors, via, findings, flagged)
     attempt("comparing the aliases", None, compare_aliases, base, head, via, findings, flagged)
     attempt("comparing the links", None, compare_links, base, head, findings, flagged)
