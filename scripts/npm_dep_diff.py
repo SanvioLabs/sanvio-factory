@@ -310,8 +310,8 @@ def resolve(packages, start, name):
             inside, installed, _name = base.rpartition("/node_modules/")
             # A workspace can sit in another one's folder.
             base = inside if installed else base.rpartition("/")[0]
-            if not base or base in packages:
-                break
+            if base in packages if base else not start.startswith("../"):
+                break  # what's outside the project never gets to the project's own copies
         else:
             return None
 
@@ -717,27 +717,54 @@ def compare_declared(base, head, via, findings):
                      via=via["head"].of(paths))
 
 
-def problems(packages, path, entry):
-    """What's wrong with an entry, on its own and where it sits."""
-    for problem in entry_problems(path, entry):
-        yield problem
-    inside, installed, _name = path.rpartition("/node_modules/")
-    if installed and (inside not in packages or is_link(packages[inside])):
-        yield "it's inside {}, which the lockfile has no folder for", inside
+def problems(packages, steps):
+    """(path, what's wrong, a value) for each entry npm wouldn't write, on its own or where it sits. Where npm looks
+    for a copy depends on the folders in the lockfile and on their order, so a layout of another kind is reported."""
+    linked = {target for target in links(packages).values()}
+    place = {path: number for number, path in enumerate(packages)}
+    folders = {path for path in packages if path and installed_name(path) is None}
+    lengths = sorted({len(path) for path in folders})
+    for path, entry in packages.items():
+        for template, value in entry_problems(path, entry):
+            yield path, template, value
+        if path in folders and path not in linked:
+            yield path, "nothing in the lockfile links to this folder{}", ""
+        inside, installed, _name = path.rpartition("/node_modules/")
+        if installed and (inside not in packages or is_link(packages[inside])):
+            yield path, "it's inside {}, which the lockfile has no folder for", inside
+        elif installed and place[inside] > place[path]:
+            yield path, "it's listed before {}, the folder it's inside", inside
+        # npm takes a folder for the parent of what's already listed when the names only start the same, as pack
+        # and packages/web do.
+        above = path.rpartition("/")[0]
+        for length in lengths:
+            if length > len(above):
+                break
+            steps.take(1 + length // 200)
+            if place.get(above[:length], -1) > place[path] and above[:length] in folders:
+                yield above[:length], "it's listed after {}, so npm can take it for that one's parent", path
+                break
 
 
 def compare_entries(base, head, via, findings):
     if not compared(base, head):
         return
 
-    old = {(path, problem) for path, entry in (base["packages"] or {}).items()
-           for problem in problems(base["packages"], path, entry)}
-    for path, entry in sorted(head["packages"].items()):
-        for template, value in problems(head["packages"], path, entry):
-            if (path, (template, value)) not in old:
-                name = installed_name(path) or path or head["lock_name"]
-                findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
-                             value, via=via["head"].of([path]))
+    def collect(tree):
+        found = []
+        try:
+            for problem in problems(tree["packages"] or {}, Steps()):
+                found.append(problem)
+        except TooMuch:
+            label = tree["side"] + "/" + tree["lock_name"]
+            findings.add("NPM-INPUT-ERROR", label, "{} is too large to check that npm wrote every entry", label)
+        return found
+    old = set(collect(base))
+    for path, template, value in collect(head):
+        if (path, template, value) not in old:
+            name = installed_name(path) or path or head["lock_name"]
+            findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
+                         value, via=via["head"].of([path]))
 
 
 def satisfied(copy, needed, spec):
@@ -984,8 +1011,8 @@ def new_specs(base, head):
 
 
 def same_json(value):
-    """Text to compare two JSON values by. Python alone takes false for 0 and true for 1."""
-    return json.dumps(value, sort_keys=True)
+    """Text to compare two JSON values by. Python alone takes false for 0 and true for 1, and order counts for npm."""
+    return json.dumps(value)
 
 
 def compare_overrides(base, head, findings):
@@ -1003,7 +1030,7 @@ def compare_overrides(base, head, findings):
         if same_json(was or None) != same_json(now or None):
             findings.add("NPM-MANIFEST-WITHOUT-LOCK", "package.json", "{} changed from {} to {}, and the lockfile doesn't "
                          "say so. npm acts on it, so read what it changes", key, *(
-                             json.dumps(clean(value), sort_keys=True) if value else "none" for value in (was, now)))
+                             json.dumps(clean(value)) if value else "none" for value in (was, now)))
 
 
 def compare_specs(base, head, findings, flagged):

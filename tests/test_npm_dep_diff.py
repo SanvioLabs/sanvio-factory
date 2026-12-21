@@ -514,6 +514,8 @@ class HidingAChange(Case):
                          [(rule, 'overrides changed from {"accepts": "https://evil.example/a.tgz"} to none')])
         self.assertEqual(said({}, {"allowScripts": {"a": True}}), [(rule, 'allowScripts changed from none to {"a": true}')])
         self.assertEqual(said({"overrides": evil}, {"overrides": evil}), [])
+        self.assertEqual(len(said({"overrides": {"x@^1": "1.1.0", "x@1.2.0": "1.0.0"}},
+                                  {"overrides": {"x@1.2.0": "1.0.0", "x@^1": "1.1.0"}})), 1)  # npm takes the first that fits
         self.assertEqual(said({}, {"overrides": {}}), [])
         self.assertEqual(len(said({"allowScripts": {"a": False}}, {"allowScripts": {"a": 0}})), 1)
 
@@ -536,7 +538,10 @@ class HidingAChange(Case):
         self.assertEqual(diff.resolve(packages, "packages/a/lib/b", "x"), "packages/a/node_modules/x")
         self.assertEqual(len(list(diff.unmet_needs(packages, diff.Steps()))), 1)
         self.assertEqual(diff.resolve(packages, "packages/c/lib", "x"), "node_modules/x")
-        self.assertIsNone(diff.resolve(packages, "../out/lib", "y"))
+        # What's outside the project never gets to the project's own copies.
+        packages.update({"../out": {}, "../out/node_modules/y": {}, "../out/node_modules/z": {}})
+        self.assertIsNone(diff.resolve(packages, "../out/node_modules/y", "x"))
+        self.assertEqual(diff.resolve(packages, "../out/node_modules/y", "z"), "../out/node_modules/z")
 
     def test_a_copy_planted_where_npm_never_looks(self):
         wanted = "2.6.9 || 4.4.2"
@@ -805,8 +810,60 @@ class HidingAChange(Case):
     def test_an_entry_inside_a_link(self):
         packages = {"node_modules/a": {"resolved": "a", "link": True}, "a": {}, "node_modules/a/node_modules/b": pkg("b", "1.0.0"),
                     "a/node_modules/b": pkg("b", "1.0.0")}
-        found = {path: [template for template, _value in diff.problems(packages, path, entry)] for path, entry in packages.items()}
-        self.assertEqual({path for path in found if found[path]}, {"node_modules/a/node_modules/b"})
+        self.assertEqual([path for path, _t, _v in diff.problems(packages, diff.Steps())], ["node_modules/a/node_modules/b"])
+
+    def layout(self, *paths, links=()):
+        packages = dict({"": {}}, **{path: {} if diff.installed_name(path) is None else pkg("x", "1.0.0") for path in paths})
+        packages.update({"node_modules/" + path.replace("/", "-"): {"resolved": path, "link": True} for path in links})
+        return [(path, template.split(",")[0].replace("{}", value)) for path, template, value in diff.problems(
+            packages, diff.Steps())]
+
+    def test_a_folder_npm_could_take_for_another_ones_parent(self):
+        # npm goes by how the names start, so pack can become the parent of packages/web.
+        both = ("packages/web", "pack")
+        after = [("pack", "it's listed after packages/web")]
+        self.assertEqual(self.layout("packages/web", "pack", links=both), after)
+        self.assertEqual(self.layout("pack", "packages/web", links=both), [])
+        self.assertEqual(self.layout("packages/web", "packages/we", links=("packages/web", "packages/we")), [])
+        self.assertEqual(self.layout("packages/web", "packages", links=("packages/web", "packages")),
+                         [("packages", "it's listed after packages/web")])
+        self.assertEqual(self.layout("a", "packages/web", "packages/web/node_modules/x", "pack", "packages/w", links=(
+            "a", "packages/web", "pack", "packages/w")), [("pack", "it's listed after packages/web"),
+                                                          ("pack", "it's listed after packages/web/node_modules/x")])
+
+    def test_a_folder_nothing_links_to(self):
+        self.assertEqual(self.layout("pack", "pack/node_modules/x"), [("pack", "nothing in the lockfile links to this folder")])
+
+    def test_a_package_listed_before_the_folder_its_inside(self):
+        self.assertEqual(self.layout("a/node_modules/x", "a", links=("a",))[0],
+                         ("a/node_modules/x", "it's listed before a"))
+        self.assertEqual(self.layout("node_modules/a/node_modules/x", "node_modules/a"),
+                         [("node_modules/a/node_modules/x", "it's listed before node_modules/a")])
+
+    def test_a_planted_folder_that_changes_where_npm_looks(self):
+        sides = []
+        for more in ({}, {"pack": {}, "pack/node_modules/x": pkg("x", "2.6.9")}):
+            lock = lockfile({"x": "^4.0.0"}, {"x": pkg("x", "4.3.4"), "p": pkg("p", "1.0.0"), "p/node_modules/x": pkg("x", "2.6.9")})
+            lock["packages"].update({"node_modules/web": {"resolved": "packages/web", "link": True},
+                                     "packages/web": {"dependencies": {"x": "^4.0.0"}}}, **more)
+            sides.append({"package.json": manifest({"x": "^4.0.0"}), "package-lock.json": lock})
+        report, _ = self.compare(*sides)
+        self.assertEqual([f["package"] for f in self.of(report, "NPM-SOURCE-UNEXPECTED")], ["pack", "pack"])
+
+    def test_a_reordered_lockfile_isnt_no_change(self):
+        head = tree()
+        head["package-lock.json"]["packages"] = dict(reversed(list(head["package-lock.json"]["packages"].items())))
+        _, summary = self.compare(tree(), head)
+        self.assertNotIn("No change", summary)
+
+    def test_a_layout_too_large_to_check_says_so(self):
+        packages = {"a" * n: {} for n in range(1, 60)}
+        packages.update({"b" * 70 + "/x": {}})
+        with mock.patch.object(diff, "STEPS", 5):
+            findings = diff.Findings()
+            tree_ = dict(diff.unread_tree("head"), packages=packages, lock_status="ok", lock_name="x")
+            diff.compare_entries(dict(tree_, packages={}), tree_, {"head": diff.Via(tree_, findings)}, findings)
+        self.assertIn("head/x is too large to check that npm wrote every entry", [i["detail"] for i, _t, _v in findings.items])
 
     def test_a_dependency_the_lockfile_has_no_copy_of(self):
         report, _ = self.compare(tree(), tree(dict(DIRECT, evil="^1.0.0")))
@@ -952,7 +1009,8 @@ class HidingAChange(Case):
         report, _ = self.compare(tree(), dict(tree(), **{"package-lock.json": lock}))
         self.assertEqual([(f["package"], f["detail"]) for f in self.of(report, "NPM-LINK")],
                          [("../repo", "the lockfile now has entries for ../repo, which is outside the project")])
-        self.assertIn("accepts", [f["package"] for f in self.of(report, "NPM-GIT-OR-URL")])
+        self.assertEqual([f["detail"] for f in self.of(report, "NPM-LOCK-INCOMPLETE")], [
+            "https://evil.example/accepts-1.3.8.tgz is needed by express 4.18.0, and the lockfile has no copy of it"])
 
     def test_an_entry_outside_the_project_the_base_had(self):
         sides = []
