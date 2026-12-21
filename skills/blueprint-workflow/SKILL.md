@@ -37,7 +37,8 @@ run, so every question starts from that, never from the general case.
      ask only the questions whose keys are in `gaps`, using the key table in
      step 2. Also ask question 3 if the body has no walkthrough, question 4 if
      it has no exception, and `standard_status` and `outcome` if they're
-     empty. On a no, ask for another name. The skill never overwrites a
+     empty. Ask question 12 too if the body doesn't record the facets and
+     `next`. On a no, ask for another name. The skill never overwrites a
      blueprint that's there with a new interview.
 
    Then, before question 1, ask whether the person has material that
@@ -67,6 +68,16 @@ run, so every question starts from that, never from the general case.
    10. Today's numbers: how often, how many, how long it takes.
    11. Where it lives: the systems it touches, and any tool they already pay
        for that claims to do it.
+   12. Where it sits and where it goes: the team the work belongs to (its
+       `function` facet) and, if one fits, the kind of work it is (its
+       optional `process` facet), offering only the values in
+       [`workflows/facets.json`](../../workflows/facets.json). Then whether the approved output goes on to
+       another workflow, and if it does, which one (`next`), and whether that
+       workflow asks first or starts by itself when the output reaches it
+       (`on_handoff`, set on the receiving workflow).
+
+   Question 12 comes last, after the eleven *Understanding the workflow*
+   lists.
 
    Each answer fills these keys:
 
@@ -84,6 +95,7 @@ run, so every question starts from that, never from the general case.
    | 9 | `never` |
    | 10 | `today`, `measure` |
    | 11 | `systems`, `incumbent` |
+   | 12 | No key: the facets and next go in the body |
    | Step 5, the outcome | `outcome` |
    | Every answer | `gaps`, which holds what's still unanswered |
 
@@ -127,7 +139,8 @@ run, so every question starts from that, never from the general case.
    - The body lists each pre-filled key with its source.
 
    The rest of the interview asks only the questions whose keys are in `gaps`,
-   and question 3 or 4 while the body has no walkthrough or no exception.
+   and question 3 or 4 while the body has no walkthrough or no exception, or
+   question 12 while the body doesn't record the facets and `next`.
 4. **Write the blueprint** to `blueprints/<name>.md`. The file is a draft
    while the interview runs: step 1 writes it, each answer rewrites it, and
    it's finished when the check in step 6 prints `PASS`.
@@ -143,6 +156,10 @@ run, so every question starts from that, never from the general case.
      leaves `rules` in `gaps` and sets `standard_status: not-written`.
    - Below the frontmatter, write the walkthrough from question 3 and the
      exception from question 4 in the person's own words, quoted, not tidied.
+   - Then the answers to question 12 in the body, never the frontmatter,
+     which keeps exactly its 22 keys: the `function` and `process` facets,
+     and `next` with the receiving workflow's `on_handoff`, or that the output
+     goes on to no other workflow.
    - [`examples/blueprints/supplier-terms.md`](../../examples/blueprints/supplier-terms.md) is a finished one, and
      [`examples/blueprints/event-contacts.md`](../../examples/blueprints/event-contacts.md) is another. Match their shape.
 5. **Set the outcome** in `outcome`, and say what comes next:

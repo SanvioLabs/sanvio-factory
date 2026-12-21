@@ -313,6 +313,101 @@ class Apply(Fixture):
         self.assertEqual(snapshot(self.tmp), before)
 
 
+FACETS = {
+    "function": {"description": "The team the work belongs to", "required": True,
+                 "values": {"finance": "Money in and out", "operations": "Running the day to day"}},
+    "process": {"description": "The kind of work the workflow does", "required": False,
+                "values": {"review": "Checks something against a standard"}},
+}
+
+
+class Facets(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.facets_upstream()
+        self.manifest["facets"] = {"function": "finance"}
+        self.write_manifest(self.manifest)
+        (self.dir / "facets.json").write_text(json.dumps(FACETS, indent=2) + "\n", encoding="utf-8")
+
+    def move_upstream(self, files, message):
+        """Commit files under wf/ in the clone, and move origin/main to it."""
+        write(self.clone / "wf", files)
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "--quiet", "-m", message)
+        git(self.clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.tip = git(self.clone, "rev-parse", "HEAD")
+
+    def facets_upstream(self):
+        upstream = json.loads(UPSTREAM["workflow.json"])
+        upstream["facets"] = {"function": "sales", "process": "review"}
+        self.move_upstream({"workflow.json": json.dumps(upstream, indent=2) + "\n"}, "upstream sets its facets")
+
+    def facet_lines(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr.strip().splitlines()
+
+    def test_a_facet_value_not_on_the_list_is_named(self):
+        lines = [line for line in self.facet_lines(self.plan()) if "function" in line]
+        self.assertEqual(len(lines), 1, lines)
+        for words in ('"sales"', '"finance"', "isn't on this factory's list", "Keep this factory's value"):
+            self.assertIn(words, lines[0])
+
+    def test_a_facet_value_on_the_list_is_not_named(self):
+        lines = self.facet_lines(self.plan())
+        self.assertTrue(lines, "the function line is there, so the facets were checked")
+        for line in lines:
+            self.assertNotIn("process", line)
+            self.assertNotIn('"review"', line)
+
+    def test_with_no_facets_file_plan_says_it_cant_check_facets_and_names_nothing_else(self):
+        (self.dir / "facets.json").unlink()
+        lines = self.facet_lines(self.plan())
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("facets can't be checked", lines[0])
+
+    def test_facet_lines_leave_the_plan_json_and_every_file_alone(self):
+        (self.dir / "facets.json").unlink()
+        without = self.plan()
+        (self.dir / "facets.json").write_text(json.dumps(FACETS, indent=2) + "\n", encoding="utf-8")
+        before = snapshot(self.tmp)
+        done = self.plan()
+        self.assertIn("function", done.stderr)
+        self.assertEqual(snapshot(self.tmp), before)
+        self.assertEqual(done.stdout, without.stdout)
+        plan = json.loads(done.stdout)
+        self.assertEqual(done.stdout, json.dumps(plan, indent=2) + "\n")
+        self.assertEqual(plan, {
+            "commit": self.installed,
+            "tip": self.tip,
+            "take": ["skills/x/SKILL.md", "take.md"],
+            "merge": ["clash.md", "edited.md", "gone.md", "link.md", "workflow.json"],
+            "new": ["new.md"],
+            "removed": ["dropped.md"],
+            "never": ["inbox/", "out/", ".settings", ".settings.example", "inbox/sample.md", "notes.md",
+                      "out/report.md"],
+        })
+
+    def test_no_facet_line_when_workflow_json_isnt_in_merge(self):
+        self.move_upstream({"workflow.json": INSTALLED["workflow.json"]}, "upstream puts workflow.json back")
+        done = self.plan()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("workflow.json", json.loads(done.stdout)["merge"])
+        self.assertEqual(done.stderr, "")
+        (self.dir / "facets.json").unlink()
+        done = self.plan()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, "", "no facet line, not even that they can't be checked")
+
+    def test_apply_still_writes_only_source_commit_with_facets_upstream(self):
+        done = self.apply("take.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        manifest = json.loads((self.folder / "workflow.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["source"]["commit"], self.tip)
+        self.assertEqual(manifest["facets"], {"function": "finance"})
+        manifest["source"]["commit"] = self.installed
+        self.assertEqual(manifest, self.manifest)
+
+
 class TheScript(unittest.TestCase):
     def test_it_parses_as_python_3_9_and_imports_the_standard_library_only(self):
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
