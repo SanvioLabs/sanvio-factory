@@ -1884,7 +1884,8 @@ sign-ins, your other projects. Before the loop takes real work, set these:
   personal access token for the one repo the loop works on rather than your
   full login. Give it these repository permissions: Contents read and write,
   Pull requests read and write, Issues read and write, Commit statuses read,
-  Checks read, and Metadata read. Contents write is needed only where the loop
+  and Metadata read. A fine-grained token has no Checks permission: only a
+  GitHub App can be given one. Contents write is needed only where the loop
   pushes branches or `auto_merge` is on.
 - **Nothing you'd mind it reading.** Keep production cloud credentials and
   customer data out of the login the loop runs as: run it as a separate user,

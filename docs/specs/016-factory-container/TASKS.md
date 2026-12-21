@@ -369,6 +369,33 @@ Result:
 Local: OK (TheCIJob 5 tests, test_ci_example). On PR #1098 at d541dc95: container on linux pass (1m6s): the image builds on ubuntu, an empty start exits 1, tests.test_container passes inside it. Every other check passed too, the secret scan included after MICROSOFT_KEY became MICROSOFT_FINGERPRINT
 ```
 
+### T016, first half: an issue that opens a pull request
+
+Command (Pat ran it on macOS, Docker Desktop, 2026-12-21; the two sign-ins read from his Keychain by the script,
+never shown in the session):
+
+```
+docker run --rm -e FACTORY_MODE=issue -e FACTORY_ISSUE=1 -e FACTORY_ISSUE_PROJECT=test \
+  -e FACTORY_REPO=https://github.com/SanvioLabs/sanvio-factory.git \
+  -e FACTORY_PROJECTS="test=https://github.com/SanvioLabs/factory-container-test.git" \
+  -e GH_TOKEN -e CLAUDE_CODE_OAUTH_TOKEN -v factory-t016-state:/state -v "$PWD/config:/config:ro" sanvio-factory
+```
+
+Result:
+
+```
+#1 DISCOVER, TICKETCHECK CONSISTENT, SHAPE, PLANCHECK CONSISTENT, BUILD round 1 done 2 files,
+REVIEW reviewer edited files; discarded, VALIDATE round 1 tests passed review PASS,
+SCALE PR opened https://github.com/SanvioLabs/factory-container-test/pull/2
+factory: issue mode, issue #1: projects/test exited 0; exit 0
+container exit=0
+```
+
+PR #2 changes `calc.py` and `tests/test_calc.py` alone; its commit's author is `Sanvio Factory`, the default
+identity. `/state/projects/test/` kept `status.json`, `loop.log`, `history.jsonl` and `issue-1/` (plan, review,
+test output, usage), and no `lock` file after the exit. A fine-grained token has no Checks permission, so the docs
+that listed one were corrected. The second half, an issue made to block (exit 2), is still to run.
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
