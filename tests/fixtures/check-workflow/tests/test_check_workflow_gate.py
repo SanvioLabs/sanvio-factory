@@ -13,7 +13,7 @@ TEMPLATE = "templates/quote-review.md"
 def gate(path):
     """(exit code, stdout and stderr together) for the gate run from the workflow's folder."""
     done = subprocess.run([sys.executable, GATE, str(path)], cwd=str(FOLDER), capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=60, encoding="utf-8")
     return done.returncode, done.stdout + done.stderr
 
 
@@ -24,7 +24,7 @@ def cases(kind):
 def manifest():
     """workflow.json as a dict, or {} when it can't be read: the checker names that."""
     try:
-        data = json.loads((FOLDER / "workflow.json").read_text())
+        data = json.loads((FOLDER / "workflow.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -53,7 +53,7 @@ def case_output(case):
 
 
 def invented(path):
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if path.suffix == ".json":
         data = json.loads(text)
         return isinstance(data, dict) and data.get("invented") is True
@@ -71,7 +71,7 @@ def invented(path):
 
 class TrustTests(unittest.TestCase):
     def test_the_gate_refuses_every_fail_case_and_passes_every_pass_case(self):
-        specs = {case: json.loads((case / "case.json").read_text()) for case in cases("gate")}
+        specs = {case: json.loads((case / "case.json").read_text(encoding="utf-8")) for case in cases("gate")}
         self.assertGreaterEqual(sum(1 for spec in specs.values() if spec.get("expect") == "fail"), 6)
         for case, spec in specs.items():
             with self.subTest(case=case.name):

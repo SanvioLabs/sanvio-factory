@@ -107,13 +107,15 @@ class Verdicts(unittest.TestCase):
 
     def test_writes_to_where_copilot_finds_hooks_and_settings_are_refused(self):
         home = os.path.expanduser("~")
-        with mock.patch.dict(os.environ, {"COPILOT_HOME": "/elsewhere/home"}):
+        # Drive and all: on Windows a path from / with no drive lands on whichever drive is current.
+        elsewhere = os.path.abspath(os.path.join(os.sep, "elsewhere", "home"))
+        with mock.patch.dict(os.environ, {"COPILOT_HOME": elsewhere}):
             for refused in (event("Write", path="/repo/.github/hooks/x.json", file_text="{}"),
                             event("Write", path=".github/copilot/settings.json", file_text="{}"),
                             event("Edit", path="/repo/.claude/settings.json", old_str="a", new_str="b"),
                             event("Write", path="/repo/.claude/settings.local.json", file_text="{}"),
                             event("Write", path=os.path.join(home, ".copilot", "hooks", "x.json"), file_text=""),
-                            event("Write", path="/elsewhere/home/hooks/guard.json", file_text=""),
+                            event("Write", path=os.path.join(elsewhere, "hooks", "guard.json"), file_text=""),
                             # The Mac's disk takes any case for the same folder.
                             event("Write", path="/repo/.GitHub/Hooks/x.json", file_text="")):
                 refused_, why = copilot_guard.verdict(refused, shell=SHELL)
@@ -173,7 +175,7 @@ class Held(unittest.TestCase):
         def run(*args, call=None):
             call = call or event("Read", path=os.path.expanduser("~/notes.txt"))
             done = subprocess.run([sys.executable, str(HOOKS / "copilot_guard.py"), *args], capture_output=True,
-                                  text=True, cwd=NO_REPO, timeout=30, input=json.dumps(dict(call, cwd=self.tree)))
+                                  text=True, cwd=NO_REPO, timeout=30, input=json.dumps(dict(call, cwd=self.tree)), encoding="utf-8")
             self.assertEqual(done.returncode, 0)
             return answer(done.stdout)
         self.assertEqual(run("--confine", self.tree, "--confine", self.git)[0], "deny")
@@ -193,7 +195,7 @@ class Main(unittest.TestCase):
 
     def run_guard(self, stdin):
         return subprocess.run([sys.executable, str(HOOKS / "copilot_guard.py")], input=stdin, capture_output=True,
-                              text=True, cwd=NO_REPO, timeout=30)
+                              text=True, cwd=NO_REPO, timeout=30, encoding="utf-8")
 
     def test_a_refusal_is_a_deny_with_its_reason(self):
         done = self.run_guard(json.dumps(event("Read", path="/repo/.env")))
@@ -249,10 +251,30 @@ class Main(unittest.TestCase):
                 "copilot_guard.DEADLINE = 1; copilot_guard.verdict = lambda *a: time.sleep(10); "
                 "sys.exit(copilot_guard.main())").format(str(HOOKS))
         done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
-                              timeout=30)
+                              timeout=30, encoding="utf-8")
         self.assertEqual(done.returncode, 0)
         self.assertEqual(answer(done.stdout), ("deny", copilot_guard.TOO_SLOW))
 
+
+    def test_with_no_sigalrm_as_on_windows_the_deadline_still_holds(self):
+        stdin = json.dumps(event("Read", path="/repo/a.txt"))
+        code = ("import signal, sys, time; sys.argv = ['copilot_guard.py']; sys.path.insert(0, {!r}); import copilot_guard; "
+                "signal.__dict__.pop('SIGALRM', None); copilot_guard.DEADLINE = 1; copilot_guard.verdict = lambda *a: time.sleep(10); "
+                "sys.exit(copilot_guard.main())").format(str(HOOKS))
+        done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
+                              timeout=30, encoding="utf-8")
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(answer(done.stdout), ("deny", copilot_guard.TOO_SLOW))
+
+    def test_with_no_sigalrm_an_allowed_call_is_answered_once_and_the_timer_cancelled(self):
+        stdin = json.dumps(event("Read", path="/repo/a.txt"))
+        code = ("import signal, sys, time; sys.argv = ['copilot_guard.py']; sys.path.insert(0, {!r}); import copilot_guard; "
+                "signal.__dict__.pop('SIGALRM', None); copilot_guard.DEADLINE = 1; code = copilot_guard.main(); time.sleep(2); sys.exit(code)"
+                ).format(str(HOOKS))
+        done = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, cwd=NO_REPO,
+                              timeout=30, encoding="utf-8")
+        self.assertEqual((done.returncode, answer(done.stdout)), (0, ("allow", None)))
+        self.assertEqual(done.stdout.count("\n"), 1)
 
 if __name__ == "__main__":
     unittest.main()

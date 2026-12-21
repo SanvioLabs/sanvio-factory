@@ -266,7 +266,7 @@ again, so a Crew figure that moved meanwhile walks then.
 Press **Workflows** and the pane shows each workflow in the factory's
 [`workflows/`](../../../workflows/), a line each, from its `workflow.json`: its name, its `status`,
 how it `runs`, its `owner` and its `description`, the fields
-`python3 scripts/workflows.py list` prints. `status` is `draft`, `live` or
+`python3 scripts/workflows.py list` prints, less its facets. `status` is `draft`, `live` or
 `retired`. `runs` is any of `chat`, `loop` and `schedule`.
 
 ```

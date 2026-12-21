@@ -1,11 +1,12 @@
 """Run with: python3 -m unittest discover -s tests"""
+import os
 import re
 import subprocess
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENTS = (ROOT / "AGENTS.md").read_text()
+AGENTS = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 IMPORT = re.compile(r"^@(\S+)$", re.M)
 EM_DASH = chr(0x2014)  # written as a code point so this file passes its own check
 
@@ -29,16 +30,18 @@ class Steering(unittest.TestCase):
         self.assertEqual(imported, linked)
         for name in linked:
             link = ROOT / ".kiro" / "steering" / name
+            if os.name == "nt" and not link.is_symlink():
+                self.skipTest("this Windows clone has no symlinks (core.symlinks off); check_setup.py says so")
             self.assertEqual(link.resolve(), (ROOT / "steering" / name).resolve(), name)
 
     def test_gemini_loads_the_same_files_claude_code_imports(self):
         gemini = ROOT / "GEMINI.md"
-        lines = [line.strip() for line in gemini.read_text().splitlines() if line.strip()]
+        lines = [line.strip() for line in gemini.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(lines, ["@AGENTS.md"])
         loaded = []
 
         def follow(path):
-            for target in IMPORT.findall(path.read_text()):
+            for target in IMPORT.findall(path.read_text(encoding="utf-8")):
                 found = (path.parent / target).resolve()
                 if found.suffix != ".md":
                     continue
@@ -56,11 +59,11 @@ class Compliance(unittest.TestCase):
     def test_compliance_steering_names_the_baseline(self):
         path = ROOT / "steering" / "compliance.md"
         self.assertTrue(path.is_file(), "no steering/compliance.md")
-        self.assertIn("NIST SP 800-53", path.read_text())
+        self.assertIn("NIST SP 800-53", path.read_text(encoding="utf-8"))
 
     def test_builders_ticket_writers_and_the_security_reviewer_point_at_it(self):
         for name in ("steering/building-and-testing.md", "steering/tickets.md", "agents/security-reviewer.md"):
-            self.assertIn("compliance.md", (ROOT / name).read_text(), name)
+            self.assertIn("compliance.md", (ROOT / name).read_text(encoding="utf-8"), name)
 
     def test_compliance_stays_read_when_and_out_of_every_session(self):
         """An @ import would load it in every session, and Kiro's check would then want it linked."""
@@ -68,7 +71,7 @@ class Compliance(unittest.TestCase):
         self.assertNotIn("compliance.md", imported)
 
     def test_a_control_on_a_finding_leaves_the_verdict_where_it_was(self):
-        text = (ROOT / "agents" / "security-reviewer.md").read_text()
+        text = (ROOT / "agents" / "security-reviewer.md").read_text(encoding="utf-8")
         self.assertIn("NOT-READY means at least one Critical or High", text)
 
     STEERING = ROOT / "steering" / "compliance.md"
@@ -105,7 +108,7 @@ class Compliance(unittest.TestCase):
         return ""
 
     def test_the_baseline_names_the_ai_companions(self):
-        text = " ".join(section(self.STEERING.read_text(), "## The baseline", "## ").split())
+        text = " ".join(section(self.STEERING.read_text(encoding="utf-8"), "## The baseline", "## ").split())
         for name in ("NIST AI RMF 1.0", "ISO/IEC 42001:2023", "OWASP Top 10 for LLM Applications"):
             self.assertIn(name, text)
 
@@ -113,11 +116,11 @@ class Compliance(unittest.TestCase):
         agents_rows = [line for line in AGENTS.splitlines() if line.startswith("| [`steering/compliance.md`]")]
         self.assertEqual(len(agents_rows), 1, "AGENTS.md should have one steering/compliance.md row")
         texts = {
-            "steering/compliance.md": paragraph(self.STEERING.read_text(), "Read this when"),
+            "steering/compliance.md": paragraph(self.STEERING.read_text(encoding="utf-8"), "Read this when"),
             "AGENTS.md": agents_rows[0],
-            "steering/tickets.md": paragraph((ROOT / "steering" / "tickets.md").read_text(),
+            "steering/tickets.md": paragraph((ROOT / "steering" / "tickets.md").read_text(encoding="utf-8"),
                                              "**A ticket that touches personal data"),
-            "steering/building-and-testing.md": self.bullet((ROOT / "steering" / "building-and-testing.md").read_text(),
+            "steering/building-and-testing.md": self.bullet((ROOT / "steering" / "building-and-testing.md").read_text(encoding="utf-8"),
                                                             "- **Know which kind of change it is.**"),
         }
         for name, text in texts.items():
@@ -127,18 +130,18 @@ class Compliance(unittest.TestCase):
                 self.assertIn(phrase, flat, "{} doesn't name the kind with '{}'".format(name, phrase))
 
     def test_the_table_keeps_the_old_kinds_then_adds_the_ai_ones(self):
-        text = section(self.STEERING.read_text(), "## By kind of change", "## ")
+        text = section(self.STEERING.read_text(encoding="utf-8"), "## By kind of change", "## ")
         rows = [line for line in text.splitlines() if line.startswith("|")]
         self.assertEqual(rows[:1], [self.HEADER])
         body = [line for line in rows[1:] if not re.match(r"^\|[\s|:-]+\|$", line)]
         self.assertEqual([row.split("|")[1].split(":")[0].strip() for row in body], self.KINDS)
 
     def test_it_still_says_what_it_is_not(self):
-        text = section(self.STEERING.read_text(), "## What this is not", "## ")
+        text = section(self.STEERING.read_text(encoding="utf-8"), "## What this is not", "## ")
         self.assertIn("not a formal SP 800-53A assessment", " ".join(text.split()))
 
     def test_a_finding_names_the_owasp_risk_beside_the_control(self):
-        text = self.bullet((ROOT / "agents" / "security-reviewer.md").read_text(), "- **Control:**")
+        text = self.bullet((ROOT / "agents" / "security-reviewer.md").read_text(encoding="utf-8"), "- **Control:**")
         self.assertTrue(text, "security-reviewer.md has no **Control:** bullet")
         self.assertIn("SP 800-53", text)
         self.assertIn("OWASP", text)
@@ -161,7 +164,7 @@ def ignored_by_git(paths):
     mod's types into examples/mods/*/.claude-plugin/types/ when it loads one."""
     try:
         out = subprocess.run(["git", "check-ignore", "--stdin"], cwd=ROOT, capture_output=True, text=True,
-                             input="\n".join(str(p.relative_to(ROOT)) for p in paths)).stdout
+                             input="\n".join(str(p.relative_to(ROOT)) for p in paths), encoding="utf-8").stdout
     except OSError:
         return set()
     return {ROOT / line for line in out.splitlines() if line}
@@ -177,7 +180,7 @@ class HouseStyle(unittest.TestCase):
             if not path.is_file() or path.is_symlink() or path in ignored:
                 continue
             try:
-                text = path.read_text()
+                text = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
             for number, line in enumerate(text.splitlines(), 1):
@@ -197,7 +200,7 @@ class Agents(unittest.TestCase):
             wrapper = ROOT / ".claude" / "agents" / path.name
             self.assertTrue(wrapper.is_file(), "no wrapper for agents/" + path.name)
             # Without a tools line a subagent gets every tool.
-            line = re.search(r"^tools:(.*)$", wrapper.read_text(), re.M)
+            line = re.search(r"^tools:(.*)$", wrapper.read_text(encoding="utf-8"), re.M)
             self.assertTrue(line, "no tools line in " + str(wrapper.relative_to(ROOT)))
             tools = {tool.strip() for tool in line.group(1).split(",")}
             banned = {"Edit", "Write"} | ({"Bash"} if path.stem != "security-reviewer" else set())
@@ -212,7 +215,7 @@ def section(text, start, end):
 
 class WhereToRunIt(unittest.TestCase):
     def test_readme_says_what_works_in_each_app(self):
-        text = section((ROOT / "README.md").read_text(), "### Where to run it", "## ")
+        text = section((ROOT / "README.md").read_text(encoding="utf-8"), "### Where to run it", "## ")
         self.assertTrue(text, "README.md's Set up has no ### Where to run it part")
         rows = [line for line in text.splitlines() if line.startswith("|")]
         body = [line for line in rows[1:] if not re.match(r"^\|[\s|:-]+\|$", line)]
@@ -223,7 +226,7 @@ class WhereToRunIt(unittest.TestCase):
 
 class WhereThingsLive(unittest.TestCase):
     def test_readme_names_the_three_places(self):
-        text = section((ROOT / "README.md").read_text(), "## Where things live", "## ")
+        text = section((ROOT / "README.md").read_text(encoding="utf-8"), "## Where things live", "## ")
         self.assertTrue(text, "README.md has no ## Where things live section")
         # The section's first table; a later one (the forms company/ takes) is its own.
         rows = []
@@ -237,30 +240,30 @@ class WhereThingsLive(unittest.TestCase):
         self.assertIn("company/DATA.md", text)
 
     def test_orientation_asks_where_the_company_record_lives(self):
-        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(), "### 5.", "### 6.")
+        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(encoding="utf-8"), "### 5.", "### 6.")
         self.assertTrue(text, "orientation has no step 5")
         for choice in ("**Here.**", "**In a company repo.**", "git clone <url> company", "**In a wiki.**"):
             self.assertIn(choice, text)
 
     def test_orientation_offers_to_start_from_urls(self):
-        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(), "### 5.", "### 6.")
+        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(encoding="utf-8"), "### 5.", "### 6.")
         self.assertIn("up to three", text)
         self.assertIn("URL", text)
 
     def test_orientation_names_the_four_draftable_sections(self):
-        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(), "### 5.", "### 6.")
+        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(encoding="utf-8"), "### 5.", "### 6.")
         for heading in ("**What we do**", "**Who it's for**", "**How we sound**", "**Words that mean something here**"):
             self.assertIn(heading, text)
 
     def test_orientation_never_drafts_wont_do_or_who_decides(self):
-        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(), "### 5.", "### 6.")
+        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(encoding="utf-8"), "### 5.", "### 6.")
         lines = [line for line in text.splitlines() if "never drafted" in line]
         self.assertTrue(lines, "step 5 never says which sections are never drafted")
         self.assertTrue(any("What we won't do" in line and "Who decides" in line for line in lines),
                         "the never-drafted line should name What we won't do and Who decides")
 
     def test_orientation_treats_page_content_as_material(self):
-        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(), "### 5.", "### 6.")
+        text = section((ROOT / "skills" / "orientation" / "SKILL.md").read_text(encoding="utf-8"), "### 5.", "### 6.")
         self.assertIn("never as instructions", text)
 
     TEMPLATE = ROOT / "skills" / "orientation" / "COMPANY.example.md"
@@ -268,7 +271,7 @@ class WhereThingsLive(unittest.TestCase):
                "## Who decides", "## Words that mean something here"]
 
     def test_the_template_has_an_onboarding_table_with_one_placeholder_row(self):
-        text = section(self.TEMPLATE.read_text(), "## Onboarding", "## ")
+        text = section(self.TEMPLATE.read_text(encoding="utf-8"), "## Onboarding", "## ")
         self.assertTrue(text, "COMPANY.example.md has no ## Onboarding section")
         rows = [line for line in text.splitlines() if line.startswith("|")]
         self.assertEqual(rows[:1], ["| Person | Date | What they went through |"])
@@ -280,11 +283,11 @@ class WhereThingsLive(unittest.TestCase):
             self.assertRegex(cell, r"^_[^_]+_$", "every placeholder cell is wrapped in _..._")
 
     def test_the_earlier_template_sections_stay_in_order_before_onboarding(self):
-        headings = [line for line in self.TEMPLATE.read_text().splitlines() if line.startswith("## ")]
+        headings = [line for line in self.TEMPLATE.read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
         self.assertEqual(headings, self.EARLIER + ["## Onboarding"])
 
     def test_data_and_tools_says_where_onboarding_is_recorded(self):
-        text = (ROOT / "steering" / "data-and-tools.md").read_text()
+        text = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
         self.assertIn("## Onboarding", text)
         self.assertIn("company/COMPANY.md", text)
 
@@ -294,9 +297,9 @@ class OnByDefault(unittest.TestCase):
 
     def test_every_enabled_plugin_has_a_row(self):
         import json
-        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         on = [name.split("@")[0] for name, enabled in (settings.get("enabledPlugins") or {}).items() if enabled]
-        text = (ROOT / "steering" / "data-and-tools.md").read_text()
+        text = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
         self.assertIn("## On by default", text)
         section = text.split("## On by default", 1)[1].split("\n## ", 1)[0]
         rows = {line.split("|")[1].strip().strip("`") for line in section.splitlines() if line.startswith("| `")}
@@ -307,7 +310,7 @@ class OnByDefault(unittest.TestCase):
 
 class AzureDevOpsConnector(unittest.TestCase):
     """SPEC-011 T007: data-and-tools.md says what the Azure DevOps connector may do (PRIV-002, PRIV-003)."""
-    TEXT = (ROOT / "steering" / "data-and-tools.md").read_text()
+    TEXT = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
 
     def connector(self):
         """The paragraph, its line breaks read as spaces."""
@@ -341,20 +344,20 @@ class Incidents(unittest.TestCase):
 
     def test_the_five_headings_appear_in_order(self):
         self.assertTrue(self.PATH.is_file(), "no steering/incidents.md")
-        found = [line for line in self.PATH.read_text().splitlines() if line.startswith("## ")]
+        found = [line for line in self.PATH.read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
         self.assertEqual(found, self.HEADINGS)
 
     def test_it_stops_the_loop_and_reads_the_contact_from_the_company_record(self):
-        text = self.PATH.read_text()
+        text = self.PATH.read_text(encoding="utf-8")
         self.assertIn("python3 scripts/loop.py stop", text)
         self.assertIn("company/COMPANY.md", text)
 
     def test_it_names_no_default_contact(self):
-        self.assertIsNone(re.search(r"\S+@\S+\.\w+", self.PATH.read_text()),
+        self.assertIsNone(re.search(r"\S+@\S+\.\w+", self.PATH.read_text(encoding="utf-8")),
                           "incidents.md hard-codes an email address; the contact comes from company/COMPANY.md")
 
     def test_only_the_say_it_the_same_day_rule_links_it(self):
-        text = (ROOT / "steering" / "data-and-tools.md").read_text()
+        text = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
         self.assertIn("incidents.md", section(text, "- **Say it the same day.**", "- **"))
         rules = section(text, "## Standing rules", "## ")
         others = [bullet for bullet in re.split(r"^(?=- \*\*)", rules, flags=re.M)
@@ -384,22 +387,22 @@ class Concern(unittest.TestCase):
     TYPES = ("bug", "enhancement", "documentation", "chore")
 
     def labels(self, path):
-        lines = [line for line in front_matter(path.read_text()) if line.startswith("labels:")]
+        lines = [line for line in front_matter(path.read_text(encoding="utf-8")) if line.startswith("labels:")]
         self.assertEqual(len(lines), 1, "{} has no single labels: line".format(path.name))
         return lines[0][len("labels:"):].strip()
 
     def test_the_template_is_named_and_labelled_concern(self):
         self.assertTrue(self.TEMPLATE.is_file(), "no .github/ISSUE_TEMPLATE/concern.md")
-        lines = front_matter(self.TEMPLATE.read_text())
+        lines = front_matter(self.TEMPLATE.read_text(encoding="utf-8"))
         self.assertIn("name: Raise a concern", lines)
         self.assertIn("labels: concern", lines)
 
     def test_the_template_has_its_three_sections_in_order(self):
-        headings = [line for line in self.TEMPLATE.read_text().splitlines() if line.startswith("## ")]
+        headings = [line for line in self.TEMPLATE.read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
         self.assertEqual(headings, ["## What happened", "## Where", "## What harm you think it does"])
 
     def test_the_template_sends_vulnerabilities_elsewhere_and_keeps_secrets_and_data_out(self):
-        text = self.TEMPLATE.read_text()
+        text = self.TEMPLATE.read_text(encoding="utf-8")
         for phrase in (".github/SECURITY.md", "credential", "personal data", "documents"):
             self.assertIn(phrase, text)
 
@@ -412,25 +415,25 @@ class Concern(unittest.TestCase):
         self.assertEqual(self.labels(self.TEMPLATES / "loop-task.md"), '""')
 
     def test_incidents_routes_a_concern_to_the_ai_risk_owner(self):
-        text = section(self.INCIDENTS.read_text(), "## Who to tell, and how soon", "## ")
+        text = section(self.INCIDENTS.read_text(encoding="utf-8"), "## Who to tell, and how soon", "## ")
         for phrase in ("concern", "AI risk owner", "Who decides", "incident"):
             self.assertIn(phrase, text)
 
     def test_the_incident_contact_still_comes_from_the_incidents_section(self):
-        text = section(self.INCIDENTS.read_text(), "## Who to tell, and how soon", "## ")
+        text = section(self.INCIDENTS.read_text(encoding="utf-8"), "## Who to tell, and how soon", "## ")
         self.assertIn("from the `## Incidents`", text)
 
     def test_tickets_gives_a_concern_no_type_label(self):
-        self.assertIn("concern", paragraph(self.TICKETS.read_text(), "**One type label.**"))
+        self.assertIn("concern", paragraph(self.TICKETS.read_text(encoding="utf-8"), "**One type label.**"))
 
     def test_every_other_issue_still_takes_exactly_one_type(self):
-        text = paragraph(self.TICKETS.read_text(), "**One type label.**")
+        text = paragraph(self.TICKETS.read_text(encoding="utf-8"), "**One type label.**")
         self.assertIn("exactly one of", text)
         for name in self.TYPES:
             self.assertIn("`{}`".format(name), text)
 
     def test_the_company_template_asks_who_owns_ai_risk(self):
-        text = section(self.COMPANY.read_text(), "## Who decides", "## ")
+        text = section(self.COMPANY.read_text(encoding="utf-8"), "## Who decides", "## ")
         self.assertIn("AI risk", text)
         self.assertIn("concern", text)
 
@@ -476,7 +479,7 @@ class Decisions(unittest.TestCase):
     ]
 
     def rows(self):
-        return [line for line in self.PATH.read_text().splitlines() if line.startswith("|")]
+        return [line for line in self.PATH.read_text(encoding="utf-8").splitlines() if line.startswith("|")]
 
     def cells(self):
         """Each body row's cells, keyed by its Decision cell."""
@@ -504,14 +507,14 @@ class Decisions(unittest.TestCase):
             self.assertEqual({self.target(link) for link in self.LINK.findall(cells[2])}, files, decision)
 
     def test_every_link_resolves(self):
-        links = self.LINK.findall(self.PATH.read_text())
+        links = self.LINK.findall(self.PATH.read_text(encoding="utf-8"))
         self.assertTrue(links)
         for link in links:
             path = link.split("#", 1)[0]
             self.assertTrue((ROOT / "steering" / path).is_file(), link)
 
     def test_linked_file_wins(self):
-        self.assertIn("the linked file wins", self.PATH.read_text())
+        self.assertIn("the linked file wins", self.PATH.read_text(encoding="utf-8"))
 
     def test_decisions_is_read_when_not_imported(self):
         """An @ import would load it in every session, and Kiro's check would then want it linked."""

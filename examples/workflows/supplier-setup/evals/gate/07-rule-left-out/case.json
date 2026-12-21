@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "C2 has no line in the checklist", "why": "Every rule in the set-up rules gets a line. Here the delivery calendar was left out, so Maya would set the supplier up without it."}

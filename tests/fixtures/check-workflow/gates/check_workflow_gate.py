@@ -35,7 +35,7 @@ def split(text):
 
 def check(path):
     """Every problem with this output. An empty list means it passes."""
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     fields, body = split(text)
     problems = []
     for number, line in enumerate(text.splitlines(), 1):
@@ -48,7 +48,7 @@ def check(path):
     source_text = ""
     for source in sources:
         if (FOLDER / source).is_file():
-            source_text += (FOLDER / source).read_text()
+            source_text += (FOLDER / source).read_text(encoding="utf-8")
         else:
             problems.append("source not found: " + source)
 
@@ -59,7 +59,7 @@ def check(path):
     elif not (FOLDER / standard).is_file():
         problems.append("standard not found: " + standard)
     else:
-        rules = set(RULE.findall((FOLDER / standard).read_text()))
+        rules = set(RULE.findall((FOLDER / standard).read_text(encoding="utf-8")))
         for number in sorted(set(CITATION.findall(body)) - rules, key=int):
             problems.append("cites S{}, which isn't in the standard".format(number))
 

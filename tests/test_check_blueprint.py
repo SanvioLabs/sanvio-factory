@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "check_blueprint.py"
 EXAMPLE = ROOT / "examples" / "blueprints" / "supplier-terms.md"
+SETUP_EXAMPLE = ROOT / "examples" / "blueprints" / "supplier-setup.md"
 
 # Every key from *The blueprint* in docs/building-workflows.md, in its order, with a made-up answer.
 BASE = [
@@ -72,7 +73,7 @@ class CheckBlueprint(unittest.TestCase):
     def check(self, *args):
         """(exit code, its lines) for the script run with these arguments."""
         done = subprocess.run([sys.executable, str(SCRIPT)] + [str(a) for a in args],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, encoding="utf-8")
         return done.returncode, (done.stdout + done.stderr).splitlines()
 
     def assertFails(self, path, *texts):
@@ -163,6 +164,14 @@ class CheckBlueprint(unittest.TestCase):
     def test_the_example_is_a_build_with_written_rules_and_no_gaps(self):
         text = EXAMPLE.read_text(encoding="utf-8")
         for line in ("standard_status: written", "outcome: build", "restricted_data: none"):
+            self.assertIn("\n" + line + "\n", text)
+        self.assertRegex(text, r"\ngaps:[ ]*\n")
+
+    def test_the_supplier_setup_example_passes_and_is_a_build_with_written_rules(self):
+        self.assertEqual(self.check(SETUP_EXAMPLE), (0, ["PASS"]))
+        text = SETUP_EXAMPLE.read_text(encoding="utf-8")
+        for line in ("name: supplier-setup", "standard_status: written", "outcome: build",
+                     "restricted_data: none"):
             self.assertIn("\n" + line + "\n", text)
         self.assertRegex(text, r"\ngaps:[ ]*\n")
 

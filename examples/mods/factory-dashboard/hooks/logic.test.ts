@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'claude-code/testing'
 
-import { activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting, waits } from './logic'
+import { NO_PYTHON, NO_PYTHON_FIX, PROBE, activity, argv, conversations, day, duration, evals, findRoot, missing, money, newer, outcome, parseDoc, pickPython, sections, sinceFor, spend, stageTimes, state, throughput, tokens, waiting, waits } from './logic'
 import type { Doc, Seen } from '../types'
 
 // The shape scripts/dashboard_data.py --json prints, with every section filled. The numbers and
@@ -689,6 +689,60 @@ group('the range', () => {
     expect(sinceFor(14, noon)).toBe('2026-10-14')
     expect(sinceFor(30, noon)).toBe('2026-09-28')
     expect(argv('2026-10-21')).toEqual(['python3', 'scripts/dashboard_data.py', '--json', '--since', '2026-10-21'])
+  })
+  test('starts the script with the Python it is given', () => {
+    expect(argv('2026-10-21', ['py', '-3'])).toEqual(['py', '-3', 'scripts/dashboard_data.py', '--json', '--since', '2026-10-21'])
+  })
+})
+
+group('the Python', () => {
+  test("the probe is the hooks' own, from .claude/hooks/python.sh", () => {
+    expect(PROBE).toBe('import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)')
+  })
+  // A run that answers each candidate's probe from a table, and records what it was asked.
+  const runs = (answers: Record<string, number | null | 'reject'>) => {
+    const asked: string[][] = []
+    const run = async (cmd: string[]): Promise<number | null> => {
+      asked.push([...cmd])
+      const answer = answers[cmd.slice(0, -2).join(' ')]
+      if (answer === 'reject') throw new Error('not found')
+      return answer ?? null
+    }
+    return { asked, run }
+  }
+  test('on Windows, python that passes is the one, after a single probe', async () => {
+    const r = runs({ python: 0 })
+    expect(await pickPython('windows', r.run)).toEqual(['python'])
+    expect(r.asked).toEqual([['python', '-c', PROBE]])
+  })
+  test("on Windows, an old python and the Store's python3 fall through to py -3", async () => {
+    const r = runs({ python: 1, python3: 49, 'py -3': 0 })
+    expect(await pickPython('windows', r.run)).toEqual(['py', '-3'])
+    expect(r.asked).toEqual([['python', '-c', PROBE], ['python3', '-c', PROBE], ['py', '-3', '-c', PROBE]])
+  })
+  test('on Windows, none that passes is null, whether each failed or could not start', async () => {
+    expect(await pickPython('windows', runs({ python: 1, python3: 49, 'py -3': 1 }).run)).toBeNull()
+    expect(await pickPython('windows', runs({ python: 'reject', python3: null, 'py -3': 'reject' }).run)).toBeNull()
+  })
+  test('anywhere else, python3, with no probe', async () => {
+    for (const platform of ['macos', 'linux', 'wsl', 'unknown']) {
+      const r = runs({})
+      expect(await pickPython(platform, r.run)).toEqual(['python3'])
+      expect(r.asked).toEqual([])
+    }
+  })
+  test('none found says so, and names the setup check', () => {
+    expect(NO_PYTHON).toBe('no Python 3.9 or newer was found')
+    expect(NO_PYTHON_FIX).toContain('python scripts/check_setup.py')
+  })
+  test('the hints name python on Windows and python3 elsewhere', () => {
+    const lines = (doc: Doc, windows: boolean) => sections(doc, windows).flatMap(s => s.lines.map(l => l.text))
+    const bare: Doc = { ...DOC, evals: { value: null, why: 'no saved evals' }, last_review: { value: null, why: 'no review yet' } }
+    expect(lines(bare, true)).toContain('python scripts/eval_agents.py --save saves one')
+    expect(lines(bare, true)).toContain('python scripts/usage_report.py --review runs one')
+    expect(lines(bare, false)).toContain('python3 scripts/eval_agents.py --save saves one')
+    expect(lines(bare, false)).toContain('python3 scripts/usage_report.py --review runs one')
+    expect(sections(bare)).toEqual(sections(bare, false))
   })
 })
 

@@ -68,7 +68,7 @@ def main(argv):
         print("no proposal at {}. Close it with: {}".format(path, DRAFT))
         return 1
     before = PHASES[phase][0]
-    found = gaps(phase, path.read_text())
+    found = gaps(phase, path.read_text(encoding="utf-8"))
     print("phase-gate {} {}".format(phase, path.stem))
     for name, closer in found:
         print("  x {:<26} {}".format(name, "closes it: " + closer if closer else "no skill closes this"))

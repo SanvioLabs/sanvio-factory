@@ -20,9 +20,9 @@ def project(deploy_text, hardened=True):
         ".github/workflows/deploy.yml": deploy_text,
     })
     cfg_path = root / "security" / "config.json"
-    cfg = json.loads(cfg_path.read_text())
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg.update(hardened=hardened, deploy_workflows=[".github/workflows/deploy.yml"])
-    cfg_path.write_text(json.dumps(cfg))
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
     return root
 
 

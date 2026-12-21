@@ -12,6 +12,8 @@ sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 sys.path.insert(0, str(ROOT / "scripts"))
 # The monthly review lists **Controls:** lines with these, so this test reads the log the same way.
 from usage_report import CHANGELOG_CONTROLS as CONTROLS, CHANGELOG_HEADING as HEADING  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 NEEDS = re.compile(r"^\*\*Needs:\*\* (.+)$", re.M)
 
 # zsh ties these lowercase names to special variables: `path=x` empties PATH, so the next git isn't found.
@@ -40,7 +42,7 @@ def entries(text):
 
 def register_ids():
     """The id of each control in the shipped controls.json."""
-    return {entry["id"] for entry in json.loads((ROOT / "controls.json").read_text())}
+    return {entry["id"] for entry in json.loads((ROOT / "controls.json").read_text(encoding="utf-8"))}
 
 
 def problems(text, ids=None):
@@ -95,7 +97,7 @@ Adds a thing.
 
 class Changelog(unittest.TestCase):
     def test_the_log_sanvio_factory_ships_is_readable(self):
-        self.assertEqual(problems((ROOT / "CHANGELOG.md").read_text()), [])
+        self.assertEqual(problems((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")), [])
 
     def test_a_good_log_passes(self):
         self.assertEqual(problems(GOOD), [])
@@ -147,12 +149,12 @@ class Changelog(unittest.TestCase):
         self.assertEqual(found, ["'First' names control 'AU-99', and controls.json has no control with that id"])
 
     def test_the_shipped_log_is_held_to_the_shipped_register(self):
-        bad = (ROOT / "CHANGELOG.md").read_text().replace("**Controls:** AU-9", "**Controls:** AU-9, XX-0", 1)
+        bad = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").replace("**Controls:** AU-9", "**Controls:** AU-9, XX-0", 1)
         self.assertIn("XX-0", bad)
         self.assertTrue(any("'XX-0'" in line for line in problems(bad)))
 
     def test_review_pr_flags_an_entry_without_a_controls_line(self):
-        skill = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text()
+        skill = (ROOT / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Controls touched:", skill)
         changelog_check = next(line for line in skill.splitlines() if "This factory itself" in line)
         start = skill.index(changelog_check)
@@ -166,21 +168,21 @@ class WhatsNewCommands(unittest.TestCase):
     LOG = "# What's new\n\nIntro.\n\n## 2026-10-13: Third\n\nx\n\n## 2026-10-13: Second\n\nx\n\n## 2026-10-12: First\n\nx\n\n## 2026-10-11: Older\n\nx\n"
 
     def command(self, starts):
-        skill = (ROOT / "skills" / "whats-new" / "SKILL.md").read_text()
+        skill = (ROOT / "skills" / "whats-new" / "SKILL.md").read_text(encoding="utf-8")
         found = [line.strip() for line in skill.splitlines() if line.strip().startswith(starts)]
         self.assertEqual(len(found), 1, "one command starting " + starts)
         return found[0]
 
     def run_in(self, folder, cmd, env=None):
         import subprocess
-        done = subprocess.run(["bash", "-c", cmd], cwd=folder, capture_output=True, text=True, env=env)
+        done = subprocess.run([stand_ins.bash(), "-c", cmd], cwd=folder, capture_output=True, text=True, env=env, encoding="utf-8")
         return [line for line in done.stdout.splitlines() if line]
 
     def test_since_a_date_lists_every_entry_on_or_after_it(self):
         import tempfile
         cmd = self.command("grep '^## ' CHANGELOG.md | awk")
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "CHANGELOG.md").write_text(self.LOG)
+            (Path(tmp) / "CHANGELOG.md").write_text(self.LOG, encoding="utf-8")
             got = self.run_in(tmp, cmd)
         self.assertEqual(got, ["## 2026-10-13: Third", "## 2026-10-13: Second", "## 2026-10-12: First"])
 
@@ -217,12 +219,12 @@ class WhatsNewAgainstItsRemote(unittest.TestCase):
         subprocess.run(["git"] + identity + list(args), cwd=folder, env=self.env, check=True, capture_output=True)
 
     def commit(self, folder, log):
-        (folder / "CHANGELOG.md").write_text(log)
+        (folder / "CHANGELOG.md").write_text(log, encoding="utf-8")
         self.git(folder, "add", "CHANGELOG.md")
         self.git(folder, "commit", "-q", "-m", "log")
 
     def add_heading(self, folder, heading):
-        log = (folder / "CHANGELOG.md").read_text()
+        log = (folder / "CHANGELOG.md").read_text(encoding="utf-8")
         self.commit(folder, log.replace("Intro.\n\n", "Intro.\n\n{}\n\nx\n\n".format(heading)))
 
     def test_whats_new_lists_only_the_remotes_headings_missing_here(self):
@@ -249,7 +251,7 @@ class StarterUpdatesCommands(unittest.TestCase):
     LOG = "# What's new\n\nIntro.\n\n## 2026-10-01: A\n\nx\n"
 
     def command(self, starts):
-        skill = (ROOT / "skills" / "factory-updates" / "SKILL.md").read_text()
+        skill = (ROOT / "skills" / "factory-updates" / "SKILL.md").read_text(encoding="utf-8")
         found = [line.strip() for line in skill.splitlines() if line.strip().startswith(starts)]
         self.assertEqual(len(found), 1, "one command starting " + starts)
         return found[0]
@@ -266,13 +268,13 @@ class StarterUpdatesCommands(unittest.TestCase):
         self.starter = starter
         self.env["clone"] = str(tmp / "factory-updates" / "factory")
         self.git(tmp, "init", "-q", "-b", "main", str(starter))
-        (starter / "one.md").write_text("one\n")
-        (starter / "two.md").write_text("two\n")
-        (starter / "lines.md").write_text("from A\n")
+        (starter / "one.md").write_text("one\n", encoding="utf-8")
+        (starter / "two.md").write_text("two\n", encoding="utf-8")
+        (starter / "lines.md").write_text("from A\n", encoding="utf-8")
         self.git(starter, "add", "one.md", "two.md", "lines.md")
         self.commit(starter, self.LOG)
         self.sha = {"A": self.head(starter)}
-        (starter / "lines.md").write_text("from A\nfrom B\n")
+        (starter / "lines.md").write_text("from A\nfrom B\n", encoding="utf-8")
         self.git(starter, "add", "lines.md")
         self.add_heading(starter, "## 2026-10-02: B")
         self.sha["B"] = self.head(starter)
@@ -280,8 +282,8 @@ class StarterUpdatesCommands(unittest.TestCase):
         self.sha["C"] = self.head(starter)
         self.git(tmp, "clone", "-q", str(starter), self.env["clone"])
         self.git(tmp, "init", "-q", "-b", "main", str(self.copy))
-        (self.copy / "one.md").write_text("one, adapted\n")
-        (self.copy / "two.md").write_text("two\n")
+        (self.copy / "one.md").write_text("one, adapted\n", encoding="utf-8")
+        (self.copy / "two.md").write_text("two\n", encoding="utf-8")
         self.git(self.copy, "add", "one.md", "two.md")
         self.commit(self.copy, self.LOG.replace("Intro.\n\n", "Intro.\n\n## 2026-10-04: Copy-only\n\nx\n\n"
                                                 "## 2026-10-02: B\n\nx\n\n"))
@@ -294,8 +296,8 @@ class StarterUpdatesCommands(unittest.TestCase):
         return self.run_in(self.copy, cmd, env=env)
 
     def test_the_baseline_comes_from_a_starter_line(self):
-        log = (self.copy / "CHANGELOG.md").read_text()
-        (self.copy / "CHANGELOG.md").write_text(log.replace("Intro.\n\n", "Intro.\n\nstarter: {}\n\n".format(self.sha["B"])))
+        log = (self.copy / "CHANGELOG.md").read_text(encoding="utf-8")
+        (self.copy / "CHANGELOG.md").write_text(log.replace("Intro.\n\n", "Intro.\n\nstarter: {}\n\n".format(self.sha["B"])), encoding="utf-8")
         self.assertEqual(self.run_with(self.command("awk '/^## /{exit}")), [self.sha["B"]])
 
     def test_the_baseline_comes_from_the_newest_shared_heading(self):
@@ -321,7 +323,7 @@ class StarterUpdatesCommands(unittest.TestCase):
         env = dict(self.env, ZDOTDIR=self.tmp.name)
 
         def run(shell, text):
-            done = subprocess.run([shell, "-c", text], cwd=self.copy, env=env, capture_output=True, text=True)
+            done = subprocess.run([shell, "-c", text], cwd=self.copy, env=env, capture_output=True, text=True, encoding="utf-8")
             return [out for out in done.stdout.splitlines() if out], done.stderr
 
         for shell in ("zsh", "bash"):
@@ -336,7 +338,7 @@ class StarterUpdatesCommands(unittest.TestCase):
     def test_one_files_commits_leave_out_another_files(self):
         found = {}
         for name in ("one.md", "two.md"):
-            (self.starter / name).write_text(name + ", changed upstream\n")
+            (self.starter / name).write_text(name + ", changed upstream\n", encoding="utf-8")
             self.git(self.starter, "add", name)
             self.git(self.starter, "commit", "-q", "-m", "touch " + name)
             found[name] = self.head(self.starter)
@@ -350,7 +352,7 @@ class StarterUpdatesCommands(unittest.TestCase):
     def test_the_capabilities_table_is_read_from_the_clone(self):
         table = self.starter / "skills" / "factory-updates" / "capabilities.md"
         table.parent.mkdir(parents=True)
-        table.write_text("| Name |\n|---|\n| The loop |\n")
+        table.write_text("| Name |\n|---|\n| The loop |\n", encoding="utf-8")
         self.git(self.starter, "add", "skills/factory-updates/capabilities.md")
         self.git(self.starter, "commit", "-q", "-m", "table")
         self.git(Path(self.env["clone"]), "fetch", "-q", "origin", "main")
@@ -377,9 +379,9 @@ class StarterUpdatesCommands(unittest.TestCase):
         cmd = self.command('grep -qF -- "$need" CHANGELOG.md') + " && echo taken || echo not"
         log = self.copy / "CHANGELOG.md"
         self.assertEqual(self.run_with(cmd, need="2026-10-02: B"), ["taken"])
-        log.write_text("# What's new\n\n## 2026-10-04: Copy-only\n\n- Took \"2026-10-02: B\" from Sanvio Factory.\n")
+        log.write_text("# What's new\n\n## 2026-10-04: Copy-only\n\n- Took \"2026-10-02: B\" from Sanvio Factory.\n", encoding="utf-8")
         self.assertEqual(self.run_with(cmd, need="2026-10-02: B"), ["taken"])
-        log.write_text("# What's new\n\n## 2026-10-04: Copy-only\n\nx\n")
+        log.write_text("# What's new\n\n## 2026-10-04: Copy-only\n\nx\n", encoding="utf-8")
         self.assertEqual(self.run_with(cmd, need="2026-10-02: B"), ["not"])
 
     HUNKS = 'git -C "$clone" show -U0'
@@ -388,7 +390,7 @@ class StarterUpdatesCommands(unittest.TestCase):
     NEARBY_BLAME = 'git -C "$clone" blame -s -L "$first'
 
     def upstream_commit(self, name, text, message):
-        (self.starter / name).write_text(text)
+        (self.starter / name).write_text(text, encoding="utf-8")
         self.git(self.starter, "add", name)
         self.git(self.starter, "commit", "-q", "-m", message)
         self.git(Path(self.env["clone"]), "fetch", "-q", "origin", "main")
@@ -464,7 +466,7 @@ class ZshTiedVariables(unittest.TestCase):
         skills = sorted((ROOT / "skills").glob("*/SKILL.md"))
         self.assertTrue(skills)
         for skill in skills:
-            hits = zsh_tied_names(skill.read_text())
+            hits = zsh_tied_names(skill.read_text(encoding="utf-8"))
             self.assertEqual(hits, [], "{} uses {}".format(skill.relative_to(ROOT), hits))
 
     def test_each_name_is_caught_in_each_form(self):

@@ -32,6 +32,8 @@ Inside the container, run `claude` and follow its sign-in, then run `gh auth log
 
 The workspace folder is shared with the host, so edits land there: a file changed inside the container is changed on your machine, and the other way round. Commits and branches made inside land in the same repo.
 
+On Windows the shared folder shows inside the container as owned by `root`, not `vscode`, and git refuses a repository someone else owns. So the container's first start marks the workspace safe in `vscode`'s own git config, before it points git at the hooks. On Windows, clone with `git clone -c core.symlinks=true`, as the main README says: the skills and steering are symlinks, and they show inside the container as links only if the clone made them.
+
 ## The loop's sandbox
 
 On macOS the loop runs `test_command`, `generate_command` and `setup_command` inside `sandbox-exec`. Linux has no `sandbox-exec`, so in the container they run without it, and the loop's log says so in one `WARN` line when a run starts:

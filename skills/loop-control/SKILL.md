@@ -187,7 +187,9 @@ the harness root as above. Name the tmux session after the project,
    `{"test_command": "npm test"}`, or `node --test` with no `package.json`
    script. Its `base` (default `main`) is where branches start and pull
    requests go. If it has no `loop.json`, say so and ask the person for the
-   command. Don't write one up. Its `loop.json` may set only `test_command`,
+   command. Don't write one up. `{"test_command": ""}` is allowed and runs no
+   tests: say so whenever you report on that project's pull requests, since
+   only the reviewer checked them, and never suggest it yourself. Its `loop.json` may set only `test_command`,
    `test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command`
    and `setup_command`. Every other key
    (`agent`, `max_workers`, `allow_lockfile_changes`, `sandbox_commands`, `sandbox_allow`, `sandbox_strict`,

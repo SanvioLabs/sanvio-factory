@@ -70,8 +70,8 @@ class Fixture(unittest.TestCase):
         self.addCleanup(patcher.stop)
         (self.repo / ".sanvio").mkdir()
         (self.repo / ".sanvio" / "export.json").write_text(json.dumps(
-            {"send": True, "store": {"kind": "folder", "path": str(self.store)}, "node": "bench", "auto": True}))
-        (self.repo / "loop.json").write_text(json.dumps({"max_issue_tokens": 10000}))
+            {"send": True, "store": {"kind": "folder", "path": str(self.store)}, "node": "bench", "auto": True}), encoding="utf-8")
+        (self.repo / "loop.json").write_text(json.dumps({"max_issue_tokens": 10000}), encoding="utf-8")
         write_lines(usage_log.log_path(self.repo), [
             {"ts": "2026-11-20T09:00:00Z", "session": "a", "event": "skill", "name": "review-pr"},
             {"ts": "2026-11-20T09:05:00Z", "session": "a", "event": "skill", "name": "review-pr"},
@@ -103,7 +103,7 @@ class Validator(Fixture):
             obj["ts"] = ts
             path = self.store / "incoming" / "bench" / "heartbeat" / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(obj))
+            path.write_text(json.dumps(obj), encoding="utf-8")
         store = validator.FolderStore(self.store)
         beat("2026-11-28T10:00:00Z", "a.json")
         beat("2026-11-28T10:10:00Z", "b.json")
@@ -112,7 +112,7 @@ class Validator(Fixture):
         validator.sort_all(store)
         kept = sorted(p.name for p in (self.store / "accepted" / "bench" / "heartbeat").iterdir())
         self.assertEqual(kept, ["latest.json"])
-        latest = json.loads((self.store / "accepted" / "bench" / "heartbeat" / "latest.json").read_text())
+        latest = json.loads((self.store / "accepted" / "bench" / "heartbeat" / "latest.json").read_text(encoding="utf-8"))
         self.assertEqual(latest["ts"], "2026-11-28T10:10:00Z")
         self.assertEqual(list((self.store / "incoming").rglob("*.json")), [])
 
@@ -120,17 +120,17 @@ class Validator(Fixture):
         self.send_days()
         bad = self.store / "incoming" / "bench" / "someone" / "general" / "x.json"
         bad.parent.mkdir(parents=True, exist_ok=True)
-        bad.write_text(json.dumps({"kind": "bundle", "title": "Fix the payments bug"}))
+        bad.write_text(json.dumps({"kind": "bundle", "title": "Fix the payments bug"}), encoding="utf-8")
         results = dict(validator.sort_all(validator.FolderStore(self.store)))
         self.assertIn("rejected/bench/someone/general/x.json", results)
-        reason = json.loads((self.store / "rejected/bench/someone/general/x.reason.json").read_text())["reason"]
+        reason = json.loads((self.store / "rejected/bench/someone/general/x.reason.json").read_text(encoding="utf-8"))["reason"]
         self.assertIn("title", reason)
 
     def test_a_bundle_filed_under_someone_else_is_rejected(self):
         found = export.bundle(self.repo, "2026-11-21", "2026-11-21")
         other = self.store / "incoming" / "bench" / "somebody-else" / "general" / (found["bundle_id"] + ".json")
         other.parent.mkdir(parents=True)
-        other.write_text(json.dumps(found))
+        other.write_text(json.dumps(found), encoding="utf-8")
         (dest, reason), = validator.sort_all(validator.FolderStore(self.store))
         self.assertTrue(dest.startswith("rejected/"))
         self.assertIn("path", reason)
@@ -198,7 +198,7 @@ class Provisioning(unittest.TestCase):
             self.assertEqual(render.main(["--check"]), 0, "run: python3 examples/usage-store/render.py")
 
     def test_every_panel_and_rule_runs_a_query_file_unchanged(self):
-        texts = "".join(path.read_text() for path in render.files())
+        texts = "".join(path.read_text(encoding="utf-8") for path in render.files())
         names = [p[0] for p in render.PANELS + render.DETAILED_PANELS + render.ACTIVITY_PANELS + render.HEALTH_PANELS]
         self.assertEqual(sorted(set(names) - {p[0] for p in render.ACTIVITY_PANELS + render.HEALTH_PANELS}),
                          sorted("rq-{}.sql".format(n) for n in range(1, 8)))
@@ -250,28 +250,28 @@ class Provisioning(unittest.TestCase):
                       board["links"])
 
     def test_the_team_data_source_has_no_detailed_view_and_the_store_comes_from_the_environment(self):
-        general = (STORE / "grafana" / "provisioning" / "datasources" / "usage.yaml").read_text()
+        general = (STORE / "grafana" / "provisioning" / "datasources" / "usage.yaml").read_text(encoding="utf-8")
         self.assertNotIn("/detailed/", general)
         self.assertNotIn("VIEW commands", general)
         for path in render.files():
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             self.assertNotRegex(text, r"s3://[a-z0-9]", path)
             # the one address: the health dashboard's links to GitHub, built from each row's own repo
             self.assertNotRegex(text, r"https?://(?!github\.com/\$\{__data\.fields\.repo\}/)", path)
 
     def test_the_local_grafana_listens_on_loopback_only(self):
-        compose = (STORE / "local" / "compose.yaml").read_text()
+        compose = (STORE / "local" / "compose.yaml").read_text(encoding="utf-8")
         self.assertIn('"127.0.0.1:3000:3000"', compose)
         self.assertIn(":/store:ro", compose)
 
     def test_the_cloud_example_config_is_one_the_sender_takes(self):
-        example = json.loads((STORE / "cloud" / "export.example.json").read_text())
+        example = json.loads((STORE / "cloud" / "export.example.json").read_text(encoding="utf-8"))
         store = send_usage.store_of(example)
         self.assertEqual(store["kind"], "s3")
         self.assertTrue(store["detailed_key"].startswith("arn:"), "the bucket policy compares the key's ARN")
 
     def test_the_image_and_plugin_are_pinned(self):
-        dockerfile = (STORE / "Dockerfile").read_text()
+        dockerfile = (STORE / "Dockerfile").read_text(encoding="utf-8")
         self.assertRegex(dockerfile, r"FROM grafana/grafana-oss:[0-9.]+-ubuntu@sha256:[0-9a-f]{64}")
         self.assertRegex(dockerfile, r"ARG PLUGIN_SHA256=[0-9a-f]{64}")
         self.assertIn("sha256sum -c", dockerfile)
@@ -311,8 +311,8 @@ class ViewsMatchTheShape(unittest.TestCase):
 
     def setUp(self):
         queries = STORE / "queries"
-        self.bundle, self.heartbeat = columns((queries / "views.sql").read_text())
-        (self.detailed,) = columns((queries / "views-detailed.sql").read_text())
+        self.bundle, self.heartbeat = columns((queries / "views.sql").read_text(encoding="utf-8"))
+        (self.detailed,) = columns((queries / "views-detailed.sql").read_text(encoding="utf-8"))
 
     def test_bundle_columns_are_the_bundle_keys(self):
         self.assertEqual(set(self.bundle), set(usage_shape.BUNDLE_KEYS))
@@ -340,12 +340,12 @@ class Queries(Fixture):
         db = duckdb.connect()
         files = ["views.sql"] + (["views-detailed.sql"] if detailed else []) + ["lock.sql"]
         for name in files:
-            db.execute((STORE / "queries" / name).read_text().replace("${USAGE_ROOT}", str(self.store)))
+            db.execute((STORE / "queries" / name).read_text(encoding="utf-8").replace("${USAGE_ROOT}", str(self.store)))
         return db
 
     def rows(self, name, detailed=False):
         db = self.connect(detailed)
-        cursor = db.execute((STORE / "queries" / name).read_text())
+        cursor = db.execute((STORE / "queries" / name).read_text(encoding="utf-8"))
         head = [d[0] for d in cursor.description]
         return [dict(zip(head, row)) for row in cursor.fetchall()]
 
@@ -378,8 +378,8 @@ class Queries(Fixture):
         """RQ-7's rows after one bundle holding these factory runs, and {folder: runs} for each listed project."""
         write_lines(self.repo / ".loop" / "history.jsonl", runs)
         if projects:
-            cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text())
-            (self.repo / ".sanvio" / "export.json").write_text(json.dumps(dict(cfg, export_projects={f: f for f in projects})))
+            cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text(encoding="utf-8"))
+            (self.repo / ".sanvio" / "export.json").write_text(json.dumps(dict(cfg, export_projects={f: f for f in projects})), encoding="utf-8")
             for folder, lines in projects.items():
                 write_lines(self.repo / ".loop" / "projects" / folder / "history.jsonl", lines)
         found = export.bundle(self.repo, "2026-11-01", "2026-11-21")
@@ -459,8 +459,8 @@ class Queries(Fixture):
     def test_rq5_and_the_alerts_read_the_heartbeats(self):
         loop = self.repo / ".loop"
         (loop / "status.json").write_text(json.dumps({"queue": [{"number": 9}],
-                                                      "issues": [{"number": 3, "state": "working", "tokens": 9000}]}))
-        (loop / "lock").write_text(str(os.getpid()))
+                                                      "issues": [{"number": 3, "state": "working", "tokens": 9000}]}), encoding="utf-8")
+        (loop / "lock").write_text(str(os.getpid()), encoding="utf-8")
         send_usage.send_heartbeat(self.repo)
         validator.sort_all(validator.FolderStore(self.store))
         (node,) = self.rows("rq-5.sql")
@@ -475,10 +475,10 @@ class Queries(Fixture):
 
     def test_rq11_health_shows_each_nodes_claude_plan_and_each_loops_last_model(self):
         loop = self.repo / ".loop"
-        (loop / "status.json").write_text(json.dumps({"queue": [], "issues": []}))
-        (loop / "lock").write_text(str(os.getpid()))
+        (loop / "status.json").write_text(json.dumps({"queue": [], "issues": []}), encoding="utf-8")
+        (loop / "lock").write_text(str(os.getpid()), encoding="utf-8")
         (loop / "issue-4").mkdir()
-        (loop / "issue-4" / "usage.json").write_text(json.dumps([{"model": "claude-opus-5-5", "cost_usd": 1}]))
+        (loop / "issue-4" / "usage.json").write_text(json.dumps([{"model": "claude-opus-5-5", "cost_usd": 1}]), encoding="utf-8")
         login = {"method": "claude.ai", "plan": "max", "tier": "max_20x"}
         with mock.patch.object(send_usage, "claude_login", lambda: login):
             send_usage.send_heartbeat(self.repo)
@@ -497,8 +497,8 @@ class Queries(Fixture):
 
     def test_the_floor_shows_a_working_loop_its_step_issue_and_round(self):
         (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [5], "issues": [
-            {"number": 3, "state": "working", "step": "BUILD", "round": 2, "since": "2026-11-22T10:00:00"}]}))
-        (self.repo / ".loop" / "lock").write_text(str(os.getpid()))
+            {"number": 3, "state": "working", "step": "BUILD", "round": 2, "since": "2026-11-22T10:00:00"}]}), encoding="utf-8")
+        (self.repo / ".loop" / "lock").write_text(str(os.getpid()), encoding="utf-8")
         login = {"method": "claude.ai", "plan": "max", "tier": "max_20x"}
         with mock.patch.object(send_usage, "claude_login", lambda: login):
             send_usage.send_heartbeat(self.repo)
@@ -514,22 +514,22 @@ class Queries(Fixture):
         self.assertEqual([line for line, _ in self.floor()["bench"]][-1], "Reported")
 
     def test_the_floor_shows_a_dead_loop_and_a_silent_node_in_red(self):
-        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": []}))
-        (self.repo / ".loop" / "lock").write_text("999999")
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": []}), encoding="utf-8")
+        (self.repo / ".loop" / "lock").write_text("999999", encoding="utf-8")
         import loop
         with mock.patch.object(loop, "pid_alive", lambda pid: False):
             send_usage.send_heartbeat(self.repo)
         old = dict(send_usage.heartbeat(self.repo), node="gone", loops=[], ts="2026-01-01T00:00:00Z")
         path = self.store / "incoming" / "gone" / "heartbeat" / "old.json"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(old))
+        path.write_text(json.dumps(old), encoding="utf-8")
         validator.sort_all(validator.FolderStore(self.store))
         floor = {node: dict(lines) for node, lines in self.floor().items()}
         self.assertEqual((floor["bench"]["Status"], floor["bench"]["factory"]), ("🔴 a loop died", "died"))
         self.assertEqual(floor["gone"]["Status"], "🔴 silent")
 
     def test_the_floor_counts_stopped_loops_on_one_line(self):
-        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}))
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}), encoding="utf-8")
         (self.repo / ".loop" / "lock").unlink(missing_ok=True)
         send_usage.send_heartbeat(self.repo)
         validator.sort_all(validator.FolderStore(self.store))
@@ -543,7 +543,7 @@ class Queries(Fixture):
         self.assertEqual(usage_shape.problems(obj), [])
         path = self.store / "incoming" / "bot-host" / "heartbeat" / "h.json"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(obj))
+        path.write_text(json.dumps(obj), encoding="utf-8")
         validator.sort_all(validator.FolderStore(self.store))
         (node,) = self.rows("health-nodes.sql")
         self.assertEqual((node["node"], node["status"], node["claude_plan"], node["claude_tier"]),
@@ -561,8 +561,8 @@ class Queries(Fixture):
         self.assertEqual(got[("skill", "review-pr")], 2)
 
     def test_a_loop_that_died_on_a_live_machine_raises_the_dead_loop_alert(self):
-        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": []}))
-        (self.repo / ".loop" / "lock").write_text("999999")  # its lock left behind: killed, not stopped
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": []}), encoding="utf-8")
+        (self.repo / ".loop" / "lock").write_text("999999", encoding="utf-8")  # its lock left behind: killed, not stopped
         import loop
         with mock.patch.object(loop, "pid_alive", lambda pid: False):
             send_usage.send_heartbeat(self.repo)
@@ -577,7 +577,7 @@ class Queries(Fixture):
         self.assertEqual((node["status"], node["running"], node["stopped"], node["died"]), ("reporting", 0, 0, 1))
 
     def test_a_loop_stopped_on_purpose_shows_in_rq5_and_raises_nothing(self):
-        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}))
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": [], "ended": "stop"}), encoding="utf-8")
         (self.repo / ".loop" / "lock").unlink(missing_ok=True)
         send_usage.send_heartbeat(self.repo)
         validator.sort_all(validator.FolderStore(self.store))
@@ -669,7 +669,7 @@ class Queries(Fixture):
         self.assertEqual(usage_shape.problems(obj), [])
         path = self.store / "incoming" / "bench" / "heartbeat" / (ts.replace(":", "") + ".json")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(obj))
+        path.write_text(json.dumps(obj), encoding="utf-8")
         validator.sort_all(validator.FolderStore(self.store))
 
     def test_loop_steps_end_each_step_at_the_next_or_at_the_runs_end(self):
@@ -747,7 +747,7 @@ class Queries(Fixture):
                  "pr_state": "closed", "pr_closed_at": "2026-11-21T12:00:00Z"},
                 {"number": 3, "state": "pr", "pr": "https://github.com/o/r/pull/13", "pr_opened_at": "2026-11-21T11:00:00"}]
         (self.repo / ".loop").mkdir(exist_ok=True)
-        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}))
+        (self.repo / ".loop" / "status.json").write_text(json.dumps({"queue": [], "issues": rows}), encoding="utf-8")
         with mock.patch.object(send_usage, "PR_DAYS", 100000):
             send_usage.send_heartbeat(self.repo)
         validator.sort_all(validator.FolderStore(self.store))
@@ -757,7 +757,7 @@ class Queries(Fixture):
         self.assertEqual({k: prs[k] for k in ("project", "merged", "closed", "still open", "not checked")},
                          {"project": "factory", "merged": 1, "closed": 1, "still open": 0, "not checked": 1})
         # The factory's loop here isn't running, so its open PR is not checked; once it runs, it's still open.
-        (self.repo / ".loop" / "lock").write_text(str(os.getpid()))  # this process: a running loop
+        (self.repo / ".loop" / "lock").write_text(str(os.getpid()), encoding="utf-8")  # this process: a running loop
         later = "2099-01-01T00:00:00Z"  # the store keeps only a node's newest heartbeat
         with mock.patch.object(send_usage, "PR_DAYS", 100000), \
                 mock.patch.object(send_usage.usage_log, "stamp_of", lambda now=None: later):
@@ -767,8 +767,8 @@ class Queries(Fixture):
         self.assertEqual((row["merged"], row["still open"], row["not checked"]), (1, 1, 0))
 
     def test_a_node_name_with_a_space_is_accepted_under_its_safe_name(self):
-        cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text())
-        (self.repo / ".sanvio" / "export.json").write_text(json.dumps(dict(cfg, node="Bench Mac's")))
+        cfg = json.loads((self.repo / ".sanvio" / "export.json").read_text(encoding="utf-8"))
+        (self.repo / ".sanvio" / "export.json").write_text(json.dumps(dict(cfg, node="Bench Mac's")), encoding="utf-8")
         self.send_days()
         send_usage.send_heartbeat(self.repo)
         results = validator.sort_all(validator.FolderStore(self.store))
@@ -791,7 +791,7 @@ class Queries(Fixture):
             {"ts": "2026-11-21T09:01:00Z", "session": "b", "verdict": "refused", "text": "git push", "redactions": 0}])
         found = export.bundle(self.repo, "2026-11-20", "2026-11-21", "detailed")
         path = self.repo / "detailed.json"
-        path.write_text(json.dumps(found))
+        path.write_text(json.dumps(found), encoding="utf-8")
         send_usage.send_file(self.repo, path)
         validator.sort_all(validator.FolderStore(self.store))
         (row,) = self.rows("rq-6.sql", detailed=True)

@@ -27,10 +27,32 @@ export function sinceFor(days: number, now: number): string {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
 }
 
-// The script's command line for the days from `since` to today.
-export function argv(since: string): string[] {
-  return ['python3', SCRIPT, '--json', '--since', since]
+// The script's command line for the days from `since` to today, started with `python`.
+export function argv(since: string, python: string[] = ['python3']): string[] {
+  return [...python, SCRIPT, '--json', '--since', since]
 }
+
+// The Python to start the script with. Anywhere but Windows, python3, as before. On Windows python3 can be
+// the Microsoft Store's alias, which prints "Python was not found" and exits 49, so it tries python, then
+// python3, then py -3, and takes the first that is 3.9 or newer. The same rule and probe as the hooks'
+// .claude/hooks/python.sh: change one, change the other. `run` gives a command's exit code, or null when it
+// couldn't start. Null when no candidate passes.
+export const PROBE = 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+const CANDIDATES = [['python'], ['python3'], ['py', '-3']]
+export async function pickPython(platform: unknown, run: (argv: string[]) => Promise<number | null>): Promise<string[] | null> {
+  if (platform !== 'windows') return ['python3']
+  for (const python of CANDIDATES) {
+    if ((await run([...python, '-c', PROBE]).catch(() => null)) === 0) return python
+  }
+  return null
+}
+
+// A refresh on Windows that found no Python to start, and the line under it saying what to run.
+export const NO_PYTHON = 'no Python 3.9 or newer was found'
+export const NO_PYTHON_FIX = 'Run python scripts/check_setup.py to see why'
+
+// The command a hint names: python on Windows, where python3 can be the Store's alias.
+const py = (windows: boolean) => (windows ? 'python' : 'python3')
 
 type Obj = Record<string, unknown>
 const obj = (v: unknown): Obj | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null)
@@ -453,12 +475,12 @@ export function waits(doc: Doc): { tables: Table[]; lines: Line[] } {
 
 // Each reviewer's newest saved eval as a table row, red when a case fails and yellow when it's stale,
 // then each failing case and stale reason under it.
-export function evals(doc: Doc): Section {
+export function evals(doc: Doc, windows = false): Section {
   const why = missing(doc.evals)
   const e = obj(doc.evals)
   if (why || !e) {
     const lines = [line('quiet', why ?? 'not in this script')]
-    if (why === 'no saved evals') lines.push(line('quiet', 'python3 scripts/eval_agents.py --save saves one'))
+    if (why === 'no saved evals') lines.push(line('quiet', `${py(windows)} scripts/eval_agents.py --save saves one`))
     return { key: 'evals', title: 'Evals', lines }
   }
   const rows: string[][] = []
@@ -563,11 +585,11 @@ const REVIEW_DUE = 30
 
 // When the person last ran the monthly log review, usage_report.py --review. Nothing from a script that
 // doesn't say. None yet is two lines, so the command fits the pane's 66 columns.
-function lastReview(doc: Doc): Line[] {
+function lastReview(doc: Doc, windows: boolean): Line[] {
   if (doc.last_review === undefined) return []
   const why = missing(doc.last_review)
   if (why === 'no review yet') {
-    return [line('quiet', 'Last log review: none yet'), line('quiet', 'python3 scripts/usage_report.py --review runs one')]
+    return [line('quiet', 'Last log review: none yet'), line('quiet', `${py(windows)} scripts/usage_report.py --review runs one`)]
   }
   const r = obj(doc.last_review)
   const days = num(r?.days_since)
@@ -589,10 +611,10 @@ function lastSend(doc: Doc): Line[] {
 // What the harness did in the person's sessions, a table each: skills, agents, commands and what the
 // guard refused, then how often it asked, then when the logs were last reviewed. A script that says what
 // each name spent adds its tokens and estimated cost, ? where it has no figure, and what the estimate rests on.
-export function activity(doc: Doc): Section {
+export function activity(doc: Doc, windows = false): Section {
   const why = missing(doc.activity)
   const a = obj(doc.activity)
-  if (why || !a) return { key: 'activity', title: 'Activity', lines: [line('quiet', why ?? 'not in this script'), ...lastReview(doc), ...lastSend(doc)] }
+  if (why || !a) return { key: 'activity', title: 'Activity', lines: [line('quiet', why ?? 'not in this script'), ...lastReview(doc, windows), ...lastSend(doc)] }
   const tables: Table[] = []
   let estimated = false
   for (const [field, label, spentField] of [['skills', 'Skill', 'skill_spend'], ['agents', 'Agent', 'agent_spend'], ['commands', 'Command', 'command_spend'], ['guard_refusals', 'Guard refused', null]] as const) {
@@ -610,12 +632,12 @@ export function activity(doc: Doc): Section {
   const n = num(a.asks) ?? 0
   const out = [...(estimated ? estimate(a) : []), line('quiet', `Guard asked ${n} ${n === 1 ? 'time' : 'times'}, since ${day(str(doc.since))}`)]
   if (!tables.length) out.unshift(line('quiet', 'Nothing used yet'))
-  return { key: 'activity', title: 'Activity', lines: [...out, ...lastReview(doc), ...lastSend(doc)], tables }
+  return { key: 'activity', title: 'Activity', lines: [...out, ...lastReview(doc, windows), ...lastSend(doc)], tables }
 }
 
-// The sections in the pane's order: what needs the person first.
-export function sections(doc: Doc): Section[] {
-  return [waiting(doc), spend(doc), throughput(doc), evals(doc), conversations(doc), activity(doc)]
+// The sections in the pane's order: what needs the person first. On Windows the hints name python.
+export function sections(doc: Doc, windows = false): Section[] {
+  return [waiting(doc), spend(doc), throughput(doc), evals(doc, windows), conversations(doc), activity(doc, windows)]
 }
 
 // What a refresh came to: the document, or a few words on why there's none.

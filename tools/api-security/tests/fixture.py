@@ -52,28 +52,28 @@ def project(handlers=HANDLERS, terraform=TERRAFORM, snapshot="GET /v1/health\n",
             handler_modules=None):
     root = Path(tempfile.mkdtemp(prefix="api-security-"))
     (root / "app").mkdir()
-    (root / "app" / "__init__.py").write_text("")
-    (root / "app" / "roles.py").write_text(textwrap.dedent(ROLES))
-    (root / "app" / "handlers.py").write_text(textwrap.dedent(handlers))
+    (root / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "app" / "roles.py").write_text(textwrap.dedent(ROLES), encoding="utf-8")
+    (root / "app" / "handlers.py").write_text(textwrap.dedent(handlers), encoding="utf-8")
     (root / "infra").mkdir()
-    (root / "infra" / "main.tf").write_text(textwrap.dedent(terraform))
+    (root / "infra" / "main.tf").write_text(textwrap.dedent(terraform), encoding="utf-8")
     (root / "security").mkdir()
     if snapshot is not None:
-        (root / "security" / "public-routes.txt").write_text(snapshot)
+        (root / "security" / "public-routes.txt").write_text(snapshot, encoding="utf-8")
     config = {
         "roles_module": "app.roles",
         "handler_modules": handler_modules or ["app.handlers"],
         "adapter": adapter or {"kind": "terraform", "paths": ["infra"]},
     }
-    (root / "security" / "config.json").write_text(json.dumps(config))
+    (root / "security" / "config.json").write_text(json.dumps(config), encoding="utf-8")
     for rel, text in (extra or {}).items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(textwrap.dedent(text))
+        p.write_text(textwrap.dedent(text), encoding="utf-8")
     return root
 
 
 def run_check(root, *args):
     env = dict(os.environ, PYTHONPATH=str(_path.LIB))
     return subprocess.run([sys.executable, "-m", "api_security.check", "--root", str(root), *args],
-                          capture_output=True, text=True, env=env, cwd=str(root))
+                          capture_output=True, text=True, env=env, cwd=str(root), encoding="utf-8")

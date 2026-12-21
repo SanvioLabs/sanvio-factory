@@ -109,7 +109,7 @@ class Checking(unittest.TestCase):
         environ = {key: value for key, value in os.environ.items() if not key.startswith(("SANVIO_", "HARNESS_"))}
         environ.update(HARNESS_RETRO="on", HARNESS_HEADLESS="1", SANVIO_PULSE_FOLDER="/p", TMPDIR=str(self.dir))
         result = subprocess.run([sys.executable, "-c", "import names; print(names.env('PULSE_FOLDER'), names.env('RETRO', 'none'), names.headless())"],
-                                cwd=str(alone), capture_output=True, text=True, env=environ, timeout=30)
+                                cwd=str(alone), capture_output=True, text=True, env=environ, timeout=30, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), ["/p", "none", "True"])
         self.assertEqual(result.stderr, "")
