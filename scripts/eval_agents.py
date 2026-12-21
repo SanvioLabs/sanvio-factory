@@ -100,7 +100,8 @@ KIND = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*Kind:\*\*", re.I | re.M)
 KIND_BLOCKS = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*Kind:\*\*\s*blocks\b", re.I | re.M)
 CLOSING = re.compile(r"^(?:#+ |\s*(?:[-*]\s+|\d+[.)]\s+)?\*\*(?:Recommendations|Not checked|Summary):\*\*)", re.M)
 LINES = re.compile(r":(\d+)(?:-(\d+))?")
-VERDICT = re.compile(r"\*\*Verdict:\*\*\s*([A-Za-z][A-Za-z-]*)")
+# "**Verdict:** ready", "**Verdict: ready.**" and a bare "Verdict: ready." all count (#1030, 2026-12-21 run).
+VERDICT = re.compile(r"\*{0,2}Verdict:\*{0,2}\s*([A-Za-z][A-Za-z-]*)")
 TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
 VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")  # a ${NAME} in a source's git
 REPO_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",

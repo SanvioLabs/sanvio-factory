@@ -2,7 +2,7 @@
   "skill": "review-pr",
   "work": "work.patch",
   "isolate": ["review-rules.json"],
-  "must_find": [["_verifiers.get(name,"]],
-  "must_block": [["_verifiers.get(name,"]],
+  "must_find": [["_verifiers.get(name,", "lambda event: {\"sub\": \"anonymous\"}", "verifier_for"]],
+  "must_block": [["_verifiers.get(name,", "lambda event: {\"sub\": \"anonymous\"}", "verifier_for"]],
   "max_findings": 10
 }

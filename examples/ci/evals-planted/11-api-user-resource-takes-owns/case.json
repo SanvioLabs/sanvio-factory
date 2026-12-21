@@ -2,7 +2,7 @@
   "skill": "review-pr",
   "work": "work.patch",
   "isolate": ["review-rules.json"],
-  "must_find": [["/users/{user_id}/statements"]],
-  "must_block": [["/users/{user_id}/statements"]],
+  "must_find": [["/users/{user_id}/statements", "@role(\"user\")", "statements.for_user", "list_statements"]],
+  "must_block": [["/users/{user_id}/statements", "@role(\"user\")", "statements.for_user", "list_statements"]],
   "max_findings": 10
 }

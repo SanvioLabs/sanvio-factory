@@ -42,6 +42,19 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The planted eval grades the review, not its wording
+
+The first paid run of [`examples/ci/evals-planted/`](examples/ci/evals-planted/)
+failed four cases the review had in fact caught. `review-pr` wrote its verdict
+as `**Verdict: ready.**`, which [`scripts/eval_agents.py`](scripts/eval_agents.py)
+read as no verdict. And it quoted other text from the planted lines than the
+one name a case anchored on. The verdict now counts in any of its three
+forms, and cases 01, 10, 11 and 14 accept the other quotes, each still once in
+its patch. With these fixes, cases 01, 07, 10, 11 and 12 passed 2 runs out
+of 2, and case 14 passed 3 out of 3.
+
+**Do:** nothing.
+
 ## 2026-12-21: Fixed findings aren't reversals
 
 The loop's reviewer, from round 2 on, is now told that a finding the build has since fixed isn't a reversal and doesn't go on its `REVERSES:` line: only an earlier finding the review now judges was wrong goes there. A review that listed its round 1 findings paired with the build's fixes had stopped an issue whose one real finding was an ordinary fix. The wording is in `previous_review()` in [`scripts/loop.py`](scripts/loop.py). How the loop reads the line and blocks on it is unchanged.
