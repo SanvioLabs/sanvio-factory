@@ -98,7 +98,7 @@ the task IDs it depends on, and the command that proves it.
 
 ## Phase 4: Proof on real systems
 
-- [ ] T016 One issue end to end on macOS with Docker: Claude Code, a GitHub test repository, a fine-grained token. `issue` mode opens a pull request and the container exits 0; an issue made to block exits 2
+- [x] T016 One issue end to end on macOS with Docker: Claude Code, a GitHub test repository, a fine-grained token. `issue` mode opens a pull request and the container exits 0; an issue made to block exits 2
   - Requirements: US-002, REQ-003, AC-001, FS-002
   - Depends on: T015
   - Verification: the run's output and exit codes under Verification Evidence
@@ -396,6 +396,20 @@ identity. `/state/projects/test/` kept `status.json`, `loop.log`, `history.jsonl
 test output, usage), and no `lock` file after the exit. A fine-grained token has no Checks permission, so the docs
 that listed one were corrected. The second half, an issue made to block (exit 2), is still to run.
 
+### T016
+
+Command:
+
+```
+bash run-t016.sh 1, then bash run-t016.sh 3 (docker run in issue mode on macOS, Docker Desktop, sign-ins from Pat's Keychain, never shown)
+```
+
+Result:
+
+```
+Issue #1: TICKETCHECK CONSISTENT, BUILD, tests passed, review PASS, PR #2 opened; 'factory: issue mode, issue #1: projects/test exited 0; exit 0'. Issue #3 (contradictory criteria): TICKETCHECK CONFLICT, BLOCKED ticket-conflict, #3 labelled loop:blocked with a comment, no pull request; 'factory: issue mode, issue #3: projects/test exited 2; exit 2'. The second container used the first one's /state volume and started clean
+```
+
 ## Requirement Traceability
 
 One row per ID in the spec, every prefix. An ID with no row is a requirement
@@ -412,7 +426,7 @@ the plan has silently dropped. Cite an ID from another spec as
 | US-006 | T010, T020 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheAzureSignIn`, T020's run | IN PROGRESS |
 | REQ-001 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
 | REQ-002 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
-| REQ-003 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | IN PROGRESS |
+| REQ-003 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | PASS |
 | REQ-004 | T002, T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone`, `tests.test_container.SeveralLoops` | IN PROGRESS |
 | REQ-005 | T002, T010 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | IN PROGRESS |
 | REQ-006 | T008, T011, T014 | [`container/Dockerfile`](../../../container/Dockerfile) | `tests.test_container.TheImage`, the CI job | IN PROGRESS |
@@ -422,7 +436,7 @@ the plan has silently dropped. Cite an ID from another spec as
 | REQ-010 | T005, T017 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops` | PASS |
 | REQ-011 | T004 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes` | PASS |
 | REQ-012 | T005 | [`container/start.py`](../../../container/start.py) | `tests.test_container.SeveralLoops` | PASS |
-| AC-001 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | IN PROGRESS |
+| AC-001 | T004, T016 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheModes`, T016's run | PASS |
 | AC-002 | T001 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheInputs` | PASS |
 | AC-003 | T002 | [`container/start.py`](../../../container/start.py) | `tests.test_container.TheClone` | PASS |
 | AC-004 | T018 | the whole container | T018's Windows run | NOT STARTED |
