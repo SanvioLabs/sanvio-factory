@@ -295,7 +295,8 @@ def dependency_names(entry):
 
 
 def resolve(packages, start, name):
-    """The install path Node would load `name` from, looking up from the package at `start`."""
+    """The install path npm finds `name` at for the package at `start`: in its own node_modules, or in the nearest
+    folder above it that has an entry. npm never looks in one that hasn't, so a copy planted there isn't found."""
     base = start
     while True:
         candidate = base + "/node_modules/" + name if base else "node_modules/" + name
@@ -305,13 +306,14 @@ def resolve(packages, start, name):
             if is_link(entry) and target in packages:
                 return target
             return candidate
-        if not base:
+        while base:
+            inside, installed, _name = base.rpartition("/node_modules/")
+            # A workspace can sit in another one's folder.
+            base = inside if installed else base.rpartition("/")[0]
+            if not base or base in packages:
+                break
+        else:
             return None
-        cut = base.rfind("/node_modules/")
-        if cut != -1:
-            base = base[:cut]
-            continue
-        base = base.rpartition("/")[0]  # a workspace can sit in another one's folder
 
 
 class TooMuch(Exception):
@@ -506,7 +508,7 @@ def prerelease(text):
     and no prerelease after them all."""
     if not text:
         return ((2, 0, ""),)
-    return tuple((0, int(part), "") if part.isdigit() and len(part) < 17 else (1, 0, part) for part in text.split("."))
+    return tuple((0, float(part), "") if part.isdigit() else (1, 0, part) for part in text.split("."))
 
 
 def bounds(part):
@@ -658,7 +660,7 @@ def entry_problems(path, entry):
     name, parts = installed_name(path), path.split("/")
     while parts and parts[0] == "..":  # a workspace or a linked folder beside the project
         parts = parts[1:]
-    if path and (any(part in ("", ".", "..") for part in parts) or any(ord(c) < 32 or c == "\\" for c in path)):
+    if path and (parts[-1:] == ["node_modules"] or any(part in ("", ".", "..") for part in parts) or any(ord(c) < 32 or c == "\\" for c in path)):
         yield "its path, {}, can be read differently by different tools", path
     if name and not PACKAGE_NAME.match(name):
         yield "{} isn't a package's name", name
@@ -715,13 +717,23 @@ def compare_declared(base, head, via, findings):
                      via=via["head"].of(paths))
 
 
+def problems(packages, path, entry):
+    """What's wrong with an entry, on its own and where it sits."""
+    for problem in entry_problems(path, entry):
+        yield problem
+    inside, installed, _name = path.rpartition("/node_modules/")
+    if installed and (inside not in packages or is_link(packages[inside])):
+        yield "it's inside {}, which the lockfile has no folder for", inside
+
+
 def compare_entries(base, head, via, findings):
     if not compared(base, head):
         return
+
     old = {(path, problem) for path, entry in (base["packages"] or {}).items()
-           for problem in entry_problems(path, entry)}
+           for problem in problems(base["packages"], path, entry)}
     for path, entry in sorted(head["packages"].items()):
-        for template, value in entry_problems(path, entry):
+        for template, value in problems(head["packages"], path, entry):
             if (path, (template, value)) not in old:
                 name = installed_name(path) or path or head["lock_name"]
                 findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
@@ -768,7 +780,7 @@ def unmet_needs(packages, steps):
             if spec_taken_from(spec):
                 yield name or who, needed, spec, "a copy"  # no versions, so the same request again isn't new
             elif not satisfied(copy, needed, spec) or (
-                    name and section == "peerDependencies" and found == path + "/node_modules/" + needed):
+                    name and section == "peerDependencies" and path + "/node_modules/" + needed in packages):
                 # npm doesn't take a package's own nested copy for its peer.
                 yield who, needed, spec, (text_field(copy, "name") or needed) + " " + (
                     text_field(copy, "version") or "with no version")
@@ -971,6 +983,11 @@ def new_specs(base, head):
             if (name, spec) not in old}
 
 
+def same_json(value):
+    """Text to compare two JSON values by. Python alone takes false for 0 and true for 1."""
+    return json.dumps(value, sort_keys=True)
+
+
 def compare_overrides(base, head, findings):
     """What package.json tells npm to do with packages the lockfile lists, which the lockfile doesn't record."""
     if "error" in (base["manifest_status"], head["manifest_status"]):
@@ -983,7 +1000,7 @@ def compare_overrides(base, head, findings):
             redact(value) if isinstance(value, str) else value)
     for key in ("overrides", "allowScripts"):
         was, now = base["manifest"].get(key), head["manifest"].get(key)
-        if (was or None) != (now or None):
+        if same_json(was or None) != same_json(now or None):
             findings.add("NPM-MANIFEST-WITHOUT-LOCK", "package.json", "{} changed from {} to {}, and the lockfile doesn't "
                          "say so. npm acts on it, so read what it changes", key, *(
                              json.dumps(clean(value), sort_keys=True) if value else "none" for value in (was, now)))
@@ -1207,7 +1224,7 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     via = {"base": Via(base, findings), "head": Via(head, findings)}
     flagged = {}  # {name: the packages its aliases were reported for}
     findings.same = attempt("comparing the files", False, lambda: None not in (base["raw"], head["raw"]) and
-                            base["raw"] == head["raw"] and base_config == head_config)
+                            same_json([base["raw"], base_config]) == same_json([head["raw"], head_config]))
     attempt("comparing the advisories", None, compare_osv, base, head, osv_base, osv_head, via, findings)
     attempt("comparing the lockfiles", None, compare_lockfiles, base, head, findings)
     attempt("comparing the lockfile entries", None, compare_entries, base, head, via, findings)

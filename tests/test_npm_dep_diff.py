@@ -515,11 +515,19 @@ class HidingAChange(Case):
         self.assertEqual(said({}, {"allowScripts": {"a": True}}), [(rule, 'allowScripts changed from none to {"a": true}')])
         self.assertEqual(said({"overrides": evil}, {"overrides": evil}), [])
         self.assertEqual(said({}, {"overrides": {}}), [])
+        self.assertEqual(len(said({"allowScripts": {"a": False}}, {"allowScripts": {"a": 0}})), 1)
+
+    def test_false_and_0_arent_the_same_file(self):
+        head = dict(tree(), **{"package.json": manifest(DIRECT, private=0)})
+        _, summary = self.compare(dict(tree(), **{"package.json": manifest(DIRECT, private=False)}), head)
+        self.assertNotIn("No change", summary)
 
     def test_a_peer_npm_looks_for_outside_the_package(self):
         for section, count in (("peerDependencies", 1), ("dependencies", 0)):
             packages = {"node_modules/a": {"version": "1.0.0", section: {"b": "^1.0.0"}},
                         "node_modules/a/node_modules/b": pkg("b", "1.0.0")}
+            self.assertEqual(len(list(diff.unmet_needs(packages, diff.Steps()))), count, section)
+            packages.update({"node_modules/a/node_modules/b": {"resolved": "b", "link": True}, "b": {"version": "1.0.0"}})
             self.assertEqual(len(list(diff.unmet_needs(packages, diff.Steps()))), count, section)
 
     def test_a_workspace_inside_another_ones_folder(self):
@@ -529,6 +537,24 @@ class HidingAChange(Case):
         self.assertEqual(len(list(diff.unmet_needs(packages, diff.Steps()))), 1)
         self.assertEqual(diff.resolve(packages, "packages/c/lib", "x"), "node_modules/x")
         self.assertIsNone(diff.resolve(packages, "../out/lib", "y"))
+
+    def test_a_copy_planted_where_npm_never_looks(self):
+        wanted = "2.6.9 || 4.4.2"
+        base = {"x": pkg("x", "4.3.4"), "p": pkg("p", "1.0.0"), "p/node_modules/x": pkg("x", "2.6.9")}
+        for asker, planted in (("packages/app", "packages/node_modules/x"), ("node_modules/q", "node_modules/node_modules/x"),
+                               ("node_modules/q/node_modules/r", "node_modules/node_modules/x")):
+            with self.subTest(asker=asker):
+                self.setUp()
+                lock = lockfile({"x": "^4.0.0"}, base)
+                head = json.loads(json.dumps(lock))
+                head["packages"].update({"node_modules/q": pkg("q", "1.0.0"), asker: {"version": "1.0.0", "dependencies": {
+                    "x": wanted}}, planted: pkg("x", "2.6.9")})
+                files = {"package.json": manifest({"x": "^4.0.0"})}
+                report, _ = self.compare(dict(files, **{"package-lock.json": lock}), dict(files, **{"package-lock.json": head}))
+                self.assertIn("x", [f["package"] for f in self.of(report, "NPM-LOCK-INCOMPLETE")])
+                self.assertIn("its lockfile entry isn't one npm writes: it's inside {}, which the lockfile has no folder "
+                              "for".format(planted.rpartition("/node_modules/")[0]),
+                              [f["detail"] for f in self.of(report, "NPM-SOURCE-UNEXPECTED")])
 
     def test_an_alias_in_both_files_is_one_finding(self):
         head = dict(PACKAGES, x=dict(pkg("accepts", "1.3.8"), name="accepts"))
@@ -768,12 +794,19 @@ class HidingAChange(Case):
 
     def test_paths_and_names_npm_wouldnt_write(self):
         for path in ("node_modules\\evil", "node_modules/./evil", "node_modules//evil", "a/../node_modules/evil",
-                     "node_modules/lodash@https:", "node_modules/a b"):
+                     "node_modules/lodash@https:", "node_modules/a b", "node_modules", "packages/node_modules",
+                     "node_modules/a/node_modules", "node_modules/@a", "node_modules/a/lib"):
             with self.subTest(path=path):
                 self.assertTrue(list(diff.entry_problems(path, pkg("evil", "1.0.0"))))
         for path in ("", "node_modules/@a/b.c", "packages/web", "../shared", "../shared/node_modules/JSONStream"):
             with self.subTest(path=path):
                 self.assertEqual(list(diff.entry_problems(path, pkg("evil", "1.0.0"))), [])
+
+    def test_an_entry_inside_a_link(self):
+        packages = {"node_modules/a": {"resolved": "a", "link": True}, "a": {}, "node_modules/a/node_modules/b": pkg("b", "1.0.0"),
+                    "a/node_modules/b": pkg("b", "1.0.0")}
+        found = {path: [template for template, _value in diff.problems(packages, path, entry)] for path, entry in packages.items()}
+        self.assertEqual({path for path in found if found[path]}, {"node_modules/a/node_modules/b"})
 
     def test_a_dependency_the_lockfile_has_no_copy_of(self):
         report, _ = self.compare(tree(), tree(dict(DIRECT, evil="^1.0.0")))
@@ -1034,7 +1067,8 @@ class HidingAChange(Case):
                 ("1.0.0", "latest", None),
                 ("1.0.0", "latest || ^2", None), ("2.1.0", "latest || ^2", True), ("1.0.0", "^01", None), ("1.0.0", "1.x.0", None),
                 ("1.0.0", "1.x.x", True), ("1.0.0-a", "1.0.0-01", None), ("1.0.0-" + "a" * 300, ">=1.0.0-0", False), ("1.0.0-a", "||^1.0.0-a", False), ("1.0.0-a", "", True), ("1.0.0-a", ">=0.0.0 || 1.0.0-a", False), ("1.0.0-a", ">=0 || 1.0.0-a", False),
-                ("1.0.0", ">=0.0.0", True), ("0.0.0-a", ">=0.0.0-0", True), ("1.0.0", "1.0.0 || 4.xjunk", None), ("1.0.0", "1.0.0 || next", True),
+                ("1.0.0", ">=0.0.0", True), ("0.0.0-a", ">=0.0.0-0", True), ("1.0.0", "1.0.0 || 4.xjunk", None),
+                ("1.0.0-99999999999999990", ">=1.0.0-100000000000000100", False), ("1.0.0", "1.0.0 || next", True),
                 ("0.3.1", "< = 4.18.0", None), ("1.0.0", "> = 1.0.0", None), ("1.0.0-a", " ", False), ("x", "^1 junk", None), ("x", "^1", False), ("x", "*", True), ("1.2.3", "1.2.3-evil.0", False),
                 ("1.2.3-evil.0", "1.2.3-evil.0", True), ("1.2.3-rc.1", "^1.2.0", False), ("1.2.3-rc.2", "^1.2.3-rc.1", True),
                 ("1.2.3-rc.10", ">1.2.3-rc.9", True), ("1.2.3-1", ">1.2.3-a", False), ("1.2.3-a.1", ">1.2.3-a", True),
