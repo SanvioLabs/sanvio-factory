@@ -1,6 +1,6 @@
 ---
 id: SPEC-018
-status: draft
+status: ready
 created: 2026-12-21
 updated: 2026-12-21
 owner: Pat
@@ -160,7 +160,7 @@ No new data. Run records gain the trigger that started a run.
 
 ## Open Questions
 
-Every question is answered (Pat, 2026-12-21). `ready` is Pat's to set.
+Every question is answered. Set `ready` by Pat, 2026-12-21 ("merge when ready").
 
 - [x] Q1. Trigger kinds to ship first: `schedule` and `inbox` (REQ-001 to REQ-003).
 - [x] Q2. One cron or launchd entry runs `workflows.py due`, which runs and
