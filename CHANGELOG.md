@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: Declared triggers checked
+
+[`scripts/check_workflow.py`](scripts/check_workflow.py) now reads an optional `triggers` list in `workflow.json`, each entry a `schedule` or an `inbox` glob, and refuses a malformed entry, `triggers` on a workflow whose `runs` doesn't list `schedule`, and `triggers` on one whose `restricted_data` isn't `none`. Nothing starts a run from `triggers` yet.
+
+**Needs:** 2026-12-20: Workflows name their next workflows in a checked chain
+
+Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The planted eval grades the review, not its wording
 
 The first paid run of [`examples/ci/evals-planted/`](examples/ci/evals-planted/)

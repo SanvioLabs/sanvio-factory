@@ -29,6 +29,13 @@ step after it. No step may loop back, and no step may move a restricted_data
 category, read as a comma-separated set with none the empty set, into a
 workflow that doesn't declare it. Each problem names its chain, as a -> b.
 
+workflow.json may carry `triggers`, a list of objects, each with exactly one
+key: `schedule`, in one of the forms SCHEDULE_FORMS lists, or `inbox`, a glob
+for file names with no path separator and no `..`. A problem in one names its
+position, counted from 0. A triggered run is a schedule run with nobody
+watching, so `runs` must list schedule and restricted_data must be none, even
+when the list is empty. `trigger`, the sentence, is still required.
+
 Every command runs from the workflow's folder, with this Python, a 120-second
 limit and no bytecode written, so the folder is left exactly as it was. The gate
 runs as a subprocess and is never imported. Standard library and
@@ -57,6 +64,10 @@ ON_HANDOFF = ("ask", "start")
 MIN_GATE_CASES = 6
 MIN_REVIEW_CASES = 2
 EXPECTS = ("fail", "pass")
+TRIGGER_KINDS = ("schedule", "inbox")
+SCHEDULE_FORMS = ("daily HH:MM", "weekdays HH:MM", "mon,wed HH:MM", "hourly :MM")
+SCHEDULE = re.compile("(?:daily|weekdays|{0}(?:,{0})*) (?:[01][0-9]|2[0-3]):[0-5][0-9]|hourly :[0-5][0-9]"
+                      .format("(?:mon|tue|wed|thu|fri|sat|sun)"))
 # Optional manifest keys, each a folder that stands in for its default.
 SAMPLE_FOLDERS = {"sample_inputs": "sample/inputs/", "sample_outputs": "sample/outputs/"}
 # standard/ on its own, never the tail of sample/standard/ or of a longer word.
@@ -208,6 +219,8 @@ def check_manifest(folder, manifest):
             if "schedule" in runs and restricted != "none":
                 found.append('workflow.json: runs lists schedule while restricted_data is "{}", not "none"'
                              .format(restricted))
+    if "triggers" in manifest:
+        found += check_triggers(manifest)
     if "never" in manifest and not isinstance(manifest["never"], list):
         found.append("workflow.json: never is not a list")
     if next_of(manifest) is None:
@@ -222,6 +235,40 @@ def check_manifest(folder, manifest):
         elif isinstance(value, str) and not value:
             found.append("workflow.json: {} is empty".format(key))
     return found
+
+
+def check_triggers(manifest):
+    """The problems with the manifest's `triggers`: each malformed entry, named by its position, then what the
+    whole workflow must declare before any run can be triggered."""
+    triggers, found = manifest["triggers"], []
+    if isinstance(triggers, list):
+        for position, entry in enumerate(triggers):
+            problem = trigger_problem(entry)
+            if problem:
+                found.append("workflow.json: triggers[{}] {}".format(position, problem))
+    else:
+        found.append("workflow.json: triggers is not a list")
+    runs = manifest.get("runs")
+    if not isinstance(runs, list) or "schedule" not in runs:
+        found.append("workflow.json: triggers needs schedule in runs: a triggered run is a schedule run")
+    if manifest.get("restricted_data") != "none":
+        found.append('workflow.json: triggers needs restricted_data "none": a triggered run has nobody watching')
+    return found
+
+
+def trigger_problem(entry):
+    """What's wrong with one entry of `triggers`, or None."""
+    if not isinstance(entry, dict) or len(entry) != 1 or next(iter(entry)) not in TRIGGER_KINDS:
+        return "is {}, not an object with exactly one of {}".format(
+            json.dumps(entry, ensure_ascii=False), ", ".join(TRIGGER_KINDS))
+    kind, value = next(iter(entry.items()))
+    given = json.dumps(value, ensure_ascii=False)
+    if kind == "schedule":
+        if not isinstance(value, str) or not SCHEDULE.fullmatch(value):
+            return "schedule is {}, not one of the forms {}".format(given, "; ".join(SCHEDULE_FORMS))
+    elif not isinstance(value, str) or not value or any(part in value for part in ("/", "\\", "..")):
+        return 'inbox is {}, not a glob for file names with no "/", "\\" or ".."'.format(given)
+    return None
 
 
 def check_facets(folder, manifest):
