@@ -53,7 +53,9 @@ jobs:
 
       - name: Find the base it merges into
         id: base
-        run: echo "sha=$(git -C head rev-parse --verify 'HEAD^1')" >> "$GITHUB_OUTPUT"
+        run: |
+          sha=$(git -C head rev-parse --verify 'HEAD^1')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Check out the base
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -106,8 +108,8 @@ jobs:
           echo "${SHA256}  /tmp/osv-scanner" | sha256sum -c -
           chmod +x /tmp/osv-scanner
 
-      # npm reads npm-shrinkwrap.json before package-lock.json, so that's the
-      # one scanned when it's there, under the name osv-scanner knows.
+      # npm reads npm-shrinkwrap.json before package-lock.json unless it's
+      # empty, so that's the one scanned, under the name osv-scanner knows.
       # osv-scanner reads an osv-scanner.toml beside the lockfile it scans,
       # and one can ignore an advisory. So each lockfile is copied alone into
       # an empty folder, with the base's osv-scanner.toml beside it when the
@@ -127,7 +129,7 @@ jobs:
             rm -rf "$dir" "$out"
             mkdir -p "$dir"
             lock="$side/package-lock.json"
-            if [ -e "$side/npm-shrinkwrap.json" ] || [ -L "$side/npm-shrinkwrap.json" ]; then
+            if [ -s "$side/npm-shrinkwrap.json" ] || [ -L "$side/npm-shrinkwrap.json" ]; then
               lock="$side/npm-shrinkwrap.json"
             fi
             if [ "$INSTALLED" = "success" ] && [ -f "$lock" ] && [ ! -L "$lock" ]; then
@@ -148,16 +150,18 @@ jobs:
 
       # python3 -I: the script's own folder and the environment's Python
       # settings stay out of the import path. It uses the standard library
-      # only, and always exits 0.
+      # only, and always exits 0. If the runner has to stop it, the summary
+      # says there's no report, and the build still doesn't fail.
       - name: Compare the base and the pull request
         if: steps.ready.outputs.ready == 'true'
         env:
           CHANGED: ${{ steps.changed.outputs.changed }}
         run: |
           if [ "$CHANGED" = "true" ]; then
-            python3 -I base/.github/scripts/npm_dep_diff.py --base base --head head \
+            timeout 300 python3 -I base/.github/scripts/npm_dep_diff.py --base base --head head \
               --osv-base "$RUNNER_TEMP/osv-base.json" --osv-head "$RUNNER_TEMP/osv-head.json" \
-              --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md"
+              --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md" \
+              || echo "::warning::The comparison was stopped before it finished."
           else
             printf '### npm dependency changes\n\nThis pull request leaves the npm files as they are.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
           fi
