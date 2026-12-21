@@ -561,9 +561,26 @@ class HidingAChange(Case):
         packages = {"packages/web": {"extraneous": True}, "node_modules/web": {"resolved": "packages/web", "link": True}}
         side = {"packages": packages}
         self.assertEqual(diff.left_behind(side, side), set())
+        packages["node_modules/web"]["resolved"] = "./packages/web"
+        self.assertEqual(diff.left_behind(side, side), set())
         self.assertEqual(diff.left_behind(side, {"packages": {"packages/web": {"extraneous": True}}}), {"packages/web"})
         # One that asks for something else isn't what npm left behind.
         self.assertEqual(removed(extraneous=True, dependencies={"accepts": "^3.0.0"}), odd)
+
+    def test_a_package_named_like_a_removed_workspace(self):
+        evil = "https://evil.example/accepts-1.3.8.tgz"
+        for linked in (True, False):  # removed by this pull request, or left behind before it
+            with self.subTest(linked=linked):
+                self.setUp()
+                base, head = tree(), tree(dict(DIRECT, web="^1.0.0"))
+                base["package-lock.json"]["packages"]["web"] = {"version": "1.0.0", "extraneous": not linked}
+                if linked:
+                    base["package-lock.json"]["packages"]["node_modules/web"] = {"resolved": "web", "link": True}
+                head["package-lock.json"]["packages"].update({"web": {"version": "1.0.0", "extraneous": True},
+                                                              "node_modules/web": pkg("web", "1.0.0", {"accepts": evil})})
+                report, _ = self.compare(base, head)
+                self.assertEqual([f["detail"] for f in self.of(report, "NPM-GIT-OR-URL")],
+                                 ["web asks for it from a URL: " + evil])
 
     def test_a_workspace_inside_another_ones_folder(self):
         packages = {"": {}, "packages/a": {}, "packages/a/lib/b": {"dependencies": {"x": "^1.0.0"}},

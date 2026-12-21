@@ -18,6 +18,7 @@ Standard library only, so a project copies this one file.
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import unicodedata
@@ -723,9 +724,10 @@ UNLINKED = "nothing in the lockfile links to {}"
 def left_behind(base, head):
     """The folders of removed workspaces. npm before version 12 keeps their entries, marked extraneous. One that asks
     for anything the base's entry didn't isn't taken for one."""
-    old, linked = base["packages"] or {}, set(links(head["packages"]).values())
+    old, linked = base["packages"] or {}, {posixpath.normpath(to) for to in links(head["packages"]).values()}
     return {path for path, entry in head["packages"].items() if path and installed_name(path) is None
-            and entry.get("extraneous") is True and path not in linked and path in old and declared(entry) == declared(old[path])}
+            and entry.get("extraneous") is True and path not in linked
+            and path in old and declared(entry) == declared(old[path])}
 
 
 def problems(packages, steps):
@@ -775,8 +777,9 @@ def compare_entries(base, head, via, findings):
         if (path, template, value) in old:
             continue
         if template == UNLINKED and path in removed:
-            findings.add("NPM-LINK", path, "nothing links to this local folder any more, and npm before version 12 "
-                         "leaves its entry behind")
+            findings.add("NPM-LINK", path, "the lockfile doesn't link to this local folder any more. npm before version "
+                         "12 leaves the entry of a removed workspace behind. If it's still a workspace, npm installs what it "
+                         "needs")
         else:
             name = installed_name(path) or path or head["lock_name"]
             findings.add("NPM-SOURCE-UNEXPECTED", name, "its lockfile entry isn't one npm writes: " + template,
@@ -797,12 +800,13 @@ def satisfied(copy, needed, spec):
     return bool(TAG.match(spec) and HTTP.match(text_field(copy, "resolved"))) if fit is None else fit
 
 
-def unmet_needs(packages, steps):
+def unmet_needs(packages, steps, skip=()):
     """[(who needs it, its name, the spec, what the lockfile has)] for each dependency npm would fetch, or that isn't
-    from a registry, the project's own first. It yields as it goes, so running out of steps keeps what was found."""
+    from a registry, the project's own first, leaving out the paths in `skip`. It yields as it goes, so running out of
+    steps keeps what was found."""
     for path in sorted(packages, key=lambda path: (installed_name(path) is not None, path)):
         entry, name = packages[path], installed_name(path)
-        if name is None and path.startswith("../"):
+        if path in skip or name is None and path.startswith("../"):
             continue  # a folder outside the project: npm lists what it needs and doesn't install it
         who = name + " " + text_field(entry, "version") if name else path or "the project"
         # What an installed package bundles comes in its own tarball, so npm doesn't look for it.
@@ -839,10 +843,10 @@ def compare_needs(base, head, findings):
     if not compared(base, head):
         return
 
-    def collect(tree):
+    def collect(tree, skip=()):
         found = set()
         try:
-            for need in unmet_needs(tree["packages"] or {}, Steps()):
+            for need in unmet_needs(tree["packages"] or {}, Steps(), skip):
                 found.add(need)
         except TooMuch:
             label = tree["side"] + "/" + tree["lock_name"]
@@ -850,11 +854,9 @@ def compare_needs(base, head, findings):
         return found
 
     # What compare_specs reports from package.json isn't said again.
-    said, removed = new_specs(base, head), left_behind(base, head)
+    said = new_specs(base, head)
     grouped = {}
-    for who, needed, spec, has in collect(head) - collect(base):
-        if who in removed:
-            continue
+    for who, needed, spec, has in collect(head, left_behind(base, head)) - collect(base):
         if has and who == "the project" and spec_taken_from(spec) and (needed, spec) in said:
             continue
         grouped.setdefault((needed, spec, has or ""), []).append(who)
