@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: Fixed findings aren't reversals
+
+The loop's reviewer, from round 2 on, is now told that a finding the build has since fixed isn't a reversal and doesn't go on its `REVERSES:` line: only an earlier finding the review now judges was wrong goes there. A review that listed its round 1 findings paired with the build's fixes had stopped an issue whose one real finding was an ordinary fix. The wording is in `previous_review()` in [`scripts/loop.py`](scripts/loop.py). How the loop reads the line and blocks on it is unchanged.
+
+**Needs:** 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue; 2026-12-04: Reviewer flags a self-contradicting plan
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-20: Workflow updates name facet values off this factory's list
 
 When an update's `workflow.json` is in `merge`, [`scripts/workflow_updates.py`](scripts/workflow_updates.py) `plan` now prints one line to stderr for each facet whose value in the source's `workflow.json` isn't on this factory's list, `<--dir>/facets.json`. Each line names the source's value and the installed copy's own, and says to keep the installed copy's value when merging `workflow.json` by hand. A value on the list gets no line. With no list it can read, it prints one `facets can't be checked` line instead. Its stdout JSON and exit code are unchanged, and `apply` still changes only `source.commit`. [`skills/blueprint-workflow/SKILL.md`](skills/blueprint-workflow/SKILL.md) asks a twelfth question, last: the workflow's `function` and optional `process` facets, and whether its approved output goes on to another workflow (`next`, with `on_handoff` on the receiver). The answers go in the blueprint's body, so its frontmatter keeps its 22 keys. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) sets `facets` from the list and asks about `next`, which names only a workflow already in [`workflows/`](workflows/). A new manifest test shows the workflows pack already places `supplier-setup` and its blueprint.

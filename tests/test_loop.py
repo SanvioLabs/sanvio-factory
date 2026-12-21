@@ -765,6 +765,29 @@ class TestPureParts(unittest.TestCase):
         self.assertIn("## Review\n\nLooks right.\n\n## Reversed in review\n\nThe reviewer's review of round 2 "
                       "contradicts its review of round 1. Round 1 said:\n\n> a\n\nRound 2 says:\n\n> b\n\n", body)
 
+    # -- a fixed finding is not a reversal (#1103) --------------------------
+
+    REVERSES_FIXED = ("A finding the build has since fixed is not a reversal and doesn't go on the line: list only an "
+                      "earlier finding this review now judges was wrong.")
+
+    def test_a_review_prompt_says_a_fixed_finding_reverses_nothing(self):
+        prompt = loop.review_prompt("Plan.", "+x", "ok", 0, previous="X")
+        self.assertIn(self.REVERSES_FIXED, prompt)
+        self.assertLess(prompt.index(self.REVERSES_ASK), prompt.index(self.REVERSES_FIXED))
+        self.assertLess(prompt.index(self.REVERSES_FIXED), prompt.index("Put it just below the CONFLICT line"))
+
+    def test_the_fixed_finding_wording_never_reaches_a_prompt_without_a_previous_review_or_the_build_reverses(self):
+        self.assertNotIn(self.REVERSES_FIXED, loop.review_prompt("Plan.", "+x", "ok", 0, previous=""))
+        self.assertNotIn(self.REVERSES_FIXED, loop.build_prompt(4, "Plan.", review="x\nREVERSES: none\nVERDICT: FIX"))
+
+    def test_a_real_contradiction_still_parses_as_reverses(self):
+        text = "REVERSES: feature.txt must hold done -> feature.txt must stay empty\nVERDICT: FIX"
+        self.assertEqual(loop.parse_reverses(text, True),
+                         ["feature.txt must hold done -> feature.txt must stay empty"])
+
+    def test_the_conflict_ask_is_untouched_by_the_reverses_wording(self):
+        self.assertIn(self.CONFLICT_ASK, loop.review_prompt("Plan.", "+x", "ok", 0, previous="X"))
+
     # -- a plan that contradicts itself (#899), the parts --------------------
 
     CONFLICT_ASK = ("On a line of its own just above the REASONS line, write CONFLICT: followed by any two statements "
