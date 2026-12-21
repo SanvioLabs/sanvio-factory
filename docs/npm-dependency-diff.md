@@ -72,19 +72,19 @@ finding is about.
 | Rule | Means |
 |---|---|
 | `NPM-OSV-NEW` | osv-scanner reports an advisory on the head lockfile that it doesn't report on the base, matched by package and by advisory ID or any alias. A `MAL-` advisory says "malicious-package advisory" |
+| `NPM-INPUT-ERROR` | Something that couldn't be read as npm would read it: invalid JSON, a symlink (never followed), a missing osv-scanner output because the scan failed, a key written twice, or a lockfile too large to check in full. What needed it is skipped or can't be trusted, and the finding says which file it was |
+| `NPM-LOCK-UNSUPPORTED` | A lockfile that isn't `lockfileVersion` 2 or 3. Its packages aren't compared rather than guessed at. `npm install --lockfile-version 3` rewrites one, unless it's version 4, which npm 12 needs for a project with patches or package extensions |
 | `NPM-SOURCE-UNEXPECTED` | A new or changed lockfile entry whose URL isn't the tarball of the package and version it's listed as, is on a registry nobody approved, or is spelled so that tools can read it differently (a backslash, a `..`, a character that isn't ASCII). Also an entry npm wouldn't have written: a key it doesn't use (`_resolved`, `Version`), a version that isn't one, a path or a name that isn't a package's |
-| `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't already take from the same place |
+| `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't already take from the same place. Also an installed package that now asks for one of its own dependencies from git or a URL |
 | `NPM-SOURCE-CHANGED` | A package on the same version whose resolved URL changed or went away, or one moved to another version and to another registry |
 | `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away |
 | `NPM-ALIAS` | A package now installed under another package's name, with the real one's name (`"lodash": "npm:other@1"`) |
 | `NPM-LINK` | A name that now links to a local folder, or to another one than before. A new workspace is one too |
 | `NPM-REGISTRY-CONFIG` | A setting added, removed, changed or reordered in `.npmrc`, a registry changed in `publishConfig` in `package.json`, or the mirror list in `.npm-dep-diff.json` changed. An `.npmrc` value is never shown, since it can be a token, and a setting this check doesn't know is named by its line number |
 | `NPM-LOCKFILE-CHANGED` | npm now reads another lockfile, because `npm-shrinkwrap.json` came or went, or the lockfile was removed |
-| `NPM-LOCK-INCOMPLETE` | Something the project or a package newly needs that the lockfile has no copy of, or only a copy that doesn't fit the range. `npm ci` stops on some of these, and `npm install` fetches a package the lockfile never listed. A project that installs with `legacy-peer-deps` or `overrides` gets some that are expected |
+| `NPM-LOCK-INCOMPLETE` | Something the project or a package needs that the lockfile now has no copy of, or only a copy npm wouldn't accept for the range. `npm ci` stops on some of these, and `npm install` fetches a package the lockfile never listed. A project that installs with `legacy-peer-deps` or `overrides` gets some that are expected |
 | `NPM-MANIFEST-WITHOUT-LOCK` | A dependency's spec changed in `package.json`, and the lockfile's root entry doesn't match it or there's no lockfile to read |
 | `NPM-LOCK-WITHOUT-MANIFEST` | A dependency's spec changed in the lockfile's root entry (`packages[""]`) and not in `package.json`. A bump inside the range `package.json` allows is `NPM-VERSION`, not this |
-| `NPM-INPUT-ERROR` | Something that couldn't be read as npm would read it: invalid JSON, a symlink (never followed), a missing osv-scanner output because the scan failed, or a key written twice. What needed it is skipped or can't be trusted, and the finding says which file it was |
-| `NPM-LOCK-UNSUPPORTED` | A lockfile that isn't `lockfileVersion` 2 or 3. Its packages aren't compared rather than guessed at. `npm install --lockfile-version 3` rewrites one |
 | `NPM-ADDED` | A package name the head lockfile has and the base doesn't, with its versions |
 | `NPM-REMOVED` | A package name the base lockfile has and the head doesn't |
 | `NPM-VERSION` | A package whose set of installed versions changed |
@@ -167,13 +167,19 @@ as it is for npm, and `package-lock.json` otherwise.
 
 ## What it can't tell you
 
+**A quiet report isn't proof that a pull request is safe.** The check reads a
+lockfile the way npm does as closely as it can, and someone who builds one to
+deceive it may still find a difference. Read it beside the diff, and don't
+block or approve on it alone.
+
 - **A project inside the repo with a lockfile of its own** isn't read, and nor
   is a `.npmrc` anywhere but the root.
 - **A workspace's own `package.json`** isn't compared with the lockfile. What
   the lockfile says the workspace installs is, so a workspace change nobody
   ran `npm install` for isn't reported.
-- **`overrides` and `allowScripts` in `package.json`** aren't reported. When one
-  is all that changed, the summary says the files changed and to read the diff.
+- **`overrides`, `allowScripts` and `workspaces` in `package.json`** aren't
+  reported. When one is all that changed, the summary says the files changed
+  and to read the diff.
 - **npm 6 reads another part of the lockfile** (`dependencies`, not `packages`),
   which isn't compared.
 - **What's inside a local folder, a git repository or a tarball** isn't read.
@@ -214,6 +220,8 @@ that, on reading, wasn't a change anyone needed to look at.
 | Rule | Pull requests | Findings | False positives |
 |---|---|---|---|
 | `NPM-OSV-NEW` | | | |
+| `NPM-INPUT-ERROR` | | | |
+| `NPM-LOCK-UNSUPPORTED` | | | |
 | `NPM-SOURCE-UNEXPECTED` | | | |
 | `NPM-GIT-OR-URL` | | | |
 | `NPM-SOURCE-CHANGED` | | | |
@@ -225,8 +233,6 @@ that, on reading, wasn't a change anyone needed to look at.
 | `NPM-LOCK-INCOMPLETE` | | | |
 | `NPM-MANIFEST-WITHOUT-LOCK` | | | |
 | `NPM-LOCK-WITHOUT-MANIFEST` | | | |
-| `NPM-INPUT-ERROR` | | | |
-| `NPM-LOCK-UNSUPPORTED` | | | |
 | `NPM-ADDED` | | | |
 | `NPM-REMOVED` | | | |
 | `NPM-VERSION` | | | |

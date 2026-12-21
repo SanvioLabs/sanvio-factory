@@ -138,7 +138,7 @@ jobs:
                 cp base/osv-scanner.toml "$dir/osv-scanner.toml"
               fi
               rc=0
-              /tmp/osv-scanner scan source --format json -L "$dir/package-lock.json" > "$out" || rc=$?
+              timeout 120 /tmp/osv-scanner scan source --format json -L "$dir/package-lock.json" > "$out" || rc=$?
               if [ "$rc" -eq 128 ]; then
                 echo '{"results": []}' > "$out"
               elif [ "$rc" -gt 1 ]; then
