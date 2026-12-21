@@ -549,6 +549,10 @@ note = None
 {body}
 with open({log!r}, "a", encoding="utf-8") as log:
     log.write(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), note=note)) + "\\n")
+if {records!r}:  # as run-workflow's last step does, through workflow_runs.py record
+    os.makedirs({records!r}, exist_ok=True)
+    with open(os.path.join({records!r}, sys.argv[2].split()[1] + ".jsonl"), "a", encoding="utf-8") as runs:
+        runs.write(json.dumps(dict(run=str(os.getpid()), mode="schedule")) + "\\n")
 sys.exit({code})
 """
 # Run mid-run by the agent: whether the workflow's lock is held, and whether the firing is already recorded.
@@ -591,9 +595,11 @@ class DueTriggers(unittest.TestCase):
         self.log = self.root / "agent.log"
         self.fake()
 
-    def fake(self, body="", code=0):
+    def fake(self, body="", code=0, records=True):
         script = self.root / "agent.py"
-        script.write_text(FAKE_AGENT.format(body=body, log=str(self.log), code=code), encoding="utf-8")
+        script.write_text(FAKE_AGENT.format(
+            body=body, log=str(self.log), code=code,
+            records=str(self.state.with_name("workflow-runs")) if records else ""), encoding="utf-8")
         self.agent = [sys.executable, "-B", str(script)]
 
     def add(self, name, *triggers, **fields):
@@ -859,6 +865,19 @@ class DueTriggers(unittest.TestCase):
         self.assertIn("exited 3", out[0])
         self.assertIn("not tried again", out[0])
         self.assertEqual(self.due("07:05"), (0, [], []))
+
+    def test_due_says_a_run_that_left_no_record_failed_though_the_agent_exited_0(self):
+        """An agent refused a tool, with nobody there to allow it, stops, says so and still exits 0."""
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.due("07:00")  # an earlier run's record is no proof of this one
+        self.drop("terms", "b.pdf")
+        self.fake(records=False)
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("FAILED, the agent exited 0 but recorded no run", out[0])
+        self.assertIn('/run-workflow terms --as schedule', out[0])
+        self.assertEqual(self.due("07:10"), (0, [], []))
 
     def test_due_stops_an_agent_that_runs_past_the_timeout_and_records_the_firing(self):
         self.add("terms", {"inbox": "*.pdf"})

@@ -38,7 +38,9 @@ An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
 earlier run took that file, by name, size and modified time; one run takes every
 such file. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
 `-p "/run-workflow <name> --as schedule"` from the harness root, stopped after
-30 minutes, its output discarded. A run that fails isn't tried again. While one
+30 minutes, its output discarded. It counts as a run only if it leaves a new
+record in local-data/workflow-runs/, as run-workflow's last step does: an agent
+that was refused a tool exits 0 too. A run that fails isn't tried again. While one
 is in progress for a workflow, `due` starts no other for it and says so. It
 skips a workflow whose manifest check_workflow.py refuses, or whose state it
 can't read, with a line on stderr, and still exits 0. It exits 1 when an agent
@@ -545,7 +547,7 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                     say("would start {}: {}".format(name, label))
                 else:
                     try:
-                        how = run_agent(agent, name, timeout)
+                        how = run_agent(agent, name, timeout, state_folder.with_name("workflow-runs"))
                     except OSError as err:
                         say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
                             name, label, err), sys.stderr)
@@ -565,9 +567,11 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             handle.close()
 
 
-def run_agent(agent, name, timeout):
-    """Run the workflow as run-workflow does on a schedule, and return how the agent ended. OSError when it can't
-    be started. What it prints is discarded: it could put an input's text in cron's log."""
+def run_agent(agent, name, timeout, records):
+    """Run the workflow as run-workflow does on a schedule, and return how it ended: a run that left no new line
+    in its records failed, whatever the agent's exit code. OSError when the agent can't be started. What it
+    prints is discarded: it could put an input's text in cron's log."""
+    before = recorded(records, name)
     try:
         done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule".format(name)], cwd=str(ROOT),
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -576,7 +580,19 @@ def run_agent(agent, name, timeout):
         return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
     if done.returncode:
         return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
-    return "the agent exited 0"
+    if not recorded(records, name) - before:
+        return ("FAILED, the agent exited 0 but recorded no run, most often because it was refused a tool it needs, "
+                "and this run is not tried again. To see why, run it by hand: "
+                "claude -p \"/run-workflow {} --as schedule\"".format(name))
+    return "the agent exited 0 and recorded the run"
+
+
+def recorded(records, name):
+    """The lines workflow_runs.py has recorded for the workflow, as a set of bytes, empty when there's no file."""
+    try:
+        return set((records / (name + ".jsonl")).read_bytes().splitlines())
+    except FileNotFoundError:
+        return set()
 
 
 def main(argv):
