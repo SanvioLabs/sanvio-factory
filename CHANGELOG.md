@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: One command starts every due workflow run
+
+`python3 scripts/workflows.py due` starts one run for each due entry in a workflow's `triggers`, through `/run-workflow <name> --as schedule`, and prints a line saying what it started and how the agent exited. A schedule is due once its time has passed since it last fired. The first `due` to see a schedule only records it, and a machine that was off for several times starts one run. An inbox glob is due when a matching file is one no earlier run took, so files already in the inbox are due the first time. It starts nothing for a workflow whose last triggered run is still going, and doesn't try a failed run again. `--dry-run` prints what would start. It keeps each workflow's last firings and the names of the files taken in `local-data/workflow-triggers/`, which git ignores. Nothing prunes them, and deleting a workflow's `.json` there makes every matching file still in its inbox due again.
+
+**Needs:** 2026-12-21: Declared triggers checked
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want triggers to start runs. Then run `python3 scripts/workflows.py due` from the factory root every few minutes, from one cron or launchd entry. Set `SANVIO_WORKFLOW_AGENT` to the agent's full path if cron can't find `claude`, and check that this machine's Claude Code settings allow what the workflow needs, since nobody is there to answer a permission question. Taking the entry out stops it.
+
 ## 2026-12-21: Declared triggers checked
 
 [`scripts/check_workflow.py`](scripts/check_workflow.py) now reads an optional `triggers` list in `workflow.json`, each entry a `schedule` or an `inbox` glob, and refuses a malformed entry, `triggers` on a workflow whose `runs` doesn't list `schedule`, and `triggers` on one whose `restricted_data` isn't `none`. Nothing starts a run from `triggers` yet.

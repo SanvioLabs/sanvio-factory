@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""List the workflows in workflows/, and show one that may run in a given mode.
+"""List the workflows in workflows/, show one that may run in a given mode, and start the runs that are due.
 
     python3 scripts/workflows.py list [--dir D] [--facet NAME=VALUE ...]
     python3 scripts/workflows.py show <name> [--dir D] [--as chat|loop|schedule]
     python3 scripts/workflows.py chain <name> [--dir D]
+    python3 scripts/workflows.py due [--dir D] [--dry-run]
 
 `list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
 runs and its facets, as name=value pairs joined by commas (empty when it has
@@ -27,19 +28,43 @@ leads to it, the workflow itself, and every workflow its `next` leads to, in
 the order the work passes, ties by name, and the steps that order can't place,
 a loop and what follows it, last by name.
 A `next` name that isn't a workflow in D is left out, and the check names it.
-`chain` exits 1 as `show` does when there's no workflow by that name. No
-command writes a file. Standard library only, Python 3.9+.
+`chain` exits 1 as `show` does when there's no workflow by that name.
+
+`due` is for one cron or launchd entry. It starts one run for each entry of a
+workflow's `triggers` that's due, one at a time, and prints a line for each. A
+`schedule` is due when its most recent time, in this machine's local time, is
+after it last fired; the first `due` to see one records now and starts nothing.
+An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
+earlier run took that file, by name, size and modified time; one run takes every
+such file. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
+`-p "/run-workflow <name> --as schedule"` from the harness root, stopped after
+30 minutes, its output discarded. A run that fails isn't tried again. While one
+is in progress for a workflow, `due` starts no other for it and says so. It
+skips a workflow whose manifest check_workflow.py refuses, or whose state it
+can't read, with a line on stderr, and still exits 0. It exits 1 when an agent
+couldn't start, an inbox couldn't be listed, or a lock or state file couldn't be
+opened or written. `--dry-run` prints what it would start.
+
+Only `due` writes files: each workflow's lock and what its triggers last fired
+for, in local-data/workflow-triggers/. Standard library and
+scripts/check_workflow.py only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TRIGGER_STATE = ROOT / "local-data" / "workflow-triggers"
+RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafting agent gets
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
@@ -371,8 +396,192 @@ def chain(where, name):
     return 0
 
 
+class InProgress(Exception):
+    """A live process holds the workflow's lock."""
+
+
+def lock_file(path):
+    """The open file at path, locked for this process until it's closed, or InProgress, at once, while another
+    process holds it. The OS lets the lock go when its process ends, however it ends, so there's no pid to read
+    and nothing stale to clear; the file itself stays. As FileLock in scripts/loop.py, which an install of the
+    workflows alone doesn't have."""
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        fcntl = None
+        import msvcrt
+    handle = open(path, "a", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            handle.seek(0)  # the lock covers one byte from here
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):  # held: flock raises the first, msvcrt the second
+        handle.close()
+        raise InProgress()
+    except OSError:
+        handle.close()
+        raise
+    return handle
+
+
+def latest_time(schedule, now):
+    """The schedule's most recent time at or before now, for one of the forms check_workflow.py allows."""
+    days, clock = schedule.split(" ")
+    hour, minute = clock.split(":")
+    if days == "hourly":
+        latest = now.replace(minute=int(minute), second=0, microsecond=0)
+        return latest if latest <= now else latest - timedelta(hours=1)
+    on = {"daily": WEEK, "weekdays": WEEK[:5]}.get(days) or days.split(",")
+    # Seven days back, not six: on a Monday before its time, a mon schedule's latest is last Monday's.
+    times = (datetime.combine(now.date() - timedelta(days=back), time(int(hour), int(minute))) for back in range(8))
+    return next(at for at in times if at <= now and WEEK[at.weekday()] in on)
+
+
+def new_files(inputs, glob, taken):
+    """The files in the inputs folder that match the glob and aren't in taken, as a set of (name, size, modified
+    time in nanoseconds). As in a shell, case counts, and a dot-file matches only a glob that starts with a dot."""
+    found = set()
+    for path in inputs.iterdir():
+        if not fnmatch.fnmatchcase(path.name, glob) or (path.name.startswith(".") and not glob.startswith(".")):
+            continue
+        try:
+            if path.is_file():
+                stat = path.stat()
+                found.add((path.name, stat.st_size, stat.st_mtime_ns))
+        except FileNotFoundError:
+            pass  # gone since the folder was listed
+    return found - taken
+
+
+def read_state(path):
+    """(state, None), or (None, why it can't be used). state is {"fired": {trigger: when it last fired}, "taken":
+    {(name, size, modified time)}}, empty only when there's no file: reading a bad one as empty would run every
+    old input again."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"fired": {}, "taken": set()}, None
+    except (OSError, ValueError) as err:
+        return None, "{} can't be read: {}".format(path, err)
+    try:
+        fired = {trigger: datetime.fromisoformat(when) for trigger, when in data["fired"].items()}
+        taken = {(name, size, modified) for name, size, modified in data["taken"]}
+        sound = (isinstance(data["taken"], list) and all(when.tzinfo is None for when in fired.values())
+                 and all(isinstance(name, str) and isinstance(size, int) and isinstance(modified, int)
+                         for name, size, modified in taken))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        sound = False
+    if not sound:
+        return None, "{} isn't a record of what its triggers last fired for".format(path)
+    return {"fired": fired, "taken": taken}, None
+
+
+def save_state(path, state):
+    """Replace the workflow's state in one step, so a reader never sees half a file. Only under its lock."""
+    data = {"fired": {trigger: when.isoformat() for trigger, when in state["fired"].items()},
+            "taken": sorted(state["taken"])}
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def say(text, out=None):
+    """Print text as one line, at once: a cron log is read while a later run is still going."""
+    print(" ".join(text.split()), file=out or sys.stdout, flush=True)
+
+
+def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
+    """Start one run for each due trigger of each workflow in where, one at a time, and return the exit code.
+    agent is the command that takes -p and a prompt, and clock() gives the local time, with no time zone. One
+    workflow's problem never stops the next."""
+    import check_workflow  # here, because check_workflow.py imports this file
+    ok = True
+    for path in sorted(p for p in where.glob("*/workflow.json") if p.is_file()):
+        folder = path.parent
+        try:
+            manifest, problem = read_manifest(path)
+            problems = [problem] if problem else check_workflow.check_manifest(folder, manifest)
+            if problems:
+                say("skipped {}: {}".format(folder.name, "; ".join(problems)), sys.stderr)
+            elif manifest.get("triggers"):
+                ok = due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run) and ok
+        except InProgress:
+            say("{}: a run is in progress, so nothing was started".format(folder.name))
+        except OSError as err:
+            say("stopped at {}: {}".format(folder.name, err), sys.stderr)
+            ok = False
+    return 0 if ok else 1
+
+
+def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
+    """due for one workflow, holding its lock throughout: False when an agent couldn't be started. The state is
+    read only under the lock, so what another `due` has just fired isn't fired again."""
+    name = folder.name
+    lock, state_path = state_folder / (name + ".lock"), state_folder / (name + ".json")
+    if not dry_run:
+        state_folder.mkdir(parents=True, exist_ok=True)
+    handle = None if dry_run and not lock.exists() else lock_file(lock)  # a dry run creates no lock
+    try:
+        state, problem = read_state(state_path)
+        if problem:
+            say("skipped {}: {}".format(name, problem), sys.stderr)
+            return True
+        now, ok = clock(), True  # recorded as the firing's time, so a time that passes during a run still fires
+        for trigger in manifest["triggers"]:
+            (kind, value), = trigger.items()
+            label = "{} {}".format(kind, value)
+            files, how = set(), None
+            if kind == "inbox":
+                # Listed before the run starts, so a file that lands during it is still new to the next one.
+                files = new_files(folder / manifest["inputs"], value, state["taken"])
+                if not files:
+                    continue
+            elif label in state["fired"] and latest_time(value, now) <= state["fired"][label]:
+                continue
+            if kind == "inbox" or label in state["fired"]:  # else a schedule's first sighting, only recorded
+                if dry_run:
+                    say("would start {}: {}".format(name, label))
+                else:
+                    try:
+                        how = run_agent(agent, name, timeout)
+                    except OSError as err:
+                        say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
+                            name, label, err), sys.stderr)
+                        ok = False
+                        continue
+            state["fired"][label] = now
+            state["taken"] |= files
+            try:
+                if not dry_run:
+                    save_state(state_path, state)
+            finally:
+                if how:
+                    say("started {}: {}: {}".format(name, label, how))
+        return ok
+    finally:
+        if handle is not None:
+            handle.close()
+
+
+def run_agent(agent, name, timeout):
+    """Run the workflow as run-workflow does on a schedule, and return how the agent ended. OSError when it can't
+    be started. What it prints is discarded: it could put an input's text in cron's log."""
+    try:
+        done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule".format(name)], cwd=str(ROOT),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
+    if done.returncode:
+        return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
+    return "the agent exited 0"
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(description="List the workflows, or show one that may run in a given mode.")
+    parser = argparse.ArgumentParser(description="List the workflows, show one that may run in a given mode, or "
+                                                 "start the runs that are due.")
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets")
     listing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
@@ -385,8 +594,16 @@ def main(argv):
     chaining = commands.add_parser("chain", help="the chain through a workflow: name, owner, approves, runs")
     chaining.add_argument("name")
     chaining.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    starting = commands.add_parser("due", help="start every run a workflow's triggers make due, from cron or launchd")
+    starting.add_argument("--dir", default=str(ROOT / "workflows"),
+                          help="the folder of workflows; the agent it starts always looks in workflows/, so use "
+                               "another folder only with --dry-run")
+    starting.add_argument("--dry-run", action="store_true", help="print what would start, and start and record nothing")
     args = parser.parse_args(argv)
     where = Path(args.dir).resolve()
+    if args.command == "due":
+        return due(where, TRIGGER_STATE, [os.environ.get("SANVIO_WORKFLOW_AGENT", "claude")], datetime.now,
+                   dry_run=args.dry_run)
     if args.command == "list":
         return list_workflows(where, args.facet)
     if args.command == "chain":
