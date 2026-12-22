@@ -1,0 +1,10 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "express": "^4.19.0",
+    "left-pad": "github:someone/left-pad#v1.3.0",
+    "lodash": "^4.17.20"
+  }
+}
