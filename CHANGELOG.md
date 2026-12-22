@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: A test run stopped at test_timeout blocks the issue
+
+When [`scripts/loop.py`](scripts/loop.py) stopped `test_command` at `test_timeout`, it counted that the same as tests that failed. After the tester's run it committed the tests and started a build, and in VALIDATE it sent the round to the reviewer and then to another build. The saved output was only the line `timed out after 1800s`. Now a run the loop stops at its deadline blocks the issue once. After the tester's run, its tests are dropped through the usual rejection, and in VALIDATE the block comes before the review. The reason names the step, the limit in seconds and the file in `.loop/issue-N/` that keeps what the run printed before the deadline. The output itself stays off the issue. A command that exits 124 by itself still counts as failed tests, and a held command whose session couldn't be confirmed empty still fails with its own 125.
+
+**Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-29: A held command fails when its session can't be confirmed empty
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
+
 ## 2026-12-21: A check that shows whether a pull request went through the review
 
 When a person runs the review-pr skill on a branch and it finishes, it can now leave a receipt: a commit status on the commit it read. [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py) posts one, which the skill does only after a yes, and refuses when the review stopped early, didn't read every changed file, or was of another commit or repo. [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), a workflow to copy into a project, looks for a receipt on a pull request's head commit and posts a `review receipt` check: passed with one, neutral without. It blocks nothing unless the project sets `REVIEW_RECEIPT_REQUIRED`. A later push has no receipt until it's reviewed again. [`docs/review-receipt.md`](docs/review-receipt.md) has the setup and what a receipt proves: that a review finished on that commit, not that its findings were fixed.
