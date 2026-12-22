@@ -52,6 +52,30 @@ Files: [`scripts/workflows.py`](scripts/workflows.py), [`tests/test_workflows_sc
 
 **Do:** if a script of yours reads `list`'s last column as the facets, read the fifth instead. If you install this version of `supplier-setup` where `due` is scheduled, each review `supplier-terms` hands on starts a run unattended, so answer no when the hand-off asks whether to run it now.
 
+## 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) and [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) compare a pull
+request's `package.json`, `.npmrc` and lockfile (`npm-shrinkwrap.json` or
+`package-lock.json`, whichever npm would read) with the base's. The check lists
+each package added, removed or bumped, with the direct dependency behind each
+indirect one. It also lists OSV advisories the pull request introduced (`MAL-`
+ones included), packages whose source, registry or integrity hash changed,
+packages whose tarball isn't what their name says, dependencies the lockfile
+has no copy of, aliases, local links, git and tarball dependencies, registry setting changes,
+`overrides` changes, and `package.json` and lockfile changes that don't match. Each finding carries a fixed rule ID in a
+versioned JSON report, kept as an artifact, and a summary goes on the pull
+request as one comment. It runs nothing from the pull request and fetches
+nothing it names, and no finding fails the build.
+[`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the setup, approved mirrors,
+what the check can't tell you, and a table for the replay against recent pull
+requests.
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/README.md`](examples/ci/README.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/fixtures/npm_dep_diff/`](tests/fixtures/npm_dep_diff/), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To use it in a project, copy the script and the workflow into it, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
+
 ## 2026-12-21: One command starts every due workflow run
 
 `python3 scripts/workflows.py due` starts one run for each due entry in a workflow's `triggers`, through `/run-workflow <name> --as schedule`, and prints a line saying what it started and how it ended. A run that left no record in `local-data/workflow-runs/` is reported as failed even when the agent exited 0, which is what an agent refused a tool does. A schedule is due once its time has passed since it last fired. The first `due` to see a schedule only records it, and a machine that was off for several times starts one run. An inbox glob is due when a matching file is one no earlier run took, so files already in the inbox are due the first time. It starts nothing for a workflow whose last triggered run is still going, and doesn't try a failed run again. `--dry-run` prints what would start. It keeps each workflow's last firings and the names of the files taken in `local-data/workflow-triggers/`, which git ignores. Nothing prunes them, and deleting a workflow's `.json` there makes every matching file still in its inbox due again.
