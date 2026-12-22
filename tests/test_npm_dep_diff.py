@@ -747,8 +747,8 @@ class HidingAChange(Case):
                                  [])
 
     def test_the_npmrc_text_reaches_the_script_with_its_own_line_ends(self):
-        head = "registry=https://evil.example/\n; x\u2028registry=" + NPM + "/\n"
-        (self.dir / "x").write_text(head, encoding="utf-8")
+        head = "registry=https://evil.example/\n; x\u2028registry=" + NPM + "/\n; y\r\n"
+        (self.dir / "x").write_bytes(head.encode("utf-8"))  # as text, Windows would change the line ends
         self.assertEqual(diff.read_text(str(self.dir), "x", "x", diff.Findings()), ("ok", head))
 
     def test_a_registry_setting_put_back_under_a_section_or_in_another_order(self):
