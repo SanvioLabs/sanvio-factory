@@ -5,8 +5,11 @@ It reads package.json, .npmrc and the lockfile npm would use (npm-shrinkwrap.jso
 or else package-lock.json) from a base tree and a head tree, as data, and the
 JSON osv-scanner wrote for each lockfile. It writes the findings as JSON, and a
 short markdown summary for the pull request. It never installs, builds or runs
-anything from either tree, fetches nothing, and always exits 0: it reports, and
-a person decides.
+anything from either tree, and always exits 0: it reports, and a person decides.
+
+The one thing it fetches is each package the pull request adds or bumps, and the
+version it replaces, to read their install scripts. It reads them in memory, as
+data, and only from a registry the base's .npm-dep-diff.json lists.
 
     python3 npm_dep_diff.py --base base --head head \\
         --osv-base osv-base.json --osv-head osv-head.json \\
@@ -16,12 +19,20 @@ docs/npm-dependency-diff.md in Sanvio Factory has the rules and the setup.
 Standard library only, so a project copies this one file.
 """
 import argparse
+import base64
+import gzip
+import hashlib
+import io
 import json
 import os
 import posixpath
 import re
 import sys
+import threading
+import time
 import unicodedata
+import urllib.error
+import urllib.request
 
 FORMAT_VERSION = 1
 NPMRC = ".npmrc"
@@ -41,6 +52,7 @@ RULES = (
     "NPM-GIT-OR-URL",
     "NPM-SOURCE-CHANGED",
     "NPM-INTEGRITY-CHANGED",
+    "NPM-INSTALL-SCRIPT",
     "NPM-ALIAS",
     "NPM-LINK",
     "NPM-REGISTRY-CONFIG",
@@ -56,7 +68,20 @@ SUMMARY_LIMIT = 50
 SUMMARY_BYTES = 55000  # GitHub refuses a comment over 65,536 characters, and the last one would stay up
 CUT = 200
 VIA_SHOWN = 5
+DEEPEST = 100  # folders of node_modules inside each other
 STEPS = 2000000  # the most work spent tracing who needs what, so a huge lockfile can't stall the job
+# What npm runs when it installs a package.
+INSTALL_SCRIPTS = ("preinstall", "install", "postinstall")
+MB = 1024 * 1024
+DOWNLOAD_LIMIT = 50 * MB
+UNPACKED_LIMIT = 300 * MB
+MANIFEST_LIMIT = MB
+SCRIPT_LIMIT = 64 * 1024  # characters in one script
+SHOWN_LIMIT = 8 * MB  # characters of script in all the findings, so a package listed under many names can't fill memory
+SOCKET_SECONDS = 10
+# For all the packages together, unpacking included. The workflow stops the script at 300 seconds, and the whole
+# report would go with it.
+SCRIPT_SECONDS = 120
 
 URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", re.S)
 HOST_PORT = re.compile(r"^(\[[^\]]*\]|[^:]*)(?::([0-9]{0,5}))?$")
@@ -75,6 +100,12 @@ GITHUB_SHORTHAND = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
 USERINFO = re.compile(r"(:/+|//)[^/\\?#\s]*@")
 BARE_USERINFO = re.compile(r"^(?!npm:|workspace:)[^\s/@:]+:[^\s/@]+@")
 QUERY_VALUE = re.compile(r"([?&][^=?&#\s]*=)[^&#\s]+")
+# In an install script's text, only these are left out, and each is marked: a reader has to see every command. A match
+# stops at whatever a shell reads as more than part of a word, so nothing that runs can be taken for a login or a value.
+# That includes a &, which ends a command unless it's quoted, so a query's values after the first are shown.
+SCRIPT_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,20}://[A-Za-z0-9._~%/?#@:=+,!*-]+")
+SCRIPT_LOGIN = re.compile(r"(://)[A-Za-z0-9._~%:=+,!*-]+@")
+SCRIPT_VALUE = re.compile(r"(\?[^=?#]*=)[^#]+")
 # The keys at a lockfile's top level that decide what's installed or scanned.
 LOCK_KEYS = frozenset(("lockfileVersion", "packages", "dependencies", "name", "version"))
 FOLDED_LOCK_KEYS = frozenset(key.casefold() for key in LOCK_KEYS)
@@ -114,8 +145,24 @@ def redact(text):
     return QUERY_VALUE.sub(r"\1...", BARE_USERINFO.sub("", USERINFO.sub(r"\1", text)))
 
 
+class ScriptText(str):
+    """An install script's text, to be shown by redact_script."""
+
+
+def redact_script(text):
+    def hide(url):
+        return SCRIPT_VALUE.sub(r"\1[value hidden]", SCRIPT_LOGIN.sub(r"\1[login hidden]@", url.group()))
+    return SCRIPT_URL.sub(hide, text)
+
+
+def shown_value(value):
+    return redact_script(value) if isinstance(value, ScriptText) else redact(str(value))
+
+
 class Findings:
-    """The findings, each kept with its template and values so the summary can escape the values alone."""
+    """The findings, each kept with its template and values so the summary can escape the values alone, and with why
+    it's unknown, if it is and that's all it says: [(whether it's from somewhere this check asks, template, values),
+    ...]."""
 
     def __init__(self):
         self.items = []
@@ -123,15 +170,30 @@ class Findings:
 
     def add(self, rule, package, template, *values, **kwargs):
         assert rule in RULES, rule
-        values = tuple(redact(str(v)) for v in values)
+        values = tuple(shown_value(v) for v in values)
         item = {"rule": rule, "package": redact(str(package)), "detail": template.format(*values)}
         via = kwargs.get("via")
         if via:
             item["via"] = sorted(redact(v) for v in via)
-        self.items.append((item, template, values))
+        if "status" in kwargs:
+            item["status"], item["script"] = kwargs["status"], kwargs.get("script")
+            for side in ("before", "after"):
+                text = kwargs.get(side)
+                item[side] = None if text is None else redact_script(text)
+        reasons = tuple((asked, why, tuple(shown_value(v) for v in rest))
+                        for asked, why, rest in kwargs.get("reasons", ()))
+        self.items.append((item, template, values, reasons))
 
     def ordered(self):
-        return sorted(self.items, key=lambda i: (RULES.index(i[0]["rule"]), i[0]["package"], i[0]["detail"]))
+        """By rule, and what was found before what couldn't be read. A package from somewhere this check doesn't ask,
+        such as a registry nobody listed, comes after every other finding but the plain list of what was added, removed
+        and bumped, so those can't push a finding out of the summary."""
+        def place(kept):
+            item, _template, _values, reasons = kept
+            never_asked = bool(reasons) and not any(asked for asked, _why, _rest in reasons)
+            rule = RULES.index("NPM-ADDED") - 0.5 if never_asked else RULES.index(item["rule"])
+            return rule, bool(reasons), item["package"], item["detail"]
+        return sorted(self.items, key=place)
 
 
 # Reading the trees, as data.
@@ -622,6 +684,422 @@ def advisories(path, label, findings):
     return found
 
 
+# Published packages, read as data in memory. Nothing is unpacked to disk, installed or run.
+
+class Unread(Exception):
+    """Why a package's install scripts can't be known: a template and its values, as Findings.add takes them."""
+
+
+class NotAsked(Unread):
+    """The same, for a package from somewhere this check doesn't ask."""
+
+
+def in_time(deadline):
+    if time.monotonic() >= deadline:
+        raise Unread("the {} seconds this check has for reading packages ran out", SCRIPT_SECONDS)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: it could lead to a host nobody approved."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def download(url, deadline):
+    """The bytes at this URL. The socket's timeout starts again at each byte, so a registry that trickles them could
+    outlast the deadline: the thread it's read in is left behind when that comes."""
+    came = []
+
+    def fetch():
+        try:
+            came.append((download_all(url, deadline), None))
+        except Unread as error:
+            came.append((None, error))
+
+    in_time(deadline)
+    thread = threading.Thread(target=fetch, daemon=True)
+    thread.start()
+    thread.join(max(0, deadline - time.monotonic()))
+    if not came:
+        in_time(deadline)
+        raise Unread("its download failed")
+    data, error = came[0]
+    if error:
+        raise error
+    return data
+
+
+def download_all(url, deadline):
+    """The bytes at this URL, sent for with no login. Raises Unread when there are too many or they don't all come."""
+    too_large = Unread("its download is over {} MB", DOWNLOAD_LIMIT // MB)
+    request = urllib.request.Request(url, headers={"User-Agent": "npm_dep_diff"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=SOCKET_SECONDS) as response:
+            expected, data = response.length, bytearray()
+            if expected is not None and expected > DOWNLOAD_LIMIT:
+                raise too_large
+            while expected is None or len(data) < expected:
+                in_time(deadline)
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > DOWNLOAD_LIMIT:
+                    raise too_large
+    except Unread:
+        raise
+    except urllib.error.HTTPError as error:
+        error.close()
+        if 300 <= error.code < 400:
+            raise Unread("the registry redirects its download ({}), and this check doesn't follow", error.code)
+        raise Unread("the registry answered {}", error.code)
+    except Exception as error:  # http.client's errors aren't all OSErrors.
+        raise Unread("its download failed ({})", type(error).__name__)
+    if expected is not None and len(data) < expected:
+        raise Unread("its download stopped before the end")
+    return bytes(data)
+
+
+class Unpacked:
+    """A gzipped archive's bytes as they unpack, stopped at the size limit and the deadline. gzip reads every member of
+    the file, as npm does, so a second one can't hide a package.json. A read comes back short only at the end."""
+
+    def __init__(self, data, deadline):
+        self.stream = gzip.GzipFile(fileobj=io.BytesIO(data))
+        self.deadline = deadline
+        self.left = UNPACKED_LIMIT
+
+    def read(self, size):
+        in_time(self.deadline)
+        chunk = self.stream.read(min(size, self.left + 1))
+        self.left -= len(chunk)
+        if self.left < 0:
+            raise Unread("it unpacks to more than {} MB", UNPACKED_LIMIT // MB)
+        return chunk
+
+
+# How a name in the package's own folder can be spelled and still be this file on some disk. Something like PACKAG~1.JSO
+# is the short name Windows can give one.
+OWN_PACKAGE_JSON = re.compile(r"package\.json[ .]*|[^/]{1,7}~[0-9]{1,6}\.jso")
+# Where a package carries others, or a lockfile that says which ones npm installs beneath it.
+CARRIED = re.compile(r"(?:node_modules[ .]*|node_[^/]{1,2}~[0-9]{1,6})/.*|"
+                     r"(?:npm-shrinkwrap|package-lock)\.json[ .]*", re.S)
+
+
+def own_paths(name):
+    """What npm could make of an archive member's name in the package's folder, without case. npm drops the first
+    folder, whatever it's called. Both orders of dropping it and tidying the path count, and characters that aren't
+    ASCII are left out, since some disks ignore some of them. A folder named in nothing else is still a folder."""
+    name = "/".join("".join(filter(str.isascii, part)) or part and "?"
+                    for part in name.casefold().replace("\\", "/").split("/"))
+    return [posixpath.normpath("/".join(spelled.split("/")[1:])).strip("/")
+            for spelled in (name, posixpath.normpath(name))]
+
+
+def is_package_json(name):
+    """Whether npm could unpack this member as the package's own package.json. One that only looks like it makes the
+    package unknown, and never clean."""
+    return any(OWN_PACKAGE_JSON.fullmatch(path) for path in own_paths(name))
+
+
+def is_carried(name):
+    """Whether npm could unpack this member as part of a package this one carries, or as a lockfile of its own."""
+    return any(CARRIED.fullmatch(path) for path in own_paths(name))
+
+
+# A published package's tar headers. Two readers can disagree about an odd one, and a header npm skips, or whose size
+# it reads differently, can hide a second package.json from this check. So tar_members takes only the plain forms
+# below, and an archive with anything else is unknown. Add a form only if npm reads it the same way: when npm finds a
+# header invalid it skips that header alone, and reads what follows, its body included, as more headers.
+BLOCK = 512
+CHUNK = 65536
+EXTRA_LIMIT = 64 * 1024  # for a header that's about another one: a long name, or pax records
+USTAR = b"ustar\x00" + b"00"
+MAGICS = (USTAR, b"ustar  \x00", b"\x00" * 8)
+TAR_SIZE = re.compile(rb" *[0-7]+[ \x00]*")
+TAR_CHECKSUM = re.compile(rb" *[0-7]+[ \x00]+")  # npm reads on into the next field when nothing ends it
+# Where the numbers npm reads start: mode, uid, gid, size, mtime and checksum, then the ones only ustar has. A first
+# byte over 127 means base 256, and npm skips a header that has one it can't take.
+TAR_NUMBERS, USTAR_NUMBERS, USTAR_TIMES = (100, 108, 116, 124, 136, 148), (329, 337), (476, 488)
+PAX_LENGTH = re.compile(rb"([1-9][0-9]{0,5}) ")
+PAX_KEYS = frozenset("""
+    path linkpath comment mtime atime ctime uid gid uname gname SCHILY.dev SCHILY.ino SCHILY.nlink
+    LIBARCHIVE.creationtime
+""".split())
+PAX_PREFIXES = ("SCHILY.xattr.", "LIBARCHIVE.xattr.")
+# A backslash, a leading slash, a drive letter, or three slashes in a row: npm can take the front off a name with one.
+ODD_TAR_NAME = re.compile(r"\\|^/|(?:^|/)[A-Za-z]:|///")
+
+
+def other_form(reason):
+    return Unread("its archive isn't in the form this check reads: " + reason)
+
+
+def has_control(text):
+    return any(unicodedata.category(character) == "Cc" for character in text)
+
+
+def tar_text(field):
+    """The text in a name field: what comes before the first NUL, with only NULs after it."""
+    text, _, rest = field.partition(b"\x00")
+    if rest.strip(b"\x00"):
+        raise other_form("a name has more after its end")
+    try:
+        text = text.decode("utf-8")
+    except UnicodeDecodeError:
+        raise other_form("a name isn't UTF-8")
+    if has_control(text):
+        raise other_form("a name has a control character")
+    return text
+
+
+def tar_header(block):
+    """(name, type, size, link name) from one 512-byte header, the type as a character."""
+    magic = block[257:265]
+    if magic not in MAGICS:
+        raise other_form("a header is of a kind it doesn't know")
+    numbers = TAR_NUMBERS
+    if magic == USTAR:
+        numbers += USTAR_NUMBERS + (() if block[475] else USTAR_TIMES)
+    if any(block[at] > 127 for at in numbers) or not TAR_SIZE.fullmatch(block[124:136]):
+        raise other_form("a header has a number it doesn't read")
+    checksum = block[148:156]
+    if (not TAR_CHECKSUM.fullmatch(checksum)
+            or int(checksum.strip(b" \x00"), 8) != sum(block) - sum(checksum) + 8 * ord(" ")):
+        raise other_form("a header's checksum is wrong")
+    kind = block[156:157].replace(b"\x00", b"0").decode("latin-1")
+    if kind not in "0125xgLK":
+        raise other_form("a header is of a type it doesn't know")
+    name, link = tar_text(block[:100]), tar_text(block[157:257])
+    if magic == USTAR:
+        prefix = tar_text(block[345:500] if block[475] else block[345:475])  # npm can keep times after byte 475
+        name = prefix + "/" + name if prefix else name
+    if not name:
+        raise other_form("a header has no name")
+    if bool(link) != (kind in "12"):
+        raise other_form("a link has no target, or something else has one")
+    return name, kind, int(block[124:136].strip(b" \x00"), 8), link
+
+
+def pax_records(body, for_all):
+    """{key: value} from a pax header's body. for_all is whether it's about every later member, not just the next."""
+    records = {}
+    while body:
+        length = PAX_LENGTH.match(body)
+        size = int(length.group(1)) if length else 0
+        record, body = body[:size], body[size:]
+        if not length or len(record) != size or not record.endswith(b"\n"):
+            raise other_form("a pax record's length is wrong")
+        key, equals, value = record[length.end():-1].partition(b"=")
+        try:
+            key, value = key.decode("utf-8"), value.decode("utf-8")
+        except UnicodeDecodeError:
+            raise other_form("a pax record isn't UTF-8")
+        # npm splits the records at each newline, wherever it is.
+        if not equals or has_control(key) or "\n" in value or "\x00" in value:
+            raise other_form("a pax record isn't one key and one line of text")
+        if key != "comment" and (for_all or not (key in PAX_KEYS or key.startswith(PAX_PREFIXES))):
+            raise other_form("a pax record sets something it doesn't know")
+        if key in records:
+            raise other_form("a pax record is there twice")
+        if key in ("path", "linkpath"):
+            tar_text(value.encode("utf-8"))
+            if re.fullmatch("[0-9]*", value):  # npm makes a number of digits
+                raise other_form("a pax record has a name that isn't one")
+        records[key] = value
+    return records
+
+
+def tar_body(unpacked, size, keep):
+    """Read a body and what pads it to a whole block. Returns the body if it's to be kept, and otherwise None."""
+    kept, left = [], size + -size % BLOCK
+    while left:
+        chunk = unpacked.read(min(left, CHUNK))
+        if len(chunk) < min(left, CHUNK):
+            raise other_form("it stops in the middle of a file")
+        left -= len(chunk)
+        if keep:
+            kept.append(chunk)
+    return b"".join(kept)[:size] if keep else None
+
+
+def tar_members(unpacked):
+    """Yield (name, type, size, body) for each member of an archive in the form this check reads. The body is None
+    unless it's the package's own package.json and within the size limit. Raises Unread at any other form."""
+    about_next, kinds = {}, set()  # what the headers since the last member say about the next one, and their types
+    while True:
+        block = unpacked.read(BLOCK)
+        if block and len(block) < BLOCK:
+            raise other_form("it stops in the middle of a header")
+        if not block.strip(b"\x00"):
+            break
+        name, kind, size, link = tar_header(block)
+        if kind in "xgLK":
+            if size > EXTRA_LIMIT:
+                raise other_form("a long name or a pax header is over 64 KB")
+            if kinds and (kind in "xg" or kind in kinds or "x" in kinds):
+                raise other_form("too many headers are about the same file")
+            body = tar_body(unpacked, size, True)
+            if kind == "g":
+                pax_records(body, True)
+                continue
+            kinds.add(kind)
+            if kind == "x":
+                about_next = pax_records(body, False)
+            else:
+                about_next["path" if kind == "L" else "linkpath"] = tar_text(body)
+            continue
+        full = about_next.get("path", name)
+        if not full or any(ODD_TAR_NAME.search(each) for each in (name, full)):
+            raise other_form("a name is empty, or one npm could change")
+        # npm can fall back on the header's own name when it can't use the longer one.
+        own = is_package_json(name)
+        if own != is_package_json(full):
+            raise other_form("a file has two names, and only one is package.json")
+        if is_carried(name) != is_carried(full):
+            raise other_form("a file has two names, and only one is in node_modules or a lockfile")
+        if kind in "12":
+            link = about_next.get("linkpath", link)
+        if bool(link) != (kind in "12") or ("linkpath" in about_next and kind not in "12"):
+            raise other_form("a link has no target, or something else has one")
+        if kind == "0" and (name.endswith("/") or full.endswith("/")):
+            kind = "5"  # how old archives write a folder
+        if size and kind != "0":
+            raise other_form("a link or a folder has a body")
+        about_next, kinds = {}, set()
+        yield full, kind, size, tar_body(unpacked, size, own and size <= MANIFEST_LIMIT)
+    if kinds:
+        raise other_form("it ends on a header about a file that isn't there")
+    while block:
+        if block.strip(b"\x00"):
+            raise other_form("it has more after its end")
+        block = unpacked.read(CHUNK)
+
+
+def install_scripts(data, deadline):
+    """({script: text}, whether it carries other packages) from a published package's bytes. Raises Unread when its
+    package.json can't be told for sure."""
+    found, carries = None, False
+    for name, kind, size, body in tar_members(Unpacked(data, deadline)):
+        if not is_package_json(name):
+            carries = carries or is_carried(name)
+            continue
+        if found is not None:
+            raise Unread("its archive has more than one package.json")
+        if kind != "0":
+            raise Unread("its package.json isn't a plain file")
+        if not re.fullmatch("[^/]+/package\\.json", name):  # npm would find none, or one only on some disks
+            raise Unread("its package.json is under another name")
+        if size > MANIFEST_LIMIT:
+            raise Unread("its package.json is over {} MB", MANIFEST_LIMIT // MB)
+        found = body
+    if found is None:
+        raise Unread("its archive has no package.json")
+    try:
+        manifest = json.loads(found.decode("utf-8-sig", errors="replace"), parse_int=parse_int)
+    except (ValueError, RecursionError):
+        raise Unread("its package.json isn't valid JSON")
+    scripts = manifest.get("scripts", {}) if isinstance(manifest, dict) else None
+    if not isinstance(scripts, dict) or not all(isinstance(scripts.get(name, ""), str) for name in INSTALL_SCRIPTS):
+        raise Unread("the scripts in its package.json aren't text")
+    if any(len(scripts.get(name, "")) > SCRIPT_LIMIT for name in INSTALL_SCRIPTS):
+        raise Unread("one of its install scripts is over {} KB", SCRIPT_LIMIT // 1024)
+    return {name: scripts[name] for name in INSTALL_SCRIPTS if scripts.get(name)}, carries
+
+
+HASHES = ("sha512", "sha384", "sha256", "sha1")  # the strongest first
+
+
+def check_integrity(digests, integrity):
+    """Raise Unread unless the lockfile's hash is the one of these bytes, from {kind of hash: theirs}. As npm has it,
+    the strongest kind listed is the one that counts, and with none listed npm takes what the registry sends. npm also
+    takes any one of several of the same kind, so a machine could unpack other bytes than these."""
+    if not re.fullmatch("[ -~]*", integrity):  # JavaScript splits a list at characters Python doesn't
+        raise Unread("the lockfile's hash for it has a character no hash has")
+    hashes = {}
+    for listed in integrity.split():
+        kind, _, value = listed.partition("-")
+        hashes.setdefault(kind, set()).add(value.partition("?")[0])
+    if not hashes:
+        return
+    if not hashes.keys() <= set(HASHES):
+        raise Unread("the lockfile's hash for it is of a kind this check doesn't know")
+    kind = next(kind for kind in HASHES if kind in hashes)
+    if digests[kind] not in hashes[kind]:
+        raise Unread("what the registry sent doesn't match the lockfile's hash")
+    if len(hashes[kind]) > 1:
+        raise Unread("the lockfile has more than one hash for it, and npm takes a package that matches any of them")
+
+
+def read_package(url, deadline):
+    """({kind of hash: this package's}, its scripts and whether it carries other packages, None), or
+    (None, None, why they can't be known) as a template and its values. Whatever goes wrong with one package is about
+    that one, so the others are still read."""
+    digests = None
+    try:
+        in_time(deadline)
+        data = download(url, deadline)
+        digests = {kind: base64.b64encode(hashlib.new(kind, data, usedforsecurity=False).digest()).decode("ascii")
+                   for kind in HASHES}
+        return digests, install_scripts(data, deadline), None
+    except Unread as error:
+        return digests, None, error.args
+    except Exception as error:
+        return digests, None, ("its archive couldn't be read ({})", type(error).__name__)
+
+
+def published_scripts(url, integrity, deadline, read):
+    """((scripts, whether it carries other packages), None), or (None, why they can't be known). What's at each URL is
+    kept in read, so a lockfile that lists one package in many ways can't have it downloaded again."""
+    if url not in read:
+        read[url] = read_package(url, deadline)
+    digests, found, why = read[url]
+    try:
+        if digests:
+            check_integrity(digests, integrity)
+    except Unread as error:
+        return None, error.args
+    return found, why
+
+
+def package_url(entry, real, mirrors):
+    """The URL to read this copy's published package from: the lockfile's own, when it's the tarball of this package
+    and version on a registry the base's config lists. Raises Unread for any other."""
+    kind, where = source_of(entry, real, mirrors)
+    named = PACKAGE_NAME.match(real) and VERSION.match(text_field(entry, "version"))
+    if kind == "registry" and not named:
+        kind = "mismatch"  # a name with %2f or .. in it could lead to another part of the registry
+    if kind == "registry":
+        url = canonical(entry["resolved"])  # a mirror's package comes from the mirror
+        if any(url.startswith(mirror + "/") for mirror in mirrors):
+            return url
+    if kind in ("registry", "other"):
+        raise NotAsked("it comes from {}, which the base branch doesn't list in registry_mirrors in " + CONFIG +
+                       ". List it there if you approve it", where)
+    if kind == "none":
+        raise Unread("the lockfile doesn't say where it comes from")  # npm looks it up, and nothing else reports it
+    if kind in KINDS:
+        raise NotAsked("it comes from " + KINDS[kind] + ", and only a registry's packages are read")
+    raise NotAsked("its URL isn't the tarball of that package and version")
+
+
+COMES_INSIDE = "it can come inside {}'s own tarball, which this check doesn't look in for it"
+
+
+def bundler(packages, path):
+    """The path of the package whose own tarball this one can come in, or None. npm unpacks everything that's in the
+    tarball of a package that bundles any, and asks no registry for it, whatever URL the lockfile gives."""
+    if path.count("/node_modules/") > DEEPEST:
+        return path  # deeper than npm nests, and slow to walk, so it isn't taken for a copy of its own
+    while "/node_modules/" in path:
+        path = path.rsplit("/node_modules/", 1)[0]
+        above = packages.get(path) or {}
+        if installed_name(path) and (above.get("bundleDependencies") or above.get("bundledDependencies")):
+            return path
+    return None
+
+
 # The rules.
 
 def compared(base, head):
@@ -976,6 +1454,151 @@ def compare_sources(base, head, mirrors, via, findings):
                              via=via["head"].of(lost))
 
 
+def differ_unseen(was, now):
+    """What to add when two texts that differ look the same in the summary, which cuts them, or everywhere."""
+    was, now = redact_script(was), redact_script(now)
+    if code(was) != code(now):
+        return "", ()
+    if was == now:
+        return ". They differ only in a login or a value that isn't shown", ()
+    same = len(os.path.commonprefix([was, now]))
+    return ". They differ from character {} on, so read both in the JSON report", (same + 1,)
+
+
+def compare_install_scripts(base, head, mirrors, via, findings):
+    """The scripts npm would run on installing each package that's new or on another version, against the ones of the
+    version it replaces. The new and the old are both always read: an old one that can't be is no reason to call a
+    script the same, or its absence a fact."""
+    if not compared(base, head):
+        return
+    deadline, steps, read, room = time.monotonic() + SCRIPT_SECONDS, Steps(), {}, SHOWN_LIMIT
+    unseen = {}  # what differ_unseen said of two texts, which many copies can share
+    old, new = index(base["packages"]), index(head["packages"])
+
+    def copy_of(tree, name, path, entry):
+        """(real name, version, the name and version of the package it comes inside, if any)."""
+        inside = bundler(tree["packages"], path)
+        if inside:
+            above = tree["packages"][inside]
+            inside = (text_field(above, "name") or installed_name(inside), text_field(above, "version"))
+        return text_field(entry, "name") or name, text_field(entry, "version"), inside or ("", "")
+
+    def scripts_of(entry, real, inside):
+        """((scripts, whether it carries other packages), None, True), or (None, why they can't be known, whether it's
+        from somewhere this check asks)."""
+        if inside[0]:
+            return None, (COMES_INSIDE, inside[0]), True
+        try:
+            url = package_url(entry, real, mirrors)
+        except Unread as error:
+            return None, error.args, not isinstance(error, NotAsked)
+        return published_scripts(url, text_field(entry, "integrity"), deadline, read) + (True,)
+
+    def source(entry):
+        return same_json([entry.get("resolved"), entry.get("integrity")])
+
+    for name in sorted(new):
+        kept = {copy_of(head, name, path, entry) for path, entry in new[name]}
+        known, there, gone = set(), {}, {}
+        for path, entry in old.get(name, []):
+            copy = copy_of(base, name, path, entry)
+            known.add(copy)
+            there[path] = (copy, entry)
+            if copy not in kept:
+                gone.setdefault(copy[0], {})[(copy[1], copy[2], source(entry))] = entry
+        came = {}  # {(real name, version, what it comes inside, URL): (an entry, its paths, the copies it replaces)}
+        for path, entry in new[name]:
+            copy = copy_of(head, name, path, entry)
+            if copy in known:
+                continue
+            _entry, paths, replaced = came.setdefault(copy + (source(entry),), (entry, [], {}))
+            paths.append(path)
+            before = there.get(path)
+            if before and before[0][0] == copy[0]:
+                replaced[before[0][1:] + (source(before[1]),)] = before[1]
+            else:
+                steps.take(1 + len(gone.get(copy[0], ())))
+                replaced.update(gone.get(copy[0], {}))
+
+        said = {}  # {what a finding says: [the paths it's about, its texts]}, so two copies don't say it twice
+        for key in sorted(came):
+            real, version, inside, _source = key
+            entry, paths, replaced = came[key]
+
+            def shown(number):
+                number = number or "a copy with no version"
+                return number if real == name else real + " " + number
+
+            def say(status, template, *values, reasons=(), **texts):
+                """Keep this finding, unless its scripts are more than this report still has room for."""
+                nonlocal room
+                finding = (status, template, values)
+                size = sum(len(value) for value in values if isinstance(value, ScriptText))
+                if finding not in said and size > room:
+                    why, limit, size = "this report shows at most {} MB of install scripts", SHOWN_LIMIT // MB, 0
+                    finding = ("unknown", "install scripts of {} left out: " + why, (shown(version), limit))
+                    texts, reasons = {}, ((True, why, (limit,)),)
+                if finding not in said:
+                    room -= size
+                    said[finding] = [], dict(texts, reasons=reasons)
+                said[finding][0].extend(paths)
+
+            now, why, asked = scripts_of(entry, real, inside)
+            now, carries = now or (None, False)
+            unread = {(asked, why): [shown(version)]} if now is None else {}
+            earlier = [] if replaced else [(None, {})]
+            for copy in sorted(replaced):
+                scripts, why, asked = scripts_of(replaced[copy], real, copy[1])
+                scripts, _carries = scripts or (None, False)
+                if scripts is None:
+                    numbers = unread.setdefault((asked, why), [])
+                    if shown(copy[0]) not in numbers:
+                        numbers.append(shown(copy[0]))
+                else:
+                    earlier.append((copy[0], scripts))
+            for script in INSTALL_SCRIPTS if now is not None else ():
+                text, texts = now.get(script), {}
+                for number, scripts in earlier:
+                    texts.setdefault(scripts.get(script), []).append(number)
+                for was, numbers in texts.items() if text is not None else ():
+                    if was == text:
+                        continue
+                    before = None if replaced == {} else ", ".join(dict.fromkeys(shown(number) for number in numbers))
+                    if was is not None:
+                        if (was, text) not in unseen:
+                            unseen[(was, text)] = differ_unseen(was, text)
+                        more, where = unseen[(was, text)]
+                        say("changed", "the {} script changed from {} to {}. It was {} and is now {}" + more, script,
+                            before, shown(version), ScriptText(was), ScriptText(text), *where, script=script,
+                            before=was, after=text)
+                    elif before is None:
+                        say("new", "new {} script in {}: {}", script, shown(version), ScriptText(text), script=script,
+                            after=text)
+                    else:
+                        say("new", "new {} script in {}, which {} didn't have: {}", script, shown(version), before,
+                            ScriptText(text), script=script, after=text)
+            if unread:
+                template, values = "install scripts unknown", []
+                for (_asked, why), numbers in unread.items():
+                    template += ". " + " and ".join(["{}"] * len(numbers)) + " couldn't be read: " + why[0]
+                    values += numbers + list(why[1:])
+                # Without the other package's name, so all that come inside one share a line in the summary.
+                say("unknown", template, *values, reasons=tuple(
+                    (asked, COMES_INSIDE.format("another package"), ()) if why[0] == COMES_INSIDE else
+                    (asked, why[0], tuple(why[1:])) for asked, why in unread))
+                # Nothing to compare these with, so they're shown rather than left out.
+                for script, text in now.items() if now and not earlier else ():
+                    say("unknown", "the {} script in {} is {}. Whether it's new is unknown", script, shown(version),
+                        ScriptText(text))
+            if carries:
+                why = "it carries packages of its own, or a lockfile that lists some, and this check doesn't read those"
+                say("unknown", "install scripts unknown for what's inside {}: " + why, shown(version),
+                    reasons=((True, why, ()),))
+        for (status, template, values), (paths, texts) in said.items():
+            findings.add("NPM-INSTALL-SCRIPT", name, template, *values, via=via["head"].of(paths), status=status,
+                         **texts)
+
+
 def compare_aliases(base, head, via, findings, flagged):
     """A package installed under another's name: npm: in package.json, and a name of its own in the lockfile."""
     if not compared(base, head):
@@ -1216,6 +1839,28 @@ def code(value):
     return "`" + (text or "?") + "`"
 
 
+def some(values):
+    """The first few of these, and how many more there are."""
+    more = ", and {} more".format(len(values) - VIA_SHOWN) if len(values) > VIA_SHOWN else ""
+    return ", ".join(code(v) for v in values[:VIA_SHOWN]) + more
+
+
+def one_line(item, template, values):
+    line = "- **{}** {}: {}".format(item["rule"], code(item["package"]), template.format(*(code(v) for v in values)))
+    return line + (" (via {})".format(some(item["via"])) if item.get("via") else "")
+
+
+def group_line(row):
+    """One line for all the packages that are unknown for the same reasons."""
+    names = sorted({item["package"] for item, _template, _values, _reasons in row})
+    why = ", and ".join(template.format(*(code(v) for v in values)) for _asked, template, values in row[0][3])
+    if len(names) == 1:
+        return "- **{}** unknown {} times for {}, each for the same reason: {}".format(
+            row[0][0]["rule"], len(row), code(names[0]), why)
+    return "- **{}** unknown for {} packages, each for the same reason: {}. They are {}".format(
+        row[0][0]["rule"], len(names), why, some(names))
+
+
 def summary(findings):
     items = findings.ordered()
     if not items and not findings.same:
@@ -1224,31 +1869,32 @@ def summary(findings):
     if not items:
         return ("### npm dependency changes\n\n"
                 "No change to the npm packages, their sources or the registry settings.\n")
-    counts = {}
-    for item, _template, _values in items:
-        counts[item["rule"]] = counts.get(item["rule"], 0) + 1
+    counts, rows, groups = {}, [], {}
+    for item, template, values, reasons in items:
+        label = item["rule"] + (" unknown" if item.get("status") == "unknown" else "")
+        counts[label] = counts.get(label, 0) + 1
+        if not reasons or reasons not in groups:
+            rows.append([])  # the findings on one line: one, or all that are unknown for the same reasons
+        if reasons:
+            groups.setdefault(reasons, rows[-1])
+        (groups[reasons] if reasons else rows[-1]).append((item, template, values, reasons))
     lines = [
         "### npm dependency changes",
         "",
         "{} finding{}: {}. This check reports and never fails the build.".format(
             len(items), "" if len(items) == 1 else "s",
-            ", ".join("{} {}".format(counts[rule], rule) for rule in RULES if rule in counts)),
+            ", ".join("{} {}".format(counts[label], label) for rule in RULES for label in (rule, rule + " unknown")
+                      if label in counts)),
         "",
     ]
     listed, size = 0, sum(len(line) + 1 for line in lines)
-    for item, template, values in items[:SUMMARY_LIMIT]:
-        line = "- **{}** {}: {}".format(item["rule"], code(item["package"]),
-                                        template.format(*(code(v) for v in values)))
-        via = item.get("via") or []
-        if via:
-            shown = ", ".join(code(v) for v in via[:VIA_SHOWN])
-            more = ", and {} more".format(len(via) - VIA_SHOWN) if len(via) > VIA_SHOWN else ""
-            line += " (via {}{})".format(shown, more)
+    for row in rows[:SUMMARY_LIMIT]:
+        line = one_line(*row[0][:3]) if len(row) == 1 else group_line(row)
         size += len(line.encode("utf-8")) + 1
         if size > SUMMARY_BYTES:
             break
         lines.append(line)
-        listed += 1
+        listed += len(row)
     if len(items) > listed:
         lines.append("- and {} more in the JSON report.".format(len(items) - listed))
     return "\n".join(lines) + "\n"
@@ -1292,11 +1938,12 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     attempt("comparing package.json with the lockfile", None, compare_manifest_and_lock, base, head, findings)
     attempt("comparing what the packages need", None, compare_needs, base, head, findings)
     attempt("comparing the packages", None, compare_packages, base, head, via, findings)
+    attempt("comparing the install scripts", None, compare_install_scripts, base, head, mirrors, via, findings)
     return findings
 
 
 def write(findings, out, summary_path):
-    report = {"version": FORMAT_VERSION, "findings": [item for item, _t, _v in findings.ordered()]}
+    report = {"version": FORMAT_VERSION, "findings": [item for item, *_rest in findings.ordered()]}
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
         handle.write("\n")

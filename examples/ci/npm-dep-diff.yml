@@ -12,8 +12,10 @@
 # runs from the base branch, so a pull request can't change it. This file is
 # another matter: GitHub runs the pull request's copy, so put .github/ under
 # CODEOWNERS with a required review. osv-scanner reads each lockfile as data
-# and asks the OSV database about the packages it lists. No package, tarball
-# or git URL the pull request names is downloaded.
+# and asks the OSV database about the packages it lists. The script downloads
+# each package the pull request adds or bumps, and the version it replaces,
+# to read their install scripts in memory: only from a registry the base's
+# .npm-dep-diff.json lists, and never a git URL or any other tarball.
 name: npm dependency diff
 
 # No paths filter. GitHub matches one against a limited number of changed

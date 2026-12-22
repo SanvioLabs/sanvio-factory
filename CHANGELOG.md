@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The npm dependency check reports new and changed install scripts
+
+[`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean, and so is one that comes inside another package's archive. Each download is checked against the lockfile's hash, where it lists one. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`examples/ci/README.md`](examples/ci/README.md), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In each project that uses the check, copy the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*), and list the registries you approve in `.npm-dep-diff.json`, the public one included: `{"registry_mirrors": ["https://registry.npmjs.org"]}`. Until that's on the base branch, each package a pull request adds or bumps is reported as `unknown`.
+
 ## 2026-12-21: A test run stopped at test_timeout blocks the issue
 
 When [`scripts/loop.py`](scripts/loop.py) stopped `test_command` at `test_timeout`, it counted that the same as tests that failed. After the tester's run it committed the tests and started a build, and in VALIDATE it sent the round to the reviewer and then to another build. The saved output was only the line `timed out after 1800s`. Now a run the loop stops at its deadline blocks the issue once. After the tester's run, its tests are dropped through the usual rejection, and in VALIDATE the block comes before the review. The reason names the step, the limit in seconds and the file in `.loop/issue-N/` that keeps what the run printed before the deadline. The output itself stays off the issue. A command that exits 124 by itself still counts as failed tests, and a held command whose session couldn't be confirmed empty still fails with its own 125.
