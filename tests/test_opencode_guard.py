@@ -168,7 +168,7 @@ class Held(unittest.TestCase):
         def run(*args, call=None):
             call = call or event("read", path=os.path.expanduser("~/notes.txt"))
             return subprocess.run([sys.executable, str(HOOKS / "opencode_guard.py"), *args], capture_output=True,
-                                  text=True, cwd=NO_REPO, timeout=30, input=json.dumps(dict(call, cwd=self.tree)))
+                                  text=True, cwd=NO_REPO, timeout=30, input=json.dumps(dict(call, cwd=self.tree)), encoding="utf-8")
         self.assertEqual(run("--confine", self.tree, "--confine", self.git).returncode, 2)
         self.assertEqual(run().returncode, 0)  # by hand, with no folders, nothing is held
         rm = event("shell", command="git rm a.py", workdir=self.tree)
@@ -185,7 +185,7 @@ class Main(unittest.TestCase):
 
     def run_guard(self, stdin):
         return subprocess.run([sys.executable, str(HOOKS / "opencode_guard.py")], input=stdin, capture_output=True,
-                              text=True, cwd=NO_REPO, timeout=30)
+                              text=True, cwd=NO_REPO, timeout=30, encoding="utf-8")
 
     def test_a_refusal_is_exit_2_with_the_reason_on_stderr(self):
         done = self.run_guard(json.dumps(event("read", path="/repo/.env")))
@@ -243,8 +243,8 @@ console.log(JSON.stringify(out))
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "run.mjs"
             script.write_text(self.HARNESS % {"server": json.dumps((HOOKS / "opencode_guard" / "server.js").as_uri()),
-                                              "options": json.dumps(options), "steps": json.dumps(steps)})
-            done = subprocess.run(["node", str(script)], capture_output=True, text=True, cwd=NO_REPO, timeout=60)
+                                              "options": json.dumps(options), "steps": json.dumps(steps)}, encoding="utf-8")
+            done = subprocess.run(["node", str(script)], capture_output=True, text=True, cwd=NO_REPO, timeout=60, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 

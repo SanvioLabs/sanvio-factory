@@ -24,6 +24,13 @@ the clone is never read for it.
              them or with a part starting with ".", and every local file the
              source never had. Never written
 
+When workflow.json is in `merge`, `plan` also prints a line to stderr after the
+JSON for each facet whose value in the source's workflow.json isn't on this
+factory's list, D/facets.json, naming that value and the installed copy's own,
+which is the one to keep. A value on the list gets no line. When the list can't
+be read, it prints one `facets can't be checked` line instead. The JSON and the
+exit code stay as they are.
+
 `apply` works out the plan again and refuses, writing nothing, unless every
 file it's given is in `take` or `new`. Then it saves workflow.json and each
 file it replaces under B/<workflow>/<old commit>-<UTC time>/ (B is
@@ -49,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflows import ROOT, read_manifest, source_problem  # noqa: E402 (needs scripts/ on the path)
+from workflows import ROOT, facets_of, read_facets, read_manifest, source_problem  # noqa: E402 (needs scripts/ on the path)
 
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 PLAIN_MODES = ("100644", "100755")
@@ -235,6 +242,33 @@ def make_plan(where, name, clone):
     return folder, manifest, plan
 
 
+def facet_notes(where, folder_manifest, clone, tip, prefix):
+    """One line per facet whose value in the source's workflow.json at the tip isn't on where/facets.json.
+
+    Each names the source's value and the installed copy's own, the one to keep. When the list or the source's
+    workflow.json can't be read, the only line says the facets can't be checked."""
+    facets, problem = read_facets(where / "facets.json")
+    if problem:
+        return ["facets can't be checked: {}".format(problem)]
+    try:
+        source = json.loads(blob(clone, tip, prefix + MANIFEST).decode("utf-8"))
+    except Refused as err:
+        return ["facets can't be checked: {}".format(err)]
+    except (UnicodeDecodeError, ValueError) as err:
+        return ["facets can't be checked: the source's {} can't be read: {}".format(MANIFEST, err)]
+    if not isinstance(source, dict):
+        return ["facets can't be checked: the source's {} isn't a JSON object".format(MANIFEST)]
+    local = facets_of(folder_manifest)
+    notes = []
+    for name, value in facets_of(source).items():
+        if name in facets and value in facets[name]["values"]:
+            continue
+        notes.append('facet {}: the source\'s value "{}" isn\'t on this factory\'s list; this factory\'s is "{}". '
+                     "Keep this factory's value when merging {} by hand.".format(
+                         name, value, local.get(name, "none"), MANIFEST))
+    return notes
+
+
 def stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -317,8 +351,13 @@ def main(argv):
     where = Path(args.dir).resolve()
     try:
         if args.command == "plan":
-            _, _, plan = make_plan(where, args.workflow, args.clone)
+            _, manifest, plan = make_plan(where, args.workflow, args.clone)
             print(json.dumps(plan, indent=2))
+            if MANIFEST in plan["merge"]:
+                sys.stdout.flush()
+                prefix = manifest["source"]["path"].strip("/") + "/"
+                for line in facet_notes(where, manifest, args.clone, plan["tip"], prefix):
+                    print(line, file=sys.stderr)
             return 0
         return apply(where, args.workflow, args.clone, args.take, args.backup_dir)
     except Refused as err:

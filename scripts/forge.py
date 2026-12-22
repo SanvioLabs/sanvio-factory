@@ -94,9 +94,10 @@ def gh(*args):
         refused = "doctor reads only, and this gh call would change something: it wasn't run"
         RECORDING.append({"call": list(args), "code": 1, "said": refused, "notes": []})
         return 1, "", refused
+    import loop  # noqa: E402  beside this file; here, not at the top, as factories.py imports it
     try:
-        done = subprocess.run(["gh"] + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT)
+        done = subprocess.run(loop.gh_argv(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=GH_TIMEOUT, encoding="utf-8")
     except subprocess.TimeoutExpired:
         result = 124, "", "gh didn't answer in {} seconds".format(GH_TIMEOUT)
     else:

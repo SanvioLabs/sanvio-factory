@@ -463,9 +463,9 @@ def build(text, current=None):
 
 
 def main(argv):
-    current = TARGET.read_text() if TARGET.is_file() else None
+    current = TARGET.read_text(encoding="utf-8") if TARGET.is_file() else None
     try:
-        made = build(SOURCE.read_text(), current)
+        made = build(SOURCE.read_text(encoding="utf-8"), current)
     except ValueError as err:
         print(err)
         return 1
@@ -479,7 +479,7 @@ def main(argv):
     if argv[1:]:
         print(__doc__)
         return 2
-    TARGET.write_text(made)
+    TARGET.write_text(made, encoding="utf-8")
     print("wrote {}".format(TARGET.relative_to(ROOT)))
     return 0
 

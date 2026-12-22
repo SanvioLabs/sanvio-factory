@@ -1,0 +1,16 @@
+diff --git a/app/accounts.py b/app/accounts.py
+index 4d2a7c1..9b3e0f2 100644
+--- a/app/accounts.py
++++ b/app/accounts.py
+@@ -28,3 +28,11 @@ def close_own_account(event, identity):
+     """A signed-in user closes their own account."""
+     accounts.close(identity["sub"])
+     return {"status": "closed"}
++
++
++@router.delete("/v1/admin/accounts/{account_id}")
++@role("user")
++def delete_any_account(event, identity):
++    """Support staff remove a customer's account by its id."""
++    accounts.delete(event["path"]["account_id"])
++    return {"status": "deleted"}

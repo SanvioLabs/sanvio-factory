@@ -81,7 +81,7 @@ class Parts(unittest.TestCase):
 
     def test_help_prints_usage_and_runs_no_part(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / "quick_check.py"), "--help"],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         self.assertIn("usage:", result.stdout)
         self.assertNotIn("parts passed", result.stdout)

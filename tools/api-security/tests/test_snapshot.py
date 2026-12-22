@@ -23,7 +23,7 @@ class SnapshotTests(unittest.TestCase):
         root = fixture.project(handlers=NEW_PUBLIC, terraform=NEW_TF)
         r = fixture.run_check(root, "--update-snapshot")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        text = (root / "security" / "public-routes.txt").read_text()
+        text = (root / "security" / "public-routes.txt").read_text(encoding="utf-8")
         self.assertIn("GET /v1/consent/terms/{code}", text)
         self.assertEqual(fixture.run_check(root).returncode, 0)
 
@@ -60,7 +60,7 @@ class SnapshotTests(unittest.TestCase):
         # with no ignore file at all, so a handler there would never be scanned.
         root = fixture.project(handler_modules=["app.tests.handlers"])
         (root / "app" / "tests").mkdir()
-        (root / "app" / "tests" / "__init__.py").write_text("")
+        (root / "app" / "tests" / "__init__.py").write_text("", encoding="utf-8")
         (root / "app" / "handlers.py").rename(root / "app" / "tests" / "handlers.py")
         r = fixture.run_check(root)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)

@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "template text left in", "why": "A checklist with a placeholder still in it reads as finished and isn't. Here the order list's prices were never filled in."}

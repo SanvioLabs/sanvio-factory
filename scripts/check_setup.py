@@ -34,7 +34,7 @@ def git(root, *args):
     """A git command's output, or None when it fails (unset key, no remote)."""
     try:
         result = subprocess.run(["git", "-C", str(root)] + list(args),
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
     except OSError:
         return None
     return result.stdout.strip() if result.returncode == 0 else None
@@ -47,6 +47,54 @@ def check_python(version=None):
         return ("PASS", "python " + shown, None)
     return ("FAIL", "python " + shown + " is older than 3.9",
             "Install Python 3.9 or newer. No packages are needed.")
+
+
+def hook_shell(windows=None, exec_path=None):
+    """The sh the hooks' commands run in: sh on PATH, or on Windows Git's, beside what git --exec-path names
+    (<Git>/mingw64/libexec/git-core), since Claude Code runs hooks with Git's bash there, and the bash.exe in
+    System32 is WSL's. None when there's none."""
+    if not ((os.name == "nt") if windows is None else windows):
+        return shutil.which("sh")
+    if exec_path is None:
+        try:
+            exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8",
+                                       timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            exec_path = ""
+    if exec_path:
+        top = Path(exec_path).parents[2]
+        for found in (top / "bin" / "sh.exe", top / "usr" / "bin" / "sh.exe"):
+            if found.is_file():
+                return str(found)
+    return None
+
+
+NO_HOOK_PYTHON_FIX = ("Install Python 3.9 or newer from python.org, then run this again. On Windows, if python3 "
+                      "is the Microsoft Store's alias, turn it off in Settings > Apps > Advanced app settings > App "
+                      "execution aliases.")
+
+
+def check_hook_python(root, run=subprocess.run, shell=None):
+    """Whether .claude/hooks/python.sh finds a Python for the hooks, asked of the launcher itself, so this check
+    and the hooks can't pick differently. Without one the guard refuses every tool call (#1052)."""
+    launcher = Path(root) / ".claude" / "hooks" / "python.sh"
+    if not launcher.is_file():
+        return ("FAIL", "hooks' python: .claude/hooks/python.sh isn't there, so the guard refuses every tool call",
+                "Take this copy's .claude/hooks/ from Sanvio Factory again.")
+    shell = hook_shell() if shell is None else shell
+    if not shell:
+        return ("FAIL", "hooks' python: no sh to run the hooks with",
+                "Install Git for Windows: Claude Code runs hooks with its bash.")
+    try:
+        done = run([shell, str(launcher), "--which"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        return ("FAIL", "hooks' python: the launcher couldn't run ({})".format(type(err).__name__),
+                NO_HOOK_PYTHON_FIX)
+    which = done.stdout.strip()
+    if done.returncode == 0 and which:
+        return ("PASS", "hooks' python: {}".format(which), None)
+    return ("FAIL", "hooks' python: none of python3, python or py -3 runs Python 3.9 or newer, so the guard "
+                    "refuses every tool call", NO_HOOK_PYTHON_FIX)
 
 
 def check_hooks(root):
@@ -65,7 +113,7 @@ def check_links(root):
     """CLAUDE.md, .claude/skills and the Kiro steering link all lead back to the real files."""
     problems = []
     claude = root / "CLAUDE.md"
-    if not claude.is_file() or "@AGENTS.md" not in claude.read_text():
+    if not claude.is_file() or "@AGENTS.md" not in claude.read_text(encoding="utf-8"):
         problems.append("CLAUDE.md doesn't import @AGENTS.md")
     skills = root / ".claude" / "skills"
     if not skills.is_dir() or skills.resolve() != (root / "skills").resolve():
@@ -139,7 +187,7 @@ def check_gate(root):
         return ("WARN", "gate: examples/proposal/ is gone, so the example gate wasn't run",
                 "Fine if you've removed the example on purpose.")
     result = subprocess.run([sys.executable, str(example_dir / "gates" / "proposal_gate.py"), str(example)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, encoding="utf-8")
     if result.returncode == 0:
         return ("PASS", "gate: the example proposal passes", None)
     return ("FAIL", "gate: the example proposal fails on a clone where it should pass",
@@ -154,11 +202,12 @@ GH_TIMEOUT = 15
 
 def repo_visibility(ref):
     """PUBLIC, PRIVATE or INTERNAL as gh reports it for ref, or "" when gh can't say."""
-    if not shutil.which("gh"):
+    import loop  # noqa: E402 (beside this file; here because only a check that asks gh needs it)
+    if not loop.gh_installed():
         return ""
     try:
-        result = subprocess.run(["gh", "repo", "view", ref, "--json", "visibility", "-q", ".visibility"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+        result = subprocess.run(loop.gh_argv(["repo", "view", ref, "--json", "visibility", "-q", ".visibility"]),
+                                capture_output=True, text=True, timeout=GH_TIMEOUT, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return result.stdout.strip().upper() if result.returncode == 0 else ""
@@ -177,7 +226,8 @@ def check_company_repo(company):
                 "wasn't checked".format(shown),
                 "Check by hand: gh repo view <company/'s origin URL> --json visibility -q .visibility")
     command = "gh repo view {} --json visibility -q .visibility".format(shlex.quote(ref))
-    if not shutil.which("gh"):
+    import loop  # noqa: E402 (as in repo_visibility)
+    if not loop.gh_installed():
         return ("WARN", "company: company/ is a clone of {}, and without gh its visibility can't be "
                 "checked".format(shown), "Install gh, or check by hand: " + command)
     visibility = repo_visibility(ref)
@@ -259,7 +309,7 @@ def skill_names(folder):
     names = {}
     for skill in sorted(Path(folder).glob("*/SKILL.md")):
         names[skill.parent.name] = skill
-        match = re.search(r"^name:\s*(\S+)", skill.read_text(errors="replace"), re.M)
+        match = re.search(r"^name:\s*(\S+)", skill.read_text(errors="replace", encoding="utf-8"), re.M)
         if match:
             names[match.group(1)] = skill
     return names
@@ -304,7 +354,7 @@ def check_security_levels(root):
         identity = folder / ".studio-project.yaml"
         if not identity.is_file():
             continue
-        fields = tool.workspace_fields(identity.read_text(errors="replace"))
+        fields = tool.workspace_fields(identity.read_text(errors="replace", encoding="utf-8"))
         raw = fields.get("security_level", "off")
         level = raw if raw in tool.LEVELS else "off"
         levels.append("{} {}".format(folder.name, level))
@@ -320,14 +370,14 @@ def check_security_levels(root):
         if missing:
             warnings.append("{} is {} but {} missing".format(folder.name, level, ", ".join(missing)))
         stamp = folder / "security" / "VERSION"
-        digest = stamp.read_text().strip().partition("+")[2] if stamp.is_file() else ""
+        digest = stamp.read_text(encoding="utf-8").strip().partition("+")[2] if stamp.is_file() else ""
         if digest and tool.project_hash(folder) != digest:
             warnings.append("{}'s security/api_security or security workflows differ from its stamp".format(folder.name))
         elif digest:
-            ours = (tool.TOOL / "VERSION").read_text().strip()
-            if stamp.read_text().strip() != ours:
+            ours = (tool.TOOL / "VERSION").read_text(encoding="utf-8").strip()
+            if stamp.read_text(encoding="utf-8").strip() != ours:
                 warnings.append("{}'s security/VERSION {} is not this factory's {}".format(
-                    folder.name, stamp.read_text().strip(), ours))
+                    folder.name, stamp.read_text(encoding="utf-8").strip(), ours))
     if warnings:
         return ("WARN", "security: " + "; ".join(warnings),
                 "Run python3 tools/api-security/apply.py --level <level> projects/<name>. "
@@ -349,7 +399,7 @@ def approved_tools(root):
     an italic placeholder row don't count, and neither does any other table in the file. A missing or
     unreadable file is an empty table, so every server warns."""
     try:
-        text = (Path(root) / APPROVED_TOOLS).read_text(errors="replace")
+        text = (Path(root) / APPROVED_TOOLS).read_text(errors="replace", encoding="utf-8")
     except OSError:
         return set()
     names, inside, rows = set(), False, 0
@@ -378,7 +428,7 @@ def mcp_server_names(path):
     """The keys of a config file's mcpServers object, and nothing else from it. ValueError when the file
     can't be read as JSON or mcpServers isn't an object."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ValueError(str(exc))
     if not isinstance(data, dict):
@@ -454,7 +504,7 @@ def azure_devops_servers(root):
     found = []
     for source in MCP_SOURCES:
         try:
-            data = json.loads((Path(root) / source).read_text())
+            data = json.loads((Path(root) / source).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         servers = data.get("mcpServers") if isinstance(data, dict) else None
@@ -686,7 +736,7 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 def read_json(path):
     """A JSON file's contents, or None when it's missing or isn't JSON."""
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -747,7 +797,7 @@ def listed_plugins(root, which):
         return None, "claude isn't on PATH"
     try:
         result = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True,
-                                timeout=CLAUDE_TIMEOUT, cwd=str(root))
+                                timeout=CLAUDE_TIMEOUT, cwd=str(root), encoding="utf-8")
     except subprocess.TimeoutExpired:
         return None, "claude plugin list took longer than {} seconds".format(CLAUDE_TIMEOUT)
     except OSError:
@@ -841,7 +891,7 @@ def check_mods(root, which=shutil.which):
 
 
 def run(root, home=None):
-    return [check_python(), check_hooks(root), check_links(root), check_gate(root),
+    return [check_python(), check_hook_python(root), check_hooks(root), check_links(root), check_gate(root),
             check_company(root), check_shadowed_skills(root, home), check_security_levels(root),
             check_mcp(root), check_azure_devops(root), check_azure_devops_loop(root), check_mods(root),
             check_remote(root), check_old_names(root)]

@@ -95,7 +95,7 @@ def loop_runs(root, since):
     out = {}
     for name, path in usage_files(root):
         try:
-            found = json.loads(path.read_text())
+            found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(found, list):
@@ -374,7 +374,7 @@ def transcript(path):
 def agent_type(path):
     """The agentType in the .meta.json beside a subagent's transcript, or NO_AGENT_TYPE."""
     try:
-        found = json.loads(Path(path).with_suffix(".meta.json").read_text())
+        found = json.loads(Path(path).with_suffix(".meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return NO_AGENT_TYPE
     name = found.get("agentType") if isinstance(found, dict) else None

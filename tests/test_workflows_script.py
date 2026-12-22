@@ -3,16 +3,20 @@
 scripts/workflows.py lists the workflows in a folder and shows one only in a way
 it may run, and the run-workflow skill runs it first and never sends.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT= Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflows.py"
 SKILL = ROOT / "skills" / "run-workflow" / "SKILL.md"
 EXAMPLES = "examples/workflows"
@@ -21,7 +25,7 @@ EXAMPLES = "examples/workflows"
 def run(*args):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(ROOT), env=env,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
 
 
 def snapshot(root):
@@ -33,8 +37,9 @@ class TheExample(unittest.TestCase):
     def test_list_names_supplier_terms_with_its_owner_status_and_runs(self):
         done = run("list", "--dir", EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
-        owner = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text())["owner"]
-        self.assertIn("supplier-terms\t{}\tdraft\tchat,loop".format(owner), done.stdout.splitlines())
+        owner = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text(encoding="utf-8"))["owner"]
+        self.assertIn("supplier-terms\t{}\tdraft\tchat,loop\tfunction=finance,process=review".format(owner),
+                      done.stdout.splitlines())
 
     def test_show_prints_paths_from_the_root(self):
         done = run("show", "supplier-terms", "--dir", EXAMPLES)
@@ -67,6 +72,13 @@ class TheExample(unittest.TestCase):
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertEqual(default.stdout, chat.stdout)
 
+    def test_chain_supplier_terms_prints_it_then_supplier_setup(self):
+        done = run("chain", "supplier-terms", "--dir", EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        names = [line.split("\t")[0] for line in done.stdout.splitlines()]
+        self.assertEqual(names, ["supplier-terms", "supplier-setup"])
+        self.assertNotIn("event-contacts", names)
+
 
 class TempWorkflows(unittest.TestCase):
     def setUp(self):
@@ -80,7 +92,7 @@ class TempWorkflows(unittest.TestCase):
                     "gate": "gates/{}_gate.py".format(name), "restricted_data": "none"}
         manifest.update(fields)
         (self.dir / name).mkdir()
-        (self.dir / name / "workflow.json").write_text(json.dumps(manifest))
+        (self.dir / name / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     def show(self, name, mode=None):
         args = ["show", name, "--dir", str(self.dir)] + (["--as", mode] if mode else [])
@@ -103,7 +115,7 @@ class TempWorkflows(unittest.TestCase):
 
     def test_names_that_reach_outside_one_workflow_folder_are_refused(self):
         self.add("new-quotes")
-        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself", "runs": ["chat"]}))
+        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself", "runs": ["chat"]}), encoding="utf-8")
         for name in (".", "", "new-quotes\\..", "..\\workflows"):
             done = self.show(name)
             self.assertEqual(done.returncode, 1, repr(name))
@@ -113,9 +125,9 @@ class TempWorkflows(unittest.TestCase):
     def test_a_schedule_with_restricted_data_not_stated_is_refused(self):
         self.add("weekly-orders", runs=["schedule"])
         path = self.dir / "weekly-orders" / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["restricted_data"]
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         done = self.show("weekly-orders", "schedule")
         self.assertEqual(done.returncode, 1)
         self.assertIn("not stated", done.stderr)
@@ -125,10 +137,10 @@ class TempWorkflows(unittest.TestCase):
         self.add("new-quotes")
         for name, text in (("not-json", "{ half a manifest"), ("a-list", "[1, 2]")):
             (self.dir / name).mkdir()
-            (self.dir / name / "workflow.json").write_text(text)
+            (self.dir / name / "workflow.json").write_text(text, encoding="utf-8")
         listed = run("list", "--dir", str(self.dir))
         self.assertEqual(listed.returncode, 0, listed.stderr)
-        self.assertEqual(listed.stdout.splitlines(), ["new-quotes\tAna Ruiz, office lead\tlive\tchat"])
+        self.assertEqual(listed.stdout.splitlines(), ["new-quotes\tAna Ruiz, office lead\tlive\tchat\t"])
         self.assertIn("can't be read", listed.stderr)
         self.assertIn("isn't a JSON object", listed.stderr)
         for name, why in (("not-json", "can't be read"), ("a-list", "isn't a JSON object")):
@@ -157,7 +169,7 @@ class TempWorkflows(unittest.TestCase):
         self.add("new-quotes")
         done = run("list", "--dir", str(self.dir))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout.splitlines(), ["new-quotes\tAna Ruiz, office lead\tlive\tchat"])
+        self.assertEqual(done.stdout.splitlines(), ["new-quotes\tAna Ruiz, office lead\tlive\tchat\t"])
 
     def test_an_empty_folder_says_so_and_exits_0(self):
         done = run("list", "--dir", str(self.dir))
@@ -167,12 +179,269 @@ class TempWorkflows(unittest.TestCase):
     def test_list_and_show_change_no_file(self):
         self.add("old-quotes", status="retired")
         self.add("new-quotes", runs=["chat", "schedule"], restricted_data="personal")
-        (self.dir / "new-quotes" / "notes.md").write_text("kept as it is\n")
+        (self.dir / "new-quotes" / "notes.md").write_text("kept as it is\n", encoding="utf-8")
         before = snapshot(self.dir.parent)
         run("list", "--dir", str(self.dir))
         for name in ("old-quotes", "new-quotes", "missing"):
             for mode in ("chat", "loop", "schedule"):
                 self.show(name, mode)
+        self.assertEqual(snapshot(self.dir.parent), before)
+
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import workflows  # noqa: E402 (the import needs scripts/ on the path first)
+
+FUNCTIONS = ["finance", "operations", "sales", "people", "compliance", "customer service"]
+PROCESSES = ["intake", "review", "scoring", "drafting", "reporting"]
+
+
+class Facets(unittest.TestCase):
+    """The facets file declares each facet and its values; list shows a workflow's facets and filters by them."""
+
+    setUp = TempWorkflows.setUp
+    add = TempWorkflows.add
+
+    def listed(self, *facets, where=None):
+        args = ["list", "--dir", where or str(self.dir)]
+        for pair in facets:
+            args += ["--facet", pair]
+        return run(*args)
+
+    def names(self, done):
+        return [line.split("\t")[0] for line in done.stdout.splitlines()]
+
+    def test_read_facets_refuses_each_bad_file_with_one_line(self):
+        good = {"description": "The team", "values": {"finance": "Money in and out"}}
+        for text, why in (
+                ("{ half a file", "can't be read"),
+                ("[1, 2]", "isn't a JSON object"),
+                ("{}", "declares no facets"),
+                (json.dumps({"function": "finance"}), 'facet "function" isn\'t an object'),
+                (json.dumps({"function": dict(good, description="")}), 'facet "function" has no description'),
+                (json.dumps({"function": {"values": good["values"]}}), 'facet "function" has no description'),
+                (json.dumps({"function": dict(good, values={})}), 'facet "function" has no values'),
+                (json.dumps({"function": {"description": "The team"}}), 'facet "function" has no values'),
+                (json.dumps({"function": dict(good, values={"finance": ""})}),
+                 'value "finance" of facet "function" has no description'),
+                (json.dumps({"function": dict(good, required="yes")}), "required that isn't true or false")):
+            with self.subTest(why=why, text=text):
+                path = self.dir / "facets.json"
+                path.write_text(text, encoding="utf-8")
+                facets, problem = workflows.read_facets(path)
+                self.assertIsNone(facets)
+                self.assertIn(why, problem)
+                self.assertNotIn("\n", problem)
+
+    def test_read_facets_takes_a_missing_required_as_optional(self):
+        path = self.dir / "facets.json"
+        path.write_text(json.dumps({"function": {"description": "The team", "values": {"finance": "Money"}}}),
+                        encoding="utf-8")
+        facets, problem = workflows.read_facets(path)
+        self.assertIsNone(problem)
+        self.assertNotIn("required", facets["function"])
+
+    def test_the_shipped_facets_file_loads_with_its_values(self):
+        facets, problem = workflows.read_facets(ROOT / "workflows" / "facets.json")
+        self.assertIsNone(problem)
+        self.assertEqual(list(facets), ["function", "process"])
+        self.assertIs(facets["function"]["required"], True)
+        self.assertIs(facets["process"].get("required", False), False)
+        self.assertEqual(list(facets["function"]["values"]), FUNCTIONS)
+        self.assertEqual(list(facets["process"]["values"]), PROCESSES)
+
+    def test_the_facets_file_is_the_folders_own_else_the_factorys(self):
+        self.assertEqual(workflows.facets_file(self.dir), ROOT / "workflows" / "facets.json")
+        (self.dir / "facets.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(workflows.facets_file(self.dir), self.dir / "facets.json")
+
+    def test_list_facet_function_finance_lists_the_two_supplier_examples(self):
+        done = self.listed("function=finance", where=EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.names(done), ["supplier-setup", "supplier-terms"])
+
+    def test_list_facet_function_operations_lists_neither_example_and_exits_0(self):
+        done = self.listed("function=operations", where=EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "")
+
+    def test_a_repeated_facet_keeps_only_workflows_matching_every_pair(self):
+        self.add("terms", facets={"function": "finance", "process": "review"})
+        self.add("invoices", facets={"function": "finance", "process": "intake"})
+        self.add("leads", facets={"function": "sales", "process": "review"})
+        self.assertEqual(self.names(self.listed("function=finance")), ["invoices", "terms"])
+        self.assertEqual(self.names(self.listed("function=finance", "process=review")), ["terms"])
+        self.assertEqual(self.names(self.listed("process=review", "function=sales")), ["leads"])
+        both = self.listed("function=finance", "function=sales")
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertEqual(both.stdout, "")
+
+    def test_a_facet_value_with_a_space_splits_on_the_first_equals_only(self):
+        self.add("complaints", facets={"function": "customer service"})
+        self.add("terms", facets={"function": "finance"})
+        done = self.listed("function=customer service")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(),
+                         ["complaints\tAna Ruiz, office lead\tlive\tchat\tfunction=customer service"])
+
+    def test_an_undeclared_facet_or_value_exits_1_with_one_line(self):
+        self.add("terms", facets={"function": "finance"})
+        for pair, says in (("team=kitchen", '"team" isn\'t a declared facet; the facets are function, process'),
+                           ("function=Finance", '"Finance" isn\'t a value of function; its values are finance, '),
+                           ("function=purchasing", '"purchasing" isn\'t a value of function'),
+                           ("function", "isn't NAME=VALUE"),
+                           ("=finance", "isn't NAME=VALUE")):
+            with self.subTest(pair=pair):
+                done = self.listed(pair)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stdout, "")
+                self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
+                self.assertIn(says, done.stderr)
+
+    def test_a_bad_facets_file_blocks_the_facet_filter_but_not_the_listing(self):
+        self.add("terms", facets={"function": "finance"})
+        (self.dir / "facets.json").write_text("{ half a file", encoding="utf-8")
+        done = self.listed("function=finance")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
+        self.assertIn("--facet can't be used: ", done.stderr)
+        plain = self.listed()
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(self.names(plain), ["terms"])
+
+    def test_a_folders_own_facets_file_is_the_one_the_facet_filter_reads(self):
+        self.add("loaves", facets={"function": "bread"})
+        (self.dir / "facets.json").write_text(json.dumps(
+            {"function": {"description": "The kitchen's teams", "required": True,
+                          "values": {"bread": "Loaves and rolls"}}}), encoding="utf-8")
+        done = self.listed("function=bread")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.names(done), ["loaves"])
+        self.assertEqual(self.listed("function=finance").returncode, 1)
+
+    def test_the_last_column_is_the_facets_in_the_manifests_order(self):
+        self.add("terms", facets={"process": "review", "function": "finance"})
+        done = self.listed()
+        self.assertEqual(done.stdout.splitlines(),
+                         ["terms\tAna Ruiz, office lead\tlive\tchat\tprocess=review,function=finance"])
+
+    def test_the_example_lists_its_facets_in_the_last_column(self):
+        done = self.listed(where=EXAMPLES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = {line.split("\t")[0]: line.split("\t") for line in done.stdout.splitlines()}
+        self.assertEqual(lines["supplier-terms"][-1], "function=finance,process=review")
+        self.assertEqual(lines["supplier-setup"][-1], "function=finance,process=drafting")
+        self.assertEqual(lines["event-contacts"][-1], "function=sales,process=intake")
+
+    def test_a_broken_manifest_is_still_reported_while_the_others_are_filtered_by_facet(self):
+        self.add("terms", facets={"function": "finance"})
+        self.add("leads", facets={"function": "sales"})
+        (self.dir / "not-json").mkdir()
+        (self.dir / "not-json" / "workflow.json").write_text("{ half a manifest", encoding="utf-8")
+        done = self.listed("function=sales")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.names(done), ["leads"])
+        self.assertIn("can't be read", done.stderr)
+
+    def test_a_workflow_with_no_facets_lists_without_a_facet_and_drops_out_with_one(self):
+        self.add("plain")
+        self.add("terms", facets={"function": "finance"})
+        done = self.listed()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["plain\tAna Ruiz, office lead\tlive\tchat\t",
+                                                    "terms\tAna Ruiz, office lead\tlive\tchat\tfunction=finance"])
+        self.assertEqual(self.names(self.listed("function=finance")), ["terms"])
+
+    def test_facets_that_arent_an_object_show_empty_and_never_match(self):
+        self.add("odd", facets=["function=finance"])
+        done = self.listed()
+        self.assertEqual(done.stdout.splitlines(), ["odd\tAna Ruiz, office lead\tlive\tchat\t"])
+        self.assertEqual(self.listed("function=finance").stdout, "")
+
+
+class Chain(unittest.TestCase):
+    """chain prints the chain through a workflow: what leads to it, it, and what it leads to, one step a line."""
+
+    setUp = TempWorkflows.setUp
+    add = TempWorkflows.add
+
+    def chain(self, name):
+        return run("chain", name, "--dir", str(self.dir))
+
+    def line(self, name, approves="Finance lead", runs="chat"):
+        return "\t".join([name, "Ana Ruiz, office lead", approves, runs])
+
+    def test_chain_prints_upstream_then_the_workflow_then_downstream(self):
+        self.add("intake", approves="Office lead", next=["terms"])
+        self.add("terms", approves="Finance lead", runs=["chat", "loop"], next=["setup", "archive"])
+        self.add("setup", approves="Purchasing lead", next=["archive"])
+        self.add("archive", approves="Records lead", status="retired")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [self.line("intake", "Office lead"),
+                                                    self.line("terms", runs="chat,loop"),
+                                                    self.line("setup", "Purchasing lead"),
+                                                    self.line("archive", "Records lead")])
+        self.assertEqual(self.chain("archive").stdout.splitlines()[0], self.line("intake", "Office lead"))
+
+    def test_chain_breaks_ties_by_name(self):
+        self.add("terms", approves="Finance lead", next=["zeta", "alpha"])
+        self.add("zeta", approves="Finance lead")
+        self.add("alpha", approves="Finance lead")
+        done = self.chain("terms")
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["terms", "alpha", "zeta"])
+
+    def test_chain_leaves_out_workflows_not_on_it(self):
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead")
+        self.add("leads", approves="Finance lead")
+        self.add("vendors", approves="Finance lead", next=["setup"])
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["terms", "setup"])
+        alone = self.chain("leads")
+        self.assertEqual(alone.stdout.splitlines(), [self.line("leads")])
+
+    def test_chain_with_a_loop_ends_and_prints_each_step_once(self):
+        self.add("intake", approves="Finance lead", next=["terms"])
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead", next=["terms", "setup"])
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["intake", "setup", "terms"])
+
+    def test_chain_skips_a_next_that_names_no_workflow(self):
+        self.add("terms", approves="Finance lead", next=["ghost", "broken"])
+        (self.dir / "broken").mkdir()
+        (self.dir / "broken" / "workflow.json").write_text("{ half", encoding="utf-8")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [self.line("terms")])
+
+    def test_chain_of_a_missing_or_climbing_name_exits_1(self):
+        self.add("terms", approves="Finance lead")
+        (self.dir / "workflow.json").write_text(json.dumps({"name": "the folder itself"}), encoding="utf-8")
+        for name in ("missing", "../workflows/terms", "..", ".", "", "terms\\.."):
+            with self.subTest(name=name):
+                done = self.chain(name)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("no workflow named", done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_chain_of_a_workflow_that_cant_be_read_exits_1(self):
+        (self.dir / "terms").mkdir()
+        (self.dir / "terms" / "workflow.json").write_text("[1, 2]", encoding="utf-8")
+        done = self.chain("terms")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't a JSON object", done.stderr)
+        self.assertEqual(done.stdout, "")
+
+    def test_chain_changes_no_file(self):
+        self.add("terms", approves="Finance lead", next=["setup"])
+        self.add("setup", approves="Finance lead", next=["terms"])
+        before = snapshot(self.dir.parent)
+        for name in ("terms", "setup", "missing"):
+            self.chain(name)
         self.assertEqual(snapshot(self.dir.parent), before)
 
 
@@ -246,16 +515,507 @@ class Source(unittest.TestCase):
         self.assertIn("isn't an object", done.stderr)
 
     def test_the_example_records_a_sound_source_and_still_shows(self):
-        manifest = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text())
+        manifest = json.loads((ROOT / EXAMPLES / "supplier-terms" / "workflow.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["source"]["path"], "examples/workflows/supplier-terms")
         done = run("show", "supplier-terms", "--dir", EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["source"], manifest["source"])
 
 
+class FromRoot(unittest.TestCase):
+    """A manifest path is written relative to the factory, or in full where there's no relative path."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import workflows
+        self.workflows = workflows
+
+    def test_a_path_inside_the_factory_is_relative(self):
+        self.assertEqual(self.workflows.from_root(ROOT / "workflows" / "x", "../../docs/"), "docs/")
+
+    def test_a_path_on_another_drive_is_written_in_full(self):
+        from unittest import mock
+        with mock.patch.object(self.workflows.os.path, "relpath", side_effect=ValueError("path is on mount 'C:'")):
+            got = self.workflows.from_root(Path("/elsewhere/x"), "brief.md")
+        self.assertEqual(got, Path(os.path.normpath("/elsewhere/x/brief.md")).as_posix())
+
+
+MONDAY = "2026-12-21 "  # the day most of these tests happen on
+# The agent `due` starts here: it logs its arguments and folder, does what a test adds, and exits as told.
+FAKE_AGENT = """import json, os, sys
+from pathlib import Path
+note = None
+{body}
+with open({log!r}, "a", encoding="utf-8") as log:
+    log.write(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), note=note)) + "\\n")
+if {records!r}:  # as run-workflow's last step does, through workflow_runs.py record
+    os.makedirs({records!r}, exist_ok=True)
+    with open(os.path.join({records!r}, sys.argv[2].split()[1] + ".jsonl"), "a", encoding="utf-8") as runs:
+        runs.write(json.dumps(dict(run=str(os.getpid()), mode="schedule")) + "\\n")
+sys.exit({code})
+"""
+# Run mid-run by the agent: whether the workflow's lock is held, and whether the firing is already recorded.
+LOOK = """sys.path.insert(0, {scripts!r})
+import workflows
+try:
+    workflows.lock_file(Path({lock!r})).close()
+    note = ["free"]
+except workflows.InProgress:
+    note = ["held"]
+note.append(Path({state!r}).exists())
+"""
+# A separate process that takes a lock and keeps it until it's killed.
+HOLDER = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import workflows
+handle = workflows.lock_file(Path(sys.argv[2]))
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+def at(text):
+    """The local time a test calls now: a full date and time, or only a time, on MONDAY."""
+    return datetime.fromisoformat(text if "-" in text else MONDAY + text)
+
+
+class DueTriggers(unittest.TestCase):
+    """due starts one run for each trigger that's due, with the clock, the agent and the folders passed in, so
+    no real agent starts and no test waits for a time."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.dir = self.root / "workflows"
+        self.dir.mkdir()
+        self.state = self.root / "state" / "workflow-triggers"
+        self.log = self.root / "agent.log"
+        self.fake()
+
+    def fake(self, body="", code=0, records=True):
+        script = self.root / "agent.py"
+        script.write_text(FAKE_AGENT.format(
+            body=body, log=str(self.log), code=code,
+            records=str(self.state.with_name("workflow-runs")) if records else ""), encoding="utf-8")
+        self.agent = [sys.executable, "-B", str(script)]
+
+    def add(self, name, *triggers, **fields):
+        """A workflow whose manifest passes check_manifest, with these triggers."""
+        folder = self.dir / name
+        for part in ("inbox", "out"):
+            (folder / part).mkdir(parents=True)
+        (folder / "inbox" / ".gitkeep").write_text("", encoding="utf-8")
+        (folder / "part.md").write_text("Any part that only has to be there.\n", encoding="utf-8")
+        manifest = {"name": name, "description": "A test workflow", "owner": "Ana Ruiz, office lead", "status": "live",
+                    "runs": ["chat", "schedule"], "trigger": "When it says", "inputs": "inbox/", "output": "out/",
+                    "approves": "Finance lead", "receives": "Purchasing", "never": ["sends anything"],
+                    "restricted_data": "none", "triggers": list(triggers)}
+        manifest.update({key: "part.md" for key in ("standard", "skill", "gate", "reviewer", "template", "blueprint")})
+        manifest.update(fields)
+        self.write_manifest(name, manifest)
+
+    def write_manifest(self, name, manifest):
+        (self.dir / name / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def drop(self, workflow, name, text="A quote.\n", modified=1000):
+        """A file in the workflow's inbox, modified at a time the test picks, in seconds."""
+        path = self.dir / workflow / "inbox" / name
+        path.write_text(text, encoding="utf-8")
+        os.utime(str(path), ns=(modified * 10**9, modified * 10**9))
+        return path
+
+    def due(self, now, **options):
+        """(exit code, stdout's lines, stderr's lines) for one `due` at this time."""
+        options.setdefault("timeout", 60)
+        clock = now if callable(now) else lambda: at(now)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = workflows.due(self.dir, self.state, options.pop("agent", self.agent), clock, **options)
+        return code, out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def started(self):
+        """What the agent logged for each run so far, oldest first."""
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
+
+    def names(self):
+        return [entry["args"][1].split()[1] for entry in self.started()]
+
+    def hold(self, name):
+        """A live process holding the workflow's lock."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-B", "-c", HOLDER, str(ROOT / "scripts"),
+                                   str(self.state / (name + ".lock"))],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+        def end():
+            holder.kill()
+            holder.communicate()
+        self.addCleanup(end)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        return holder
+
+    # Schedules
+
+    def test_due_starts_each_schedule_form_at_its_time_and_not_before(self):
+        for number, (schedule, seen, before, on_time) in enumerate((
+                ("daily 07:00", "2026-12-20 12:00", "2026-12-21 06:59:59", "2026-12-21 07:00"),
+                ("daily 00:00", "2026-12-20 12:00", "2026-12-20 23:59:59", "2026-12-21 00:00"),
+                ("weekdays 07:00", "2026-12-18 07:00", "2026-12-21 06:59:59", "2026-12-21 07:00"),  # over a weekend
+                ("mon,wed 07:00", "2026-12-21 07:00", "2026-12-23 06:59:59", "2026-12-23 07:00"),
+                ("mon 07:00", "2026-12-14 07:00", "2026-12-21 06:59:59", "2026-12-21 07:00"),  # a whole week
+                ("sun 07:00", "2026-12-21 07:00", "2026-12-27 06:59:59", "2026-12-27 07:00"),
+                ("hourly :15", "2026-12-21 07:15", "2026-12-21 08:14:59", "2026-12-21 08:15"),
+                ("hourly :50", "2026-12-20 23:50", "2026-12-21 00:49:59", "2026-12-21 00:50"))):
+            with self.subTest(schedule=schedule):
+                name = "form-{}".format(number)
+                self.add(name, {"schedule": schedule})
+                self.assertEqual(self.due(seen), (0, [], []))
+                self.assertEqual(self.due(before), (0, [], []))
+                code, out, err = self.due(on_time)
+                self.assertEqual((code, len(out), err), (0, 1, []), out)
+                self.assertIn(name, out[0])
+                self.assertIn(schedule, out[0])
+                self.assertEqual(self.names()[number:], [name])
+                (self.dir / name / "workflow.json").unlink()
+
+    def test_due_starts_a_schedule_seen_late_after_its_time(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        self.assertEqual(len(self.due("09:37")[1]), 1)
+        self.assertEqual(self.names(), ["terms"])
+
+    def test_due_records_a_schedules_first_sighting_and_starts_nothing(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.assertEqual(self.due("09:00"), (0, [], []))
+        self.assertEqual(self.started(), [])
+        state = json.loads((self.state / "terms.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["fired"], {"schedule daily 07:00": "2026-12-21T09:00:00"})
+        self.assertEqual(self.due("23:59"), (0, [], []))
+
+    def test_due_never_starts_twice_for_the_same_scheduled_time(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        self.assertEqual(len(self.due("07:00")[1]), 1)
+        for later in ("07:00", "07:05", "23:59", "2026-12-22 06:59"):
+            self.assertEqual(self.due(later), (0, [], []), later)
+        self.assertEqual(len(self.due("2026-12-22 07:00")[1]), 1)
+        self.assertEqual(self.names(), ["terms", "terms"])
+
+    def test_due_starts_one_run_for_several_missed_times(self):
+        self.add("terms", {"schedule": "hourly :00"})
+        self.due("2026-12-18 07:00")
+        self.assertEqual(len(self.due("09:30")[1]), 1)
+        self.assertEqual(self.due("09:31"), (0, [], []))
+        self.assertEqual(self.names(), ["terms"])
+
+    def test_due_still_starts_a_time_that_passed_during_a_long_run(self):
+        self.add("terms", {"schedule": "hourly :00"})
+        self.due("06:30")
+        times = iter([at("07:00"), at("08:10"), at("08:10")])  # any later reading is after the run
+        self.assertEqual(len(self.due(lambda: next(times))[1]), 1)
+        self.assertEqual(len(self.due("08:10")[1]), 1)
+
+    def test_due_starts_one_run_for_each_due_trigger_in_the_manifests_order(self):
+        self.add("terms", {"schedule": "daily 07:00"}, {"inbox": "*.pdf"}, {"schedule": "hourly :30"})
+        self.due("06:45")
+        self.drop("terms", "a.pdf")
+        code, out, _ = self.due("07:30")
+        self.assertEqual(code, 0)
+        self.assertEqual([("daily 07:00" in line, "*.pdf" in line, "hourly :30" in line) for line in out],
+                         [(True, False, False), (False, True, False), (False, False, True)])
+        self.assertEqual(self.names(), ["terms"] * 3)
+
+    def test_due_keeps_a_schedules_last_firing_when_the_triggers_are_reordered(self):
+        self.add("terms", {"schedule": "daily 07:00"}, {"schedule": "daily 08:00"})
+        self.due("07:30")
+        manifest = json.loads((self.dir / "terms" / "workflow.json").read_text(encoding="utf-8"))
+        manifest["triggers"].reverse()
+        self.write_manifest("terms", manifest)
+        out = self.due("08:00")[1]
+        self.assertEqual(len(out), 1)
+        self.assertIn("daily 08:00", out[0])
+
+    # The inbox
+
+    def test_due_starts_one_run_for_every_new_inbox_file(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.drop("terms", "b.pdf")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("terms", out[0])
+        self.assertIn("*.pdf", out[0])
+        self.assertEqual(self.due("07:05"), (0, [], []))
+        self.assertEqual(self.names(), ["terms"])
+        state = json.loads((self.state / "terms.json").read_text(encoding="utf-8"))
+        self.assertEqual([entry[0] for entry in state["taken"]], ["a.pdf", "b.pdf"])
+
+    def test_due_starts_again_for_an_inbox_file_whose_name_size_or_time_changed(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf", "one", 1000)
+        self.assertEqual(len(self.due("07:00")[1]), 1)
+        self.drop("terms", "a.pdf", "longer", 1000)
+        self.assertEqual(len(self.due("07:05")[1]), 1, "only its size changed")
+        path = self.drop("terms", "a.pdf", "longer", 1001)
+        self.assertEqual(len(self.due("07:10")[1]), 1, "only its modified time changed")
+        path.rename(path.with_name("b.pdf"))
+        self.assertEqual(len(self.due("07:15")[1]), 1, "only its name changed")
+        self.drop("terms", "a.pdf", "one", 1000)
+        self.assertEqual(self.due("07:20"), (0, [], []), "an earlier run took this very file")
+
+    def test_due_leaves_a_file_that_lands_mid_run_for_the_next_run(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        late = self.dir / "terms" / "inbox" / "late.pdf"
+        self.fake("Path({!r}).write_text('late', encoding='utf-8')".format(str(late)))
+        self.assertEqual(len(self.due("07:00")[1]), 1)
+        self.fake()
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_due_takes_a_file_once_when_two_inbox_globs_match_it(self):
+        self.add("terms", {"inbox": "*.pdf"}, {"inbox": "quote-*"})
+        self.drop("terms", "quote-1.pdf")
+        for options in ({"dry_run": True}, {}):
+            out = self.due("07:00", **options)[1]
+            self.assertEqual(len(out), 1, out)
+            self.assertIn("*.pdf", out[0])
+        self.assertEqual(self.names(), ["terms"])
+
+    def test_due_never_starts_for_a_gitkeep_a_subfolder_or_a_name_that_doesnt_match(self):
+        self.add("everything", {"inbox": "*"})
+        (self.dir / "everything" / "inbox" / "folder").mkdir()
+        (self.dir / "everything" / "inbox" / "folder" / "a.pdf").write_text("inside", encoding="utf-8")
+        self.add("pdfs", {"inbox": "*.pdf"})
+        for name in ("a.docx", "b.PDF", ".hidden.pdf"):
+            self.drop("pdfs", name)
+        self.assertEqual(self.due("07:00"), (0, [], []))
+        self.assertEqual(self.started(), [])
+        self.add("hidden", {"inbox": ".hid*"})
+        self.drop("hidden", ".hidden.pdf")
+        self.due("07:05")
+        self.assertEqual(self.names(), ["hidden"])
+
+    # The lock and the record
+
+    def test_due_starts_nothing_while_a_live_process_holds_the_lock_then_takes_a_dead_ones(self):
+        self.add("a-other", {"inbox": "*.pdf"})
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("a-other", "a.pdf")
+        self.drop("terms", "a.pdf")
+        holder = self.hold("terms")
+        for options in ({"dry_run": True}, {}):
+            code, out, err = self.due("07:00", **options)
+            self.assertEqual((code, len(out), err), (0, 2, []), out)
+            self.assertIn("a-other", out[0])
+            self.assertIn("terms", out[1])
+            self.assertIn("a run is in progress", out[1])
+        self.assertEqual(self.names(), ["a-other"])
+        self.assertFalse((self.state / "terms.json").exists())
+        holder.kill()
+        holder.wait(timeout=60)
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.assertEqual(self.names(), ["a-other", "terms"])
+
+    def test_due_holds_the_lock_during_the_run_and_records_the_firing_only_after(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        lock, state = self.state / "terms.lock", self.state / "terms.json"
+        self.fake(LOOK.format(scripts=str(ROOT / "scripts"), lock=str(lock), state=str(state)))
+        self.assertEqual(self.due("07:00")[0], 0)
+        self.assertEqual([entry["note"] for entry in self.started()], [["held", False]])
+        self.assertTrue(state.exists())
+        workflows.lock_file(lock).close()  # free again, or this raises InProgress
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["terms.json", "terms.lock"])
+
+    # The agent
+
+    def test_due_runs_the_agent_with_the_run_workflow_prompt_from_the_factory_root(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        code, out, _ = self.due("07:00")
+        self.assertEqual(code, 0)
+        self.assertIn("exited 0", out[0])
+        logged, = self.started()
+        self.assertEqual(logged["args"], ["-p", "/run-workflow terms --as schedule"])
+        self.assertEqual(Path(logged["cwd"]).resolve(), ROOT)
+
+    def test_due_takes_the_agent_from_the_environment_and_claude_without_it(self):
+        state = ROOT / "local-data" / "workflow-triggers"
+        with mock.patch.object(workflows, "due", return_value=0) as called, mock.patch.dict(os.environ):
+            os.environ.pop("SANVIO_WORKFLOW_AGENT", None)
+            self.assertEqual(workflows.main(["due"]), 0)
+            os.environ["SANVIO_WORKFLOW_AGENT"] = "/opt/my tools/agent"
+            self.assertEqual(workflows.main(["due", "--dry-run", "--dir", str(self.dir)]), 0)
+        default, named = called.call_args_list
+        self.assertEqual(default[0][:3], (ROOT / "workflows", state, ["claude"]))
+        self.assertIs(default[1]["dry_run"], False)
+        self.assertEqual(named[0][:3], (self.dir, state, ["/opt/my tools/agent"]))
+        self.assertIs(named[1]["dry_run"], True)
+
+    def test_due_says_how_a_failed_run_ended_and_doesnt_try_it_again(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.fake(code=3)
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("exited 3", out[0])
+        self.assertIn("not tried again", out[0])
+        self.assertEqual(self.due("07:05"), (0, [], []))
+
+    def test_due_says_a_run_that_left_no_record_failed_though_the_agent_exited_0(self):
+        """An agent refused a tool, with nobody there to allow it, stops, says so and still exits 0."""
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.due("07:00")  # an earlier run's record is no proof of this one
+        self.drop("terms", "b.pdf")
+        self.fake(records=False)
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("FAILED, the agent exited 0 but recorded no run", out[0])
+        self.assertIn('/run-workflow terms --as schedule', out[0])
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_due_stops_an_agent_that_runs_past_the_timeout_and_records_the_firing(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.fake("import time; time.sleep(600)")
+        code, out, err = self.due("07:00", timeout=0.2)
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("stopped after 0.2 seconds", out[0])
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.due("07:05"), (0, [], []))
+
+    def test_due_records_nothing_for_an_agent_that_cant_start_and_exits_1_after_the_rest(self):
+        self.add("a-terms", {"inbox": "*.pdf"}, {"schedule": "daily 07:00"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        for name in ("a-terms", "b-terms"):
+            self.drop(name, "a.pdf")
+        code, out, err = self.due("07:30", agent=[str(self.root / "no-such-agent")])
+        self.assertEqual((code, out, len(err)), (1, [], 2))
+        self.assertIn("a-terms", err[0])
+        self.assertIn("SANVIO_WORKFLOW_AGENT", err[0])
+        self.assertIn("b-terms", err[1])
+        self.assertEqual(self.due("07:35")[0], 0)
+        self.assertEqual(self.names(), ["a-terms", "b-terms"])
+
+    def test_due_hands_a_retired_workflow_over_like_any_other(self):
+        self.add("terms", {"inbox": "*.pdf"}, status="retired")
+        self.drop("terms", "a.pdf")
+        self.due("07:00")
+        self.assertEqual(self.names(), ["terms"])
+
+    # What it leaves alone
+
+    def test_due_skips_a_workflow_that_fails_the_check_with_one_line_and_runs_the_rest(self):
+        self.add("a-odd", {"schedule": "whenever"}, {"inbox": "../*"})
+        self.add("b-restricted", {"inbox": "*"}, restricted_data="personal")
+        self.add("c-broken")
+        (self.dir / "c-broken" / "workflow.json").write_text("{ half a manifest", encoding="utf-8")
+        self.add("d-terms", {"inbox": "*"})
+        for name in ("a-odd", "b-restricted", "d-terms"):
+            self.drop(name, "a.pdf")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (0, 1, 3), err)
+        for line, name in zip(err, ("a-odd", "b-restricted", "c-broken")):
+            self.assertIn("skipped {}: ".format(name), line)
+        self.assertIn("triggers[0]", err[0])
+        self.assertEqual(self.names(), ["d-terms"])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["d-terms.json", "d-terms.lock"])
+
+    def test_due_skips_a_workflow_whose_state_cant_be_read_and_leaves_it_as_it_was(self):
+        self.add("a-terms", {"inbox": "*"})
+        self.add("b-terms", {"inbox": "*"})
+        self.drop("a-terms", "a.pdf")
+        self.state.mkdir(parents=True)
+        path = self.state / "a-terms.json"
+        for number, state in enumerate(("half", [], {}, {"fired": {}, "taken": {}},
+                                        {"fired": {"inbox *": "soon"}, "taken": []},
+                                        {"fired": {"inbox *": "2026-12-21T07:00:00+00:00"}, "taken": []},
+                                        {"fired": {"inbox *": 7}, "taken": []},
+                                        {"fired": {}, "taken": [["a.pdf", 9]]},
+                                        {"fired": {}, "taken": [["a.pdf", "9", 1]]})):
+            text = "{ half a file" if state == "half" else json.dumps(state)
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.drop("b-terms", "b-{}.pdf".format(number))
+                code, out, err = self.due("07:00")
+                self.assertEqual((code, len(out), len(err)), (0, 1, 1), err)
+                self.assertIn("skipped a-terms: ", err[0])
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+        self.assertEqual(set(self.names()), {"b-terms"})
+
+    def test_due_for_one_workflow_leaves_another_ones_state_and_every_input_alone(self):
+        self.add("a-terms", {"inbox": "*"})
+        self.add("b-terms", {"schedule": "daily 07:00"})
+        self.due("07:30")
+        other = (self.state / "b-terms.json").read_bytes()
+        self.drop("a-terms", "a.pdf")
+        before = snapshot(self.dir)
+        self.due("07:35")
+        self.assertEqual(self.names(), ["a-terms"])
+        self.assertEqual((self.state / "b-terms.json").read_bytes(), other)
+        self.assertEqual(snapshot(self.dir), before)
+
+    def test_due_carries_on_when_one_workflows_firing_cant_be_recorded(self):
+        self.add("a-terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        for workflow, name in (("a-terms", "a.pdf"), ("a-terms", "a.txt"), ("b-terms", "a.pdf")):
+            self.drop(workflow, name)
+        save = workflows.save_state
+
+        def full_disk(path, state):
+            if path.name == "a-terms.json":
+                raise OSError("No space left on device")
+            save(path, state)
+        with mock.patch.object(workflows, "save_state", full_disk):
+            code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (1, 2, 1), out + err)
+        self.assertIn("No space left", err[0])
+        self.assertEqual(self.names(), ["a-terms", "b-terms"])
+
+    def test_due_starts_nothing_for_a_workflow_with_no_triggers(self):
+        self.add("none")
+        manifest = json.loads((self.dir / "none" / "workflow.json").read_text(encoding="utf-8"))
+        del manifest["triggers"]
+        self.write_manifest("none", manifest)
+        self.add("empty")
+        self.drop("none", "a.pdf")
+        self.assertEqual(self.due("07:00"), (0, [], []))
+        self.assertFalse(self.state.exists())
+
+    def test_due_dry_run_names_each_run_and_changes_no_file(self):
+        self.add("a-terms", {"schedule": "daily 07:00"}, {"inbox": "*.pdf"})
+        self.add("b-new", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        self.drop("a-terms", "a.pdf")
+        for path in list(self.state.glob("b-new.*")):
+            path.unlink()
+        before = snapshot(self.root)
+        code, out, err = self.due("07:00", dry_run=True)
+        self.assertEqual((code, out, err), (0, ["would start a-terms: schedule daily 07:00",
+                                               "would start a-terms: inbox *.pdf"], []))
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(len(self.due("07:00")[1]), 2)
+
+    def test_due_dry_run_from_the_command_line_makes_no_folder(self):
+        name = "due-dry-run-test"
+        self.add(name, {"inbox": "*.pdf"})
+        self.drop(name, "a.pdf")
+        before = snapshot(self.root)
+        done = run("due", "--dry-run", "--dir", str(self.dir))
+        self.assertEqual((done.returncode, done.stdout, done.stderr),
+                         (0, "would start {}: inbox *.pdf\n".format(name), ""))
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(list((ROOT / "local-data" / "workflow-triggers").glob(name + "*")), [])
+
+
 class TheSkill(unittest.TestCase):
     def test_it_runs_the_script_first_and_never_sends(self):
-        text = " ".join(SKILL.read_text().split())
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
         for words in ("scripts/workflows.py show", "never sends", "never changes an input", "never fills in"):
             self.assertIn(words, text)
 

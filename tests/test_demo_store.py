@@ -55,15 +55,15 @@ class Generator(unittest.TestCase):
 
     def test_it_refuses_a_folder_with_anything_in_it(self):
         self.out.mkdir()
-        (self.out / "mine.txt").write_text("keep me")
+        (self.out / "mine.txt").write_text("keep me", encoding="utf-8")
         with self.assertRaises(SystemExit):
             demo_store.build(self.out, days=2, now=NOW)
-        self.assertEqual((self.out / "mine.txt").read_text(), "keep me")
+        self.assertEqual((self.out / "mine.txt").read_text(encoding="utf-8"), "keep me")
 
     def bundles(self):
         """Each general bundle in the store, leaving out the validator's _shape/ placeholders."""
         for path in self.out.rglob("accepted/**/general/*.json"):
-            obj = json.loads(path.read_text())
+            obj = json.loads(path.read_text(encoding="utf-8"))
             if obj.get("kind") == "bundle":
                 yield obj
 
@@ -121,7 +121,7 @@ class Generator(unittest.TestCase):
     def test_it_names_no_real_repository(self):
         demo_store.build(self.out, days=3, now=NOW)
         for path in self.out.rglob("*.json"):
-            for loop in json.loads(path.read_text()).get("loops") or []:
+            for loop in json.loads(path.read_text(encoding="utf-8")).get("loops") or []:
                 self.assertTrue(loop["repo"].startswith("example-org/"), loop["repo"])
 
 
@@ -157,7 +157,7 @@ class Queries(unittest.TestCase):
             code = query.main(["--store", str(self.out), "--csv", str(target),
                                "SELECT project, count(*) AS runs FROM loop_runs GROUP BY 1"])
         self.assertEqual(code, 0)
-        self.assertEqual(target.read_text().splitlines()[0], "project,runs")
+        self.assertEqual(target.read_text(encoding="utf-8").splitlines()[0], "project,runs")
 
     def test_the_store_is_locked_to_its_own_folder(self):
         db = query.connect(self.out)

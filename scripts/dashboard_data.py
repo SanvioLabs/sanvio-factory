@@ -183,8 +183,8 @@
                      have one, to 4 places, null when none has; cost_left_out, how many of its runs have no cost,
                      so a cost that leaves runs out says so; cost_per_merged_pr, cost_usd over merged to 4
                      places, null when merged is 0 or cost_usd is null; first_round_pass, the share of runs whose
-                     first test and first verdict are "passed" and "PASS", to 2 places; and stepped_up, how many
-                     runs have a whole number for stepped_up_at. The section's own cost_left_out counts the runs,
+                     first test is "passed", or "skipped" with an empty test_command, and first verdict "PASS", to
+                     2 places; and stepped_up, how many runs have a whole number for stepped_up_at. The section's own cost_left_out counts the runs,
                      under any rule, with no cost. It reads the same gh list loop_rework does, asked for once. Why
                      values: "no run history", "unreadable", and "gh failed", never a merged count that leaves
                      pull requests out. It prints rule names and counts, no title, branch name or login
@@ -275,7 +275,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import token_report  # noqa: E402 (needs scripts/ on the path first)
 from eval_agents import load_cases  # noqa: E402 (same reason)
 from log_chain import verify  # noqa: E402 (same reason)
-from loop import USAGE_TOKENS, usage_totals  # noqa: E402 (same reason)
+from loop import USAGE_TOKENS, gh_argv, usage_totals  # noqa: E402 (same reason)
 from token_report import group, loop_dirs, loop_runs, natural, read_file, tokens, usage_files  # noqa: E402 (same reason)
 from usage_report import count, log_path, read, since_date  # noqa: E402 (same reason)
 import names  # noqa: E402 (same reason)
@@ -344,7 +344,7 @@ def days(since, today):
 
 def readable(path):
     try:
-        return isinstance(json.loads(path.read_text()), list)
+        return isinstance(json.loads(path.read_text(encoding="utf-8")), list)
     except (OSError, ValueError):
         return False
 
@@ -363,7 +363,7 @@ def status_rows(root):
     rows, read_any = {}, False
     for prefix, path in paths:
         try:
-            found = json.loads(path.read_text())
+            found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(found, dict) or not isinstance(found.get("issues"), list):
@@ -459,7 +459,7 @@ def activity(root, since):
 def git(root, *args):
     """git's output run in root, or None when git isn't there or fails."""
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8")
     except OSError:
         return None
     return done.stdout if done.returncode == 0 else None
@@ -556,7 +556,7 @@ def evals(root):
     out = {}
     for path in paths:
         try:
-            found = json.loads(path.read_text())
+            found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(found, dict) or not isinstance(found.get("cases"), dict):
@@ -602,8 +602,8 @@ def hours_since(opened, now):
 
 def pull_requests(root, now):
     try:
-        done = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS],
-                              cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT)
+        done = subprocess.run(gh_argv(["pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS]),
+                              cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT, encoding="utf-8")
         found = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         found = None
@@ -894,8 +894,8 @@ def gh(root, *args, timeout=None):
     or prints anything else. A list with --paginate is printed a page at a time, one array after another.
     timeout is the seconds the whole call gets, GH_TIMEOUT when it's None."""
     try:
-        done = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True,
-                              timeout=GH_TIMEOUT if timeout is None else timeout)
+        done = subprocess.run(gh_argv(args), cwd=root, capture_output=True, text=True,
+                              timeout=GH_TIMEOUT if timeout is None else timeout, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:
@@ -946,7 +946,7 @@ def loop_rework(root, since, prs):
         return missing("gh failed")
     path = names.state_dir(root) / REWORK_CACHE
     try:
-        cache = json.loads(path.read_text())
+        cache = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}
@@ -1348,7 +1348,8 @@ def loop_rules(root, since, prs):
         won = sum(1 for issue, last in latest.items() if last == name and issue in merged)
         priced = [cost for cost in (number(line.get("cost_usd")) for line in mine) if cost is not None]
         cost = round(sum(priced), 4) if priced else None
-        passed = sum(1 for line in mine if first(line.get("tests")) == "passed" and first(line.get("verdicts")) == "PASS")
+        passed = sum(1 for line in mine
+                     if first(line.get("tests")) in ("passed", "skipped") and first(line.get("verdicts")) == "PASS")
         rows.append({"rule": name, "runs": len(mine), "issues": len(issues), "merged": won, "cost_usd": cost,
                      "cost_left_out": len(mine) - len(priced),
                      "cost_per_merged_pr": round(cost / won, 4) if won and cost is not None else None,
@@ -1417,7 +1418,7 @@ def hand_finishes(root, since, tz=None):
                      if found[-1].get("outcome") == "blocked" and found[-1]["ended"][:10] >= since)
     cache_path = names.state_dir(root) / HAND_CACHE
     try:
-        cache = json.loads(cache_path.read_text())
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}

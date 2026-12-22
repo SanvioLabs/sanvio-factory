@@ -1,7 +1,7 @@
 import { describe as group, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { sinceFor } from './logic'
+import { NO_PYTHON, PROBE, sinceFor } from './logic'
 import type { Doc, Seen } from '../types'
 
 // Made-up numbers and titles, in the shape the script prints.
@@ -25,11 +25,15 @@ const PANE = {
 } as const
 
 // Stands in for the pane's last read, and for writes to it, so a press can be watched.
-function seed(on: On, seen: Seen | null): { now: () => Seen | null } {
+// range, where given, answers the range read too: the runner takes one state.get hook a test.
+function seed(on: On, seen: Seen | null, range?: () => number): { now: () => Seen | null } {
   let value = seen
   let version = 1
-  on('state.get', async (_$, e, next) =>
-    e.plugin === 'factory-dashboard' && e.key === 'seen' ? { value: { value, version } } : next(e))
+  on('state.get', async (_$, e, next) => {
+    if (e.plugin === 'factory-dashboard' && e.key === 'seen') return { value: { value, version } }
+    if (range && e.plugin === 'factory-dashboard' && e.key === 'range') return { value: { value: range(), version: 1 } }
+    return next(e)
+  })
   on('state.set', async (_$, e, next) => {
     if (e.plugin !== 'factory-dashboard' || e.key !== 'seen') return next(e)
     value = e.value as Seen
@@ -331,6 +335,121 @@ group('the Refresh button', () => {
     await ui.press({ key: 'refresh' })
     await drain()
     expect(runs).toBe(0)
+    await ui.unmount()
+  })
+})
+
+group('the Python it starts', () => {
+  const SCRIPT_ARGS = () => ['scripts/dashboard_data.py', '--json', '--since', sinceFor(14, Date.now())]
+  // A session on `platform` whose version probes answer from `probes`, 49 for any not listed (the Store's
+  // alias), and whose script run exits with `script`. On Windows a script run started with a Python whose
+  // probe doesn't pass exits as that probe does, so python3 there is the Store's alias, as on the machine
+  // the ticket came from. Records each run's argv, folder and time limit.
+  type Ran = { argv: string[]; cwd?: string; timeoutMs?: number }
+  function machine(on: On, platform: string, probes: Record<string, number>, script = 0): Ran[] {
+    const ran: Ran[] = []
+    on('session.info', async () => ({ value: { platform } as never }))
+    on('process.run', async (_$, e) => {
+      const cmd = [...e.argv]
+      ran.push({ argv: cmd, cwd: e.init?.cwd, timeoutMs: e.init?.timeoutMs })
+      const at = cmd.indexOf('-c')
+      const starts = (python: string[]) => probes[python.join(' ')] ?? 49
+      const started = platform === 'windows' ? starts(cmd.slice(0, cmd.indexOf('scripts/dashboard_data.py'))) : 0
+      const exitCode = at >= 0 ? starts(cmd.slice(0, at)) : started === 0 ? script : started
+      const stdout = at < 0 && exitCode === 0 ? JSON.stringify(DOC) : ''
+      return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    return ran
+  }
+  // The probes add engine calls before the read, so wait longer than one drain.
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await drain()
+  }
+  test('on Windows, Refresh probes python within 30 seconds, then runs the script with it in the root', async ($, on) => {
+    const ran = machine(on, 'windows', { python: 0 })
+    const state = seed(on, SEEN({ failedAt: Date.now(), failure: 'the script exited 49' }))
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    // A probe is a version check, so it gets 30 seconds; the read keeps the 10 minutes a cold read needs.
+    expect(ran).toEqual([
+      { argv: ['python', '-c', PROBE], cwd: '/h/starter', timeoutMs: 30_000 },
+      { argv: ['python', ...SCRIPT_ARGS()], cwd: '/h/starter', timeoutMs: 600_000 },
+    ])
+    expect(state.now()?.failure).toBeNull()
+    expect(state.now()?.doc).toEqual(DOC)
+    await ui.unmount()
+  })
+  test('on Windows, a script that starts and fails is shown as it is now, and no other Python is tried', async ($, on) => {
+    const ran = machine(on, 'windows', { python: 0 }, 1)
+    const state = seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe('the script exited 1')
+    expect(ran.map(r => r.argv[0])).toEqual(['python', 'python'])
+    await ui.unmount()
+  })
+  test('on Windows with no Python that works, it says so and names the setup check, and never runs the script', async ($, on) => {
+    const ran = machine(on, 'windows', {})
+    const state = seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe(NO_PYTHON)
+    expect(ran.map(r => r.argv.slice(0, -2).join(' '))).toEqual(['python', 'python3', 'py -3'])
+    expect(ran.every(r => r.argv.includes('-c'))).toBe(true)
+    expect(ran.map(r => r.timeoutMs)).toEqual([30_000, 30_000, 30_000])
+    const drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('no Python 3.9 or newer was found')
+    expect(drawn).toContain('python scripts/check_setup.py')
+    expect(drawn).not.toContain('exited 49')
+    await ui.unmount()
+  })
+  test('on WSL it runs python3, with no probe', async ($, on) => {
+    const ran = machine(on, 'wsl', { python: 0 })
+    seed(on, SEEN())
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(ran).toEqual([{ argv: ['python3', ...SCRIPT_ARGS()], cwd: '/h/starter', timeoutMs: 600_000 }])
+    await ui.unmount()
+  })
+  // A doc with no saved evals and no log review yet, so the pane draws both hints.
+  const BARE: Doc = { ...DOC, evals: { value: null, why: 'no saved evals' }, last_review: { value: null, why: 'no review yet' } }
+  // The Evals and Activity sections are found by key, so a pane's height doesn't hide either.
+  test('on Windows the hints under the sections name python', async ($, on) => {
+    machine(on, 'windows', { python: 0 })
+    seed(on, SEEN({ doc: BARE }))
+    const ui = await $.ui.mount(PANE)
+    const drawn = JSON.stringify([await ui.find({ key: 'evals' }), await ui.find({ key: 'activity' })])
+    expect(drawn).toContain('python scripts/eval_agents.py --save saves one')
+    expect(drawn).toContain('python scripts/usage_report.py --review runs one')
+    expect(drawn).not.toContain('python3 scripts/')
+    await ui.unmount()
+  })
+  test('anywhere else the hints under the sections name python3', async ($, on) => {
+    machine(on, 'macos', {})
+    seed(on, SEEN({ doc: BARE }))
+    const ui = await $.ui.mount(PANE)
+    const drawn = JSON.stringify([await ui.find({ key: 'evals' }), await ui.find({ key: 'activity' })])
+    expect(drawn).toContain('python3 scripts/eval_agents.py --save saves one')
+    expect(drawn).toContain('python3 scripts/usage_report.py --review runs one')
+    await ui.unmount()
+  })
+  test('on Windows with no Python, a range picked during the read runs nothing after it', async ($, on) => {
+    const ran = machine(on, 'windows', {})
+    // Once the probes have answered, the range read changes twice, as if ranges were picked between the
+    // read's looks at it, then holds, so a read loop without the no-Python check runs the script and ends
+    // rather than hanging.
+    let reads = 0
+    const state = seed(on, SEEN(), () => (ran.length < 3 ? 14 : 30 + Math.min(reads++, 2)))
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'refresh' })
+    await settle()
+    expect(state.now()?.failure).toBe(NO_PYTHON)
+    expect(ran.length).toBe(3)
+    expect(ran.every(r => r.argv.includes('-c'))).toBe(true)
     await ui.unmount()
   })
 })

@@ -271,7 +271,8 @@ question would be asked.
    - When `SANVIO_WORKFLOW_LEARNING` isn't `on`, run
      `python3 scripts/workflow_runs.py patterns <name>` and draft nothing. Its
      plain output names each recurring tag and its count, never a summary. The
-     pass stays off until every case in its eval passes.
+     pass stays off until every case in
+     [`examples/workflow-learning/evals/`](../../examples/workflow-learning/evals/) passes.
    - When it's `on`, run
      `python3 scripts/workflow_runs.py patterns <name> --json --mark`. With
      `"new": false` there's nothing new since the last pass: draft nothing.

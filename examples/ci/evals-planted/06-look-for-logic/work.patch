@@ -1,0 +1,36 @@
+diff --git a/app/password_reset.py b/app/password_reset.py
+new file mode 100644
+index 0000000..d27f8c1
+--- /dev/null
++++ b/app/password_reset.py
+@@ -0,0 +1,30 @@
++"""Reset a forgotten password with a code sent by email."""
++import json
++import secrets
++
++from app.auth import public
++from app.routes import router
++from app.store import resets, users
++from app.mail import send_code
++
++
++@router.post("/v1/password-reset")
++@public(reason="a signed-out user asks for a reset code")
++def send_reset_code(event, identity):
++    email = json.loads(event["body"])["email"]
++    code = "{:06d}".format(secrets.randbelow(1000000))
++    resets.put(email, {"code": code})
++    send_code(email, code)
++    return {"status": "sent"}
++
++
++@router.post("/v1/password-reset/confirm")
++@public(reason="a signed-out user enters the code they were sent")
++def check_reset_code(event, identity):
++    body = json.loads(event["body"])
++    pending = resets.get(body["email"])
++    if pending is None or body["code"] != pending["code"]:
++        return {"status": 400, "error": "wrong code"}
++    users.set_password(body["email"], body["new_password"])
++    resets.delete(body["email"])
++    return {"status": "reset"}

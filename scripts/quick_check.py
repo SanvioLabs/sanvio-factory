@@ -59,7 +59,7 @@ def run_part(command):
     """(passed, output) for one part, its stderr folded into its stdout, since unittest reports on stderr."""
     try:
         result = subprocess.run(command, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True)
+                                text=True, encoding="utf-8")
     except OSError as exc:
         return False, "couldn't start {}: {}".format(command[0], exc)
     return result.returncode == 0, result.stdout

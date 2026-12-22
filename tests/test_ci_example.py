@@ -30,7 +30,7 @@ def bad_secret_references(text):
 class LoopWorkflowExample(unittest.TestCase):
     def setUp(self):
         self.assertTrue(WORKFLOW.exists(), "examples/ci/loop.yml is missing")
-        self.text = WORKFLOW.read_text()
+        self.text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_it_runs_one_pass_of_the_loop(self):
         self.assertRegex(self.text, r"(?m)^\s*python3 scripts/loop\.py run --once\s*$")
@@ -72,7 +72,7 @@ class LoopWorkflowExample(unittest.TestCase):
         self.assertTrue(bad_secret_references("run: echo $secrets"))
 
     def test_how_it_works_says_where_it_runs_and_the_limits(self):
-        text = (ROOT / "HOW-IT-WORKS.md").read_text()
+        text = (ROOT / "HOW-IT-WORKS.md").read_text(encoding="utf-8")
         self.assertIn("### Off your laptop", text)
         self.assertIn("examples/ci/loop.yml", text)
         self.assertIn("GITHUB_TOKEN", text)
@@ -121,7 +121,7 @@ def step_run_block(text, name):
 class ProjectChecksExample(unittest.TestCase):
     def setUp(self):
         self.assertTrue(PROJECT_CHECKS.exists(), "examples/ci/project-checks.yml is missing")
-        self.text = PROJECT_CHECKS.read_text()
+        self.text = PROJECT_CHECKS.read_text(encoding="utf-8")
 
     def test_the_e2e_job_runs_playwright_only_when_the_project_has_a_config(self):
         job = job_block(self.text, "e2e")
@@ -186,7 +186,7 @@ class EveryWorkflow(unittest.TestCase):
         # A release asset can be replaced after it's published; a checksum
         # written here can't.
         for path in WORKFLOWS:
-            self.assertEqual(unchecked_downloads(path.read_text()), [], path.name)
+            self.assertEqual(unchecked_downloads(path.read_text(encoding="utf-8")), [], path.name)
 
     def test_the_download_check_catches_an_unchecked_binary(self):
         unchecked = 'curl -sSfL "https://example.com/tool_1.0_linux_x64.tar.gz" \\\n  | tar -xz -C /tmp tool\n'
@@ -203,7 +203,7 @@ class EveryWorkflow(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self):
         # A tag can be moved to other code; a commit can't.
         for path in WORKFLOWS:
-            self.assertEqual(unpinned_actions(path.read_text()), [], path.name)
+            self.assertEqual(unpinned_actions(path.read_text(encoding="utf-8")), [], path.name)
 
     def test_the_pin_check_catches_a_tag(self):
         self.assertEqual(unpinned_actions("      - uses: actions/checkout@v4\n"), ["actions/checkout@v4"])
@@ -211,7 +211,7 @@ class EveryWorkflow(unittest.TestCase):
 
     def test_every_heredoc_is_quoted(self):
         for path in WORKFLOWS:
-            self.assertEqual(unquoted_heredocs(path.read_text()), [], path.name)
+            self.assertEqual(unquoted_heredocs(path.read_text(encoding="utf-8")), [], path.name)
 
     def test_the_heredoc_check_catches_a_bare_delimiter(self):
         self.assertEqual(unquoted_heredocs('cat > f <<EOF\n'), ["EOF"])
@@ -255,8 +255,8 @@ class DependencyScan(unittest.TestCase):
     def setUp(self):
         self.assertTrue(DEPS.exists(), ".github/workflows/deps.yml is missing")
         self.assertTrue(DEPENDABOT.exists(), ".github/dependabot.yml is missing")
-        self.deps = DEPS.read_text()
-        self.dependabot = DEPENDABOT.read_text()
+        self.deps = DEPS.read_text(encoding="utf-8")
+        self.dependabot = DEPENDABOT.read_text(encoding="utf-8")
         job = job_block(self.deps, "scan")
         self.assertIsNotNone(job, "no scan: job under jobs:")
         self.steps = steps_of(job)
@@ -361,7 +361,7 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 class BanditScan(unittest.TestCase):
     def setUp(self):
         self.assertTrue(CI.exists(), ".github/workflows/ci.yml is missing")
-        self.text = CI.read_text()
+        self.text = CI.read_text(encoding="utf-8")
         job = job_block(self.text, "checks")
         self.assertIsNotNone(job, "no checks: job under jobs:")
         self.steps = steps_of(job)

@@ -111,8 +111,17 @@ def entry(hook, event, verdict=_UNSET):
     return None
 
 
+def login():
+    """This person's login, or '' where none can be read: no login variable and no account entry, as on Windows
+    with USERNAME unset. KeyError before Python 3.13, OSError since."""
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return ""
+
+
 def log_path(root, user=None):
-    name = SAFE_NAME.sub("_", user or getpass.getuser()) or "unknown"
+    name = SAFE_NAME.sub("_", user or login()) or "unknown"
     return names.state_dir(root) / "usage" / (name + ".jsonl")
 
 

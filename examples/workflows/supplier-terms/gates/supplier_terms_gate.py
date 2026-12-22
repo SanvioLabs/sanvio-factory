@@ -153,7 +153,7 @@ def check_prices(body, price_lists):
             problems.append("{} names no agreement that exists".format(source))
             continue
         listed = {}
-        for line in split((FOLDER / agreement).read_text())[1].splitlines():
+        for line in split((FOLDER / agreement).read_text(encoding="utf-8"))[1].splitlines():
             match = PRICE_ROW.match(line)
             if match:
                 listed[match.group(1)] = number(match.group(2))
@@ -172,7 +172,7 @@ def check_prices(body, price_lists):
 def approves():
     """The manifest's approves line, which names the amount above which a person approves."""
     try:
-        value = json.loads((FOLDER / "workflow.json").read_text()).get("approves")
+        value = json.loads((FOLDER / "workflow.json").read_text(encoding="utf-8")).get("approves")
     except (OSError, ValueError, AttributeError):
         return ""
     return value if isinstance(value, str) else ""
@@ -221,7 +221,7 @@ def check_approval(body):
 
 def check(path):
     """Every problem with this output. An empty list means it passes."""
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     fields, body = split(text)
     problems = []
     for line_number, line in enumerate(text.splitlines(), 1):
@@ -234,7 +234,7 @@ def check(path):
     texts = {}
     for source in sources:
         if (FOLDER / source).is_file():
-            texts[source] = (FOLDER / source).read_text()
+            texts[source] = (FOLDER / source).read_text(encoding="utf-8")
         else:
             problems.append("source not found: " + source)
     agreements = {s: clause_lines(t) for s, t in texts.items() if s.endswith(".md")}
@@ -255,7 +255,7 @@ def check(path):
     elif not (FOLDER / standard).is_file():
         problems.append("standard not found: " + standard)
     else:
-        standard_text = (FOLDER / standard).read_text()
+        standard_text = (FOLDER / standard).read_text(encoding="utf-8")
         problems += check_rules(body, standard_text)
 
     problems += check_citations(body, texts, agreements, price_lists)

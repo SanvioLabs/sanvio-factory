@@ -119,7 +119,7 @@ def read_steps(root):
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as err:
         raise StepError("factories.json isn't valid JSON: {}".format(err))
     if not isinstance(data, dict) or not isinstance(data.get("steps", []), list):
@@ -195,7 +195,7 @@ def resolve_commit(step):
     if step["where"] == "remote":
         return {"commit": pin, "pinned": bool(pin), "verified": False}
     done = subprocess.run(["git", "-C", str(step["folder"]), "rev-parse", "--show-toplevel", "HEAD"],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, encoding="utf-8")
     lines = done.stdout.split()
     if done.returncode or len(lines) != 2:
         raise StepError("couldn't read the commit of factories/{}: {}".format(
@@ -219,11 +219,11 @@ def uncommitted(folder):
     for scope in ("--local", "--worktree"):
         done = subprocess.run(["git", "-C", str(folder), "config", scope, "--includes", "--get-regexp",
                                r"^(filter\..*|core\.fsmonitor)$"],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, encoding="utf-8")
         if done.returncode not in (0, 1) or done.stdout.strip():
             return "unchecked"
     done = subprocess.run(["git", "-C", str(folder), "-c", "core.fsmonitor=false", "status", "--porcelain",
-                           "--ignore-submodules=all"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                           "--ignore-submodules=all"], capture_output=True, text=True, stdin=subprocess.DEVNULL, encoding="utf-8")
     return "unchecked" if done.returncode else bool(done.stdout.strip())
 
 
@@ -254,7 +254,7 @@ def now():
 def privacy_notice(root, step):
     """What submitting sends, the first time anything goes to this factory from here. None after that."""
     path = runs_dir(root) / "notices.json"
-    told = json.loads(path.read_text()) if path.exists() else {}
+    told = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if step["factory"] in told:
         return None
     told[step["factory"]] = now()
@@ -400,7 +400,7 @@ def load_runs(root, name=None, unreadable=None):
     runs = []
     for path in paths:
         try:
-            record = checked(json.loads(path.read_text()))
+            record = checked(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError) as err:
             if unreadable is not None:
                 unreadable.append("{}: couldn't read its record: {}".format(path.stem, err))
@@ -826,7 +826,7 @@ def run_loop_review(root, record, head):
     try:
         done = subprocess.run([sys.executable, str(LOOP)] + review_argv(pr, target), cwd=str(root),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=REVIEW_TIMEOUT_HOURS * 3600)
+                              timeout=REVIEW_TIMEOUT_HOURS * 3600, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return "returned as pull request #{}, but the review didn't finish in {} hours, so it was stopped".format(
             pr, REVIEW_TIMEOUT_HOURS)
@@ -943,7 +943,7 @@ def busy(path):
 def read_record(path):
     """The run's record as it is on disk now, under its lock, or StepError when it can't be read."""
     try:
-        return checked(json.loads(path.read_text()))
+        return checked(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as err:
         raise StepError("{}: couldn't read its record: {}".format(path.stem, err))
 

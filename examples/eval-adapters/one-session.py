@@ -39,7 +39,7 @@ def say(text):
 
 
 def git(*args):
-    return subprocess.run(["git"] + list(args), capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git"] + list(args), capture_output=True, text=True, check=True, encoding="utf-8").stdout.strip()
 
 
 def main(argv):
@@ -50,12 +50,12 @@ def main(argv):
     git("fetch", "-q", "origin")
     git("checkout", "-q", "-f", "-B", "main", "origin/main")
     found = json.loads(subprocess.run(["gh", "issue", "view", issue, "-R", repo, "--json", "title,body"],
-                                      capture_output=True, text=True, check=True).stdout)
+                                      capture_output=True, text=True, check=True, encoding="utf-8").stdout)
     prompt = "{}\n\n# {}\n\n{}".format(INSTRUCTION, found["title"], found["body"] or "")
     say("starting {} on #{}".format(MODEL, issue))
     done = subprocess.run([CLAUDE, "-p", "--model", MODEL, "--permission-mode", "acceptEdits",
                            "--allowedTools"] + TOOLS + ["--disallowedTools"] + DENIED + ["--", prompt],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     say("the session exited {}".format(done.returncode))
     if done.stderr.strip():
         say("stderr: {}".format(done.stderr.strip()[-1000:]))
