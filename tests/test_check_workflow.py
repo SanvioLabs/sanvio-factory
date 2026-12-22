@@ -143,7 +143,8 @@ class CheckWorkflow(unittest.TestCase):
         # workflows is scripts/workflows.py, which reads the facets file for both scripts and ships beside this one.
         self.assertLessEqual(imports(SCRIPT), {"json", "os", "re", "subprocess", "sys", "pathlib", "workflows"})
         self.assertLessEqual(imports(SCRIPT.with_name("workflows.py")),
-                             {"argparse", "json", "os", "re", "sys", "pathlib"})
+                             {"argparse", "json", "os", "re", "sys", "pathlib",
+                              "check_workflow", "datetime", "fcntl", "fnmatch", "msvcrt", "subprocess"})  # for due
 
     # Required files and folders
 
