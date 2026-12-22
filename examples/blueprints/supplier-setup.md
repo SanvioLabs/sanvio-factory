@@ -1,7 +1,7 @@
 ---
 name: supplier-setup
 owner: Maya Okafor, operations lead
-trigger: Tom Reyes approves a supplier's terms review
+trigger: Tom Reyes approves a supplier's terms review, and supplier-terms hands it on
 inputs: The approved terms review from supplier-terms, the bakery's supplier set-up rules
 inputs_live: The supplier-terms workflow's hand-off, and the shared drive's Suppliers folder
 frequency: About three a month, one for each terms review Tom approves

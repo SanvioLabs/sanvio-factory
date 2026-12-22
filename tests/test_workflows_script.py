@@ -325,13 +325,13 @@ class Facets(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(),
                          ["terms\tAna Ruiz, office lead\tlive\tchat\tprocess=review,function=finance"])
 
-    def test_the_example_lists_its_facets_in_the_last_column(self):
+    def test_the_example_lists_its_facets_in_the_fifth_column(self):
         done = self.listed(where=EXAMPLES)
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = {line.split("\t")[0]: line.split("\t") for line in done.stdout.splitlines()}
-        self.assertEqual(lines["supplier-terms"][-1], "function=finance,process=review")
-        self.assertEqual(lines["supplier-setup"][-1], "function=finance,process=drafting")
-        self.assertEqual(lines["event-contacts"][-1], "function=sales,process=intake")
+        self.assertEqual(lines["supplier-terms"][4], "function=finance,process=review")
+        self.assertEqual(lines["supplier-setup"][4], "function=finance,process=drafting")
+        self.assertEqual(lines["event-contacts"][4], "function=sales,process=intake")
 
     def test_a_broken_manifest_is_still_reported_while_the_others_are_filtered_by_facet(self):
         self.add("terms", facets={"function": "finance"})
@@ -1009,6 +1009,112 @@ class DueTriggers(unittest.TestCase):
         done = run("due", "--dry-run", "--dir", str(self.dir))
         self.assertEqual((done.returncode, done.stdout, done.stderr),
                          (0, "would start {}: inbox *.pdf\n".format(name), ""))
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(list((ROOT / "local-data" / "workflow-triggers").glob(name + "*")), [])
+
+    # What `list` shows of them
+
+    def listed(self):
+        """(exit code, stdout's lines, stderr's lines) for `list` with this test's state folder."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = workflows.list_workflows(self.dir, state_folder=self.state)
+        return code, out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def record(self, name, state):
+        """The workflow's state file, holding this text, or this state as JSON."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        text = state if isinstance(state, str) else json.dumps(state)
+        (self.state / (name + ".json")).write_text(text, encoding="utf-8")
+
+    def test_list_shows_each_trigger_and_when_it_last_fired_in_a_sixth_field(self):
+        facets = {"function": "finance", "process": "review"}
+        self.add("terms", {"schedule": "mon,wed 07:00"}, {"inbox": "*.pdf"}, facets=facets)
+        self.due("2026-12-20 12:00")
+        self.assertEqual(len(self.due("07:00")[1]), 1)
+        manifest = json.loads((self.dir / "terms" / "workflow.json").read_text(encoding="utf-8"))
+        manifest["triggers"].insert(1, {"schedule": "daily 09:00"})
+        self.write_manifest("terms", manifest)
+        self.assertEqual(self.due("07:05:42"), (0, [], []))  # its first sighting, which starts nothing
+        self.assertEqual(self.listed(), (0, [
+            "terms\tAna Ruiz, office lead\tlive\tchat,schedule\tfunction=finance,process=review\t"
+            "schedule mon,wed 07:00 (last fired 2026-12-21 07:00); "
+            "schedule daily 09:00 (last fired 2026-12-21 07:05); inbox *.pdf (last fired never)"], []))
+
+    def test_list_keeps_its_five_fields_for_a_workflow_with_no_triggers(self):
+        self.add("empty")
+        self.add("none")
+        manifest = json.loads((self.dir / "none" / "workflow.json").read_text(encoding="utf-8"))
+        del manifest["triggers"]
+        self.write_manifest("none", manifest)
+        for name in ("empty", "none"):
+            self.record(name, "{ half a file")  # never read, so never complained about
+        self.assertEqual(self.listed(), (0, ["empty\tAna Ruiz, office lead\tlive\tchat,schedule\t",
+                                             "none\tAna Ruiz, office lead\tlive\tchat,schedule\t"], []))
+
+    def test_list_leaves_out_malformed_triggers_and_shows_the_rest(self):
+        bad = ("daily 07:00", None, 7, [], {}, {"cron": "* * * * *"}, {"schedule": "daily 07:00", "inbox": "*"},
+               {"schedule": 7}, {"schedule": "daily 25:00"}, {"inbox": ["*.pdf"]}, {"inbox": "../*"})
+        self.add("some", *(bad + ({"inbox": "*.pdf"},)))
+        self.add("all-bad", *bad)
+        for number, triggers in enumerate(("daily 07:00", {"schedule": "daily 07:00"}, None, 7)):
+            self.add("shape-{}".format(number), triggers=triggers)
+        code, out, err = self.listed()
+        self.assertEqual((code, err), (0, []))
+        fields = {line.split("\t")[0]: line.split("\t") for line in out}
+        self.assertEqual(fields["some"][5:], ["inbox *.pdf (last fired never)"])
+        self.assertEqual({name: len(found) for name, found in fields.items() if name != "some"},
+                         {name: 5 for name in ("all-bad", "shape-0", "shape-1", "shape-2", "shape-3")})
+
+    def test_list_keeps_a_tab_or_newline_in_a_glob_out_of_its_fields(self):
+        self.add("terms", {"inbox": "new\tquote\n*.pdf"})
+        self.record("terms", {"fired": {"inbox new\tquote\n*.pdf": "2026-12-21T07:00:00"}, "taken": []})
+        code, out, err = self.listed()
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertEqual(out[0].split("\t")[5:], ["inbox new quote *.pdf (last fired 2026-12-21 07:00)"])
+
+    def test_list_says_unknown_when_the_state_cant_be_read_and_lists_the_next_workflow(self):
+        self.add("a-terms", {"schedule": "daily 07:00"}, {"inbox": "*"})
+        self.add("b-terms", {"inbox": "*"})
+        for state in ("{ half a file", [], {"fired": {"inbox *": "soon"}, "taken": []}):
+            with self.subTest(state=state):
+                self.record("a-terms", state)
+                code, out, err = self.listed()
+                self.assertEqual((code, len(out), len(err)), (0, 2, 1), err)
+                self.assertIn("a-terms.json", err[0])
+                self.assertEqual(out[0].split("\t")[5],
+                                 "schedule daily 07:00 (last fired unknown); inbox * (last fired unknown)")
+                self.assertEqual(out[1].split("\t")[5], "inbox * (last fired never)")
+
+    def test_list_never_shows_one_workflows_firing_on_anothers_line(self):
+        self.add("a-terms", {"inbox": "*.pdf"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        self.drop("a-terms", "a.pdf")
+        self.due("07:00")
+        self.assertEqual(self.names(), ["a-terms"])
+        self.assertEqual([line.split("\t")[5] for line in self.listed()[1]],
+                         ["inbox *.pdf (last fired 2026-12-21 07:00)", "inbox *.pdf (last fired never)"])
+
+    def test_list_changes_no_file_makes_no_state_folder_and_waits_for_no_lock(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        before = snapshot(self.root)
+        self.assertIn("(last fired never)", self.listed()[1][0])
+        self.assertEqual(snapshot(self.root), before)
+        self.drop("terms", "a.pdf")
+        self.due("07:00")
+        self.hold("terms")
+        recorded = (self.state / "terms.json").read_bytes()
+        self.assertIn("(last fired 2026-12-21 07:00)", self.listed()[1][0])
+        self.assertEqual((self.state / "terms.json").read_bytes(), recorded)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["terms.json", "terms.lock"])
+
+    def test_list_from_the_command_line_shows_the_triggers_and_makes_no_folder(self):
+        name = "list-triggers-test"
+        self.add(name, {"inbox": "*.pdf"})
+        before = snapshot(self.root)
+        done = run("list", "--dir", str(self.dir))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(done.stdout.rstrip("\n").split("\t")[5:], ["inbox *.pdf (last fired never)"])
         self.assertEqual(snapshot(self.root), before)
         self.assertEqual(list((ROOT / "local-data" / "workflow-triggers").glob(name + "*")), [])
 

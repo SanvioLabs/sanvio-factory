@@ -8,7 +8,15 @@
 
 `list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
 runs and its facets, as name=value pairs joined by commas (empty when it has
-none). Each `--facet NAME=VALUE` keeps only the workflows with that value, so
+none). A workflow with `triggers` gets a sixth field: each trigger and, to the
+minute, when it last fired, joined by "; ", as in `schedule daily 07:00 (last
+fired 2026-12-21 07:00); inbox *.pdf (last fired never)`. The times are what
+`due` recorded in local-data/workflow-triggers/<name>.json under the workflow's
+folder name, whatever D is. `due` records a schedule's first sighting as its
+last firing, so a schedule that hasn't started a run yet shows that time. When
+the file can't be read, `list` says so on stderr, shows `last fired unknown` and
+still exits 0. It leaves out a malformed trigger, which check_workflow.py names.
+Each `--facet NAME=VALUE` keeps only the workflows with that value, so
 repeating it keeps those that match every pair. It reads the facets file, D's
 own facets.json or else the factory's workflows/facets.json, and exits 1 with
 one line on stderr when the file can't be used, an argument has no `=`, or it
@@ -292,7 +300,31 @@ def matches(manifest, wanted):
     return all(facets.get(name) == value for name, value in wanted)
 
 
-def list_workflows(where, pairs=None):
+def triggers_shown(name, manifest, state_folder):
+    """The workflow's triggers, each with when it last fired, as one field for `list`: empty when it has none
+    that are well formed. Read without the lock `due` holds, since save_state replaces the file in one step."""
+    triggers = manifest.get("triggers")
+    if not isinstance(triggers, list) or not triggers:
+        return ""
+    import check_workflow  # here, because check_workflow.py imports this file
+    triggers = [entry for entry in triggers if not check_workflow.trigger_problem(entry)]
+    if not triggers:
+        return ""
+    state, problem = read_state(state_folder / (name + ".json"))
+    if problem:
+        say("{}: when its triggers last fired is unknown: {}".format(name, problem), sys.stderr)
+    shown = []
+    for trigger in triggers:
+        (kind, value), = trigger.items()
+        label = "{} {}".format(kind, value)  # the key due_for records it under
+        when = "unknown" if problem else "never"
+        if not problem and label in state["fired"]:
+            when = state["fired"][label].isoformat(" ", "minutes")
+        shown.append("{} (last fired {})".format(" ".join(label.split()), when))
+    return "; ".join(shown)
+
+
+def list_workflows(where, pairs=None, state_folder=TRIGGER_STATE):
     wanted = []
     if pairs:
         wanted, problem = facet_filter(where, pairs)
@@ -311,8 +343,10 @@ def list_workflows(where, pairs=None):
         if not matches(manifest, wanted):
             continue
         facets = ",".join("{}={}".format(name, value) for name, value in facets_of(manifest).items())
-        print("\t".join([str(manifest.get("name", path.parent.name)), str(manifest.get("owner", "")),
-                         str(manifest.get("status", "")), ",".join(runs_of(manifest)), facets]))
+        fields = [str(manifest.get("name", path.parent.name)), str(manifest.get("owner", "")),
+                  str(manifest.get("status", "")), ",".join(runs_of(manifest)), facets]
+        triggers = triggers_shown(path.parent.name, manifest, state_folder)
+        print("\t".join(fields + [triggers] if triggers else fields))
     return 0
 
 
@@ -599,7 +633,8 @@ def main(argv):
     parser = argparse.ArgumentParser(description="List the workflows, show one that may run in a given mode, or "
                                                  "start the runs that are due.")
     commands = parser.add_subparsers(dest="command", required=True)
-    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets")
+    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets, and any "
+                                                "triggers with when each last fired")
     listing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
     listing.add_argument("--facet", action="append", default=[], metavar="NAME=VALUE",
                          help="only the workflows with this facet value; repeat it to match every pair")
