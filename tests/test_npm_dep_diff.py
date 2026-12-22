@@ -90,10 +90,39 @@ def tree(direct=None, packages=None, **files):
     return out
 
 
-def tar(*members):
+# Where each field of a tar header starts.
+TAR_FIELDS = {"mode": 100, "uid": 108, "size": 124, "link": 157, "magic": 257, "devmajor": 329, "prefix": 345,
+              "times": 476}
+TAR_END = b"\0" * 1024
+
+
+def raw(name, body="", kind="0", checksum=None, **fields):
+    """One member of an archive written by hand, with no end after it, for what tarfile won't write. A field of the
+    header is bytes. checksum makes that field from the header, which otherwise gets the right one."""
+    name, body = (text if isinstance(text, bytes) else text.encode("utf-8") for text in (name, body))
+    header = bytearray(512)
+    header[:len(name)] = name
+    header[156:157] = kind.encode("ascii")
+    for field, value in dict({"size": b"%011o\0" % len(body), "magic": b"ustar\x00" + b"00"}, **fields).items():
+        header[TAR_FIELDS[field]:TAR_FIELDS[field] + len(value)] = value
+    header[148:156] = b" " * 8
+    header[148:156] = checksum(header) if checksum else b"%06o\0 " % sum(header)
+    return bytes(header) + body + b"\0" * (-len(body) % 512)
+
+
+def record(key, value):
+    """One record of a pax header, whose length counts its own digits."""
+    rest = " {}={}\n".format(key, value).encode("utf-8")
+    size = len(rest) + 1
+    while len(str(size)) + len(rest) != size:
+        size += 1
+    return str(size).encode("ascii") + rest
+
+
+def tar(*members, form=tarfile.PAX_FORMAT):
     """A tar archive of (name, text) members, or of ready-made TarInfo ones, not compressed."""
     out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode="w") as archive:
+    with tarfile.open(fileobj=out, mode="w", format=form, encoding="utf-8") as archive:
         for member in members:
             if isinstance(member, tarfile.TarInfo):
                 archive.addfile(member)
@@ -1486,13 +1515,18 @@ class InstallScripts(Case):
         self.assertIsNone(scripts)
         return why[0].format(*why[1:])
 
+    FORM = "its archive isn't in the form this check reads: "
+    CLEAN, SCRIPTED = [("package/package.json", json.dumps({"scripts": scripts})) for scripts in ({}, {"install": "x"})]
+
     def test_an_archive_that_could_hide_its_package_json(self):
-        first, second = [("package/package.json", json.dumps({"scripts": scripts})) for scripts in ({}, {"install": "x"})]
+        first, second = self.CLEAN, self.SCRIPTED
         start = tar(first)[:1024]  # its header and its one block of text, without the end of the archive
         two = "its archive has more than one package.json"
+        self.assertEqual(self.reason(gzip.compress(start + b"\0" * 512 + tar(second))),
+                         self.FORM + "it has more after its end")
+        self.assertEqual(self.reason(gzip.compress(start + b"\1" * 512 + tar(second))),
+                         self.FORM + "a header is of a kind it doesn't know")
         for name, data in (("side by side", gzip.compress(tar(first, second))),
-                           ("after an empty block", gzip.compress(start + b"\0" * 512 + tar(second))),
-                           ("after a broken block", gzip.compress(start + b"\1" * 512 + tar(second))),
                            ("in a second gzip member", gzip.compress(start) + gzip.compress(tar(second))),
                            ("in another folder", published({}, ("other/package.json", "{}"))),
                            ("in the folder .", published({}, ("./package.json", "{}"))),
@@ -1506,13 +1540,120 @@ class InstallScripts(Case):
         renamed = tarfile.TarInfo("package/package.json")
         renamed.pax_headers = {"GNU.sparse.name": "package/README"}
         self.assertEqual(self.reason(gzip.compress(tar(first, renamed))),
-                         "its archive has a sparse file, which npm can read under another name")
+                         self.FORM + "a pax record sets something it doesn't know")
         for header in ({"path": "package/README"}, {"size": "0"}, {"linkpath": "x"}):
             with self.subTest(header=header):
                 for_all = tarfile.TarInfo.create_pax_global_header(header)
                 self.assertEqual(self.reason(gzip.compress(start + for_all + tar(second))),
-                                 "its archive has a header that renames or resizes every file after it, which npm can "
-                                 "read differently")
+                                 self.FORM + "a pax record sets something it doesn't know")
+
+    def refused(self, reason, **archives):
+        """Each of these, after a clean package.json, makes the package unknown for this reason."""
+        for name, more in archives.items():
+            with self.subTest(archive=name):
+                self.assertEqual(self.reason(gzip.compress(raw(*self.CLEAN) + more + TAR_END)), reason)
+
+    def test_a_package_json_under_a_name_only_npm_reads(self):
+        name, text = self.SCRIPTED
+        hidden, inside = raw("package/README", text), record("path", name).decode("ascii")[:-1]
+        # A prefix counts in a ustar header alone. tarfile adds it to the name in the other two as well.
+        self.refused("its archive has more than one package.json",
+                     gnu=raw(name, text, magic=b"ustar  \0", prefix=b"x"),
+                     old=raw(name, text, magic=b"\0" * 8, prefix=b"x"))
+        # npm splits pax records at each newline. tarfile goes by their lengths.
+        self.refused(self.FORM + "a pax record isn't one key and one line of text",
+                     value=raw("x", record("comment", "x\n" + inside), "x") + hidden,
+                     key=raw("x", record("SCHILY.xattr.x\n" + inside, "x"), "x") + hidden,
+                     nul=raw("x", record("comment", "x\0"), "x") + hidden)
+        self.refused(self.FORM + "a pax record's length is wrong",
+                     zero=raw("x", b"0" + record("path", "package/README"), "x") + raw(name, text),
+                     short=raw("x", b"9 path=package/README\n", "x") + raw(name, text),
+                     long=raw("x", b"99 path=package/README\n", "x") + raw(name, text))
+        self.refused(self.FORM + "a pax record is there twice",
+                     twice=raw("x", record("path", "package/README") + record("path", name), "x") + hidden)
+        self.refused(self.FORM + "a pax record has a name that isn't one",
+                     digits=raw("x", record("path", "12"), "x") + hidden,
+                     empty=raw("x", record("path", ""), "x") + hidden)
+        self.refused(self.FORM + "a file has two names, and only one is package.json",
+                     pax=raw("x", record("path", "package/README"), "x") + raw(name, text),
+                     gnu=raw("x", "package/README\0", "L") + raw(name, text),
+                     other_way=raw("x", record("path", name), "x") + hidden)
+        self.refused(self.FORM + "a name is empty, or one npm could change",
+                     drive=raw("package/C:package.json", text), share=raw("package///?/x/package.json", text),
+                     root=raw("//?/x/package.json", text), backslash=raw("a\\b/package.json", text),
+                     empty=raw("x", "\0", "L") + raw(name, text))
+        self.refused(self.FORM + "a name has more after its end", name=raw(b"package/README\0/x", text),
+                     long=raw("x", "package/README\0x", "L") + hidden, prefix=raw("x", text, prefix=b"a\0b"))
+        self.refused(self.FORM + "a name isn't UTF-8", name=raw(b"package/\xff", text))
+        self.refused(self.FORM + "a name has a control character", name=raw("package/a\nb", text),
+                     pax=raw("x", record("path", "package/a\tb"), "x") + hidden)
+
+    def test_a_package_json_inside_a_body_npm_reads_as_headers(self):
+        body = raw(*self.SCRIPTED)  # a whole member, so npm finds it if it skips only the header in front
+
+        def signed(header):
+            return b"%06o\0 " % sum(byte - 256 if byte > 127 else byte for byte in header)
+        self.refused(self.FORM + "a header's checksum is wrong",
+                     signed=raw("package/\u00e9", body, checksum=signed),
+                     off_by_one=raw("package/x", body, checksum=lambda header: b"%06o\0 " % (sum(header) + 1)),
+                     no_end=raw("package/x", body, checksum=lambda header: b"%08o" % sum(header)))
+        self.refused(self.FORM + "a header has a number it doesn't read",
+                     mode=raw("package/x", body, mode=b"\x81"), uid=raw("package/x", body, uid=b"\x80"),
+                     size=raw("package/x", body, size=b"\x80" + b"\0" * 9 + b"\4\0"),
+                     words=raw("package/x", body, size=b"2000 x\0"), nothing=raw("package/x", body, size=b"\0" * 12),
+                     device=raw("package/x", body, devmajor=b"\xff"), times=raw("package/x", body, times=b"\x81"))
+        self.refused(self.FORM + "a link or a folder has a body",
+                     symlink=raw("package/x", body, "2", link=b"y"), hard_link=raw("package/x", body, "1", link=b"y"),
+                     folder=raw("package/x", body, "5"), old_folder=raw("package/x/", body),
+                     long_folder=raw("x", "package/x/", "L") + raw("package/x", body))
+        self.refused(self.FORM + "a link has no target, or something else has one",
+                     file=raw("package/x", body, link=b"y"), pax_header=raw("x", body, "x", link=b"y"),
+                     link=raw("package/x", kind="2"),
+                     pax=raw("x", record("linkpath", "y"), "x") + raw("package/x", body),
+                     long=raw("x", "y", "K") + raw("package/x", body))
+        self.refused(self.FORM + "a header has no name", file=raw("", body), pax=raw("", record("path", "x"), "x"))
+        self.refused(self.FORM + "a pax record sets something it doesn't know",
+                     size=raw("x", record("size", "0"), "x") + raw("package/x", body),
+                     type=raw("x", record("type", "Directory"), "x") + raw("package/x", body))
+        self.refused(self.FORM + "a header is of a type it doesn't know",
+                     sparse=raw("package/x", body, "S"), device=raw("package/x", body, "3"))
+        self.refused(self.FORM + "a header is of a kind it doesn't know",
+                     magic=raw("package/x", body, magic=b"ustar\x0001"))
+
+    def test_an_archive_whose_headers_dont_add_up(self):
+        name = raw("x", record("path", "package/x"), "x")
+        self.refused(self.FORM + "too many headers are about the same file",
+                     pax_twice=name + name + raw("package/x"), pax_and_long=name + raw("x", "y", "L") + raw("package/x"),
+                     long_and_pax=raw("x", "y", "L") + name + raw("package/x"),
+                     long_twice=raw("x", "y", "L") * 2 + raw("package/x"),
+                     for_all_between=name + raw("x", record("comment", "y"), "g") + raw("package/x"))
+        self.refused(self.FORM + "it ends on a header about a file that isn't there", pax=name, long=raw("x", "y", "L"))
+        self.refused(self.FORM + "a long name or a pax header is over 64 KB", long=raw("x", "y" * 65537, "L"))
+        self.refused(self.FORM + "it has more after its end", text=TAR_END + b"x", member=TAR_END + raw(*self.SCRIPTED))
+        whole = raw(*self.CLEAN)
+        self.assertEqual(self.reason(gzip.compress(whole + whole[:100])),
+                         self.FORM + "it stops in the middle of a header")
+        self.assertEqual(self.reason(gzip.compress(whole[:-1])), self.FORM + "it stops in the middle of a file")
+
+    def test_the_archives_packages_come_in_are_read(self):
+        folder, link = tarfile.TarInfo("package/lib"), tarfile.TarInfo("package/link")
+        folder.type, link.type, link.linkname = tarfile.DIRTYPE, tarfile.SYMTYPE, "elsewhere"
+        others = [folder, link, ("package/" + "d" * 80 + "/" + "f" * 60, "x"), ("package/\u00e9.js", "x")]
+        text = self.SCRIPTED[1]
+        for name, data in (("ustar", tar(*others, self.SCRIPTED, form=tarfile.USTAR_FORMAT)),
+                           ("gnu", tar(*others, self.SCRIPTED, form=tarfile.GNU_FORMAT)),
+                           ("pax", tar(*others, self.SCRIPTED, form=tarfile.PAX_FORMAT)),
+                           ("before ustar", raw(*self.SCRIPTED, magic=b"\0" * 8) + TAR_END),
+                           ("no end", raw(*self.SCRIPTED)),
+                           ("a prefix, then times", raw("package.json", text, prefix=b"package",
+                                                        times=b"14000000000 14000000000 ") + TAR_END),
+                           ("a prefix as long as they get", raw("package.json", text, prefix=b"p" * 155) + TAR_END),
+                           ("npm's own records", raw("x", record("path", "package/package.json") + record("mtime", "1.5")
+                                                     + record("SCHILY.ino", "7"), "x") + raw(*self.SCRIPTED) + TAR_END),
+                           ("long name and target", raw("x", "y" * 200 + "\0", "K") + raw("x", "package/z\0", "L")
+                            + raw("package/z", kind="2", link=b"y") + raw(*self.SCRIPTED) + TAR_END)):
+            with self.subTest(archive=name):
+                self.assertEqual(diff.install_scripts(gzip.compress(data), time.monotonic() + 60), {"install": "x"})
 
     def test_the_header_git_archive_writes_doesnt_make_a_package_unknown(self):
         commit = tarfile.TarInfo.create_pax_global_header({"comment": "0" * 40})
@@ -1525,10 +1666,12 @@ class InstallScripts(Case):
 
     def test_an_archive_that_isnt_one(self):
         whole = published({"install": "x"})
-        for data in (b"", b"not an archive", whole[:-20], whole + b"junk"):
+        for data in (b"not an archive", whole[:-20], whole + b"junk"):
             with self.subTest(data=data[-20:]):
                 self.assertTrue(self.reason(data).startswith("its archive couldn't be read ("), self.reason(data))
-        self.assertEqual(self.reason(gzip.compress(tar(("package/index.js", "")))), "its archive has no package.json")
+        for data in (b"", gzip.compress(b""), gzip.compress(tar(("package/index.js", "")))):
+            with self.subTest(data=data[-20:]):
+                self.assertEqual(self.reason(data), "its archive has no package.json")
 
     def test_a_package_json_that_isnt_one(self):
         def holding(text):
@@ -1933,11 +2076,12 @@ class RunsNothingAndUnpacksNothing(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
         self.assertEqual(imported & {"subprocess", "socket", "urllib", "http", "ssl", "ftplib"}, {"urllib"})
+        # Nor one that unpacks archives: it reads their headers itself.
+        self.assertEqual(imported & {"tarfile", "zipfile", "shutil"}, set())
 
     def test_the_script_never_unpacks_an_archive(self):
         called = {node.func.attr for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8")))
                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
-        self.assertIn("extractfile", called)  # it reads one member into memory
         self.assertEqual(called & {"extract", "extractall"}, set())
 
     def test_the_script_calls_no_shell(self):

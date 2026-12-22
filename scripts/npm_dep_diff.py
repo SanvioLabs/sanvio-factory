@@ -26,7 +26,6 @@ import os
 import posixpath
 import re
 import sys
-import tarfile
 import time
 import unicodedata
 import urllib.error
@@ -700,7 +699,7 @@ def download(url, deadline):
 
 class Unpacked:
     """A gzipped archive's bytes as they unpack, stopped at the size limit and the deadline. gzip reads every member of
-    the file, as npm does. tarfile's own r|gz reads only the first, so a second could hide a package.json."""
+    the file, as npm does, so a second one can't hide a package.json. A read comes back short only at the end."""
 
     def __init__(self, data, deadline):
         self.stream = gzip.GzipFile(fileobj=io.BytesIO(data))
@@ -725,32 +724,186 @@ def is_package_json(name):
                for spelled in (name, posixpath.normpath(name)))
 
 
+# A published package's tar headers. Two readers can disagree about an odd one, and a header npm skips, or whose size
+# it reads differently, can hide a second package.json from this check. So tar_members takes only the plain forms
+# below, and an archive with anything else is unknown. Add a form only if npm reads it the same way: when npm finds a
+# header invalid it skips that header alone, and reads what follows, its body included, as more headers.
+BLOCK = 512
+CHUNK = 65536
+EXTRA_LIMIT = 64 * 1024  # for a header that's about another one: a long name, or pax records
+USTAR = b"ustar\x00" + b"00"
+MAGICS = (USTAR, b"ustar  \x00", b"\x00" * 8)
+TAR_SIZE = re.compile(rb" *[0-7]+[ \x00]*")
+TAR_CHECKSUM = re.compile(rb" *[0-7]+[ \x00]+")  # npm reads on into the next field when nothing ends it
+# Where the numbers npm reads start: mode, uid, gid, size, mtime and checksum, then the ones only ustar has. A first
+# byte over 127 means base 256, and npm skips a header that has one it can't take.
+TAR_NUMBERS, USTAR_NUMBERS, USTAR_TIMES = (100, 108, 116, 124, 136, 148), (329, 337), (476, 488)
+PAX_LENGTH = re.compile(rb"([1-9][0-9]{0,5}) ")
+PAX_KEYS = frozenset("""
+    path linkpath comment mtime atime ctime uid gid uname gname SCHILY.dev SCHILY.ino SCHILY.nlink
+    LIBARCHIVE.creationtime
+""".split())
+PAX_PREFIXES = ("SCHILY.xattr.", "LIBARCHIVE.xattr.")
+# A backslash, a leading slash, a drive letter, or three slashes in a row: npm can take the front off a name with one.
+ODD_TAR_NAME = re.compile(r"\\|^/|(?:^|/)[A-Za-z]:|///")
+
+
+def other_form(reason):
+    return Unread("its archive isn't in the form this check reads: " + reason)
+
+
+def has_control(text):
+    return any(unicodedata.category(character) == "Cc" for character in text)
+
+
+def tar_text(field):
+    """The text in a name field: what comes before the first NUL, with only NULs after it."""
+    text, _, rest = field.partition(b"\x00")
+    if rest.strip(b"\x00"):
+        raise other_form("a name has more after its end")
+    try:
+        text = text.decode("utf-8")
+    except UnicodeDecodeError:
+        raise other_form("a name isn't UTF-8")
+    if has_control(text):
+        raise other_form("a name has a control character")
+    return text
+
+
+def tar_header(block):
+    """(name, type, size, link name) from one 512-byte header, the type as a character."""
+    magic = block[257:265]
+    if magic not in MAGICS:
+        raise other_form("a header is of a kind it doesn't know")
+    numbers = TAR_NUMBERS
+    if magic == USTAR:
+        numbers += USTAR_NUMBERS + (() if block[475] else USTAR_TIMES)
+    if any(block[at] > 127 for at in numbers) or not TAR_SIZE.fullmatch(block[124:136]):
+        raise other_form("a header has a number it doesn't read")
+    checksum = block[148:156]
+    if (not TAR_CHECKSUM.fullmatch(checksum)
+            or int(checksum.strip(b" \x00"), 8) != sum(block) - sum(checksum) + 8 * ord(" ")):
+        raise other_form("a header's checksum is wrong")
+    kind = block[156:157].replace(b"\x00", b"0").decode("latin-1")
+    if kind not in "0125xgLK":
+        raise other_form("a header is of a type it doesn't know")
+    name, link = tar_text(block[:100]), tar_text(block[157:257])
+    if magic == USTAR:
+        prefix = tar_text(block[345:500] if block[475] else block[345:475])  # npm can keep times after byte 475
+        name = prefix + "/" + name if prefix else name
+    if not name:
+        raise other_form("a header has no name")
+    if bool(link) != (kind in "12"):
+        raise other_form("a link has no target, or something else has one")
+    return name, kind, int(block[124:136].strip(b" \x00"), 8), link
+
+
+def pax_records(body, for_all):
+    """{key: value} from a pax header's body. for_all is whether it's about every later member, not just the next."""
+    records = {}
+    while body:
+        length = PAX_LENGTH.match(body)
+        size = int(length.group(1)) if length else 0
+        record, body = body[:size], body[size:]
+        if not length or len(record) != size or not record.endswith(b"\n"):
+            raise other_form("a pax record's length is wrong")
+        key, equals, value = record[length.end():-1].partition(b"=")
+        try:
+            key, value = key.decode("utf-8"), value.decode("utf-8")
+        except UnicodeDecodeError:
+            raise other_form("a pax record isn't UTF-8")
+        # npm splits the records at each newline, wherever it is.
+        if not equals or has_control(key) or "\n" in value or "\x00" in value:
+            raise other_form("a pax record isn't one key and one line of text")
+        if key != "comment" and (for_all or not (key in PAX_KEYS or key.startswith(PAX_PREFIXES))):
+            raise other_form("a pax record sets something it doesn't know")
+        if key in records:
+            raise other_form("a pax record is there twice")
+        if key in ("path", "linkpath"):
+            tar_text(value.encode("utf-8"))
+            if re.fullmatch("[0-9]*", value):  # npm makes a number of digits
+                raise other_form("a pax record has a name that isn't one")
+        records[key] = value
+    return records
+
+
+def tar_body(unpacked, size, keep):
+    """Read a body and what pads it to a whole block. Returns the body if it's to be kept, and otherwise None."""
+    kept, left = [], size + -size % BLOCK
+    while left:
+        chunk = unpacked.read(min(left, CHUNK))
+        if len(chunk) < min(left, CHUNK):
+            raise other_form("it stops in the middle of a file")
+        left -= len(chunk)
+        if keep:
+            kept.append(chunk)
+    return b"".join(kept)[:size] if keep else None
+
+
+def tar_members(unpacked):
+    """Yield (name, type, size, body) for each member of an archive in the form this check reads. The body is None
+    unless it's the package's own package.json and within the size limit. Raises Unread at any other form."""
+    about_next, kinds = {}, set()  # what the headers since the last member say about the next one, and their types
+    while True:
+        block = unpacked.read(BLOCK)
+        if block and len(block) < BLOCK:
+            raise other_form("it stops in the middle of a header")
+        if not block.strip(b"\x00"):
+            break
+        name, kind, size, link = tar_header(block)
+        if kind in "xgLK":
+            if size > EXTRA_LIMIT:
+                raise other_form("a long name or a pax header is over 64 KB")
+            if kinds and (kind in "xg" or kind in kinds or "x" in kinds):
+                raise other_form("too many headers are about the same file")
+            body = tar_body(unpacked, size, True)
+            if kind == "g":
+                pax_records(body, True)
+                continue
+            kinds.add(kind)
+            if kind == "x":
+                about_next = pax_records(body, False)
+            else:
+                about_next["path" if kind == "L" else "linkpath"] = tar_text(body)
+            continue
+        full = about_next.get("path", name)
+        if not full or any(ODD_TAR_NAME.search(each) for each in (name, full)):
+            raise other_form("a name is empty, or one npm could change")
+        # npm can fall back on the header's own name when it can't use the longer one.
+        own = is_package_json(name)
+        if own != is_package_json(full):
+            raise other_form("a file has two names, and only one is package.json")
+        if kind in "12":
+            link = about_next.get("linkpath", link)
+        if bool(link) != (kind in "12") or ("linkpath" in about_next and kind not in "12"):
+            raise other_form("a link has no target, or something else has one")
+        if kind == "0" and (name.endswith("/") or full.endswith("/")):
+            kind = "5"  # how old archives write a folder
+        if size and kind != "0":
+            raise other_form("a link or a folder has a body")
+        about_next, kinds = {}, set()
+        yield full, kind, size, tar_body(unpacked, size, own and size <= MANIFEST_LIMIT)
+    if kinds:
+        raise other_form("it ends on a header about a file that isn't there")
+    while block:
+        if block.strip(b"\x00"):
+            raise other_form("it has more after its end")
+        block = unpacked.read(CHUNK)
+
+
 def install_scripts(data, deadline):
     """{script: text} from a published package's bytes. Raises Unread when its package.json can't be told for sure."""
     found = None
-    # ignore_zeros: tarfile otherwise stops, without a word, at the first empty or broken block, and npm reads on.
-    with tarfile.open(fileobj=Unpacked(data, deadline), mode="r|", ignore_zeros=True, encoding="utf-8") as archive:
-        while True:
-            member = archive.next()
-            if member is None:
-                break
-            archive.members = []  # tarfile keeps every member it has read, and an archive can hold a great many
-            if any(key.startswith("GNU.sparse.") for key in member.pax_headers):
-                # tarfile takes the name one of these gives, and npm the member's own.
-                raise Unread("its archive has a sparse file, which npm can read under another name")
-            if any(key in archive.pax_headers for key in ("path", "linkpath", "size")):
-                # The archive's global headers. tarfile gives their path to every later member, and npm ignores it.
-                raise Unread("its archive has a header that renames or resizes every file after it, which npm can "
-                             "read differently")
-            if not is_package_json(member.name):
-                continue
-            if found is not None:
-                raise Unread("its archive has more than one package.json")
-            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.sparse is not None:
-                raise Unread("its package.json isn't a plain file")
-            if member.size > MANIFEST_LIMIT:
-                raise Unread("its package.json is over {} MB", MANIFEST_LIMIT // MB)
-            found = archive.extractfile(member).read()
+    for name, kind, size, body in tar_members(Unpacked(data, deadline)):
+        if not is_package_json(name):
+            continue
+        if found is not None:
+            raise Unread("its archive has more than one package.json")
+        if kind != "0":
+            raise Unread("its package.json isn't a plain file")
+        if size > MANIFEST_LIMIT:
+            raise Unread("its package.json is over {} MB", MANIFEST_LIMIT // MB)
+        found = body
     if found is None:
         raise Unread("its archive has no package.json")
     try:

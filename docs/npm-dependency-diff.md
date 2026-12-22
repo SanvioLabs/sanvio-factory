@@ -214,6 +214,24 @@ A package is `unknown` when its download is over 50 MB, it unpacks to over
 and any not read by then are `unknown` too. The workflow stops the script at 300
 seconds, and the whole report would go with it.
 
+An archive that isn't in the form the check reads is `unknown` as well. A tool
+that skips a header another tool accepts can find a second `package.json` that
+the other never sees, so the check reads the archive's headers itself and
+accepts only this:
+
+- **Headers:** ustar, GNU or the older kind with no magic value, with plain octal
+  numbers and a correct checksum. Only a ustar header's prefix is part of the name.
+- **Members:** files, folders, symlinks and hard links. Only a file has a body,
+  and only a link has a target.
+- **Names:** UTF-8, with no control character, backslash, drive letter (`C:`),
+  leading `/` or `///`. A longer name in an extra header is fine, unless only one of the file's
+  two names is the package's own `package.json`.
+- **Extra headers:** up to 64 KB each, for a long name or for pax records. A pax
+  record is one line, and sets a name, a link target, a comment, a time, an
+  owner, an inode detail or an extended attribute. One about the whole archive
+  can only be a comment, as `git archive` writes.
+- **The end:** nothing but zero bytes after the first empty block.
+
 ## What it can't tell you
 
 **A quiet report isn't proof that a pull request is safe.** The check reads a
@@ -243,9 +261,10 @@ block or approve on it alone.
   has a `binding.gyp` and no `install` or `preinstall` script.
 - **The archive isn't checked against the lockfile's `integrity` hash.** The
   scripts shown are the ones the registry served to this check.
-- **An archive built so that tools read it differently** can show this check
-  another `package.json` than the one npm unpacks. The ways we know of to hide a
-  second `package.json` come out as `unknown`.
+- **An unusual but honest archive** can be `unknown`, because the check refuses
+  any form it doesn't recognise (*What it reads* has the form). Its reader also
+  isn't npm's own, so a difference between the two that we don't know of could
+  still show it another `package.json` than the one npm unpacks.
 - **A registry that needs a login, or that redirects its downloads**, gives
   `unknown`, since the check sends no login and follows no redirect. GitHub
   Packages can be one.
