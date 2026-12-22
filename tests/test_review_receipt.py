@@ -51,7 +51,7 @@ class GitHub:
         repo, _, rest = path[len("repos/"):].partition("/commits/") if "/commits/" in path else (path, "", "")
         if "/statuses?" in path:
             if self.down:
-                return 1, '{"message":"Server Error"}'
+                return 1, ""
             if self.garbled:
                 return 0, "<html>\n"
             sha = rest.partition("/")[0]
@@ -193,6 +193,21 @@ class Issuing(Case):
         self.refused("exactly one line")
         self.write_report(sha, more="Reviewed {}: 1 of 2 changed files.\n".format(sha))
         self.refused("exactly one line")
+        self.report.write_bytes("Reviewed {}: 2 of 2 changed files, one of them skimmed.\nVerdict: ready.\n".format(
+            sha).encode("utf-8"))
+        self.refused("exactly one line")
+
+    def test_only_the_branchs_own_changes_are_counted(self):
+        sha = self.branch()
+        self.git("checkout", "-q", "main")
+        self.commit("elsewhere.py")  # main moved on after the branch left it
+        self.git("checkout", "-q", "change")
+        code, out = self.cli("start", "--base", "main")
+        self.assertEqual(code, 0)
+        self.assertIn("Changed files to read: 2", out)
+        self.assertNotIn("elsewhere.py", out)
+        self.write_report(sha)
+        self.assertEqual(self.cli("issue", "--report", str(self.report), "--yes")[0], 0)
 
     def test_a_review_that_was_never_started_gets_none(self):
         self.write_report(self.branch())
