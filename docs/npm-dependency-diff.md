@@ -90,7 +90,7 @@ finding is about.
 | `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't. It usually gets two lines: what `package.json` asks for, and where the lockfile says the copy came from. Check they're the same place, since this check never decides that for you. Also a workspace or an installed package that now asks for a dependency from one of these |
 | `NPM-SOURCE-CHANGED` | A package on the same version whose resolved URL changed or went away, or one moved to another version and to another registry. A copy that never said where it came from, and now names the public registry or an approved mirror, isn't one |
 | `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away. An old lockfile's SHA-1 hashes becoming SHA-512 is one too |
-| `NPM-INSTALL-SCRIPT` | A package the pull request adds or bumps has a `preinstall`, `install` or `postinstall` script that the version it replaces didn't have (`new`) or had with another text (`changed`). npm can run these on install, so read what it does. `unknown` means one of the two versions couldn't be read, and the finding says which and why: check that package by hand |
+| `NPM-INSTALL-SCRIPT` | A package the pull request adds or bumps has a `preinstall`, `install` or `postinstall` script that the version it replaces didn't have (`new`) or had with another text (`changed`). npm can run these on install, so read what it does. `unknown` means the new version or one it replaces couldn't be read, or that it carries packages this check doesn't read. The finding says which and why: check that package by hand |
 | `NPM-ALIAS` | A package now installed under another package's name, with the real one's name (`"lodash": "npm:other@1"`) |
 | `NPM-LINK` | A name that now links to a local folder, or to another one than before. A new workspace is one too. So is a local folder the lockfile lists at a new version, since npm goes by the folder's own `package.json`: check the two match. So is a removed workspace whose entry npm before version 12 left behind. So is a new entry for a folder outside the project (`../`), which can replace one inside it |
 | `NPM-REGISTRY-CONFIG` | A setting added, removed, changed or reordered in `.npmrc`, a registry changed in `publishConfig` in `package.json`, or the mirror list in `.npm-dep-diff.json` changed. An `.npmrc` value is never shown, since it can be a token, and a setting this check doesn't know is named by its line number |
@@ -118,10 +118,14 @@ The summary puts every value from the pull request in a code span with
 backticks, angle brackets, newlines and other control characters removed, cut
 to 200 characters. A package name can't add markup, a hidden comment or an
 `@mention` to it. A user name, a password or a query value in a URL is left out
-of the summary and the JSON. The summary lists at most 50 findings, the most
-serious rules first and the `unknown` install scripts after everything else. It
-stays short enough for GitHub to accept as a comment, and says how many more
-the JSON holds.
+of the summary and the JSON. In an install script's text, `[login hidden]` or
+`[value hidden]` shows where, and nothing else in it is left out.
+
+The summary has at most 50 lines, the most serious rules first. Packages that
+are `unknown` for the same reasons share a line. The ones this check never asked
+a registry for, such as those from a registry you haven't listed, come after
+everything else. It stays short enough for GitHub to accept as a comment, and
+says how many more findings the JSON holds.
 
 ## Set it up in a project
 
@@ -208,11 +212,24 @@ archive of each package added or bumped, and of each version replaced. The
 lockfile's `hasInstallScript` isn't used: it has no text, and the pull request
 can edit it.
 
+Each download is checked against the lockfile's `integrity` hash, the strongest
+one listed, as npm does. One that doesn't match is `unknown`. Where the lockfile
+lists no hash, npm takes what the registry sends, and so does this check.
+
 A package is `unknown` when its download is over 50 MB, it unpacks to over
-300 MB, its `package.json` is over 1 MB, or its archive doesn't have exactly one
-`package.json` of its own. All the packages in a pull request share 120 seconds,
-and any not read by then are `unknown` too. The workflow stops the script at 300
-seconds, and the whole report would go with it.
+300 MB, its `package.json` is over 1 MB, one of its scripts is over 64 KB, or its
+archive doesn't have exactly one `package.json` of its own. So is one whose
+scripts would take the report past 8 MB of script text. All the packages in a
+pull request share 120 seconds. At that point the check stops waiting, and any
+not read are `unknown` too. The workflow stops the script at 300 seconds, and the
+whole report would go with it.
+
+A package can carry others inside its own archive (`bundleDependencies`), and
+npm installs those from there, whatever URL the lockfile gives them. The check
+doesn't read them. A package the lockfile puts beneath one that bundles any is
+`unknown`, and so is what's inside an archive that holds a `node_modules/`
+folder, an `npm-shrinkwrap.json` or a `package-lock.json`. That archive's own
+scripts are still compared.
 
 An archive that isn't in the form the check reads is `unknown` as well. A tool
 that skips a header another tool accepts can find a second `package.json` that
@@ -259,8 +276,9 @@ block or approve on it alone.
   `install.js` changed.
 - **npm's own `node-gyp rebuild`** isn't reported. npm runs it for a package that
   has a `binding.gyp` and no `install` or `preinstall` script.
-- **The archive isn't checked against the lockfile's `integrity` hash.** The
-  scripts shown are the ones the registry served to this check.
+- **What a bundled package runs** isn't read, so it's `unknown`. Most packages
+  bundle nothing: of 5,219 published ones we read, 21 held a `node_modules/`
+  folder and 4 a `package-lock.json`.
 - **An unusual but honest archive** can be `unknown`, because the check refuses
   any form it doesn't recognise (*What it reads* has the form). Its reader also
   isn't npm's own, so a difference between the two that we don't know of could
@@ -311,10 +329,12 @@ An `NPM-INSTALL-SCRIPT` finding has four more fields:
 ```
 
 `status` is `new`, `changed` or `unknown`. `before` is `null` for a `new` script,
-and `script`, `before` and `after` are all `null` for an `unknown` one. The texts
-aren't cut, but a login or a query value in a URL is left out, as it is
-everywhere in the report. The scripts are compared before that's done, so two
-texts that look the same can still be a change.
+and `script`, `before` and `after` are all `null` for an `unknown` one. When the
+new version was read and the one it replaces wasn't, the `unknown` finding's
+`detail` has the new version's scripts. The texts aren't cut, but a login in a URL
+shows as `[login hidden]` and a query value as `[value hidden]`. The scripts are
+compared before that's done, so two texts that look the same can still be a
+change, and the finding says when that's all that differs.
 
 `version` changes only when a field changes meaning or goes away.
 
