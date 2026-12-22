@@ -179,6 +179,7 @@ you name. Every path is from the workflow's folder.
 | `status` | `draft` until someone owns it and it has run for real, then `live`, and `retired` when it stops |
 | `runs` | Any of `chat`, `loop` and `schedule` (below). A workflow that touches restricted data never lists `schedule` |
 | `facets` | An object of facet name to one value, from the facets file's lists (below). Every required facet has a value |
+| `triggers` | Optional. A list of what starts the workflow unattended, each a `schedule` or an `inbox` glob (Triggers, below). It needs `schedule` in `runs` and `restricted_data` of `none`. `trigger`, the sentence, stays and says the same thing for people |
 | `never` | A list; the rest are strings |
 | `next` | Optional. A list of one or more workflow names, each a folder beside this one, that take this workflow's approved output (Chains, below) |
 | `on_handoff` | Optional. `ask` or `start`: whether a hand-off in chat asks the person before this workflow's run starts, or starts it. Left out, it asks |
@@ -222,7 +223,7 @@ declare, or a value not on its facet's list, and names the allowed values. Only
 an exact match passes: `Finance` isn't `finance`. It also fails when the
 facets file is missing or can't be read.
 
-`python3 scripts/workflows.py list` shows each workflow's facets in its last
+`python3 scripts/workflows.py list` shows each workflow's facets in its fifth
 column, and `--facet function=finance` lists only the workflows with that
 value. Repeat `--facet` to match every pair. A facet or value the file doesn't
 declare stops it with one line, rather than listing nothing.
@@ -372,6 +373,133 @@ workflow only in a way its `runs` lists.
 is refused for any workflow whose `restricted_data` isn't `none`.
 
 However it starts, it never sends, and a person approves.
+
+### Triggers
+
+A workflow says in `triggers` when it runs unattended, and one command,
+`python3 scripts/workflows.py due`, starts whatever is due in every workflow in
+[`workflows/`](../workflows/). You schedule that one command, not each workflow.
+
+```json
+"runs": ["chat", "schedule"],
+"trigger": "Each weekday morning, and whenever a new agreement lands in the inbox",
+"triggers": [{"schedule": "weekdays 07:00"}, {"inbox": "*.pdf"}]
+```
+
+Each entry has exactly one of `schedule` or `inbox`. A `schedule` takes one of
+these forms, in the machine's local time:
+
+| Form | Runs |
+|---|---|
+| `daily HH:MM` | Every day at that time, such as `daily 07:00` |
+| `weekdays HH:MM` | Monday to Friday at that time |
+| `mon,wed HH:MM` | On the days named, one or more of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` |
+| `hourly :MM` | Every hour at that minute, such as `hourly :15` |
+
+The first `due` to see a schedule records it and starts nothing, so its first
+run is at its next time. A machine that was off for several times starts one
+run, not one for each.
+
+An `inbox` is a glob matched against the names of the files in the workflow's
+`inputs` folder, with no `/`, `\` or `..` in it. It's due when a matching file
+is one no earlier run took, so files already there are due the first time. One
+run takes every new match.
+
+`triggers` needs `schedule` in `runs`, since a triggered run is a `schedule`
+run with nobody watching. A workflow that touches restricted data can't declare
+`triggers` at all. `check-workflow` fails either, and any entry in another
+form.
+
+If the workflow also runs in `chat` and takes a hand-off its `inbox` glob
+matches, answer no when the hand-off asks whether to run it now. `due` takes
+the same file, and a yes would draft it twice. Don't set its `on_handoff` to
+`start`, which would do that every time.
+
+**Scheduling `due`.** Every five minutes is enough. In a crontab:
+
+```
+*/5 * * * * cd /path/to/factory && SANVIO_WORKFLOW_AGENT=/path/to/claude python3 scripts/workflows.py due
+```
+
+Or on a Mac with launchd, as
+`~/Library/LaunchAgents/com.example.workflows-due.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.workflows-due.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.workflows-due</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/python3</string>
+    <string>scripts/workflows.py</string>
+    <string>due</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/path/to/factory</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SANVIO_WORKFLOW_AGENT</key>
+    <string>/path/to/claude</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/path/to/logs/workflows-due.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/logs/workflows-due.log</string>
+</dict>
+</plist>
+```
+
+Replace every `/path/to` with your own, and use a log folder that exists. cron
+and launchd look for programs in fewer places than your terminal does, so give
+`python3` its full path in the crontab too if cron can't find it or finds one
+older than 3.9. Taking the entry out stops every triggered run.
+
+**What an unattended run may do.** Nobody is there to answer a permission
+question, so each workflow's run needs these four rules under
+`permissions.allow` in `.claude/settings.local.json`:
+
+```
+Bash(python3 scripts/workflows.py show:*)
+Bash(python3 scripts/workflow_runs.py record:*)
+Bash(python3 workflows/<name>/<gate>:*)
+Edit(/workflows/<name>/<output>/**)
+```
+
+`<gate>` and `<output>` are the paths the workflow's `workflow.json` gives,
+without the `/` at the end of `output`.
+
+**When a run fails.** `due` prints a line for each run it started and how it
+ended. A run that leaves no record in `local-data/workflow-runs/` is reported
+as `FAILED`, even when the agent exited 0, which is what an agent refused a
+tool does. A failed run isn't tried again, and its line is printed once, so
+keep the output: the plist above writes it to a log, and in a crontab
+`>> /path/to/logs/workflows-due.log 2>&1` at the end of the line does the same.
+
+**Seeing what's set.** `python3 scripts/workflows.py due --dry-run` prints what
+would start now, and starts nothing. `python3 scripts/workflows.py list` shows
+each workflow's triggers in a sixth tab-separated field, after the facets, with
+when each last fired:
+
+```
+schedule daily 07:00 (last fired 2026-12-21 07:00); inbox *.pdf (last fired never)
+```
+
+A workflow without triggers has five fields. The times are the ones `due`
+recorded in `local-data/workflow-triggers/<name>.json`:
+
+- `due` records a schedule's first sighting as its last firing, so a schedule
+  that hasn't started a run yet shows when `due` first saw it.
+- `never` means nothing is recorded for that trigger. `unknown` means the file
+  can't be read, and a line on stderr says why.
+- `list --dir` on another folder, such as [`examples/workflows/`](../examples/workflows/), shows the
+  times recorded here under the same workflow name, so an example shows its
+  installed copy's.
 
 ### How a workflow learns
 
