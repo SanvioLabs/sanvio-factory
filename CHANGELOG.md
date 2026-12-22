@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: One hook runner, shared with the skeleton
+
+[`scripts/hooks.py`](scripts/hooks.py) runs your own commands before, beside and after a step. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007. Nothing here uses it yet: its docstring describes the skeleton, where the loop runs its hooks through it and the README has a *Hooks* section. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+Files: [`scripts/hooks.py`](scripts/hooks.py), [`tests/test_hooks.py`](tests/test_hooks.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.

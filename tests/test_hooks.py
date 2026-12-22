@@ -1,5 +1,6 @@
 """scripts/hooks.py, the one hook runner (SPEC-006, the skeleton's SPEC-007). Copied from Sanvio Factory Skeleton at
 b2d46ad15d52c16b193c81a7c830cba58ebcfc00, without its OneRunner class, which checks the skeleton's own loop."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -73,6 +74,16 @@ class ARunnerOfItsOwn(unittest.TestCase):
         self.assertIn("entry 1", hooks.problem([{"at": "pre:gate", "run": "x", "on_fail": "block"}], POINTS, MAY_BLOCK))
         self.assertIsNone(hooks.problem([{"at": "post:gate", "run": "x", "on_fail": "block"}], POINTS, MAY_BLOCK))
         self.assertIsNone(hooks.problem(None, POINTS, MAY_BLOCK))
+
+
+class TheSkeletonsCopy(unittest.TestCase):
+    def test_the_runner_is_the_skeletons_file_byte_for_byte(self):
+        self.assertEqual(
+            hashlib.sha256((ROOT / "scripts" / "hooks.py").read_bytes()).hexdigest(),
+            "77143a482a537b25488c4cf72a6bbbc18dfbb940da27de9df29127aa541c91b2",
+            "scripts/hooks.py isn't the file Sanvio Factory Skeleton has at commit "
+            "b2d46ad15d52c16b193c81a7c830cba58ebcfc00. The two copies change together: make the change in both, "
+            "then update this hash and commit.")
 
 
 if __name__ == "__main__":
