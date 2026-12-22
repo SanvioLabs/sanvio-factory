@@ -9128,15 +9128,17 @@ class TestAPass(unittest.TestCase):
     @contextlib.contextmanager
     def deadline_on_tests(self):
         """test_command stopped at test_timeout after printing DEADLINE-BEFORE, as subprocess.run says of a run past
-        its timeout, with no deadline waited for. Every other command runs as it would."""
-        run = subprocess.run
+        its timeout, with no deadline waited for. On Windows the loop runs it with run_ending_tree() (#1052), which
+        says the same. Every other command runs as it would."""
+        def stops(run):
+            def stopped(cmd, *args, **kwargs):
+                if kwargs.get("shell") and cmd == self.cfg["test_command"]:
+                    raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output="DEADLINE-BEFORE\n", stderr="")
+                return run(cmd, *args, **kwargs)
+            return stopped
 
-        def stopped(cmd, *args, **kwargs):
-            if kwargs.get("shell") and cmd == self.cfg["test_command"]:
-                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output="DEADLINE-BEFORE\n", stderr="")
-            return run(cmd, *args, **kwargs)
-
-        with mock.patch.object(loop.subprocess, "run", stopped):
+        with mock.patch.object(loop.subprocess, "run", stops(subprocess.run)), \
+                mock.patch.object(loop, "run_ending_tree", stops(loop.run_ending_tree)):
             yield
 
     def assert_deadline_blocked(self, stage, file):
