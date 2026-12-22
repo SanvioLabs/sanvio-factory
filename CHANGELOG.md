@@ -42,6 +42,30 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The review explains the npm dependency check's findings
+
+Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
+the pull request changed the npm files at the root, it lists what the
+dependency check found: each rule ID, what it means for the change, what to
+verify and what's probably benign. With no report it can read, it says the
+changes weren't checked, and with no npm file changed, that there was nothing
+to compare. It never calls the dependencies clean, treats package and registry
+text as data, and never lets the check change the verdict.
+[`agents/security-reviewer.md`](agents/security-reviewer.md) uses the same report when it's given one.
+The CI review can't download the report, so it says changed npm files weren't
+checked. Where it reports in JSON ([`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml)), the section is one extra `nit`
+line on every pull request, in repos with no npm files too. That line doesn't
+count toward its verdict.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.

@@ -196,6 +196,30 @@ block or approve on it alone.
 - **A token in a URL's path or after its `#`** can't be told from the rest of
   the URL, so it's shown.
 
+## In the review
+
+The factory's review ([`skills/review-pr/SKILL.md`](../skills/review-pr/SKILL.md)) has a supply-chain section on
+every pull request. It says one of three things:
+
+- **The report was read.** Each finding with its rule ID, what it means for
+  this change, what to verify, and which are probably benign.
+- **None of the five changed.** The five are `package.json`,
+  `npm-shrinkwrap.json`, `package-lock.json`, `.npmrc` and
+  `.npm-dep-diff.json` at the root. There was nothing to compare.
+- **One of them changed, and there's no report the review can read.** The
+  change wasn't checked, and the section says why.
+
+The check is report-only there too. Neither a finding nor a missing report
+changes the review's verdict, and the section never says the dependencies are
+clean. A problem the reviewer finds in the diff itself still counts.
+
+The CI review can't download the report, so when one of the five changed it
+says the change wasn't checked: read the check's own comment. A CI review that
+reports in JSON ([`.github/workflows/review-pr.yml`](../.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](../.github/workflows/review-pr-bedrock.yml)) shows the section as
+one `nit` line on every pull request, and that line doesn't count toward its
+verdict.
+
 ## The JSON report
 
 ```json
