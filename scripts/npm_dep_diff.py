@@ -738,6 +738,10 @@ def install_scripts(data, deadline):
             if any(key.startswith("GNU.sparse.") for key in member.pax_headers):
                 # tarfile takes the name one of these gives, and npm the member's own.
                 raise Unread("its archive has a sparse file, which npm can read under another name")
+            if any(key in archive.pax_headers for key in ("path", "linkpath", "size")):
+                # The archive's global headers. tarfile gives their path to every later member, and npm ignores it.
+                raise Unread("its archive has a header that renames or resizes every file after it, which npm can "
+                             "read differently")
             if not is_package_json(member.name):
                 continue
             if found is not None:

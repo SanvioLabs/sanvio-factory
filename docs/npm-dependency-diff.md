@@ -160,12 +160,13 @@ bumps gets an `unknown` `NPM-INSTALL-SCRIPT`. The list is read from the base
 branch, so it counts once the pull request that adds it has merged.
 
 It needs Python 3.9 or later on the runner, which `ubuntu-latest` has, and a
-runner that can reach the registries you list. It runs on every pull request, since GitHub can miss files when a
-large one is matched against a `paths` filter. One that leaves the npm files
-alone isn't scanned and gets no comment. It asks for `contents: read` and
-`pull-requests: write`, the second only to post and edit its own comment. On a
-fork's pull request the token can't comment, and the step fails without failing
-the job. The job summary and the artifact still hold the report.
+runner that can reach the registries you list. It runs on every pull request,
+since GitHub can miss files when a large one is matched against a `paths`
+filter. One that leaves the npm files alone isn't scanned and gets no comment.
+It asks for `contents: read` and `pull-requests: write`, the second only to post
+and edit its own comment. On a fork's pull request the token can't comment, and
+the step fails without failing the job. The job summary and the artifact still
+hold the report.
 
 The comment names the commit it's about. If that isn't the pull request's
 newest commit, the newest run hasn't finished, was skipped or couldn't post:

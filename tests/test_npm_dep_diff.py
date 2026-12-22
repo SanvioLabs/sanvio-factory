@@ -1507,6 +1507,17 @@ class InstallScripts(Case):
         renamed.pax_headers = {"GNU.sparse.name": "package/README"}
         self.assertEqual(self.reason(gzip.compress(tar(first, renamed))),
                          "its archive has a sparse file, which npm can read under another name")
+        for header in ({"path": "package/README"}, {"size": "0"}, {"linkpath": "x"}):
+            with self.subTest(header=header):
+                for_all = tarfile.TarInfo.create_pax_global_header(header)
+                self.assertEqual(self.reason(gzip.compress(start + for_all + tar(second))),
+                                 "its archive has a header that renames or resizes every file after it, which npm can "
+                                 "read differently")
+
+    def test_the_header_git_archive_writes_doesnt_make_a_package_unknown(self):
+        commit = tarfile.TarInfo.create_pax_global_header({"comment": "0" * 40})
+        data = gzip.compress(commit + tar(("package/package.json", '{"scripts": {"install": "x"}}')))
+        self.assertEqual(diff.install_scripts(data, time.monotonic() + 60), {"install": "x"})
 
     def test_a_package_json_deeper_in_the_archive_isnt_the_packages_own(self):
         data = published({"install": "x"}, ("package/lib/package.json", "{}"), ("package/node_modules/y/package.json", "{}"))
@@ -1665,6 +1676,9 @@ class Registry(http.server.BaseHTTPRequestHandler):
     def missing(self):
         self.answer(404, Content_Length="0")
 
+    def silent(self):
+        self.server.done.wait(5)
+
     def huge(self):
         self.answer(200, Content_Length=str(10 ** 12))
 
@@ -1728,6 +1742,12 @@ class Download(unittest.TestCase):
         self.assertIn("ran out", self.refused("whole", seconds=0))
         with mock.patch.object(diff.urllib.request, "build_opener", side_effect=ConnectionResetError):
             self.assertEqual(self.refused("whole"), "its download failed (ConnectionResetError)")
+
+    def test_a_registry_that_never_answers_is_given_up_on(self):
+        self.addCleanup(self.server.done.set)
+        with mock.patch.object(diff, "SOCKET_SECONDS", 0.2):
+            # Python 3.9 calls it timeout, and later ones TimeoutError.
+            self.assertIn(self.refused("silent"), ("its download failed (timeout)", "its download failed (TimeoutError)"))
 
 
 class RealTrees(Case):
