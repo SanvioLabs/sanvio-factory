@@ -223,8 +223,9 @@ def result(repo, sha, require):
 
 
 def post_check(repo, sha, body):
-    """Whether GitHub took the check run. Any already on the commit are changed, so an earlier answer never stands
-    beside a newer one. A new one is made when there's none, or none is this token's to change."""
+    """Whether GitHub took the check run. Any already on the commit are changed, so an earlier answer doesn't stand
+    beside a newer one. A new one is made when there's none, or when GitHub lets this token change none of them, and
+    then the earlier answer does stay."""
     def send(method, path, fields):
         return gh("api", "--method", method, path, "--input", "-", "--silent", stdin=json.dumps(fields))[0] == 0
 

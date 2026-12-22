@@ -27,12 +27,13 @@ permissions:
   statuses: read
   checks: write
 
-# A receipt stops a look already under way for its commit, so an older "none"
-# can't land after it. Any other status gets a group of its own, so it stops
-# nothing.
+# One look at a time for a commit, so an older "none" can't land after a
+# receipt's. A later look waits rather than stopping the one under way: a
+# stopped job stays on the commit as a check that didn't pass. Any other
+# status gets a group of its own, so it holds nothing up.
 concurrency:
   group: review-receipt-${{ github.event.pull_request.head.sha || github.event.sha }}-${{ github.event.context != 'review-pr/receipt' && github.event.context || '' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   look:

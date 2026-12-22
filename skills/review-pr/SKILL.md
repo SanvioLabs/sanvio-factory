@@ -141,8 +141,9 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      `git fetch`, then compare `gh pr view <n> --json headRefOid -q .headRefOid`
      with `git rev-parse HEAD`
    - `<skill>`, this skill's folder, is inside the checkout under review and
-     the change touches it, which `git diff --stat origin/<base>...HEAD` shows.
-     A change can't vouch for itself with its own script. Say so in the report
+     the change touches it, which
+     `git diff --name-only --no-relative origin/<base>...HEAD` shows. A change
+     can't vouch for itself with its own script. Say so in the report
 
    Before the review, from the checkout under review, with the branch it
    merges into as `<base>` (a PR's `baseRefName`):

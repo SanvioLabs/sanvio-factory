@@ -122,6 +122,12 @@ access to the repo.
   where you use a merge queue.
 - **A renamed repo.** Receipts posted under the old name stop counting. Review
   those commits again.
+- **Receipts expire.** GitHub deletes commit statuses and checks once they're older
+  than the repo's Actions retention setting, 90 days at most on a public repo.
+  An old pull request can lose its receipt: review that commit again.
 - **github.com only.** Not GitHub Enterprise Server or Azure Repos yet.
 - **It hasn't run on GitHub yet.** The tests use a stand-in for GitHub. Try it on
-  one pull request before you make it required.
+  one pull request before you make it required: open it, see the neutral check,
+  post a receipt, and see that one check turn to passed. If a second check
+  appears beside the first, GitHub didn't let the workflow change its own check.
+  Don't make it required then, because the older answer can keep blocking.

@@ -476,11 +476,12 @@ class TheWorkflow(unittest.TestCase):
     def test_every_push_is_looked_at(self):
         self.assertIn("  pull_request:\n    types: [opened, synchronize, reopened]\n", self.code)
 
-    def test_a_receipt_stops_an_older_look_at_its_commit_and_another_status_doesnt(self):
+    def test_looks_at_one_commit_take_turns_and_another_status_holds_none_up(self):
         self.assertEqual(re.search(r"(?m)^  group: (.+)$", self.code).group(1),
                          "review-receipt-${{ github.event.pull_request.head.sha || github.event.sha }}-"
                          "${{ github.event.context != 'review-pr/receipt' && github.event.context || '' }}")
-        self.assertIn("  cancel-in-progress: true\n", self.code)
+        # A cancelled job stays on the commit as a check that didn't pass.
+        self.assertIn("  cancel-in-progress: false\n", self.code)
 
     def test_it_looks_at_the_head_commit_and_not_the_merge(self):
         self.assertIn("SHA: ${{ github.event.pull_request.head.sha || github.event.sha }}", self.code)
