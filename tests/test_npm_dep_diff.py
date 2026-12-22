@@ -1593,6 +1593,7 @@ class InstallScripts(Case):
         self.refused(self.FORM + "a name has more after its end", name=raw(b"package/README\0/x", text),
                      long=raw("x", "package/README\0x", "L") + hidden, prefix=raw("x", text, prefix=b"a\0b"))
         self.refused(self.FORM + "a name isn't UTF-8", name=raw(b"package/\xff", text))
+        self.refused(self.FORM + "a pax record isn't UTF-8", pax=raw("x", b"13 comment=\xff\n", "x") + hidden)
         self.refused(self.FORM + "a name has a control character", name=raw("package/a\nb", text),
                      pax=raw("x", record("path", "package/a\tb"), "x") + hidden)
 
@@ -1618,6 +1619,7 @@ class InstallScripts(Case):
         self.refused(self.FORM + "a link has no target, or something else has one",
                      file=raw("package/x", body, link=b"y"), pax_header=raw("x", body, "x", link=b"y"),
                      link=raw("package/x", kind="2"),
+                     long_link_to_nothing=raw("x", "\0", "K") + raw("package/x", kind="2", link=b"y"),
                      pax=raw("x", record("linkpath", "y"), "x") + raw("package/x", body),
                      long=raw("x", "y", "K") + raw("package/x", body))
         self.refused(self.FORM + "a header has no name", file=raw("", body), pax=raw("", record("path", "x"), "x"))
