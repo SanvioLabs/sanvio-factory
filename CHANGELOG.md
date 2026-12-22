@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The factory in a container
+
+A container that runs the loop with no one at a keyboard, on Docker Desktop for Windows or macOS or on a Linux server. Started with settings and sign-ins as environment variables, it clones the factory and each of your projects, then watches for issues until stopped, works one pass, or works one issue and exits with `run-one`'s code. Several projects get a loop each in the one container. It runs Claude Code or Codex, whichever `loop.json` names, and reaches GitHub with a fine-grained token or Azure DevOps with an Entra ID service principal, so a team that signs in through SSO can issue and revoke both. Everything in the image is pinned, it runs as a non-root user, and no sign-in is built into it. `docker compose down` lets each loop finish the round it's on first. A new CI job, `container on linux`, builds the image and runs its tests inside it. It has worked real issues on GitHub with Claude Code, on macOS and on Windows 10 with Docker Desktop. Codex and Azure DevOps haven't run against the real services yet: [`container/README.md`](container/README.md) (*Not yet tried*) says so. Spec: [`docs/specs/016-factory-container/`](docs/specs/016-factory-container/).
+
+**Needs:** 2026-12-20: CI builds the dev container on Linux
+
+Files: [`container/Dockerfile`](container/Dockerfile), [`container/start.py`](container/start.py), [`container/git-credential-azure`](container/git-credential-azure), [`container/compose.yaml`](container/compose.yaml), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.gitignore`](.gitignore), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want the container: build it with `docker build -t sanvio-factory container` and follow [`container/README.md`](container/README.md). Set `"network_allow": null` in the `loop.json` you give it.
+
 ## 2026-12-21: The loop answers outside review agents' findings on its own pull requests
 
 With the new machine key `outside_review_logins` set, [`scripts/loop.py`](scripts/loop.py) triages the line comments those
