@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: A check that shows whether a pull request went through the review
+
+When a person runs the review-pr skill on a branch and it finishes, it can now leave a receipt: a commit status on the commit it read. [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py) posts one only after a yes, and refuses when the review stopped early, didn't read every changed file, or was of another commit or repo. [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), a workflow to copy into a project, looks for a receipt on a pull request's head commit and posts a `review receipt` check: passed with one, neutral without. It blocks nothing unless the project sets `REVIEW_RECEIPT_REQUIRED`. A later push has no receipt until it's reviewed again. [`docs/review-receipt.md`](docs/review-receipt.md) has the setup and what a receipt proves: that a review finished on that commit, not that its findings were fixed.
+
+**Controls:** AC-5
+
+Files: [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), [`examples/ci/README.md`](examples/ci/README.md), [`docs/review-receipt.md`](docs/review-receipt.md), [`README.md`](README.md), [`tests/test_review_receipt.py`](tests/test_review_receipt.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To show it on a project's pull requests, copy the script and the workflow into the project, as [`docs/review-receipt.md`](docs/review-receipt.md) says (*Set it up in a project*).
+
 ## 2026-12-21: One hook runner, shared with the skeleton
 
 [`scripts/hooks.py`](scripts/hooks.py) runs your own commands before, beside and after a step. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007. Nothing here uses it yet: its docstring describes the skeleton, where the loop runs its hooks through it and the README has a *Hooks* section. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.

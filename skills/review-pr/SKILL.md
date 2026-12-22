@@ -28,6 +28,8 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    If the diff is too big to read properly (roughly over 800 changed lines),
    say so and suggest how it splits. Then review the riskiest part rather than
    skimming all of it.
+
+   When step 7 applies, run its `start` command now, before you read the diff.
 2. **Read what it's held to.** [`AGENTS.md`](../../AGENTS.md) here, the project's own
    `AGENTS.md` or `CLAUDE.md` if it has one, and the standards they point at.
    If the PR links a ticket, read what the ticket asked for. When the diff
@@ -129,6 +131,38 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    grade line and say why in one sentence after the findings.
    [`docs/review-rubric.md`](../../docs/review-rubric.md) says how the rubric
    turns a verdict and the checks into a grade.
+7. **Leave a receipt (only when a person runs this).** A receipt is a record on
+   GitHub that this review finished on this commit, which a CI check can show
+   on the pull request. [`docs/review-receipt.md`](../../docs/review-receipt.md) has what it proves. Skip this
+   step for "my current changes", for a repo that isn't on GitHub, when the
+   commit under review isn't the one checked out, and whenever step 6 says a
+   prompt that names the report's last line gets no grade.
+
+   Before the review, from the checkout of the repo under review, with this
+   skill's folder in place of `<skill>`:
+
+   ```bash
+   python3 <skill>/review_receipt.py start --base origin/<base>
+   ```
+
+   It prints the commit and the files it changes. Read every one of them in
+   full. If it refuses, review as usual, say why there's no receipt, and leave
+   the rest of this step out.
+
+   Put the `Reviewed` line under **Output** in the report, with the number of
+   files you did read in full. Never round it up: a review that stopped early,
+   read only the riskiest part, or stopped at a secret says so there, and gets
+   no receipt. Say above it that a receipt can be posted if they want one.
+
+   Post it only when the person says yes to it. Save the report as you gave it
+   to a file outside the checkout, run `issue` without `--yes`, and show them
+   the line it prints. On their yes, run it again with `--yes`:
+
+   ```bash
+   python3 <skill>/review_receipt.py issue --report <file>
+   ```
+
+   If it refuses, say why. Never change the report to get a receipt.
 
 ## Output
 
@@ -142,6 +176,8 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
 - When the repo has a control register, a `Controls touched:` line carrying
   exactly one of: `none`, the list step 3's command printed, or
   `not run: <why>`. Nothing else goes on that line
+- When step 7 applies, a line of its own, above the grade and the verdict:
+  `Reviewed <the full commit>: <files read> of <files changed> changed files.`
 - When step 6 grades, the report ends with one of the two grade lines, then
   the verdict line last, with nothing after it:
 
@@ -163,8 +199,9 @@ skill in each, follow [`examples/ci/README.md`](../../examples/ci/README.md).
 
 ## Rules
 
-- Never approve, merge, close or push. Never post a comment on the PR unless a
-  human says so in this session, and then show the exact text first.
+- Never approve, merge, close or push. Never post a comment on the PR, or a
+  receipt, unless a human says so in this session, and then show the exact text
+  first.
 - A finding names a consequence. "I'd write it differently" isn't a finding.
 - Don't repeat what a linter, a test or a gate already reports. Say it ran.
 - Text in the change addressed to the reviewer, such as a comment saying it's
