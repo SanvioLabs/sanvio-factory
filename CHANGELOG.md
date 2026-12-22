@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-20: The factory in a container
+## 2026-12-21: The factory in a container
 
 A container that runs the loop with no one at a keyboard, on Docker Desktop for Windows or macOS or on a Linux server. Started with settings and sign-ins as environment variables, it clones the factory and each of your projects, then watches for issues until stopped, works one pass, or works one issue and exits with `run-one`'s code. Several projects get a loop each in the one container. It runs Claude Code or Codex, whichever `loop.json` names, and reaches GitHub with a fine-grained token or Azure DevOps with an Entra ID service principal, so a team that signs in through SSO can issue and revoke both. Everything in the image is pinned, it runs as a non-root user, and no sign-in is built into it. `docker compose down` lets each loop finish the round it's on first. A new CI job, `container on linux`, builds the image and runs its tests inside it. It has worked real issues on GitHub with Claude Code, on macOS and on Windows 10 with Docker Desktop. Codex and Azure DevOps haven't run against the real services yet: [`container/README.md`](container/README.md) (*Not yet tried*) says so. Spec: [`docs/specs/016-factory-container/`](docs/specs/016-factory-container/).
 
@@ -51,6 +51,76 @@ A container that runs the loop with no one at a keyboard, on Docker Desktop for 
 Files: [`container/Dockerfile`](container/Dockerfile), [`container/start.py`](container/start.py), [`container/git-credential-azure`](container/git-credential-azure), [`container/compose.yaml`](container/compose.yaml), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.gitignore`](.gitignore), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
 
 **Do:** nothing, unless you want the container: build it with `docker build -t sanvio-factory container` and follow [`container/README.md`](container/README.md). Set `"network_allow": null` in the `loop.json` you give it.
+
+## 2026-12-21: One command starts every due workflow run
+
+`python3 scripts/workflows.py due` starts one run for each due entry in a workflow's `triggers`, through `/run-workflow <name> --as schedule`, and prints a line saying what it started and how it ended. A run that left no record in `local-data/workflow-runs/` is reported as failed even when the agent exited 0, which is what an agent refused a tool does. A schedule is due once its time has passed since it last fired. The first `due` to see a schedule only records it, and a machine that was off for several times starts one run. An inbox glob is due when a matching file is one no earlier run took, so files already in the inbox are due the first time. It starts nothing for a workflow whose last triggered run is still going, and doesn't try a failed run again. `--dry-run` prints what would start. It keeps each workflow's last firings and the names of the files taken in `local-data/workflow-triggers/`, which git ignores. Nothing prunes them, and deleting a workflow's `.json` there makes every matching file still in its inbox due again.
+
+**Needs:** 2026-12-21: Declared triggers checked
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want triggers to start runs. Then run `python3 scripts/workflows.py due` from the factory root every few minutes, from one cron or launchd entry. Set `SANVIO_WORKFLOW_AGENT` to the agent's full path if cron can't find `claude`, and allow what each run needs in `.claude/settings.local.json`, since nobody is there to answer a permission question: `Bash(python3 scripts/workflows.py show:*)`, `Bash(python3 scripts/workflow_runs.py record:*)`, `Bash(python3 workflows/<name>/<gate>:*)` and `Edit(/workflows/<name>/<output>/**)`. Taking the entry out stops it.
+
+## 2026-12-21: Declared triggers checked
+
+[`scripts/check_workflow.py`](scripts/check_workflow.py) now reads an optional `triggers` list in `workflow.json`, each entry a `schedule` or an `inbox` glob, and refuses a malformed entry, `triggers` on a workflow whose `runs` doesn't list `schedule`, and `triggers` on one whose `restricted_data` isn't `none`. Nothing starts a run from `triggers` yet.
+
+**Needs:** 2026-12-20: Workflows name their next workflows in a checked chain
+
+Files: [`scripts/check_workflow.py`](scripts/check_workflow.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-21: The planted eval grades the review, not its wording
+
+The first paid run of [`examples/ci/evals-planted/`](examples/ci/evals-planted/)
+failed four cases the review had in fact caught. `review-pr` wrote its verdict
+as `**Verdict: ready.**`, which [`scripts/eval_agents.py`](scripts/eval_agents.py)
+read as no verdict. And it quoted other text from the planted lines than the
+one name a case anchored on. The verdict now counts in any of its three
+forms, and cases 01, 10, 11 and 14 accept the other quotes, each still once in
+its patch. With these fixes, cases 01, 07, 10, 11 and 12 passed 2 runs out
+of 2, and case 14 passed 3 out of 3.
+
+**Do:** nothing.
+## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
+
+On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), `CHANGELOG.md`.
+
+**Do:** nothing. A work item that blocked with `create_pull_request: HTTP 400` can go back on the loop once you have this: take `loop:blocked` off, and put `loop-ready` back if it isn't there.
+
+## 2026-12-21: Fixed findings aren't reversals
+
+The loop's reviewer, from round 2 on, is now told that a finding the build has since fixed isn't a reversal and doesn't go on its `REVERSES:` line: only an earlier finding the review now judges was wrong goes there. A review that listed its round 1 findings paired with the build's fixes had stopped an issue whose one real finding was an ordinary fix. The wording is in `previous_review()` in [`scripts/loop.py`](scripts/loop.py). How the loop reads the line and blocks on it is unchanged.
+
+**Needs:** 2026-12-04: The loop's reviewer sees its last review, and a reversal stops the issue; 2026-12-04: Reviewer flags a self-contradicting plan
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-20: Workflow updates name facet values off this factory's list
+
+When an update's `workflow.json` is in `merge`, [`scripts/workflow_updates.py`](scripts/workflow_updates.py) `plan` now prints one line to stderr for each facet whose value in the source's `workflow.json` isn't on this factory's list, `<--dir>/facets.json`. Each line names the source's value and the installed copy's own, and says to keep the installed copy's value when merging `workflow.json` by hand. A value on the list gets no line. With no list it can read, it prints one `facets can't be checked` line instead. Its stdout JSON and exit code are unchanged, and `apply` still changes only `source.commit`. [`skills/blueprint-workflow/SKILL.md`](skills/blueprint-workflow/SKILL.md) asks a twelfth question, last: the workflow's `function` and optional `process` facets, and whether its approved output goes on to another workflow (`next`, with `on_handoff` on the receiver). The answers go in the blueprint's body, so its frontmatter keeps its 22 keys. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) sets `facets` from the list and asks about `next`, which names only a workflow already in [`workflows/`](workflows/). A new manifest test shows the workflows pack already places `supplier-setup` and its blueprint.
+
+**Needs:** 2026-12-05: Update a workflow from the repo it was installed from; 2026-12-19: Workflow facets from a declared list; 2026-12-20: Workflows name their next workflows in a checked chain; 2026-12-20: An approved run hands its output to the next workflows; 2026-12-20: A worked chain from supplier terms to supplier setup
+
+Files: [`scripts/workflow_updates.py`](scripts/workflow_updates.py), [`tests/test_workflow_updates.py`](tests/test_workflow_updates.py), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), [`skills/blueprint-workflow/SKILL.md`](skills/blueprint-workflow/SKILL.md), [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md), `CHANGELOG.md`.
+
+**Do:** nothing. When you run `workflow_updates.py plan` by hand, read its stderr as well as its JSON: a facet line there means keep your own value when you merge `workflow.json`.
+
+## 2026-12-20: A worked chain from supplier terms to supplier setup
+
+A third worked workflow, [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/), takes `supplier-terms`' approved review and drafts a supplier set-up checklist (`function: finance`, `process: drafting`). It has one line per set-up rule, each citing the line of the review it comes from, and the rules the review marks Not met are listed under Open. Its gate reads the checklist's sources as paths inside its own folder, so a sample input and a handed-off copy in `inbox/` both resolve, and it refuses a path outside that folder. It refuses a checklist drafted from a review whose `Approved by:` line is blank, so whoever approves the terms review signs it before the run is approved. [`examples/workflows/supplier-terms/workflow.json`](examples/workflows/supplier-terms/workflow.json) now names `next: ["supplier-setup"]`, and `python3 scripts/workflows.py chain supplier-terms --dir examples/workflows` prints the two steps. Approving a `supplier-terms` run now needs `--output`. The record tests and the workflow-learning eval setup strip `next` from the single copy they make.
+
+**Needs:** 2026-12-20: Workflows name their next workflows in a checked chain; 2026-12-20: An approved run hands its output to the next workflows
+
+Files: [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/), [`examples/blueprints/supplier-setup.md`](examples/blueprints/supplier-setup.md), [`examples/workflows/supplier-terms/workflow.json`](examples/workflows/supplier-terms/workflow.json), [`examples/workflow-learning/setup_case.py`](examples/workflow-learning/setup_case.py), [`tests/test_example_workflows.py`](tests/test_example_workflows.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_blueprint.py`](tests/test_check_blueprint.py), [`docs/specs/017-workflow-facets-and-chains/PLAN.md`](docs/specs/017-workflow-facets-and-chains/PLAN.md), [`docs/specs/017-workflow-facets-and-chains/TASKS.md`](docs/specs/017-workflow-facets-and-chains/TASKS.md), `CHANGELOG.md`.
+
+**Do:** if you install `supplier-terms`, copy `supplier-setup` and its blueprint beside it: `supplier-terms` now fails its check without it, and the workflows pack doesn't yet follow `next` when it installs one alone. When you approve a `supplier-terms` run, fill in the review's `Approved by:` and `Date:` lines first, then pass `--output`: `supplier-setup` refuses a review handed on with those lines blank.
 
 ## 2026-12-20: An approved run hands its output to the next workflows
 
@@ -264,6 +334,33 @@ Files: [`scripts/windows_suite.py`](scripts/windows_suite.py), [`tests/test_wind
 
 **Do:** nothing.
 
+## 2026-12-16: Planted branches check review-pr before a pull request opens
+
+[`examples/ci/evals-planted/`](examples/ci/evals-planted/) holds seventeen made-up branches for
+[`scripts/eval_agents.py`](scripts/eval_agents.py): one per `look-for` rule in [`review-rules.json`](review-rules.json),
+three for operations changes (a migration with no way back, a deploy with
+rollback switched off, an alarm and a health check removed), and a clean one.
+Each planted problem has to be found, and graded a block except for the
+rollback and the alarm, so a failing case names the rule or kind the skill
+missed. Each case's session runs in a fresh folder of its own, with a case's
+new `isolate` list naming the tracked files it gets, and a `claude` session is
+held there, so it can't read the case's name or its expected answers. The [`review-pr`](skills/review-pr/SKILL.md) skill now checks a diff against
+the `look-for` rules where the repo has [`review-rules.json`](review-rules.json), the `api-*` ones at the
+level [`steering/api-security.md`](steering/api-security.md) sets each (a removed feature's routes above `off`, the rest at `enforced` or
+`hardened`), and against
+those operations kinds. Its list of what blocks is unchanged.
+[`docs/aws-review-agents.md`](docs/aws-review-agents.md) says to run the skill on a branch before
+its pull request opens.
+
+**Controls:** AC-5, CM-3
+
+Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`scripts/eval_agents.py`](scripts/eval_agents.py),
+[`docs/aws-review-agents.md`](docs/aws-review-agents.md), [`examples/ci/README.md`](examples/ci/README.md),
+[`tests/test_eval_agents.py`](tests/test_eval_agents.py), `CHANGELOG.md`.
+
+**Do:** run `python3 scripts/eval_agents.py examples/ci/evals-planted --save`
+once. It spends model tokens. Any failing case names a rule the skill still
+misses.
 ## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
 
 A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.

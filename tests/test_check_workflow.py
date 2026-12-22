@@ -143,7 +143,8 @@ class CheckWorkflow(unittest.TestCase):
         # workflows is scripts/workflows.py, which reads the facets file for both scripts and ships beside this one.
         self.assertLessEqual(imports(SCRIPT), {"json", "os", "re", "subprocess", "sys", "pathlib", "workflows"})
         self.assertLessEqual(imports(SCRIPT.with_name("workflows.py")),
-                             {"argparse", "json", "os", "re", "sys", "pathlib"})
+                             {"argparse", "json", "os", "re", "sys", "pathlib",
+                              "check_workflow", "datetime", "fcntl", "fnmatch", "msvcrt", "subprocess"})  # for due
 
     # Required files and folders
 
@@ -830,6 +831,105 @@ class CheckWorkflow(unittest.TestCase):
         self.assertEqual(self.check(sender), (1, [
             "workflow.json: chain step intake-notes -> check-workflow moves restricted data check-workflow "
             "doesn't declare: personal"]))
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    # Triggers
+
+    BAD_SHAPES = ({}, {"schedule": "daily 09:00", "inbox": "*.pdf"}, {"cron": "0 9 * * *"}, "daily 09:00", None,
+                  ["schedule"])
+    BAD_SCHEDULES = ("daily 24:00", "daily 9:60", "daily 09:60", "daily 9:00", "Mon 09:00", "mon,xyz 09:00",
+                     "mon, wed 09:00", "mon, 09:00", "hourly 09:00", "hourly :60", "hourly :5", "every day", "",
+                     "daily 09:00\n", " daily 09:00", "daily 09:00 or so", 9, None)
+    BAD_INBOXES = ("", "a/b", "a\\b", "..", "../x", 3, None)
+
+    def trigger_lines(self, triggers, **changes):
+        """check_manifest's lines for the fixture with these triggers, on a workflow that may be triggered."""
+        manifest = dict(self.manifest(), runs=["chat", "schedule"], restricted_data="none", triggers=triggers)
+        manifest.update(changes)
+        return check_workflow.check_manifest(self.folder.resolve(), manifest)
+
+    def test_every_trigger_form_passes(self):
+        self.set_manifest(runs=["chat", "schedule"], restricted_data="none", triggers=[
+            {"schedule": "daily 09:00"}, {"schedule": "weekdays 17:30"}, {"schedule": "mon,wed 09:00"},
+            {"schedule": "sun 08:15"}, {"schedule": "hourly :30"}, {"inbox": "*.pdf"}])
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_trigger_times_at_the_edges_and_every_day_pass(self):
+        for schedule in ("daily 00:00", "daily 23:59", "daily 19:00", "daily 20:00", "hourly :00", "hourly :59",
+                         "mon,tue,wed,thu,fri,sat,sun 12:00"):
+            with self.subTest(schedule=schedule):
+                self.assertEqual(self.trigger_lines([{"schedule": schedule}]), [])
+
+    def test_an_empty_triggers_list_passes_on_a_workflow_that_may_be_triggered(self):
+        self.set_manifest(runs=["chat", "schedule"], restricted_data="none", triggers=[])
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_each_malformed_trigger_gives_one_line_naming_its_position(self):
+        bad = ([(entry, "is ") for entry in self.BAD_SHAPES]
+               + [({"schedule": value}, "schedule is ") for value in self.BAD_SCHEDULES]
+               + [({"inbox": value}, "inbox is ") for value in self.BAD_INBOXES])
+        for entry, says in bad:
+            for position, triggers in enumerate(([entry], [{"inbox": "*.pdf"}, entry])):
+                with self.subTest(entry=entry, position=position):
+                    found = self.trigger_lines(triggers)
+                    self.assertEqual(len(found), 1, found)
+                    self.assertTrue(found[0].startswith(
+                        "workflow.json: triggers[{}] {}".format(position, says)), found)
+
+    def test_malformed_triggers_fail_the_run_each_on_its_own_line(self):
+        entries = (list(self.BAD_SHAPES) + [{"schedule": value} for value in self.BAD_SCHEDULES]
+                   + [{"inbox": value} for value in self.BAD_INBOXES])
+        self.set_manifest(runs=["chat", "schedule"], restricted_data="none", triggers=entries)
+        code, lines = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual([line.split("]")[0] for line in lines],
+                         ["workflow.json: triggers[{}".format(n) for n in range(len(entries))])
+
+    def test_a_bad_trigger_schedule_lists_the_forms(self):
+        found = self.trigger_lines([{"schedule": "every day"}])
+        self.assertEqual(found, ['workflow.json: triggers[0] schedule is "every day", not one of the forms '
+                                 "daily HH:MM; weekdays HH:MM; mon,wed HH:MM; hourly :MM"])
+
+    def test_triggers_that_is_not_a_list_fails_with_one_line(self):
+        self.set_manifest(runs=["chat", "schedule"], restricted_data="none", triggers="daily 09:00")
+        self.assertEqual(self.check(), (1, ["workflow.json: triggers is not a list"]))
+        for value in (None, {"schedule": "daily 09:00"}):
+            with self.subTest(value=value):
+                self.assertEqual(self.trigger_lines(value), ["workflow.json: triggers is not a list"])
+
+    def test_triggers_without_schedule_in_runs_fails(self):
+        for triggers in ([{"schedule": "daily 09:00"}], []):
+            with self.subTest(triggers=triggers):
+                self.set_manifest(runs=["chat", "loop"], restricted_data="none", triggers=triggers)
+                self.assertEqual(self.check(), (1, [
+                    "workflow.json: triggers needs schedule in runs: a triggered run is a schedule run"]))
+        # "schedule" is in the string "schedule", and a string is still no list of ways to run.
+        self.assertNames(self.trigger_lines([], runs="schedule"), "a triggered run is a schedule run")
+
+    def test_triggers_with_restricted_data_fails(self):
+        says = 'workflow.json: triggers needs restricted_data "none": a triggered run has nobody watching'
+        for triggers in ([{"inbox": "*.pdf"}], []):
+            with self.subTest(triggers=triggers):
+                self.set_manifest(runs=["chat", "schedule"], restricted_data="personal", triggers=triggers)
+                code, lines = self.check()
+                self.assertEqual(code, 1)
+                self.assertIn(says, lines)
+
+    def test_a_workflow_without_triggers_gets_no_trigger_line(self):
+        self.assertNotIn("triggers", self.manifest())
+        self.set_manifest(runs=["chat"], restricted_data="personal")
+        self.assertEqual(self.check(), (0, ["PASS"]))
+
+    def test_the_trigger_sentence_is_still_required_beside_triggers(self):
+        self.assertIn('workflow.json: "trigger" is not a string', self.trigger_lines([], trigger=["daily 09:00"]))
+        data = dict(self.manifest(), runs=["chat", "schedule"], triggers=[{"schedule": "daily 09:00"}])
+        del data["trigger"]
+        self.assertEqual(check_workflow.check_manifest(self.folder.resolve(), data),
+                         ['workflow.json: no "trigger" key'])
+
+    def test_a_downstream_workflows_bad_triggers_are_left_to_its_own_check(self):
+        self.bare("supplier-setup", triggers="daily 09:00")
+        self.set_manifest(next=["supplier-setup"])
         self.assertEqual(self.check(), (0, ["PASS"]))
 
     # Arguments

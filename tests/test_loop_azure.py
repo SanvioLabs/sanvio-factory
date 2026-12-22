@@ -664,6 +664,25 @@ class AzureIssues(OnTheFake, unittest.TestCase):
         self.assertIn("HTTP 412", out)
         self.assertEqual(self.boards.item_tags(3), ["loop-ready"])
 
+    def test_a_revision_azure_raised_between_the_read_and_the_change_is_read_again(self):
+        # Azure Repos links a pushed commit that mentions #3 to the work item by itself, a moment after the push,
+        # which raises its revision between the loop's read and its change (seen on 2026-12-21, T020).
+        self.boards.add(3, tags=["loop-ready", "bug"])
+        real = self.boards.work_item
+        raised = []
+
+        def link_after_first_read(call):
+            status, item, headers = real(call)
+            answer = status, json.loads(json.dumps(item)), headers  # as read, before the link raises it
+            if not raised:
+                raised.append(True)
+                self.boards.items[3]["rev"] += 1
+            return answer
+        self.fake.handle("work_item", link_after_first_read)
+        code, out = self.host.remove_label(3, "loop-ready")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.boards.item_tags(3), ["bug"])
+
     def test_block_takes_ready_off_puts_blocked_on_and_comments_in_markdown(self):
         self.boards.add(3, tags=["loop-ready"])
         self.loop.block(3, "the tests failed")
@@ -758,6 +777,22 @@ class AzurePulls(OnTheFake, unittest.TestCase):
         self.assertEqual(len(sent), loop.AzureCodeHost.DESCRIPTION_MOST)
         self.assertTrue(sent.startswith("x" * 3000))
         self.assertIn(".loop/issue-3/", sent[-300:])
+
+    def test_a_long_description_with_emoji_is_cut_to_fit_in_utf16_units(self):
+        # Azure Repos counts UTF-16 code units: each emoji here is two, so 4,000 code points would be refused.
+        body = "x" * 3800 + "\U0001F7E2" * 1000
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        sent = self.fake.named("create_pull_request")[0]["body"]["description"]
+        self.assertLessEqual(len(sent.encode("utf-16-le")) // 2, loop.AzureCodeHost.DESCRIPTION_MOST)
+        self.assertIn(".loop/issue-3/", sent[-300:])
+        sent.encode("utf-8")  # no half of a surrogate pair left behind
+
+    def test_a_description_of_emoji_that_fits_is_sent_whole(self):
+        body = "\U0001F7E2" * (loop.AzureCodeHost.DESCRIPTION_MOST // 2)
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.named("create_pull_request")[0]["body"]["description"], body)
 
     def test_a_description_that_fits_is_sent_whole(self):
         body = "y" * loop.AzureCodeHost.DESCRIPTION_MOST

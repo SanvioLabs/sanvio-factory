@@ -144,6 +144,33 @@ set; the factory can't. What AWS's guide says:
   commenting on the pull request skips the trigger filters and reviews every
   change in it, so the exclude label doesn't stop it.
 
+## Review the branch before the pull request opens
+
+The AWS agents review a pull request once it's open. Run the
+[`review-pr`](../skills/review-pr/SKILL.md) skill on the branch before that: ask the agent to review
+the branch, and it reads `git diff <base>...<branch>` against the branch it
+merges into. Where the factory it runs from has a
+[`review-rules.json`](../review-rules.json), the skill checks the diff against every `look-for` rule in it, the same rules `aws-pack` sends to the Security Agent
+(the `api-*` ones at the project's `security_level`, as
+[`steering/api-security.md`](../steering/api-security.md) sets them: removing a feature's routes above `off`,
+the rest at `enforced` or `hardened`), and against three kinds of operations change: a migration with no way back, a
+deploy or config change that can't be rolled back, and an alarm or health
+check removed. Problems get fixed while the code is being written, so by the
+time the pull request opens the AWS agents should rarely have anything to add.
+
+[`examples/ci/evals-planted/`](../examples/ci/evals-planted/) is how you check that the skill catches
+them. It holds a made-up branch for each `look-for` rule and each of those
+three kinds, each with one problem planted, and a clean branch. Run it after
+changing the skill or the rules:
+
+```bash
+python3 scripts/eval_agents.py examples/ci/evals-planted
+```
+
+Each case is named for its rule or kind, so a failing case says which one the
+skill missed. Each run starts real sessions and spends model tokens, so a
+person runs it. [`examples/ci/README.md`](../examples/ci/README.md) has the rest.
+
 ## What stays with Claude
 
 These have no AWS equivalent, and the AWS agents run without them:

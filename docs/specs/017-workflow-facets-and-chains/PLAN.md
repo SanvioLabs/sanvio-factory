@@ -1,8 +1,8 @@
 ---
 spec: SPEC-017
-status: draft
+status: complete
 created: 2026-12-19
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # Implementation Plan: SPEC-017
@@ -80,8 +80,8 @@ does, so a factory edits one file.
 | File | Purpose |
 |---|---|
 | [`workflows/facets.json`](../../../workflows/facets.json) | `function` (required: finance, operations, sales, people, compliance, customer service) and `process` (optional: intake, review, scoring, drafting, reporting) |
-| `examples/workflows/supplier-setup/` | The third, small example: turns an approved terms review into a supplier set-up checklist for the accounts system. `function: finance`, `process: drafting`. Every part the contract asks for |
-| `examples/blueprints/supplier-setup.md` | Its blueprint |
+| [`examples/workflows/supplier-setup/`](../../../examples/workflows/supplier-setup/) | The third, small example: turns an approved terms review into a supplier set-up checklist for the accounts system. `function: finance`, `process: drafting`. Every part the contract asks for |
+| [`examples/blueprints/supplier-setup.md`](../../../examples/blueprints/supplier-setup.md) | Its blueprint |
 
 ## Data Model Changes
 
