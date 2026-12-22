@@ -66,6 +66,86 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/securi
 
 **Do:** nothing.
 
+## 2026-12-21: The npm dependency check reports new and changed install scripts
+
+[`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean, and so is one that comes inside another package's archive. Each download is checked against the lockfile's hash, where it lists one. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`examples/ci/README.md`](examples/ci/README.md), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In each project that uses the check, copy the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*), and list the registries you approve in `.npm-dep-diff.json`, the public one included: `{"registry_mirrors": ["https://registry.npmjs.org"]}`. Until that's on the base branch, each package a pull request adds or bumps is reported as `unknown`.
+
+## 2026-12-21: A test run stopped at test_timeout blocks the issue
+
+When [`scripts/loop.py`](scripts/loop.py) stopped `test_command` at `test_timeout`, it counted that the same as tests that failed. After the tester's run it committed the tests and started a build, and in VALIDATE it sent the round to the reviewer and then to another build. The saved output was only the line `timed out after 1800s`. Now a run the loop stops at its deadline blocks the issue once. After the tester's run, its tests are dropped through the usual rejection, and in VALIDATE the block comes before the review. The reason names the step, the limit in seconds and the file in `.loop/issue-N/` that keeps what the run printed before the deadline. The output itself stays off the issue. A command that exits 124 by itself still counts as failed tests, and a held command whose session couldn't be confirmed empty still fails with its own 125.
+
+**Needs:** 2026-11-18: A caller's commands are held to their own folders; 2026-11-29: A held command fails when its session can't be confirmed empty
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
+
+## 2026-12-21: A check that shows whether a pull request went through the review
+
+When a person runs the review-pr skill on a branch and it finishes, it can now leave a receipt: a commit status on the commit it read. [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py) posts one, which the skill does only after a yes, and refuses when the review stopped early, didn't read every changed file, or was of another commit or repo. [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), a workflow to copy into a project, looks for a receipt on a pull request's head commit and posts a `review receipt` check: passed with one, neutral without. It blocks nothing unless the project sets `REVIEW_RECEIPT_REQUIRED`. A later push has no receipt until it's reviewed again. [`docs/review-receipt.md`](docs/review-receipt.md) has the setup and what a receipt proves: that a review finished on that commit, not that its findings were fixed.
+
+**Controls:** AC-5
+
+Files: [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), [`examples/ci/README.md`](examples/ci/README.md), [`docs/review-receipt.md`](docs/review-receipt.md), [`README.md`](README.md), [`tests/test_review_receipt.py`](tests/test_review_receipt.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To show it on a project's pull requests, copy the script and the workflow into the project, as [`docs/review-receipt.md`](docs/review-receipt.md) says (*Set it up in a project*).
+
+## 2026-12-21: The factory in a container
+
+A container that runs the loop with no one at a keyboard, on Docker Desktop for Windows or macOS or on a Linux server. Started with settings and sign-ins as environment variables, it clones the factory and each of your projects, then watches for issues until stopped, works one pass, or works one issue and exits with `run-one`'s code. Several projects get a loop each in the one container. It runs Claude Code or Codex, whichever `loop.json` names, and reaches GitHub with a fine-grained token or Azure DevOps with an Entra ID service principal, so a team that signs in through SSO can issue and revoke both. Everything in the image is pinned, it runs as a non-root user, and no sign-in is built into it. `docker compose down` lets each loop finish the round it's on first. A new CI job, `container on linux`, builds the image and runs its tests inside it. It has worked real issues on GitHub with Claude Code, on macOS and on Windows 10 with Docker Desktop. Codex and Azure DevOps haven't run against the real services yet: [`container/README.md`](container/README.md) (*Not yet tried*) says so. Spec: [`docs/specs/016-factory-container/`](docs/specs/016-factory-container/).
+
+**Needs:** 2026-12-20: CI builds the dev container on Linux
+
+Files: [`container/Dockerfile`](container/Dockerfile), [`container/start.py`](container/start.py), [`container/git-credential-azure`](container/git-credential-azure), [`container/compose.yaml`](container/compose.yaml), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.gitignore`](.gitignore), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want the container: build it with `docker build -t sanvio-factory container` and follow [`container/README.md`](container/README.md). Set `"network_allow": null` in the `loop.json` you give it.
+
+## 2026-12-21: The loop answers outside review agents' findings on its own pull requests
+
+With the new machine key `outside_review_logins` set, [`scripts/loop.py`](scripts/loop.py) triages the line comments those
+bot logins leave on its own open pull requests when no round is working, at most once an hour a pull request, so a
+pull request doesn't wait on a person for findings the team accepts. One reader per pull request, held as the review
+of a stranger's pull request is, applies the
+[`respond-to-review`](skills/respond-to-review/SKILL.md) skill's severity and worth rules, read from the factory's own
+copy, against the threshold on the base branch. A finding to fix goes to the next round's plan as quoted evidence,
+once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>
+Finding text <hash>.`, and only a reply carries the reader's words onto GitHub. A finding that states critical or high,
+in those words or as a blocker, major, P0 or P1, is never judged below it and never accepted as is. The rest, and any
+finding no reader could judge, are listed on one comment from the loop for a person, and `loop.py review` won't
+auto-merge while any thread those agents started is unresolved, unless the loop accepted it and it hasn't been edited
+since. A finding that quotes a key's shape, or a worktree holding an ignored file named like a credential's, goes to a
+person with no reader. The loop never resolves a thread, approves or files an exception. Empty, which is
+the default, changes nothing and asks GitHub nothing more. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Answering a review
+yourself*) has the detail.
+
+**Needs:** 2026-12-16: respond-to-review triages findings by severity and worth
+
+**Controls:** AC-5, CM-3
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/aws-review-agents.md`](docs/aws-review-agents.md), `CHANGELOG.md`.
+
+**Do:** to have the loop answer your review agents, set `outside_review_logins` in the factory's `loop.json` to the
+logins they comment as, with `[bot]` on the end (`review-agent[bot]`). If your repository requires conversation resolution before merging, a person still resolves
+the threads the loop replied to.
+
+## 2026-12-21: One hook runner, shared with the skeleton
+
+[`scripts/hooks.py`](scripts/hooks.py) runs your own commands before, beside and after a step. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007. Nothing here uses it yet: its docstring describes the skeleton, where the loop runs its hooks through it and the README has a *Hooks* section. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+Files: [`scripts/hooks.py`](scripts/hooks.py), [`tests/test_hooks.py`](tests/test_hooks.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.
