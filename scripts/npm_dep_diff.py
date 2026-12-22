@@ -1084,6 +1084,9 @@ def package_url(entry, real, mirrors):
     raise NotAsked("its URL isn't the tarball of that package and version")
 
 
+COMES_INSIDE = "it can come inside {}'s own tarball, which this check doesn't look in for it"
+
+
 def bundler(packages, path):
     """The path of the package whose own tarball this one can come in, or None. npm unpacks everything that's in the
     tarball of a package that bundles any, and asks no registry for it, whatever URL the lockfile gives."""
@@ -1484,8 +1487,7 @@ def compare_install_scripts(base, head, mirrors, via, findings):
         """((scripts, whether it carries other packages), None, True), or (None, why they can't be known, whether it's
         from somewhere this check asks)."""
         if inside[0]:
-            return None, ("it can come inside {}'s own tarball, which this check doesn't look in for it",
-                          inside[0]), True
+            return None, (COMES_INSIDE, inside[0]), True
         try:
             url = package_url(entry, real, mirrors)
         except Unread as error:
@@ -1533,7 +1535,7 @@ def compare_install_scripts(base, head, mirrors, via, findings):
                 finding = (status, template, values)
                 size = sum(len(value) for value in values if isinstance(value, ScriptText))
                 if finding not in said and size > room:
-                    why, limit, size = "this report shows at most {} MB of them", SHOWN_LIMIT // MB, 0
+                    why, limit, size = "this report shows at most {} MB of install scripts", SHOWN_LIMIT // MB, 0
                     finding = ("unknown", "install scripts of {} left out: " + why, (shown(version), limit))
                     texts, reasons = {}, ((True, why, (limit,)),)
                 if finding not in said:
@@ -1580,7 +1582,9 @@ def compare_install_scripts(base, head, mirrors, via, findings):
                 for (_asked, why), numbers in unread.items():
                     template += ". " + " and ".join(["{}"] * len(numbers)) + " couldn't be read: " + why[0]
                     values += numbers + list(why[1:])
+                # Without the other package's name, so all that come inside one share a line in the summary.
                 say("unknown", template, *values, reasons=tuple(
+                    (asked, COMES_INSIDE.format("another package"), ()) if why[0] == COMES_INSIDE else
                     (asked, why[0], tuple(why[1:])) for asked, why in unread))
                 # Nothing to compare these with, so they're shown rather than left out.
                 for script, text in now.items() if now and not earlier else ():

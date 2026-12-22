@@ -90,7 +90,7 @@ finding is about.
 | `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't. It usually gets two lines: what `package.json` asks for, and where the lockfile says the copy came from. Check they're the same place, since this check never decides that for you. Also a workspace or an installed package that now asks for a dependency from one of these |
 | `NPM-SOURCE-CHANGED` | A package on the same version whose resolved URL changed or went away, or one moved to another version and to another registry. A copy that never said where it came from, and now names the public registry or an approved mirror, isn't one |
 | `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away. An old lockfile's SHA-1 hashes becoming SHA-512 is one too |
-| `NPM-INSTALL-SCRIPT` | A package the pull request adds or bumps has a `preinstall`, `install` or `postinstall` script that the version it replaces didn't have (`new`) or had with another text (`changed`). npm can run these on install, so read what it does. `unknown` means the new version or one it replaces couldn't be read, or that it carries packages this check doesn't read. The finding says which and why: check that package by hand |
+| `NPM-INSTALL-SCRIPT` | A package the pull request adds or bumps has a `preinstall`, `install` or `postinstall` script that the version it replaces didn't have (`new`) or had with another text (`changed`). npm can run these on install, so read what it does. `unknown` means the new version or one it replaces couldn't be read, that it carries packages this check doesn't read, or that a script was left out for size. The finding says which and why: check that package by hand |
 | `NPM-ALIAS` | A package now installed under another package's name, with the real one's name (`"lodash": "npm:other@1"`) |
 | `NPM-LINK` | A name that now links to a local folder, or to another one than before. A new workspace is one too. So is a local folder the lockfile lists at a new version, since npm goes by the folder's own `package.json`: check the two match. So is a removed workspace whose entry npm before version 12 left behind. So is a new entry for a folder outside the project (`../`), which can replace one inside it |
 | `NPM-REGISTRY-CONFIG` | A setting added, removed, changed or reordered in `.npmrc`, a registry changed in `publishConfig` in `package.json`, or the mirror list in `.npm-dep-diff.json` changed. An `.npmrc` value is never shown, since it can be a token, and a setting this check doesn't know is named by its line number |
@@ -296,7 +296,8 @@ block or approve on it alone.
   Packages can be one.
 - **A package whose source changed and whose version didn't** doesn't get its
   install scripts compared. `NPM-SOURCE-CHANGED` or `NPM-INTEGRITY-CHANGED`
-  reports it.
+  reports it, except a move between two registries you list with the same hash,
+  which is the same package.
 - **A second version with an advisory the base already had** isn't new.
   Advisories are matched by package and ID, not by version.
 - **A run that didn't happen looks like nothing to report.** A commit message
@@ -335,10 +336,11 @@ An `NPM-INSTALL-SCRIPT` finding has four more fields:
 `status` is `new`, `changed` or `unknown`. `before` is `null` for a `new` script,
 and `script`, `before` and `after` are all `null` for an `unknown` one. When the
 new version was read and the one it replaces wasn't, each script the new one has
-gets an `unknown` finding of its own, with the text in `detail`. The texts aren't cut, but a login in a URL
-shows as `[login hidden]` and a query value as `[value hidden]`. The scripts are
-compared before that's done, so two texts that look the same can still be a
-change, and the finding says when that's all that differs.
+gets an `unknown` finding of its own, with the text in `detail`. The texts
+aren't cut, but a login in a URL shows as `[login hidden]` and the first value in
+its query as `[value hidden]`. The scripts are compared before that's done, so
+two texts that look the same can still be a change, and the finding says when
+that's all that differs.
 
 `version` changes only when a field changes meaning or goes away.
 

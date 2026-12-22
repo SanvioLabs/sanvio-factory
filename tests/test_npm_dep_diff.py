@@ -1884,6 +1884,16 @@ class InstallScripts(Case):
         report, _ = self.compare(tree({"f": "1"}, inside("1.0.0")), tree({"b": "2"}, {"b": pkg("b", "2.0.0")}))
         self.assertEqual([f["status"] for f in self.of(report, "NPM-INSTALL-SCRIPT")], ["unknown"])
         self.assertEqual(self.requested, [tgz("b", "2.0.0")])
+        # However many packages bundle one, those share a line, and the JSON names each.
+        many = {}
+        for i in range(60):
+            many.update({"p%d" % i: dict(pkg("p%d" % i, "1.0.0"), bundleDependencies=["b"]),
+                         "p%d/node_modules/b%d" % (i, i): pkg("b%d" % i, "1.0.0")})
+        self.setUp()
+        report, summary = self.compare(tree(), tree(DIRECT, dict(PACKAGES, **many)))
+        self.assertIn("unknown for 60 packages, each for the same reason: it can come inside another package's own tarball",
+                      summary)
+        self.assertIn("inside p59's own tarball", json.dumps(report))
         # What a workspace bundles is for when it's published. npm installs its needs from the registry.
         packages = {"a": pkg("a", "1.0.0")}
         base, head = tree({"a": "1"}, packages), tree({"a": "1"}, packages)
