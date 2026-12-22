@@ -52,6 +52,52 @@ Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-d
 
 **Do:** nothing in the factory. In a project that already copied the check, copy both the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
 
+## 2026-12-21: The factory in a container
+
+A container that runs the loop with no one at a keyboard, on Docker Desktop for Windows or macOS or on a Linux server. Started with settings and sign-ins as environment variables, it clones the factory and each of your projects, then watches for issues until stopped, works one pass, or works one issue and exits with `run-one`'s code. Several projects get a loop each in the one container. It runs Claude Code or Codex, whichever `loop.json` names, and reaches GitHub with a fine-grained token or Azure DevOps with an Entra ID service principal, so a team that signs in through SSO can issue and revoke both. Everything in the image is pinned, it runs as a non-root user, and no sign-in is built into it. `docker compose down` lets each loop finish the round it's on first. A new CI job, `container on linux`, builds the image and runs its tests inside it. It has worked real issues on GitHub with Claude Code, on macOS and on Windows 10 with Docker Desktop. Codex and Azure DevOps haven't run against the real services yet: [`container/README.md`](container/README.md) (*Not yet tried*) says so. Spec: [`docs/specs/016-factory-container/`](docs/specs/016-factory-container/).
+
+**Needs:** 2026-12-20: CI builds the dev container on Linux
+
+Files: [`container/Dockerfile`](container/Dockerfile), [`container/start.py`](container/start.py), [`container/git-credential-azure`](container/git-credential-azure), [`container/compose.yaml`](container/compose.yaml), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.gitignore`](.gitignore), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want the container: build it with `docker build -t sanvio-factory container` and follow [`container/README.md`](container/README.md). Set `"network_allow": null` in the `loop.json` you give it.
+
+## 2026-12-21: The loop answers outside review agents' findings on its own pull requests
+
+With the new machine key `outside_review_logins` set, [`scripts/loop.py`](scripts/loop.py) triages the line comments those
+bot logins leave on its own open pull requests when no round is working, at most once an hour a pull request, so a
+pull request doesn't wait on a person for findings the team accepts. One reader per pull request, held as the review
+of a stranger's pull request is, applies the
+[`respond-to-review`](skills/respond-to-review/SKILL.md) skill's severity and worth rules, read from the factory's own
+copy, against the threshold on the base branch. A finding to fix goes to the next round's plan as quoted evidence,
+once the issue is put back. One accepted as it is gets one reply, `Severity: <severity>. Accepted as is: <reason>
+Finding text <hash>.`, and only a reply carries the reader's words onto GitHub. A finding that states critical or high,
+in those words or as a blocker, major, P0 or P1, is never judged below it and never accepted as is. The rest, and any
+finding no reader could judge, are listed on one comment from the loop for a person, and `loop.py review` won't
+auto-merge while any thread those agents started is unresolved, unless the loop accepted it and it hasn't been edited
+since. A finding that quotes a key's shape, or a worktree holding an ignored file named like a credential's, goes to a
+person with no reader. The loop never resolves a thread, approves or files an exception. Empty, which is
+the default, changes nothing and asks GitHub nothing more. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Answering a review
+yourself*) has the detail.
+
+**Needs:** 2026-12-16: respond-to-review triages findings by severity and worth
+
+**Controls:** AC-5, CM-3
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/aws-review-agents.md`](docs/aws-review-agents.md), `CHANGELOG.md`.
+
+**Do:** to have the loop answer your review agents, set `outside_review_logins` in the factory's `loop.json` to the
+logins they comment as, with `[bot]` on the end (`review-agent[bot]`). If your repository requires conversation resolution before merging, a person still resolves
+the threads the loop replied to.
+
+## 2026-12-21: One hook runner, shared with the skeleton
+
+[`scripts/hooks.py`](scripts/hooks.py) runs your own commands before, beside and after a step. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007. Nothing here uses it yet: its docstring describes the skeleton, where the loop runs its hooks through it and the README has a *Hooks* section. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+Files: [`scripts/hooks.py`](scripts/hooks.py), [`tests/test_hooks.py`](tests/test_hooks.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.
