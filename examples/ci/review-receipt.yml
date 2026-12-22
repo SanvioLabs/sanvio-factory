@@ -27,8 +27,11 @@ permissions:
   statuses: read
   checks: write
 
+# A receipt stops a look already under way for its commit, so an older "none"
+# can't land after it. Any other status gets a group of its own, so it stops
+# nothing.
 concurrency:
-  group: review-receipt-${{ github.event.pull_request.head.sha || github.event.sha }}-${{ github.event.context }}
+  group: review-receipt-${{ github.event.pull_request.head.sha || github.event.sha }}-${{ github.event.context != 'review-pr/receipt' && github.event.context || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -38,17 +41,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # The branch the pull request merges into. For a status it's empty, and
-      # checkout then takes the default branch.
+      # The branch the pull request merges into, or the default branch for a
+      # status: never the commit the status is on, which could be a fork's.
       - name: Check out the script from the base branch
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
           persist-credentials: false
 
       # REVIEW_RECEIPT_REQUIRED, a repository variable, is the one switch: set
       # to true, a commit without a receipt fails the check. To block the
-      # merge as well, make "review receipt" a required check.
+      # merge as well, make "review receipt" a required check, not this job,
+      # which passes whatever it finds.
       - name: Look for a receipt on the head commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,8 +65,8 @@ jobs:
             echo "::notice::$script isn't on the base branch yet, so this commit isn't checked. Once the pull request that adds it merges, the next one is."
             exit 0
           fi
-          if [ "$REQUIRED" = "true" ]; then
-            python3 "$script" check --repo "$REPO" --sha "$SHA" --require
+          if [ "${REQUIRED,,}" = "true" ]; then
+            python3 -I "$script" check --repo "$REPO" --sha "$SHA" --require
           else
-            python3 "$script" check --repo "$REPO" --sha "$SHA"
+            python3 -I "$script" check --repo "$REPO" --sha "$SHA"
           fi

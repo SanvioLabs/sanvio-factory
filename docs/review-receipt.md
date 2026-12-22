@@ -37,8 +37,8 @@ last two fail instead.
 
 ## What a receipt proves, and what it doesn't
 
-It proves that someone who can write to the repo recorded a finished review of
-exactly that commit. GitHub keeps their login with it.
+A receipt proves that someone who can write to the repo recorded a finished
+review of exactly that commit. GitHub keeps their login with it.
 
 It doesn't prove:
 
@@ -46,15 +46,23 @@ It doesn't prove:
   finished, so it gets a receipt too. The check names the verdict: read it.
 - **That the review was good.** It says every changed file was read because the
   report says so. Nothing can check that from outside.
+- **That the review covered this pull request.** It covered the files changed
+  since the commit the check names. The same commit can be in another pull
+  request, or be reviewed against the wrong branch, and change far more there.
+  Compare the number of files.
 - **That nobody faked it.** Editing the pull request's description or a comment
   can't make one. But anyone who can write to the repo can post a commit status
   by hand, and so can a workflow with `statuses: write`. The login says who
-  did, which is what you'd ask about.
+  did, which is what you'd ask about. The check is easier to imitate than the
+  receipt: a pull request that adds a workflow, a fork's included, can show a
+  check of the same name. Step 3 below is what holds that.
 - **Anything about a later commit.** A new push has no receipt until it's
   reviewed again.
 
-A pull request the loop opened has no receipt, since the loop reviews its own
-work and says so on the pull request.
+A pull request the loop opened has no receipt: the loop reviews its own work and
+says so on the pull request. Nor does one that only the CI review read, since
+[`examples/ci/review-pr.yml`](../examples/ci/review-pr.yml) posts its report as a comment and leaves no receipt.
+Both show `No review-pr receipt for this commit`.
 
 ## When a review gets no receipt
 
@@ -68,6 +76,9 @@ work and says so on the pull request.
 - the report says it read fewer files than the commit changes
 - the commit isn't pushed yet
 
+The skill also leaves no receipt when the repo under review holds this skill and
+the change touches it, because that change's own script would be the one posting.
+
 A review of uncommitted changes gets none, because there's no commit to put it
 on.
 
@@ -75,14 +86,15 @@ on.
 
 1. Copy [`skills/review-pr/review_receipt.py`](../skills/review-pr/review_receipt.py) to `.github/scripts/review_receipt.py`
    in the project, and [`examples/ci/review-receipt.yml`](../examples/ci/review-receipt.yml) to [`.github/workflows/`](../.github/workflows/).
-2. Merge that. The workflow runs the script from the base branch, so the pull
+2. Merge that into the default branch. The workflow runs the script from the base branch, so the pull
    request that adds it isn't checked.
 3. Put [`.github/`](../.github/) under `CODEOWNERS` with a required review. GitHub runs the
    pull request's own copy of the workflow, so without that, a pull request can
    change what the check says about it.
 4. To make a missing receipt fail the check, set the repository variable
    `REVIEW_RECEIPT_REQUIRED` to `true`. To block the merge too, make
-   `review receipt` a required check.
+   `review receipt` a required check. Not `look for a review receipt`, the job
+   that posts it, which passes whatever it finds.
 
 It needs no secret. Whoever posts a receipt needs `gh` signed in and write
 access to the repo.
@@ -90,9 +102,26 @@ access to the repo.
 ## Good to know
 
 - **Order doesn't matter.** A receipt posted after the pull request opened runs
-  the check again. One posted by a workflow with its own `GITHUB_TOKEN` doesn't,
-  because GitHub starts no workflow for those: run the check again by hand.
-- **Forks.** GitHub gives a pull request from a fork a read-only token, so the
-  check can't be posted on it. The answer is in the run's summary instead. If
-  `review receipt` is a required check, a fork's pull request can't pass it.
-- **GitHub only.** Azure Repos has no version of this yet.
+  the check again, once the workflow is on the repo's default branch. GitHub
+  reads it from there for a receipt, even when your pull requests merge into
+  another branch.
+- **Receipts from a workflow.** One posted with a workflow's own `GITHUB_TOKEN`
+  doesn't run the check again, because GitHub starts no workflow for those. Run
+  the check again by hand.
+- **Pull requests from forks.** GitHub gives them a read-only token, so the
+  check can't be posted from there. The answer is in the run's summary instead.
+  When someone who can write to your repo reviews that commit and posts a
+  receipt, the check runs again from your default branch.
+- **Working in a clone of your own fork.** `start` prints the repo it will post
+  to. If that's your fork, first run `gh repo set-default <owner>/<name>` with
+  the repo the pull request goes to.
+- **Before you turn on `REVIEW_RECEIPT_REQUIRED`.** Every pull request without a
+  receipt then has a failing check, the loop's own included. A failing check
+  lowers the grade in [`docs/review-rubric.md`](review-rubric.md), and `auto_merge` won't merge past it.
+- **Merge queues.** The check doesn't run for one, so don't make it required
+  where you use a merge queue.
+- **A renamed repo.** Receipts posted under the old name stop counting. Review
+  those commits again.
+- **github.com only.** Not GitHub Enterprise Server or Azure Repos yet.
+- **It hasn't run on GitHub yet.** The tests use a stand-in for GitHub. Try it on
+  one pull request before you make it required.

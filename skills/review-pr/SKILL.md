@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review a pull request against this harness's rules and the project's own standards, and return findings ranked by cost with a verdict. Reports only, never approves, merges or posts. Use when asked to review a PR, a branch or a diff, "look at PR 42", "is this ready to merge", or "what would you flag in this change".
+description: Review a pull request against this harness's rules and the project's own standards, and return findings ranked by cost with a verdict. Reports only: never approves or merges, and posts only what you say yes to. Use when asked to review a PR, a branch or a diff, "look at PR 42", "is this ready to merge", or "what would you flag in this change".
 license: MIT. From Sanvio Factory by Sanvio Labs, https://github.com/SanvioLabs/sanvio-factory
 headless: true
 headless-tools: Read, Grep, Glob, Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh issue view:*)
@@ -133,16 +133,22 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    turns a verdict and the checks into a grade.
 7. **Leave a receipt (only when a person runs this).** A receipt is a record on
    GitHub that this review finished on this commit, which a CI check can show
-   on the pull request. [`docs/review-receipt.md`](../../docs/review-receipt.md) has what it proves. Skip this
-   step for "my current changes", for a repo that isn't on GitHub, when the
-   commit under review isn't the one checked out, and whenever step 6 says a
-   prompt that names the report's last line gets no grade.
+   on the pull request. [`docs/review-receipt.md`](../../docs/review-receipt.md) has what it proves. Leave
+   this step out, and write no `Reviewed` line, in these cases:
+   - a headless run, or a prompt that names the report's last line itself
+   - "my current changes", or a repo that isn't on github.com
+   - the commit under review isn't the one checked out. For a PR number, run
+     `git fetch`, then compare `gh pr view <n> --json headRefOid -q .headRefOid`
+     with `git rev-parse HEAD`
+   - `<skill>`, this skill's folder, is inside the checkout under review and
+     the change touches it, which `git diff --stat origin/<base>...HEAD` shows.
+     A change can't vouch for itself with its own script. Say so in the report
 
-   Before the review, from the checkout of the repo under review, with this
-   skill's folder in place of `<skill>`:
+   Before the review, from the checkout under review, with the branch it
+   merges into as `<base>` (a PR's `baseRefName`):
 
    ```bash
-   python3 <skill>/review_receipt.py start --base origin/<base>
+   python3 -I <skill>/review_receipt.py start --base origin/<base>
    ```
 
    It prints the commit and the files it changes. Read every one of them in
@@ -159,7 +165,7 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
    the line it prints. On their yes, run it again with `--yes`:
 
    ```bash
-   python3 <skill>/review_receipt.py issue --report <file>
+   python3 -I <skill>/review_receipt.py issue --report <file>
    ```
 
    If it refuses, say why. Never change the report to get a receipt.
@@ -178,8 +184,9 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
   `not run: <why>`. Nothing else goes on that line
 - When step 7 applies, a line of its own, above the grade and the verdict:
   `Reviewed <the full commit>: <files read> of <files changed> changed files.`
-- When step 6 grades, the report ends with one of the two grade lines, then
-  the verdict line last, with nothing after it:
+- When step 6 or step 7 applies, the report ends with the verdict line, in
+  plain text and with nothing after it. When step 6 grades, one of the two
+  grade lines goes just above it:
 
   ```text
   Grade <n>/10: <reason>.
@@ -192,7 +199,7 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
 To run this skill on every pull request without anyone asking,
 [`examples/ci/review-pr.yml`](../../examples/ci/review-pr.yml) is a GitHub Actions workflow to copy into
 [`.github/workflows/`](../../.github/workflows/). It runs the skill headlessly and posts the report as one
-comment. The workflow posts; the skill still doesn't. It runs on Claude, Codex
+comment. The workflow posts it; the skill doesn't. It runs on Claude, Codex
 or a local Ollama model, chosen with the `REVIEWER` repository variable. To
 review many product repos from one factory repo instead, with no copy of the
 skill in each, follow [`examples/ci/README.md`](../../examples/ci/README.md).
