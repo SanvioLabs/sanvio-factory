@@ -1015,6 +1015,8 @@ def check_integrity(digests, integrity):
     """Raise Unread unless the lockfile's hash is the one of these bytes, from {kind of hash: theirs}. As npm has it,
     the strongest kind listed is the one that counts, and with none listed npm takes what the registry sends. npm also
     takes any one of several of the same kind, so a machine could unpack other bytes than these."""
+    if not re.fullmatch("[ -~]*", integrity):  # JavaScript splits a list at characters Python doesn't
+        raise Unread("the lockfile's hash for it has a character no hash has")
     hashes = {}
     for listed in integrity.split():
         kind, _, value = listed.partition("-")
@@ -1063,7 +1065,7 @@ def published_scripts(url, integrity, deadline, read):
 
 def package_url(entry, real, mirrors):
     """The URL to read this copy's published package from: the lockfile's own, when it's the tarball of this package
-    and version on a registry the base's config lists. Raises NotAsked for any other."""
+    and version on a registry the base's config lists. Raises Unread for any other."""
     kind, where = source_of(entry, real, mirrors)
     named = PACKAGE_NAME.match(real) and VERSION.match(text_field(entry, "version"))
     if kind == "registry" and not named:
@@ -1076,7 +1078,7 @@ def package_url(entry, real, mirrors):
         raise NotAsked("it comes from {}, which the base branch doesn't list in registry_mirrors in " + CONFIG +
                        ". List it there if you approve it", where)
     if kind == "none":
-        raise NotAsked("the lockfile doesn't say where it comes from")
+        raise Unread("the lockfile doesn't say where it comes from")  # npm looks it up, and nothing else reports it
     if kind in KINDS:
         raise NotAsked("it comes from " + KINDS[kind] + ", and only a registry's packages are read")
     raise NotAsked("its URL isn't the tarball of that package and version")
@@ -1467,6 +1469,7 @@ def compare_install_scripts(base, head, mirrors, via, findings):
     if not compared(base, head):
         return
     deadline, steps, read, room = time.monotonic() + SCRIPT_SECONDS, Steps(), {}, SHOWN_LIMIT
+    unseen = {}  # what differ_unseen said of two texts, which many copies can share
     old, new = index(base["packages"]), index(head["packages"])
 
     def copy_of(tree, name, path, entry):
@@ -1485,8 +1488,8 @@ def compare_install_scripts(base, head, mirrors, via, findings):
                           inside[0]), True
         try:
             url = package_url(entry, real, mirrors)
-        except NotAsked as error:
-            return None, error.args, False
+        except Unread as error:
+            return None, error.args, not isinstance(error, NotAsked)
         return published_scripts(url, text_field(entry, "integrity"), deadline, read) + (True,)
 
     def source(entry):
@@ -1560,7 +1563,9 @@ def compare_install_scripts(base, head, mirrors, via, findings):
                         continue
                     before = None if replaced == {} else ", ".join(dict.fromkeys(shown(number) for number in numbers))
                     if was is not None:
-                        more, where = differ_unseen(was, text)
+                        if (was, text) not in unseen:
+                            unseen[(was, text)] = differ_unseen(was, text)
+                        more, where = unseen[(was, text)]
                         say("changed", "the {} script changed from {} to {}. It was {} and is now {}" + more, script,
                             before, shown(version), ScriptText(was), ScriptText(text), *where, script=script,
                             before=was, after=text)

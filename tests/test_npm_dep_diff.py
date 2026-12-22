@@ -1836,7 +1836,7 @@ class InstallScripts(Case):
         inside = {"f": dict(pkg("f", "1.0.0"), bundleDependencies=["b"]), "f/node_modules/b": pkg("b", "1.0.0")}
         elsewhere = {"b": pkg("b", "1.0.0", registry=ELSEWHERE)}
         for name, added, first in (("failed", {"b": pkg("b", "1.0.0")}, True), ("bundled", inside, True),
-                                   ("unlisted", elsewhere, False)):
+                                   ("no URL", {"b": {"version": "1.0.0"}}, True), ("unlisted", elsewhere, False)):
             with self.subTest(name=name):
                 self.setUp()
                 self.served[tgz("b", "1.0.0")] = diff.Unread("no")
@@ -1932,6 +1932,15 @@ class InstallScripts(Case):
         self.bumped({}, {})
         self.assertEqual(sorted(self.hashes), ["sha512-accepts-1.3.8", "sha512-accepts-1.3.9"])
 
+    def test_two_long_scripts_are_compared_once_however_many_copies_have_them(self):
+        self.served.update({tgz("f", "1.0.0"): {"install": "x"}, tgz("f", "2.0.0"): {"install": "y"}})
+        a = {"a": pkg("a", "1.0.0")}
+        head = dict(a, **{"a/node_modules/" + "f/node_modules/" * i + "f": pkg("f", "2.0.0", integrity="sha512-x?%d" % i)
+                          for i in range(5)})
+        with mock.patch.object(diff, "differ_unseen", side_effect=diff.differ_unseen) as compared:
+            self.compare(tree({"a": "1"}, dict(a, f=pkg("f", "1.0.0"))), tree({"a": "1"}, head))
+        self.assertEqual((compared.call_count, len(self.hashes)), (1, 10))
+
     def test_the_same_thing_is_said_once(self):
         # Three replaced versions with one script between them, and one with none.
         served = {"v1_0_0": "old", "v1_1_0": "old", "v2_0_0": "new"}
@@ -1990,6 +1999,7 @@ class InstallScripts(Case):
                                    (wrong + " " + right, "the lockfile has more than one hash for it, and npm takes a "
                                     "package that matches any of them"),
                                    # npm counts sha224 as stronger than sha1.
+                                   (right + "?x\ufeff" + wrong, "the lockfile's hash for it has a character no hash has"),
                                    ("md5-x", odd), ("SHA512-x", odd), (listed("sha1", data) + " sha224-x", odd)):
                 with self.subTest(integrity=integrity):
                     self.assertEqual(diff.published_scripts("u", integrity, time.monotonic() + 60, read),
