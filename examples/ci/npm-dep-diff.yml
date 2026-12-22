@@ -1,8 +1,11 @@
 # Reports what a pull request changes in a project's npm dependencies:
 # packages added, removed or moved to another version, advisories the pull
 # request brings in, packages that now come from somewhere else, and changed
-# registry settings. It reports, as one comment on the pull request, the job
-# summary and a JSON artifact. No finding fails the build.
+# registry settings. On one that changes a workflow, it also reports the
+# actions added, removed or moved, the ones not pinned to a commit or from a
+# new owner, and permissions that grant more. It reports, as one comment on
+# the pull request, the job summary and a JSON artifact. No finding fails the
+# build.
 #
 # Copy this file to .github/workflows/ and scripts/npm_dep_diff.py from
 # Sanvio Factory to .github/scripts/. docs/npm-dependency-diff.md there has
@@ -19,8 +22,8 @@ name: npm dependency diff
 # No paths filter. GitHub matches one against a limited number of changed
 # files, so a large pull request could slip past it, and a comment would stay
 # up after a later push undid the change. A pull request that leaves the npm
-# files alone ends after the comparison, with no scan and no new comment.
-# "edited" covers a pull request moved to another base branch.
+# files and the workflows alone ends after the comparison, with no scan and no
+# new comment. "edited" covers a pull request moved to another base branch.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -76,6 +79,9 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Or a workflow: git compares that folder in the merge and in its first
+      # parent, the base. A git that fails counts as a change, so the script
+      # runs rather than being skipped.
       - name: Does it change the npm files
         id: changed
         if: steps.ready.outputs.ready == 'true'
@@ -88,6 +94,7 @@ jobs:
               cmp -s "base/$file" "head/$file" || changed=true
             fi
           done
+          git -C head diff --quiet 'HEAD^1' HEAD -- .github/workflows || changed=true
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Install osv-scanner

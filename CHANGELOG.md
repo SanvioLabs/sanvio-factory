@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The dependency check reports workflow action and permission changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) now also runs its comparison on a pull request that changes a GitHub Actions workflow and no npm file. [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) lists each action added, removed or moved to another reference, and reports one that isn't at a full 40-character commit SHA, one from an owner no workflow on the base used, and a `permissions:` block that grants more than the base's or was removed. Seven new rule IDs, all starting `ACTIONS-`, go in the same JSON report and comment, and none fails the build. The script has no YAML library, so a changed workflow written in a form it doesn't follow is reported as `ACTIONS-UNREADABLE`. A pinned SHA makes a build repeatable and says nothing about whether the action is safe. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the forms it refuses and what it can't tell you.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In a project that already copied the check, copy both the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.
