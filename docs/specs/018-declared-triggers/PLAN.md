@@ -1,6 +1,6 @@
 ---
 spec: SPEC-018
-status: draft
+status: complete
 created: 2026-12-21
 updated: 2026-12-21
 ---
