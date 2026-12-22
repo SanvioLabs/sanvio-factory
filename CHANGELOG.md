@@ -54,6 +54,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
 
+## 2026-12-21: A check that shows whether a pull request went through the review
+
+When a person runs the review-pr skill on a branch and it finishes, it can now leave a receipt: a commit status on the commit it read. [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py) posts one, which the skill does only after a yes, and refuses when the review stopped early, didn't read every changed file, or was of another commit or repo. [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), a workflow to copy into a project, looks for a receipt on a pull request's head commit and posts a `review receipt` check: passed with one, neutral without. It blocks nothing unless the project sets `REVIEW_RECEIPT_REQUIRED`. A later push has no receipt until it's reviewed again. [`docs/review-receipt.md`](docs/review-receipt.md) has the setup and what a receipt proves: that a review finished on that commit, not that its findings were fixed.
+
+**Controls:** AC-5
+
+Files: [`skills/review-pr/review_receipt.py`](skills/review-pr/review_receipt.py), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`examples/ci/review-receipt.yml`](examples/ci/review-receipt.yml), [`examples/ci/README.md`](examples/ci/README.md), [`docs/review-receipt.md`](docs/review-receipt.md), [`README.md`](README.md), [`tests/test_review_receipt.py`](tests/test_review_receipt.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To show it on a project's pull requests, copy the script and the workflow into the project, as [`docs/review-receipt.md`](docs/review-receipt.md) says (*Set it up in a project*).
+
 ## 2026-12-21: The factory in a container
 
 A container that runs the loop with no one at a keyboard, on Docker Desktop for Windows or macOS or on a Linux server. Started with settings and sign-ins as environment variables, it clones the factory and each of your projects, then watches for issues until stopped, works one pass, or works one issue and exits with `run-one`'s code. Several projects get a loop each in the one container. It runs Claude Code or Codex, whichever `loop.json` names, and reaches GitHub with a fine-grained token or Azure DevOps with an Entra ID service principal, so a team that signs in through SSO can issue and revoke both. Everything in the image is pinned, it runs as a non-root user, and no sign-in is built into it. `docker compose down` lets each loop finish the round it's on first. A new CI job, `container on linux`, builds the image and runs its tests inside it. It has worked real issues on GitHub with Claude Code, on macOS and on Windows 10 with Docker Desktop. Codex and Azure DevOps haven't run against the real services yet: [`container/README.md`](container/README.md) (*Not yet tried*) says so. Spec: [`docs/specs/016-factory-container/`](docs/specs/016-factory-container/).

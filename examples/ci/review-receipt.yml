@@ -1,0 +1,73 @@
+# Shows on a pull request whether its head commit went through the review-pr
+# skill. A review that finished leaves a receipt, a commit status on the
+# commit it read. This looks for it and posts a check named "review receipt":
+# passed with one, neutral without. It never blocks a merge unless the
+# project turns that on.
+#
+# Copy this file to .github/workflows/ and skills/review-pr/review_receipt.py
+# from Sanvio Factory to .github/scripts/. docs/review-receipt.md there has
+# the steps, and what a receipt does and doesn't prove.
+#
+# Nothing here checks out or runs the pull request's code. The script runs
+# from the base branch. This file is another matter: GitHub runs the pull
+# request's copy of it, so put .github/ under CODEOWNERS with a required
+# review.
+name: Review receipt
+
+# "status" is how a receipt posted after the pull request opened gets seen:
+# GitHub runs the default branch's copy of this file when any commit status
+# is posted, and the job skips every one that isn't a receipt.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  status:
+
+permissions:
+  contents: read
+  statuses: read
+  checks: write
+
+# One look at a time for a commit, so an older "none" can't land after a
+# receipt's. A later look waits rather than stopping the one under way: a
+# stopped job stays on the commit as a check that didn't pass. Any other
+# status gets a group of its own, so it holds nothing up.
+concurrency:
+  group: review-receipt-${{ github.event.pull_request.head.sha || github.event.sha }}-${{ github.event.context != 'review-pr/receipt' && github.event.context || '' }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: look for a review receipt
+    if: github.event_name == 'pull_request' || github.event.context == 'review-pr/receipt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The branch the pull request merges into, or the default branch for a
+      # status: never the commit the status is on, which could be a fork's.
+      - name: Check out the script from the base branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # REVIEW_RECEIPT_REQUIRED, a repository variable, is the one switch: set
+      # to true, a commit without a receipt fails the check. To block the
+      # merge as well, make "review receipt" a required check, not this job,
+      # which passes whatever it finds.
+      - name: Look for a receipt on the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.event.sha }}
+          REQUIRED: ${{ vars.REVIEW_RECEIPT_REQUIRED }}
+        run: |
+          script=.github/scripts/review_receipt.py
+          if [ ! -f "$script" ] || [ -L "$script" ]; then
+            echo "::notice::$script isn't on the base branch yet, so this commit isn't checked. Once the pull request that adds it merges, the next one is."
+            exit 0
+          fi
+          if [ "${REQUIRED,,}" = "true" ]; then
+            python3 -I "$script" check --repo "$REPO" --sha "$SHA" --require
+          else
+            python3 -I "$script" check --repo "$REPO" --sha "$SHA"
+          fi
