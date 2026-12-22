@@ -200,7 +200,7 @@ class Issuing(Case):
     def test_only_the_branchs_own_changes_are_counted(self):
         sha = self.branch()
         self.git("checkout", "-q", "main")
-        self.commit("elsewhere.py")  # main moved on after the branch left it
+        self.commit("elsewhere.py", "unlike the others, so git sees no rename\n")  # main moved on
         self.git("checkout", "-q", "change")
         code, out = self.cli("start", "--base", "main")
         self.assertEqual(code, 0)
