@@ -715,12 +715,17 @@ class Unpacked:
         return chunk
 
 
+# The second is the short name Windows can give it, such as PACKAG~1.JSO.
+OWN_PACKAGE_JSON = re.compile(r"package\.json[ .]*|[^/]{1,7}~[0-9]{1,6}\.jso")
+
+
 def is_package_json(name):
     """Whether npm could unpack this archive member as the package's own package.json. npm drops the first folder,
-    whatever it's called, and on some disks Package.json is the same file. Both orders of dropping the folder and
-    tidying the path count: one that only looks like it makes the package unknown, and never clean."""
-    name = name.replace("\\", "/")
-    return any(posixpath.normpath("/".join(spelled.split("/")[1:])).strip("/").casefold() == "package.json"
+    whatever it's called, and on some disks another spelling is the same file: Package.json, one with an invisible
+    character or a dot at its end, or Windows' short name. Both orders of dropping the folder and tidying the path
+    count: one that only looks like it makes the package unknown, and never clean."""
+    name = "".join(character for character in name if unicodedata.category(character) != "Cf").replace("\\", "/")
+    return any(OWN_PACKAGE_JSON.fullmatch(posixpath.normpath("/".join(spelled.split("/")[1:])).strip("/").casefold())
                for spelled in (name, posixpath.normpath(name)))
 
 
@@ -901,6 +906,8 @@ def install_scripts(data, deadline):
             raise Unread("its archive has more than one package.json")
         if kind != "0":
             raise Unread("its package.json isn't a plain file")
+        if not re.fullmatch("[^/]+/package\\.json", name):  # npm would find none, or one only on some disks
+            raise Unread("its package.json is under another name")
         if size > MANIFEST_LIMIT:
             raise Unread("its package.json is over {} MB", MANIFEST_LIMIT // MB)
         found = body

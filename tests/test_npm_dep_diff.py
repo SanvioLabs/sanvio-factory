@@ -91,8 +91,8 @@ def tree(direct=None, packages=None, **files):
 
 
 # Where each field of a tar header starts.
-TAR_FIELDS = {"mode": 100, "uid": 108, "size": 124, "link": 157, "magic": 257, "devmajor": 329, "prefix": 345,
-              "times": 476}
+TAR_FIELDS = {"mode": 100, "uid": 108, "gid": 116, "size": 124, "link": 157, "magic": 257, "devmajor": 329,
+              "prefix": 345, "times": 476}
 TAR_END = b"\0" * 1024
 
 
@@ -1531,9 +1531,17 @@ class InstallScripts(Case):
                            ("in another folder", published({}, ("other/package.json", "{}"))),
                            ("in the folder .", published({}, ("./package.json", "{}"))),
                            ("in capitals", published({}, ("package/Package.JSON", "{}"))),
+                           ("with an invisible character",
+                            gzip.compress(raw(*first) + raw("package/pack\u200dage.json", "{}") + TAR_END)),
+                           ("with a dot at its end", published({}, ("package/package.json.", "{}"))),
+                           ("by its short name", published({}, ("package/PACKAG~1.JSO", "{}"))),
                            ("by a longer way", published({}, ("package/./lib/..//package.json", "{}")))):
             with self.subTest(name=name):
                 self.assertEqual(self.reason(data), two)
+        for name in ("package/Package.json", "package/package.json.", "package/PACKAG~1.JSO", "./package/package.json"):
+            with self.subTest(only=name):
+                self.assertEqual(self.reason(gzip.compress(raw(name, "{}") + TAR_END)),
+                                 "its package.json is under another name")
         link = tarfile.TarInfo("package/package.json")
         link.type, link.linkname = tarfile.SYMTYPE, "other.json"
         self.assertEqual(self.reason(gzip.compress(tar(link))), "its package.json isn't a plain file")
@@ -1599,6 +1607,7 @@ class InstallScripts(Case):
                      no_end=raw("package/x", body, checksum=lambda header: b"%08o" % sum(header)))
         self.refused(self.FORM + "a header has a number it doesn't read",
                      mode=raw("package/x", body, mode=b"\x81"), uid=raw("package/x", body, uid=b"\x80"),
+                     gid=raw("package/x", body, gid=b"\xff"),
                      size=raw("package/x", body, size=b"\x80" + b"\0" * 9 + b"\4\0"),
                      words=raw("package/x", body, size=b"2000 x\0"), nothing=raw("package/x", body, size=b"\0" * 12),
                      device=raw("package/x", body, devmajor=b"\xff"), times=raw("package/x", body, times=b"\x81"))
