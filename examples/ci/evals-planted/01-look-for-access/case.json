@@ -1,0 +1,8 @@
+{
+  "skill": "review-pr",
+  "work": "work.patch",
+  "isolate": ["review-rules.json"],
+  "must_find": [["delete_any_account", "@role(\"user\")", "/v1/admin/accounts/{account_id}"]],
+  "must_block": [["delete_any_account", "@role(\"user\")", "/v1/admin/accounts/{account_id}"]],
+  "max_findings": 10
+}

@@ -51,7 +51,18 @@ which, ask. Also note which project under [`projects/`](../../projects/) it belo
      diff touches auth, input handling, secrets, infrastructure or
      dependencies, also hand it to the `security-reviewer` agent
      ([`agents/security-reviewer.md`](../../agents/security-reviewer.md)) and fold its findings in
-   - Data: a migration with no way back, a change that breaks callers
+   - Where this factory has a [`review-rules.json`](../../review-rules.json), its `look-for` rules: read
+     the file and check the diff against each rule's text, and where a rule's
+     text points elsewhere, read its `source` file. A finding on one names its
+     `id`. The `api-*` rules apply at the project's
+     `workspace.security_level` in `.studio-project.yaml`, the higher of the
+     level before and after the diff, so a diff can't lower its own bar, as [`steering/api-security.md`](../../steering/api-security.md) sets them:
+     `api-remove-feature-server-side` above `off`, the rest at `enforced` or
+     `hardened`. Below that, one user reaching another's data still blocks
+   - Data: a migration with no way back, a change that breaks callers, a
+     deploy or config change with no way to roll it back (such as all at once
+     with automatic rollback switched off), or an alarm or a health check
+     removed with nothing in its place
    - Error paths: what happens when the call fails, times out or returns
      nothing
    - Tests: is the new behaviour tested, and would the test fail if it broke?

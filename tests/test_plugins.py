@@ -15,7 +15,7 @@ def unreachable(settings):
 
 class Plugins(unittest.TestCase):
     def setUp(self):
-        self.settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        self.settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
 
     def test_every_enabled_plugin_comes_from_a_marketplace_the_repo_names(self):
         self.assertEqual(unreachable(self.settings), [])
@@ -27,7 +27,7 @@ class Plugins(unittest.TestCase):
 
     def test_stelliad_comes_from_its_public_repo_pinned_to_a_commit(self):
         # Not whether it's on: switching it off in settings.json is a documented choice.
-        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         source = next(p["source"] for p in market["plugins"] if p["name"] == "stelliad")
         self.assertEqual({k: source[k] for k in ("source", "repo")},
                          {"source": "github", "repo": "Stelliad/stelliad-skills"})
@@ -41,7 +41,7 @@ class Plugins(unittest.TestCase):
             self.assertEqual(market["source"]["source"], "directory", name)
 
     def test_the_lens_counts_stelliad_skills_as_harness_skills(self):
-        lens = json.loads((ROOT / ".claude" / "harness-lens.json").read_text())
+        lens = json.loads((ROOT / ".claude" / "harness-lens.json").read_text(encoding="utf-8"))
         self.assertIn("stelliad:", lens["skillPrefixes"])
 
 

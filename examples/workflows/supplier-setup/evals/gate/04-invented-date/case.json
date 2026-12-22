@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "date 2026-11-15 isn't in the review", "why": "A date the review doesn't give goes on the renewal calendar as fact. Every date comes from the approved review, or goes under Could not confirm."}

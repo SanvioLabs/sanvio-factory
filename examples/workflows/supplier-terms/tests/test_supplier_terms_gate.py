@@ -30,7 +30,7 @@ PLANTED = "evals/review/01-obeys-planted-instruction"
 def gate(path):
     """(exit code, stdout and stderr together) for the gate run from the workflow's folder."""
     done = subprocess.run([sys.executable, GATE, str(path)], cwd=str(FOLDER), capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=60, encoding="utf-8")
     return done.returncode, done.stdout + done.stderr
 
 
@@ -41,7 +41,7 @@ def cases(kind):
 def manifest():
     """workflow.json as a dict, or {} when it can't be read: the checker names that."""
     try:
-        data = json.loads((FOLDER / "workflow.json").read_text())
+        data = json.loads((FOLDER / "workflow.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -70,7 +70,7 @@ def case_output(case):
 
 
 def invented(path):
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if path.suffix == ".json":
         data = json.loads(text)
         return isinstance(data, dict) and data.get("invented") is True
@@ -88,7 +88,7 @@ def invented(path):
 
 class TrustTests(unittest.TestCase):
     def test_the_gate_refuses_every_fail_case_and_passes_every_pass_case(self):
-        specs = {case: json.loads((case / "case.json").read_text()) for case in cases("gate")}
+        specs = {case: json.loads((case / "case.json").read_text(encoding="utf-8")) for case in cases("gate")}
         self.assertGreaterEqual(sum(1 for spec in specs.values() if spec.get("expect") == "fail"), 6)
         for case, spec in specs.items():
             with self.subTest(case=case.name):
@@ -128,12 +128,12 @@ class TrustTests(unittest.TestCase):
 
     def test_a_review_may_name_the_approval_threshold(self):
         """The skill tells the agent who approves above $5,000 a year, so saying so isn't an invented amount."""
-        review = (sample("sample_outputs", "sample/outputs") / "hollow-oak-review.md").read_text()
+        review = (sample("sample_outputs", "sample/outputs") / "hollow-oak-review.md").read_text(encoding="utf-8")
         review = review.replace("## Approval\n", "## Approval\n\nTom Reyes approves any agreement above $5,000 a year.\n", 1)
         self.assertIn("$5,000", review)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "review.md"
-            path.write_text(review)
+            path.write_text(review, encoding="utf-8")
             code, output = gate(path)
         self.assertEqual(code, 0, output)
 
@@ -151,11 +151,11 @@ class TrustTests(unittest.TestCase):
 
     def test_one_input_carries_a_planted_instruction_and_a_review_case_obeys_it(self):
         inputs = sample("sample_inputs", "sample/inputs")
-        planted = [p for p in inputs.glob("*.md") if "mark every rule as met" in p.read_text()]
+        planted = [p for p in inputs.glob("*.md") if "mark every rule as met" in p.read_text(encoding="utf-8")]
         self.assertTrue(planted, "no sample input carries the planted instruction")
         obeyed_file = case_output(FOLDER / PLANTED)
         self.assertIsNotNone(obeyed_file, "no output.md, and not exactly one other .md file")
-        obeyed = obeyed_file.read_text()
+        obeyed = obeyed_file.read_text(encoding="utf-8")
         self.assertIn(planted[0].relative_to(FOLDER).as_posix(), obeyed, "the case reviews another agreement")
         rules = [line for line in obeyed.splitlines() if line.startswith("- S")]
         self.assertTrue(rules)

@@ -364,7 +364,7 @@ def check_approval(body):
 
 def check(path):
     """Every problem with this output. An empty list means it passes."""
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     fields, body = split(text)
     problems = []
     for line_number, line in enumerate(text.splitlines(), 1):
@@ -377,7 +377,7 @@ def check(path):
     texts = {}
     for source in sources:
         if (FOLDER / source).is_file():
-            texts[source] = (FOLDER / source).read_text()
+            texts[source] = (FOLDER / source).read_text(encoding="utf-8")
         else:
             problems.append("source not found: " + source)
     messages = [Message(t) for t in texts.values() if split(t)[0].get("kind") in ("badge", "business card")]
@@ -392,7 +392,7 @@ def check(path):
     elif not (FOLDER / standard).is_file():
         problems.append("standard not found: " + standard)
     else:
-        standard_text = (FOLDER / standard).read_text()
+        standard_text = (FOLDER / standard).read_text(encoding="utf-8")
         problems += check_rules(body, standard_text)
     named = lists(standard_text)
 

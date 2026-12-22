@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 
 KEEP_DAYS = 30
@@ -39,7 +40,7 @@ def now():
 def git(*args):
     """What a git command prints, or None when it fails."""
     try:
-        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+        out = subprocess.run(["git", *args], capture_output=True, text=True, check=False, encoding="utf-8")
     except OSError:
         return None
     return out.stdout.strip() if out.returncode == 0 else None
@@ -86,6 +87,24 @@ def prune(folder, days=KEEP_DAYS):
             continue
 
 
+# On Windows, replacing a file another process has open fails for that moment, as when the factory-floor pane reads
+# this run's status as it's swapped in, so a replace is tried a few times before the run gives up its status file.
+REPLACE_TRIES = 5
+REPLACE_WAIT = 0.05
+
+
+def replace(source, target, sleep=time.sleep):
+    """os.replace, tried again after a PermissionError, up to REPLACE_TRIES times in all."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            sleep(REPLACE_WAIT)
+
+
 class Status:
     """One run's status file. After a failed write it stops trying and says so once."""
 
@@ -94,7 +113,8 @@ class Status:
         self.path = None
         self.data = {
             "state": "running",
-            "worktree": git("rev-parse", "--show-toplevel") or os.getcwd(),
+            # normpath: git says C:/x on Windows, where every other path here is C:\\x.
+            "worktree": os.path.normpath(git("rev-parse", "--show-toplevel") or os.getcwd()),
             "branch": git("symbolic-ref", "--short", "-q", "HEAD") or "",
             "pid": os.getpid(),
             "started": now(),
@@ -132,7 +152,7 @@ class Status:
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.data, f, indent=2)
-                os.replace(tmp, self.path)
+                replace(tmp, self.path)
             except OSError as e:
                 try:
                     os.remove(tmp)

@@ -39,7 +39,8 @@ EOF
 # 2. A proposal only gets committed if the gate passes (examples/proposal/).
 proposals=$(printf '%s\n' "$staged" | grep '^examples/proposal/proposals/.*\.md$')
 if [ -n "$proposals" ]; then
-  python3 examples/proposal/gates/proposal_gate.py $proposals || status=1
+  # Through the hooks' launcher: on Windows python3 can be the Microsoft Store's alias, which runs nothing.
+  sh .claude/hooks/python.sh --closed examples/proposal/gates/proposal_gate.py $proposals || status=1
 fi
 
 # 3. The company record is gitignored; a private copy shares it with

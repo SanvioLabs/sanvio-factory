@@ -20,12 +20,18 @@ import dashboard_data  # noqa: E402 (needs scripts/ on the path first)
 import token_report  # noqa: E402 (same reason)
 from log_chain import link  # noqa: E402 (same reason)
 from usage_report import log_path  # noqa: E402 (same reason)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 TODAY = datetime.date(2026, 10, 27)
 SINCE = "2026-10-15"
 LEAK = "sentinel-zq7"  # put in every field the output must never carry
 NOW = datetime.datetime(2026, 10, 27, 12, 0, tzinfo=datetime.timezone.utc)
-SYSTEM_PATH = "/usr/bin:/bin"  # for the fake gh's own commands; the real gh isn't on it
+# For the fake gh's own commands; the real gh isn't on it. On Windows, Git's own folder, which holds git and no gh,
+# and the system folder.
+SYSTEM_PATH = "/usr/bin:/bin" if os.name != "nt" else os.pathsep.join(
+    [str(Path(shutil.which("git") or "git").parent), os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                                                                   "System32")])
 # A real run of build(), kept in the dashboard mod for its tests to draw. Sample checks it and rewrites it.
 SAMPLE = ROOT / "examples" / "mods" / "factory-dashboard" / "hooks" / "sample.ts"
 UPDATE_SAMPLE = "UPDATE_SAMPLE=1 python3 -m unittest tests.test_dashboard_data.Sample"
@@ -62,12 +68,11 @@ PRS = [pr(41, "2026-10-27T09:30:00Z", "loop/issue-264",
        pr(46, "2026-10-27T11:00:00Z", "docs-2")]
 
 
-def fake_gh(folder, script):
+def fake_gh(folder, script, test):
     """A gh in folder that runs the shell script given, for PATH to find instead of the real one."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "gh"
-    path.write_text("#!/bin/sh\n" + script + "\n")
-    path.chmod(0o755)
+    stand_ins.install(path.parent, path.name, "#!/bin/sh\n" + script + "\n", test=test)
 
 # A stand-in for gh, found on PATH. It logs each call, answers pr list from prs-<state>.json for its
 # --state, or prs.json when there's none ([] when neither is there), hand_finishes's api graphql for an issue's
@@ -118,7 +123,7 @@ def run(started, step, model, tokens, cost):
 def write(folder, relative, content):
     path = Path(folder) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
     return path
 
 
@@ -133,7 +138,7 @@ class Factory(unittest.TestCase):
         self.transcripts = Path(tmp.name).resolve() / "transcripts"  # not there until a test writes one
         # A gh that fails unless a test says otherwise, so no test reaches the real one.
         self.bin = Path(tmp.name).resolve() / "bin"
-        fake_gh(self.bin, "exit 1")
+        fake_gh(self.bin, "exit 1", self)
         patcher = mock.patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + SYSTEM_PATH})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -141,13 +146,16 @@ class Factory(unittest.TestCase):
     def gh(self, prs):
         """Make gh print prs as gh pr list --json would."""
         write(self.bin, "prs.json", prs)
-        fake_gh(self.bin, 'cat "{}"'.format(self.bin / "prs.json"))
+        # Python, not cat: on Windows the stand-in's PATH has Git's cmd folder, which holds no cat (#1052).
+        self.bin.mkdir(parents=True, exist_ok=True)
+        stand_ins.install(self.bin, "gh", "#!/usr/bin/env python3\nimport sys\n"
+                                          "sys.stdout.write(open({!r}, encoding='utf-8').read())\n".format(
+                                              str(self.bin / "prs.json")), test=self)
 
     def answer_gh(self):
         """Put GH in place of the gh that fails, answering from files in self.bin and logging each call there."""
         fake = self.bin / "gh"
-        fake.write_text(GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
-        fake.chmod(0o755)
+        stand_ins.install(fake.parent, fake.name, GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), test=self)
 
     def fill(self):
         write(self.root, ".loop/issue-7/usage.json", [
@@ -343,7 +351,7 @@ class CostPerPr(Factory):
     def test_only_issues_that_ran_in_the_period_and_status_json_lists(self):
         self.fill()
         # #5 has a pull request but no run since SINCE; #11 ran but has dropped off status.json.
-        found = json.loads((self.root / ".loop" / "status.json").read_text())
+        found = json.loads((self.root / ".loop" / "status.json").read_text(encoding="utf-8"))
         found["issues"].append({"number": 5, "state": "pr", "round": 1, "pr": "https://github.com/o/r/pull/2"})
         write(self.root, ".loop/status.json", found)
         write(self.root, ".loop/issue-5/usage.json", [run("2026-10-01T09:00:00", "plan", "claude-a", 1, 8.0)])
@@ -450,7 +458,7 @@ class GitHarness(Factory):
     def git(self, *args, date=None):
         env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date) if date else None
         return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com",
-                               *args], check=True, capture_output=True, text=True, env=env).stdout
+                               *args], check=True, capture_output=True, text=True, env=env, encoding="utf-8").stdout
 
     def commit(self, date):
         self.git("add", "-A")
@@ -542,7 +550,7 @@ class StaleEvals(GitHarness):
         self.assertEqual(found, {"stale": False, "changed": [], "newest_change": None})
 
     def test_without_git_stale_is_null(self):
-        shutil.rmtree(self.root / ".git")
+        stand_ins.remove_tree(self.root / ".git")  # git's objects are read-only, which Windows won't delete
         self.assertEqual(self.stale(), {"stale": None, "changed": [], "newest_change": None, "why": "no git"})
 
 
@@ -620,12 +628,12 @@ class GhUnavailable(Factory):
         self.fill()
         for script in ("echo not json", "echo '{\"number\": 1}'"):
             with self.subTest(script=script):
-                fake_gh(self.bin, script)
+                fake_gh(self.bin, script, self)
                 self.assert_unavailable_but_blocked_filled()
 
     def test_gh_timing_out(self):
         self.fill()
-        fake_gh(self.bin, "exec sleep 5")
+        fake_gh(self.bin, "exec sleep 5", self)
         with mock.patch.object(dashboard_data, "GH_TIMEOUT", 0.2):
             self.assert_unavailable_but_blocked_filled()
 
@@ -663,18 +671,18 @@ class Rework(Factory):
     def test_asks_gh_for_a_pull_requests_commits_once_and_caches_only_what_it_counts(self):
         first, second = self.build()["loop_rework"], self.build()["loop_rework"]
         self.assertEqual(first, second)
-        calls = [c for c in (self.bin / "calls").read_text().splitlines() if "/commits" in c]
+        calls = [c for c in (self.bin / "calls").read_text(encoding="utf-8").splitlines() if "/commits" in c]
         self.assertEqual(sorted(c.split("/")[-2] for c in calls), ["101", "102"])
-        cache = (self.root / ".sanvio" / "cache" / "loop_rework.json").read_text()
+        cache = (self.root / ".sanvio" / "cache" / "loop_rework.json").read_text(encoding="utf-8")
         self.assertEqual(sorted(json.loads(cache)), ["101", "102"])
         self.assertNotIn(LEAK, cache)
 
     def test_a_failed_fetch_keeps_the_commits_already_read_in_the_cache(self):
-        commits = json.loads((self.bin / "commits.json").read_text())
+        commits = json.loads((self.bin / "commits.json").read_text(encoding="utf-8"))
         del commits["102"]  # the fake gh fails on 102, after reading 101
         write(self.bin, "commits.json", commits)
         self.assertEqual(self.build()["loop_rework"], {"value": None, "why": "gh failed"})
-        cache = json.loads((self.root / ".sanvio" / "cache" / "loop_rework.json").read_text())
+        cache = json.loads((self.root / ".sanvio" / "cache" / "loop_rework.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(cache), ["101"])
 
     def test_gh_failing_gives_null_and_why_and_exits_0(self):
@@ -811,8 +819,7 @@ class HandFinishes(Factory):
     def setUp(self):
         super().setUp()
         fake = self.bin / "gh"
-        fake.write_text(CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))))
-        fake.chmod(0o755)
+        stand_ins.install(fake.parent, fake.name, CLOSERS_GH.replace("PYTHON", sys.executable).replace("FOLDER", repr(str(self.bin))), test=self)
         lines(self.root, ".loop/history.jsonl", [
             finished(5, "2026-10-01T10:00:00", "blocked", tokens=100, cost=1.0),  # before SINCE, still summed
             finished(6, "2026-10-21T10:00:00", "blocked", tokens=50, cost=0.5),
@@ -834,7 +841,7 @@ class HandFinishes(Factory):
         return dashboard_data.hand_finishes(self.root, SINCE, tz=datetime.timezone.utc)
 
     def asked(self):
-        return (self.bin / "calls").read_text().splitlines()
+        return (self.bin / "calls").read_text(encoding="utf-8").splitlines()
 
     def test_counts_the_blocked_issues_a_branch_other_than_their_own_closed(self):
         self.assertEqual(self.hand()["issues"], [
@@ -855,7 +862,7 @@ class HandFinishes(Factory):
         (self.bin / "calls").unlink()
         self.assertEqual(self.hand(), first)
         self.assertEqual(self.asked(), ["7"])
-        cache = (self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text()
+        cache = (self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text(encoding="utf-8")
         self.assertEqual(json.loads(cache), {
             "5": {"merged_at": "2026-10-20T20:00:00Z", "by_hand": True},
             "6": {"merged_at": "2026-10-22T10:00:00Z", "by_hand": False},
@@ -867,11 +874,11 @@ class HandFinishes(Factory):
         self.assertEqual(self.hand(), {"value": None, "why": "gh failed"})
 
     def test_a_failed_call_keeps_the_answers_already_read_in_the_cache(self):
-        closers = json.loads((self.bin / "closers.json").read_text())
+        closers = json.loads((self.bin / "closers.json").read_text(encoding="utf-8"))
         del closers["9"]  # the stand-in fails on 9, after reading 5, 6 and 7
         write(self.bin, "closers.json", closers)
         self.assertEqual(self.hand(), {"value": None, "why": "gh failed"})
-        cache = json.loads((self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text())
+        cache = json.loads((self.root / ".sanvio" / "cache" / "hand_finishes.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(cache), ["5", "6"])
 
     def test_an_answer_in_another_shape_is_gh_failed(self):
@@ -974,7 +981,7 @@ class StageTimes(Factory):
     def test_slowest_is_none_with_2_issues_even_when_a_median_exists(self):
         lines(self.root, ".loop/history.jsonl", self.harness[:2])
         (self.root / ".loop" / "projects" / "app" / "history.jsonl").unlink()
-        prs = json.loads((self.bin / "prs-merged.json").read_text())
+        prs = json.loads((self.bin / "prs-merged.json").read_text(encoding="utf-8"))
         write(self.bin, "prs-merged.json", prs[:2])
         found = self.stages()
         self.assertEqual(found["loop_steps"]["VALIDATE"], {"median_minutes": 45.0, "issues": 2})
@@ -982,13 +989,13 @@ class StageTimes(Factory):
         self.assertIsNone(found["slowest"])
 
     def test_a_pull_request_a_person_opened_isnt_counted(self):
-        prs = json.loads((self.bin / "prs-merged.json").read_text())
+        prs = json.loads((self.bin / "prs-merged.json").read_text(encoding="utf-8"))
         write(self.bin, "prs-merged.json", [p for p in prs if p["headRefName"] == "feature/x"])
         self.assertEqual(self.stages()["pull_requests"], {"merged": 0, "median_hours_to_merge": None,
                                                           "reviewed": 0, "median_hours_to_first_review": None})
 
     def test_a_review_by_the_author_isnt_a_first_review(self):
-        prs = json.loads((self.bin / "prs-merged.json").read_text())
+        prs = json.loads((self.bin / "prs-merged.json").read_text(encoding="utf-8"))
         write(self.bin, "prs-merged.json", [p for p in prs if p["number"] in (101, 103)])
         # 101's first review is the person's at 2 hours, not its author's at half an hour; 103 has no other reviewer.
         self.assertEqual(self.stages()["pull_requests"], {"merged": 2, "median_hours_to_merge": 8.0,
@@ -1169,7 +1176,7 @@ class WorkByType(Factory):
         self.assertEqual(found["enhancement"]["cost_usd"], 1.75)
 
     def test_a_search_that_matched_more_than_it_returns_says_truncated(self):
-        prs = json.loads((self.bin / "search.json").read_text())
+        prs = json.loads((self.bin / "search.json").read_text(encoding="utf-8"))
         for page in prs:
             page["data"]["search"]["issueCount"] = 1001
         write(self.bin, "search.json", prs)
@@ -1191,6 +1198,7 @@ class WorkByType(Factory):
         empty = self.root.parent / "empty"
         empty.mkdir()
         with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            os.environ.pop(stand_ins.GH_STANDIN, None)  # no gh means no stand-in either: patch.dict puts it back
             self.assertEqual(self.build()["work_by_type"], {"value": None, "why": "gh unavailable"})
 
     def test_it_prints_no_title_author_login_body_or_address(self):
@@ -1379,7 +1387,7 @@ class Bill(Factory):
     def test_the_example_file_is_read_and_says_where_it_came_from(self):
         path = self.root / ".sanvio" / dashboard_data.BILLS
         shutil.copy(ROOT / "scripts" / "bills.example.json", path)
-        self.assertIn("source", json.loads(path.read_text()))
+        self.assertIn("source", json.loads(path.read_text(encoding="utf-8")))
         found = self.bill()
         self.assertEqual([(row["month"], row["billed_usd"]) for row in found["months"]],
                          [("2026-02", 95.5), ("2026-01", 120.0)])
@@ -1452,6 +1460,8 @@ class Conversations(Factory):
 
     def setUp(self):
         super().setUp()
+        if not hasattr(time, "tzset"):
+            self.skipTest("these set the machine's time zone with time.tzset, which Windows doesn't have")
         # West of UTC, where an evening's replies carry tomorrow's UTC date, whatever the machine's zone.
         zone = os.environ.get("TZ")
         os.environ["TZ"] = "America/Los_Angeles"
@@ -1541,7 +1551,7 @@ class Conversations(Factory):
         with mock.patch.object(dashboard_data, "SAVE_EVERY", 1), \
                 mock.patch.object(dashboard_data, "read_file", self.stop_on_read(3)):
             self.assertRaises(Stop, self.conversations)
-        kept = json.loads(self.cache.read_text())
+        kept = json.loads(self.cache.read_text(encoding="utf-8"))
         self.assertEqual(len(kept), 2)
         self.assertNotIn(str(self.other), kept)
         with mock.patch.object(dashboard_data, "read_file", wraps=token_report.read_file) as reading:
@@ -1550,14 +1560,14 @@ class Conversations(Factory):
 
     def test_a_save_part_way_keeps_the_earlier_caches_entries(self):
         self.conversations()
-        before = json.loads(self.cache.read_text())[str(self.other)]
+        before = json.loads(self.cache.read_text(encoding="utf-8"))[str(self.other)]
         for path in (self.transcripts / "a" / "s1.jsonl", self.other):
             stat = path.stat()
             os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
         with mock.patch.object(dashboard_data, "SAVE_EVERY", 1), \
                 mock.patch.object(dashboard_data, "read_file", self.stop_on_read(2)):
             self.assertRaises(Stop, self.conversations)
-        self.assertEqual(json.loads(self.cache.read_text())[str(self.other)], before)
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8"))[str(self.other)], before)
 
     def test_an_unchanged_read_leaves_the_cache_file_alone(self):
         self.conversations()
@@ -1569,13 +1579,13 @@ class Conversations(Factory):
         for junk in ("not json", "[1, 2]", json.dumps({str(self.other): {"size": "big", "replies": [[1]]}})):
             write(self.cache.parent, self.cache.name, junk)
             self.assertEqual(self.conversations(), self.from_token_report(), junk)
-            self.assertIn(str(self.other), json.loads(self.cache.read_text()))
+            self.assertIn(str(self.other), json.loads(self.cache.read_text(encoding="utf-8")))
 
     def test_a_deleted_transcript_drops_out_of_the_cache_and_the_counts(self):
         self.conversations()
         self.other.unlink()
         found = self.conversations()
-        self.assertNotIn(str(self.other), json.loads(self.cache.read_text()))
+        self.assertNotIn(str(self.other), json.loads(self.cache.read_text(encoding="utf-8")))
         self.assertEqual(found["loop"]["by_model"], {})
         self.assertEqual(found["loop"]["sessions"], 0)
         self.assertTrue(all(d["tokens"] == 0 for d in found["loop"]["by_day"]))
@@ -1650,7 +1660,7 @@ class Conversations(Factory):
         code, out = self.main()
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["conversations"]["loop"]["sessions"], 1)
-        cache = self.cache.read_text()
+        cache = self.cache.read_text(encoding="utf-8")
         for text in (out, cache):
             for leak in (LEAK, str(self.root), str(self.loop)):
                 self.assertNotIn(leak, text)
@@ -1751,7 +1761,7 @@ class ActivitySpend(Factory):
         self.real_transcripts()
         self.prices(source=LEAK, checked=LEAK)
         found = json.dumps(self.activity())
-        kept = (self.root / ".sanvio" / dashboard_data.ACTIVITY_CACHE).read_text()
+        kept = (self.root / ".sanvio" / dashboard_data.ACTIVITY_CACHE).read_text(encoding="utf-8")
         for text in (found, kept):
             for leak in (LEAK, str(self.root), "prompt"):
                 self.assertNotIn(leak, text)
@@ -1873,7 +1883,7 @@ class ActivitySpend(Factory):
                      "agents": {}, "commands": {}})
         found = self.activity()
         self.assertEqual(found["skill_spend"]["a"], {"tokens": 1000000, "cost_usd": 1.0})
-        self.assertEqual(list(json.loads((ROOT / "scripts" / "prices.example.json").read_text())["models"]),
+        self.assertEqual(list(json.loads((ROOT / "scripts" / "prices.example.json").read_text(encoding="utf-8"))["models"]),
                          ["example-model"])
 
     def prices_path(self):
@@ -1976,7 +1986,7 @@ def zone(name):
 
 def read_sample():
     """The document in SAMPLE, or None when the file is missing or doesn't start with SAMPLE_HEAD."""
-    text = SAMPLE.read_text() if SAMPLE.is_file() else ""
+    text = SAMPLE.read_text(encoding="utf-8") if SAMPLE.is_file() else ""
     return json.loads(text[len(SAMPLE_HEAD):]) if text.startswith(SAMPLE_HEAD) else None
 
 
@@ -2224,10 +2234,11 @@ class Sample(GitHarness):
         (self.root / ".sanvio" / dashboard_data.CACHE).unlink(missing_ok=True)
         return self.build()
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "it sets the machine's time zone with time.tzset, which Windows doesn't have")
     def test_the_sample_is_what_build_prints(self):
         if os.environ.get("UPDATE_SAMPLE"):
             with zone("UTC"):
-                SAMPLE.write_text(SAMPLE_HEAD + json.dumps(self.build_afresh(), indent=2, sort_keys=True) + "\n")
+                SAMPLE.write_text(SAMPLE_HEAD + json.dumps(self.build_afresh(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
         for name in ("UTC", "America/Los_Angeles"):
             with self.subTest(zone=name), zone(name):
                 self.assertEqual(read_sample(), self.build_afresh(),
@@ -2600,6 +2611,12 @@ class LoopRules(Factory):
         # 1, 5, 7 and 8 passed their first round; 2's tests failed and 10's review said FIX.
         self.assertEqual((found["runs"], found["first_round_pass"], found["stepped_up"]), (6, 0.67, 1))
 
+    def test_a_first_round_with_its_tests_skipped_and_a_pass_counts_as_passed(self):
+        self.harness += [ruled("bare", finished(7, "2026-10-24T10:00:00", tests=("skipped",), verdicts=("PASS",))),
+                         ruled("bare", finished(8, "2026-10-24T11:00:00", tests=("skipped",), verdicts=("FIX",)))]
+        self.fill_rules()
+        self.assertEqual(self.row("bare")["first_round_pass"], 0.5)
+
     def test_a_merge_for_an_issue_with_no_run_in_the_period_counts_nowhere(self):
         self.assertEqual(sum(r["merged"] for r in self.rules()["rules"]), 3)
 
@@ -2625,7 +2642,7 @@ class LoopRules(Factory):
         self.assertEqual(found["loop_rules"], {"value": None, "why": "gh failed"})
         self.assertEqual(found["loop_rework"], {"value": None, "why": "gh failed"})
         # One read of the list the two share, not one each: stage_times asks for other fields on its own.
-        calls = [c for c in (self.bin / "calls").read_text().splitlines()
+        calls = [c for c in (self.bin / "calls").read_text(encoding="utf-8").splitlines()
                  if c.startswith("pr list --state merged --json number,title,headRefName,mergedAt ")]
         self.assertEqual(len(calls), 1)
 

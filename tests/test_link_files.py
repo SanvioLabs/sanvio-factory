@@ -78,16 +78,16 @@ class TheScript(unittest.TestCase):
         self.repo = Path(tmp.name)
         (self.repo / "scripts").mkdir()
         shutil.copy(ROOT / "scripts" / "link_files.py", self.repo / "scripts" / "link_files.py")
-        (self.repo / "a.md").write_text("A.\n")
+        (self.repo / "a.md").write_text("A.\n", encoding="utf-8")
         self.readme = self.repo / "README.md"
-        self.readme.write_text("Read `a.md`.\n")
+        self.readme.write_text("Read `a.md`.\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
         subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
         self.before = self.readme.read_bytes()
 
     def run_script(self, *args):
         return subprocess.run([sys.executable, str(self.repo / "scripts" / "link_files.py"), *args],
-                              cwd=self.repo, capture_output=True, text=True)
+                              cwd=self.repo, capture_output=True, text=True, encoding="utf-8")
 
     def test_help_prints_usage_and_changes_nothing(self):
         result = self.run_script("--help")
@@ -100,14 +100,14 @@ class TheScript(unittest.TestCase):
         suite, other = self.repo / "suite" / "issues", self.repo / "notes" / "issues"
         suite.mkdir(parents=True)
         other.mkdir(parents=True)
-        (self.repo / "suite" / "suite.json").write_text("{}\n")
-        (suite / "01.md").write_text("Title\n\nEdit `a.md`.\n")
-        (other / "01.md").write_text("Edit `a.md`.\n")
+        (self.repo / "suite" / "suite.json").write_text("{}\n", encoding="utf-8")
+        (suite / "01.md").write_text("Title\n\nEdit `a.md`.\n", encoding="utf-8")
+        (other / "01.md").write_text("Edit `a.md`.\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((suite / "01.md").read_text(), "Title\n\nEdit `a.md`.\n")
-        self.assertEqual((other / "01.md").read_text(), "Edit [`a.md`](../../a.md).\n")
+        self.assertEqual((suite / "01.md").read_text(encoding="utf-8"), "Title\n\nEdit `a.md`.\n")
+        self.assertEqual((other / "01.md").read_text(encoding="utf-8"), "Edit [`a.md`](../../a.md).\n")
 
     def test_an_unknown_flag_stops_and_changes_nothing(self):
         result = self.run_script("--chek")
@@ -120,7 +120,7 @@ class ThisRepo(unittest.TestCase):
 
     def test_every_file_name_in_the_markdown_is_a_link(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / "link_files.py"), "--check"],
-                                cwd=ROOT, capture_output=True, text=True)
+                                cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

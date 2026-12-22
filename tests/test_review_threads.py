@@ -324,8 +324,8 @@ class PerAgent(unittest.TestCase):
 
     def test_main_takes_the_agent_from_agent_name_and_refuses_one_that_isnt_a_name(self):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "report.json").write_text(json.dumps(report(finding())))
-            (Path(tmp) / "diff.patch").write_text(DIFF)
+            (Path(tmp) / "report.json").write_text(json.dumps(report(finding())), encoding="utf-8")
+            (Path(tmp) / "diff.patch").write_text(DIFF, encoding="utf-8")
             gh, out = FakeGitHub(), []
             code = review_threads.main({"RUNNER_TEMP": tmp, "FAIL_ON": "never", "REVIEW_THREADS": "true",
                                         "HEAD_SHA": "abc123", "AGENT_NAME": "security-reviewer"}, gh=gh,
@@ -362,8 +362,8 @@ class Main(unittest.TestCase):
         """main() in a temp folder holding report.json as `text` (none when None) and diff.patch."""
         with tempfile.TemporaryDirectory() as tmp:
             if text is not None:
-                (Path(tmp) / "report.json").write_text(text)
-            (Path(tmp) / "diff.patch").write_text(diff)
+                (Path(tmp) / "report.json").write_text(text, encoding="utf-8")
+            (Path(tmp) / "diff.patch").write_text(diff, encoding="utf-8")
             out = []
             gh = gh if gh is not None else FakeGitHub()
             code = review_threads.main({"RUNNER_TEMP": tmp, "FAIL_ON": fail_on, "REVIEW_THREADS": threads,
@@ -492,7 +492,7 @@ class RealGitHub(unittest.TestCase):
         self.assertIn("unresolveReviewThread", calls[4][1]["query"])
 
     def test_the_source_names_no_review_merge_or_status_endpoint(self):
-        source = (ROOT / "scripts" / "review_threads.py").read_text()
+        source = (ROOT / "scripts" / "review_threads.py").read_text(encoding="utf-8")
         for word in ("/reviews", "/merge", "statuses", "mergePullRequest", "addPullRequestReview",
                      "submitPullRequestReview", "--method PUT", "PATCH"):
             self.assertNotIn(word, source)
@@ -521,7 +521,7 @@ class RealGitHub(unittest.TestCase):
 
 class WorkflowStep(unittest.TestCase):
     def setUp(self):
-        self.text = WORKFLOW.read_text()
+        self.text = WORKFLOW.read_text(encoding="utf-8")
         self.code = single.code(self.text)
 
     def review_steps(self):

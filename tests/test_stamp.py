@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "examples" / "proposal" / "gates"))
 import phase_gate  # noqa: E402 (the import needs the example's gates/ on the path first)
 import stamp  # noqa: E402 (same)
 
-SAMPLE = (ROOT / "examples" / "proposal" / "proposals" / "juniper-bakery.md").read_text()
+SAMPLE = (ROOT / "examples" / "proposal" / "proposals" / "juniper-bakery.md").read_text(encoding="utf-8")
 
 
 class Proposal(unittest.TestCase):
@@ -20,7 +20,7 @@ class Proposal(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.path = Path(self.dir.name) / "juniper-bakery.md"
-        self.path.write_text(SAMPLE)
+        self.path.write_text(SAMPLE, encoding="utf-8")
 
     def tearDown(self):
         self.dir.cleanup()
@@ -32,7 +32,7 @@ class Proposal(unittest.TestCase):
         return code, out.getvalue()
 
     def states(self):
-        return dict(stamp.state(self.path.read_text()))
+        return dict(stamp.state(self.path.read_text(encoding="utf-8")))
 
 
 class Stamps(Proposal):
@@ -53,10 +53,10 @@ class Stamps(Proposal):
         code, out = self.run_main(stamp, "reviewed", str(self.path))
         self.assertEqual(code, 1)
         self.assertIn("BLOCKED: gate is missing", out)
-        self.assertNotIn("stamps:", self.path.read_text())
+        self.assertNotIn("stamps:", self.path.read_text(encoding="utf-8"))
 
     def test_a_failing_gate_writes_no_stamp(self):
-        self.path.write_text(SAMPLE.replace("$1,800", "TBD"))
+        self.path.write_text(SAMPLE.replace("$1,800", "TBD"), encoding="utf-8")
         code, out = self.run_main(stamp, "gate", str(self.path))
         self.assertEqual(code, 1)
         self.assertIn("FAIL", out)
@@ -65,7 +65,7 @@ class Stamps(Proposal):
     def test_an_edit_after_the_stamps_makes_every_stamp_stale(self):
         self.run_main(stamp, "gate", str(self.path))
         self.run_main(stamp, "reviewed", str(self.path))
-        self.path.write_text(self.path.read_text().replace("a mobile app.", "a mobile app, or gift cards."))
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace("a mobile app.", "a mobile app, or gift cards."), encoding="utf-8")
         self.assertEqual(self.states(), {"gate": "stale", "reviewed": "stale"})
         code, out = self.run_main(stamp, "reviewed", str(self.path))
         self.assertEqual(code, 1)
@@ -74,27 +74,27 @@ class Stamps(Proposal):
     def test_the_gate_again_leaves_the_review_stale(self):
         self.run_main(stamp, "gate", str(self.path))
         self.run_main(stamp, "reviewed", str(self.path))
-        self.path.write_text(self.path.read_text().replace("a mobile app.", "a mobile app, or gift cards."))
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace("a mobile app.", "a mobile app, or gift cards."), encoding="utf-8")
         self.run_main(stamp, "gate", str(self.path))
         self.assertEqual(self.states(), {"gate": "fresh", "reviewed": "stale"})
 
     def test_a_frontmatter_change_does_not_stale_the_stamps(self):
         self.run_main(stamp, "gate", str(self.path))
-        self.path.write_text(self.path.read_text().replace("status: draft", "status: sent\nsigned: 2026-10-20"))
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace("status: draft", "status: sent\nsigned: 2026-10-20"), encoding="utf-8")
         self.assertEqual(self.states()["gate"], "fresh")
 
     def test_a_file_without_frontmatter_gets_one(self):
         body = stamp.split(SAMPLE)[1]
-        self.path.write_text(body)
+        self.path.write_text(body, encoding="utf-8")
         self.assertEqual(self.run_main(stamp, "gate", str(self.path))[0], 0)
-        text = self.path.read_text()
+        text = self.path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\nstamps: gate "))
         self.assertEqual(stamp.split(text)[1], body)
 
     def test_stamping_twice_keeps_one_stamps_line(self):
         self.run_main(stamp, "gate", str(self.path))
         self.run_main(stamp, "gate", str(self.path))
-        self.assertEqual(self.path.read_text().count("stamps:"), 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8").count("stamps:"), 1)
 
     def test_an_unknown_command_prints_usage(self):
         self.assertEqual(self.run_main(stamp, "approved", str(self.path))[0], 2)
@@ -120,16 +120,16 @@ class PhaseGate(Proposal):
     def test_nothing_missing_passes_and_moves_nothing(self):
         self.run_main(stamp, "gate", str(self.path))
         self.run_main(stamp, "reviewed", str(self.path))
-        self.path.write_text(self.path.read_text().replace("status: draft", "status: draft\nsigned: 2026-10-20"))
-        before = self.path.read_text()
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace("status: draft", "status: draft\nsigned: 2026-10-20"), encoding="utf-8")
+        before = self.path.read_text(encoding="utf-8")
         code, out = self.run_main(phase_gate, "build", str(self.path))
         self.assertEqual(code, 0)
         self.assertIn("Nothing missing for Build. Moving the phase on is yours.", out)
-        self.assertEqual(self.path.read_text(), before)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
 
     def test_an_empty_problem_blocks_shape(self):
         self.path.write_text(SAMPLE.replace(stamp.split(SAMPLE)[1].split("## Scope")[0],
-                                            "\n# Proposal\n\n## Problem\n\n"))
+                                            "\n# Proposal\n\n## Problem\n\n"), encoding="utf-8")
         code, out = self.run_main(phase_gate, "shape", str(self.path))
         self.assertEqual(code, 1)
         self.assertIn("Problem written down", out)

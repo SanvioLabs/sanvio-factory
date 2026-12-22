@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "source not found in this folder: ../supplier-terms/sample/outputs/hollow-oak-review.md", "why": "A review reaches this workflow through a hand-off into inbox/, after someone approves it. A checklist that reads a review from another workflow's folder skips that step, so the gate reads sources only from inside this one."}

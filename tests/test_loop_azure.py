@@ -23,6 +23,8 @@ import loop  # noqa: E402 (same reason)
 
 sys.path.append(str(Path(__file__).resolve().parent))  # last, so nothing here shadows a module in scripts/
 import fake_azure_devops  # noqa: E402 (needs tests/ on the path first)
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 
 class AzureOrigin(unittest.TestCase):
@@ -137,8 +139,7 @@ class AzureClient(unittest.TestCase):
         self.state = tmp / "state"
         self.state.mkdir()
         self.az = tmp / "az"
-        self.az.write_text(FAKE_AZ)
-        self.az.chmod(self.az.stat().st_mode | stat.S_IEXEC)
+        stand_ins.install(self.az.parent, self.az.name, FAKE_AZ, test=self)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -160,7 +161,7 @@ class AzureClient(unittest.TestCase):
 
     def az_calls(self):
         path = self.state / "az-calls"
-        return path.read_text().splitlines() if path.exists() else []
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
     def test_a_call_reaches_its_route_with_the_token_in_a_header_alone(self):
         self.fake.reply("work_item", body={"id": 5, "rev": 2})
@@ -496,10 +497,9 @@ class OnTheFake:
         tmp = Path(self.tmp.name)
         self.state = tmp / "state"
         self.state.mkdir()
-        (self.state / "token").write_text(jwt({"upn": "Pat@Fabrikam.example", "unique_name": "other@example"}))
+        (self.state / "token").write_text(jwt({"upn": "Pat@Fabrikam.example", "unique_name": "other@example"}), encoding="utf-8")
         az = tmp / "az"
-        az.write_text(FAKE_AZ)
-        az.chmod(az.stat().st_mode | stat.S_IEXEC)
+        stand_ins.install(az.parent, az.name, FAKE_AZ, test=self)
         env = mock.patch.dict(os.environ, {"FAKE_AZ_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
@@ -664,6 +664,25 @@ class AzureIssues(OnTheFake, unittest.TestCase):
         self.assertIn("HTTP 412", out)
         self.assertEqual(self.boards.item_tags(3), ["loop-ready"])
 
+    def test_a_revision_azure_raised_between_the_read_and_the_change_is_read_again(self):
+        # Azure Repos links a pushed commit that mentions #3 to the work item by itself, a moment after the push,
+        # which raises its revision between the loop's read and its change (seen on 2026-12-21, T020).
+        self.boards.add(3, tags=["loop-ready", "bug"])
+        real = self.boards.work_item
+        raised = []
+
+        def link_after_first_read(call):
+            status, item, headers = real(call)
+            answer = status, json.loads(json.dumps(item)), headers  # as read, before the link raises it
+            if not raised:
+                raised.append(True)
+                self.boards.items[3]["rev"] += 1
+            return answer
+        self.fake.handle("work_item", link_after_first_read)
+        code, out = self.host.remove_label(3, "loop-ready")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.boards.item_tags(3), ["bug"])
+
     def test_block_takes_ready_off_puts_blocked_on_and_comments_in_markdown(self):
         self.boards.add(3, tags=["loop-ready"])
         self.loop.block(3, "the tests failed")
@@ -758,6 +777,22 @@ class AzurePulls(OnTheFake, unittest.TestCase):
         self.assertEqual(len(sent), loop.AzureCodeHost.DESCRIPTION_MOST)
         self.assertTrue(sent.startswith("x" * 3000))
         self.assertIn(".loop/issue-3/", sent[-300:])
+
+    def test_a_long_description_with_emoji_is_cut_to_fit_in_utf16_units(self):
+        # Azure Repos counts UTF-16 code units: each emoji here is two, so 4,000 code points would be refused.
+        body = "x" * 3800 + "\U0001F7E2" * 1000
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        sent = self.fake.named("create_pull_request")[0]["body"]["description"]
+        self.assertLessEqual(len(sent.encode("utf-16-le")) // 2, loop.AzureCodeHost.DESCRIPTION_MOST)
+        self.assertIn(".loop/issue-3/", sent[-300:])
+        sent.encode("utf-8")  # no half of a surrogate pair left behind
+
+    def test_a_description_of_emoji_that_fits_is_sent_whole(self):
+        body = "\U0001F7E2" * (loop.AzureCodeHost.DESCRIPTION_MOST // 2)
+        code, out = self.host.create_pr("main", "loop/issue-3", "Add retry (#3)", body, issue=3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.named("create_pull_request")[0]["body"]["description"], body)
 
     def test_a_description_that_fits_is_sent_whole(self):
         body = "y" * loop.AzureCodeHost.DESCRIPTION_MOST
@@ -887,7 +922,7 @@ class AzurePulls(OnTheFake, unittest.TestCase):
             self.loop.hold_pr(self.URL.format(11), 12, on)
         self.assertEqual(self.fake.recorded, [])
         log = self.loop.dir / "loop.log"
-        self.assertFalse(log.exists() and "WARN" in log.read_text(), log.read_text() if log.exists() else "")
+        self.assertFalse(log.exists() and "WARN" in log.read_text(encoding="utf-8"), log.read_text(encoding="utf-8") if log.exists() else "")
 
     def test_github_host_takes_the_work_item_and_asks_gh_the_same(self):
         calls = []
@@ -922,16 +957,16 @@ class AzureProject(unittest.TestCase):
     def data(self, cleared, row=None):
         (self.harness / "company" / "DATA.md").write_text(
             "# Data\n\n| Source | What | Cleared for this tool | Approval |\n|---|---|---|---|\n" +
-            (row or self.ROW).format(cleared))
+            (row or self.ROW).format(cleared), encoding="utf-8")
 
     def harness_config(self, cfg):
-        (self.harness / "loop.json").write_text(json.dumps(cfg))
+        (self.harness / "loop.json").write_text(json.dumps(cfg), encoding="utf-8")
 
     def clone(self, name, url, cfg=None):
         path = self.harness / "projects" / name
         subprocess.run(["git", "init", "-q", str(path)], check=True)
         subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
-        (path / "loop.json").write_text(json.dumps(cfg or {"test_command": "true"}))
+        (path / "loop.json").write_text(json.dumps(cfg or {"test_command": "true"}), encoding="utf-8")
         return path
 
     def main(self, *argv):
@@ -1059,7 +1094,7 @@ class AzureProject(unittest.TestCase):
         built.assert_called_once()
 
     def test_the_guard_unread_refuses_rather_than_runs(self):
-        (self.harness / ".claude" / "hooks" / "guard.py").write_text("this isn't python\n")
+        (self.harness / ".claude" / "hooks" / "guard.py").write_text("this isn't python\n", encoding="utf-8")
         code, err, built = self.main("run", "--project", str(self.app))
         self.assertEqual(code, 1)
         self.assertIn("company/DATA.md", err)
@@ -1074,47 +1109,47 @@ class ARun(OnTheFake):
     WRITES = {"create_pull_request", "update_work_item", "add_comment", "create_thread"}
 
     def setUp(self):
+        stand_ins.skip_on_windows("claude")  # the loop starts its agent, claude, by name
         super().setUp()
         import test_loop  # noqa: E402 (its fixtures: the stand-in agent and the harness's rules)
         tmp = Path(self.tmp.name)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        shutil.copy(tmp / "az", bin_dir / "az")
+        stand_ins.install(bin_dir, "az", FAKE_AZ, test=self)
         for name, body in (("claude", test_loop.AGENT),
                            ("gh", "#!/bin/sh\necho \"$@\" >> \"$LOOP_TEST_STATE/gh-called\"\nexit 1\n")):
             path = bin_dir / name
-            path.write_text(body)
-            path.chmod(path.stat().st_mode | stat.S_IEXEC)
+            stand_ins.install(path.parent, path.name, body, test=self)
         self.harness = tmp / "harness"
         (self.harness / "steering").mkdir(parents=True)
         (self.harness / ".claude" / "hooks").mkdir(parents=True)
         (self.harness / "projects").mkdir()
         (self.harness / "AGENTS.md").write_text("# How to work\n\n{}\n\n@steering/operating.md\n"
                                                 "@steering/response-style.md\n@steering/data-and-tools.md\n"
-                                                .format(test_loop.RULES["AGENTS.md"]))
+                                                .format(test_loop.RULES["AGENTS.md"]), encoding="utf-8")
         for name, text in test_loop.RULES.items():
             if name != "AGENTS.md":
-                (self.harness / name).write_text("# {}\n\n{}\n".format(name, text))
-        (self.harness / ".claude" / "hooks" / "guard.py").write_text("")
+                (self.harness / name).write_text("# {}\n\n{}\n".format(name, text), encoding="utf-8")
+        (self.harness / ".claude" / "hooks" / "guard.py").write_text("", encoding="utf-8")
         (self.harness / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
-            {"matcher": "Read|Bash", "hooks": [{"type": "command", "command": "python3 guard.py", "timeout": 10}]}]}}))
+            {"matcher": "Read|Bash", "hooks": [{"type": "command", "command": "python3 guard.py", "timeout": 10}]}]}}), encoding="utf-8")
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.harness)], check=True)
         self.commit(self.harness)
         origin = tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         self.project = self.harness / "projects" / "web"
         subprocess.run(["git", "clone", "-q", str(origin), str(self.project)], check=True, capture_output=True)
-        (self.project / "loop.json").write_text(json.dumps({"test_command": test_loop.PROJECT_TESTS}))
+        (self.project / "loop.json").write_text(json.dumps({"test_command": test_loop.PROJECT_TESTS}), encoding="utf-8")
         (self.harness / "loop.json").write_text(json.dumps({
             "agent": "claude", "reader_agent": "claude", "max_rounds": 2, "poll_seconds": 0,
-            "worktree_dir": str(tmp / "trees"), "projects": {"web": {"sandbox_commands": False}}}))
-        (self.project / "README.md").write_text("hi")
+            "worktree_dir": str(tmp / "trees"), "projects": {"web": {"sandbox_commands": False}}}), encoding="utf-8")
+        (self.project / "README.md").write_text("hi", encoding="utf-8")
         self.commit(self.project)
         test_loop.git(self.project, "push", "-q", "-u", "origin", "main")
         self.origin = origin
         self.agent_state = tmp / "agent"
         self.agent_state.mkdir()
-        (self.agent_state / "verdict").write_text("PASS")
+        (self.agent_state / "verdict").write_text("PASS", encoding="utf-8")
         for patcher in (mock.patch.object(loop, "sandbox_available", return_value=False),
                         mock.patch.object(loop, "azure_origin", side_effect=lambda folder, git=None: self.repo
                                           if Path(folder).resolve() == self.project.resolve() else None),
@@ -1143,7 +1178,7 @@ class ARun(OnTheFake):
             return self.loop.run(once=True)
 
     def log(self):
-        return (self.loop.dir / "loop.log").read_text().splitlines()
+        return (self.loop.dir / "loop.log").read_text(encoding="utf-8").splitlines()
 
 
 class AzureRun(ARun, unittest.TestCase):
@@ -1195,7 +1230,7 @@ class AzureRun(ARun, unittest.TestCase):
         self.fake.handle("update_work_item", real)
 
     def test_a_work_item_whose_rounds_run_out_is_tagged_blocked_with_one_comment_and_no_pull_request(self):
-        (self.agent_state / "verdict").write_text("FIX")
+        (self.agent_state / "verdict").write_text("FIX", encoding="utf-8")
         self.go()
         self.assertEqual(self.fake.named("create_pull_request"), [])
         self.assertEqual(self.boards.item_tags(3), ["loop:blocked"])
@@ -1232,7 +1267,7 @@ class AzureSignIn(ARun, unittest.TestCase):
                     self.stopped("az isn't installed", command)
 
     def test_a_signed_out_az(self):
-        (self.state / "signed-out").write_text("")
+        (self.state / "signed-out").write_text("", encoding="utf-8")
         line = self.stopped("run az login")
         self.assertNotIn("detail-that-must-not-be-logged", line)
 
@@ -1397,7 +1432,7 @@ class AzureSecrets(ARun, unittest.TestCase):
 
     def test_the_token_never_shows_in_the_loops_files_or_an_agents_input(self):
         token = jwt({"upn": "pat@fabrikam.example", "sentinel": "T020-SENTINEL-TOKEN"})
-        (self.state / "token").write_text(token)
+        (self.state / "token").write_text(token, encoding="utf-8")
         with mock.patch.dict(os.environ, {"AZURE_DEVOPS_EXT_PAT": "T020-PLANTED-PAT"}):
             self.go()
         self.assertEqual(len(self.fake.named("create_pull_request")), 1)
@@ -1410,7 +1445,7 @@ class AzureSecrets(ARun, unittest.TestCase):
                     for secret in (token, token.split(".")[1], "T020-PLANTED-PAT"):
                         self.assertNotIn(secret, text, path)
         self.assertGreater(seen, 10)
-        self.assertNotIn("AZURE_DEVOPS_EXT_PAT", json.loads((self.agent_state / "build-env").read_text()))
+        self.assertNotIn("AZURE_DEVOPS_EXT_PAT", json.loads((self.agent_state / "build-env").read_text(encoding="utf-8")))
 
     def test_the_pat_variable_is_a_secret_name(self):
         import names
@@ -1447,7 +1482,7 @@ class NeverCompletes(ARun, unittest.TestCase):
         shutil.copy(Path(loop.ROOT) / "skills" / "review-pr" / "SKILL.md", self.harness / "skills" / "review-pr")
         (self.harness / "company").mkdir()
         (self.harness / "company" / "DATA.md").write_text(
-            "| Source | Cleared for this tool |\n|---|---|\n| Azure DevOps: fabrikam-example/Fabrikam Fiber | yes |\n")
+            "| Source | Cleared for this tool |\n|---|---|\n| Azure DevOps: fabrikam-example/Fabrikam Fiber | yes |\n", encoding="utf-8")
         self.boards.add(4, "Four", tags=["loop-ready"])
         codes = {}
         for argv in (["run", "--once"], ["run-one", "--issue", "4"], ["review", "--once"],

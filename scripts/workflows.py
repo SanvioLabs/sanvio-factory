@@ -1,30 +1,72 @@
 #!/usr/bin/env python3
-"""List the workflows in workflows/, and show one that may run in a given mode.
+"""List the workflows in workflows/, show one that may run in a given mode, and start the runs that are due.
 
-    python3 scripts/workflows.py list [--dir D]
+    python3 scripts/workflows.py list [--dir D] [--facet NAME=VALUE ...]
     python3 scripts/workflows.py show <name> [--dir D] [--as chat|loop|schedule]
+    python3 scripts/workflows.py chain <name> [--dir D]
+    python3 scripts/workflows.py due [--dir D] [--dry-run]
 
-`list` prints one tab-separated line per D/*/workflow.json: name, owner, status
-and runs. `show` prints the workflow's manifest as JSON, with its paths
+`list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
+runs and its facets, as name=value pairs joined by commas (empty when it has
+none). Each `--facet NAME=VALUE` keeps only the workflows with that value, so
+repeating it keeps those that match every pair. It reads the facets file, D's
+own facets.json or else the factory's workflows/facets.json, and exits 1 with
+one line on stderr when the file can't be used, an argument has no `=`, or it
+names a facet or a value the file doesn't declare. Without `--facet`, `list`
+never reads the facets file. `show` prints the workflow's manifest as JSON, with its paths
 relative to the harness root, or exits 1 with the reason on stderr when the
 workflow isn't there or may not run that way: the mode isn't in its `runs`, it's
 `retired`, or it's run `--as schedule` and its `restricted_data` isn't `none`.
 It also exits 1 when the manifest has a `source` (where the workflow was
 installed from, which the workflow-updates skill reads) that isn't sound: an
 https:// repo with no credentials in it, a branch `ref`, a `path` inside the
-repo and a full 40-character `commit`. The run-workflow skill runs `show` before anything else. Neither command writes
-a file. Standard library only, Python 3.9+.
+repo and a full 40-character `commit`. The run-workflow skill runs `show` before anything else.
+
+`chain` prints the chain through the workflow, one tab-separated line per step:
+name, owner, approves and runs. The steps are every workflow in D whose `next`
+leads to it, the workflow itself, and every workflow its `next` leads to, in
+the order the work passes, ties by name, and the steps that order can't place,
+a loop and what follows it, last by name.
+A `next` name that isn't a workflow in D is left out, and the check names it.
+`chain` exits 1 as `show` does when there's no workflow by that name.
+
+`due` is for one cron or launchd entry. It starts one run for each entry of a
+workflow's `triggers` that's due, one at a time, and prints a line for each. A
+`schedule` is due when its most recent time, in this machine's local time, is
+after it last fired; the first `due` to see one records now and starts nothing.
+An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
+earlier run took that file, by name, size and modified time; one run takes every
+such file. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
+`-p "/run-workflow <name> --as schedule"` from the harness root, stopped after
+30 minutes, its output discarded. It counts as a run only if it leaves a new
+record in local-data/workflow-runs/, as run-workflow's last step does: an agent
+that was refused a tool exits 0 too. A run that fails isn't tried again. While one
+is in progress for a workflow, `due` starts no other for it and says so. It
+skips a workflow whose manifest check_workflow.py refuses, or whose state it
+can't read, with a line on stderr, and still exits 0. It exits 1 when an agent
+couldn't start, an inbox couldn't be listed, or a lock or state file couldn't be
+opened or written. `--dry-run` prints what it would start.
+
+Only `due` writes files: each workflow's lock and what its triggers last fired
+for, in local-data/workflow-triggers/. Standard library and
+scripts/check_workflow.py only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TRIGGER_STATE = ROOT / "local-data" / "workflow-triggers"
+RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafting agent gets
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
@@ -39,6 +81,54 @@ def read_manifest(path):
     if not isinstance(manifest, dict):
         return None, "{} isn't a JSON object".format(path)
     return manifest, None
+
+
+def facets_file(folder):
+    """The facets file for the workflows in folder: its own facets.json, else the factory's."""
+    own = Path(folder) / "facets.json"
+    return own if own.is_file() else ROOT / "workflows" / "facets.json"
+
+
+def read_facets(path):
+    """(facets, None), or (None, why the facets file can't be used), in one line.
+
+    facets maps each facet's name to {"description", "required", "values": {value: description}}. A missing
+    required means optional."""
+    try:
+        facets = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        return None, "{} can't be read: {}".format(path, err)
+    if not isinstance(facets, dict):
+        return None, "{} isn't a JSON object".format(path)
+    if not facets:
+        return None, "{} declares no facets".format(path)
+    for name, facet in facets.items():
+        if not name.strip():
+            return None, "{} has a facet with no name".format(path)
+        if not isinstance(facet, dict):
+            return None, '{}: facet "{}" isn\'t an object'.format(path, name)
+        description = facet.get("description")
+        if not isinstance(description, str) or not description.strip():
+            return None, '{}: facet "{}" has no description'.format(path, name)
+        if "required" in facet and not isinstance(facet["required"], bool):
+            return None, '{}: facet "{}" has a required that isn\'t true or false'.format(path, name)
+        values = facet.get("values")
+        if not isinstance(values, dict) or not values:
+            return None, '{}: facet "{}" has no values'.format(path, name)
+        for value, said in values.items():
+            if not value.strip():
+                return None, '{}: facet "{}" has a value with no name'.format(path, name)
+            if not isinstance(said, str) or not said.strip():
+                return None, '{}: value "{}" of facet "{}" has no description'.format(path, value, name)
+    return facets, None
+
+
+def facets_of(manifest):
+    """The manifest's facets as {name: value}, keeping only string values, in the manifest's order."""
+    facets = manifest.get("facets")
+    if not isinstance(facets, dict):
+        return {}
+    return {name: value for name, value in facets.items() if isinstance(value, str)}
 
 
 def source_problem(manifest):
@@ -74,6 +164,84 @@ def runs_of(manifest):
     return [r for r in runs if isinstance(r, str)] if isinstance(runs, list) else []
 
 
+def bad_name(name):
+    """True when name can't be one workflow folder's name in a folder of workflows: not a string, empty, ".", or
+    holding /, \\, .. or :, so joining it to the folder could reach anywhere else (on Windows, C:x is a path on
+    drive C)."""
+    return (not isinstance(name, str) or name in ("", ".") or "/" in name or "\\" in name or ".." in name
+            or ":" in name)
+
+
+def next_of(manifest):
+    """The names in the manifest's `next`, each once, in its order: empty when it has none, and None when it isn't
+    a list of one or more workflow names. check_workflow.py names a None, and a chain is never walked through
+    it."""
+    if "next" not in manifest:
+        return []
+    names = manifest["next"]
+    if not isinstance(names, list) or not names or any(bad_name(name) for name in names):
+        return None
+    return [name for number, name in enumerate(names) if name not in names[:number]]
+
+
+def categories(value):
+    """restricted_data as a set of categories: split on commas, spaces stripped, none the empty set. Only an
+    exact match is the same category. None when it isn't a string, so each caller says what a missing one means."""
+    if not isinstance(value, str):
+        return None
+    return {part.strip() for part in value.split(",") if part.strip() and part.strip() != "none"}
+
+
+def sibling(where, name):
+    """(manifest, None) for the workflow named name in the folder where, or (None, why there isn't one)."""
+    if bad_name(name):
+        return None, "{} isn't a workflow's name".format(name)
+    path = Path(where) / name / "workflow.json"
+    if not path.is_file():
+        return None, "no workflow named {} in {}".format(name, where)
+    return read_manifest(path)
+
+
+def downstream(where, name, manifest):
+    """Walk the chain down from the workflow name, whose manifest is given, through the `next` of each workflow
+    beside it in where. Returns (manifests, steps, missing, retired, loops):
+
+    manifests maps each name reached to its manifest, or None when it isn't a workflow that can be read. steps
+    are the (sender, receiver) pairs where the receiver is a workflow that isn't retired, a loop's closing step
+    included. missing and retired are the paths, lists of names from name, that end at a step that isn't a
+    workflow or is retired; the walk stops there. loops are the paths that loop back, each from the step it
+    returns to and ending on it again, each loop once. A step whose `next` has the wrong shape is walked no
+    further: its own check names it."""
+    manifests, steps, missing, retired, loops = {name: manifest}, [], [], [], []
+    done, seen = set(), set()
+
+    def visit(sender, path):
+        for receiver in next_of(manifests[sender] or {}) or []:
+            if receiver in path:
+                loop = path[path.index(receiver):]
+                start = loop.index(min(loop))
+                key = tuple(loop[start:] + loop[:start])
+                if key not in seen:
+                    seen.add(key)
+                    loops.append(loop + [receiver])
+                steps.append((sender, receiver))
+                continue
+            if receiver not in manifests:
+                manifests[receiver] = sibling(where, receiver)[0]
+            if manifests[receiver] is None:
+                missing.append(path + [receiver])
+            elif manifests[receiver].get("status") == "retired":
+                retired.append(path + [receiver])
+            else:
+                steps.append((sender, receiver))
+                if receiver not in done:
+                    visit(receiver, path + [receiver])
+        done.add(sender)
+
+    visit(name, [name])
+    return manifests, steps, missing, retired, loops
+
+
 def refusal(manifest, mode):
     """Why the workflow may not run in this mode, or None if it may."""
     if manifest.get("status") == "retired":
@@ -89,11 +257,48 @@ def refusal(manifest, mode):
 def from_root(folder, value):
     """A manifest path, resolved against the workflow folder and written relative to ROOT."""
     target = os.path.normpath(os.path.join(str(folder), value))
-    relative = Path(os.path.relpath(target, str(ROOT))).as_posix()
+    try:
+        relative = Path(os.path.relpath(target, str(ROOT))).as_posix()
+    except ValueError:
+        # On Windows a folder on another drive has no path relative to ROOT, so it is written in full.
+        relative = Path(target).as_posix()
     return relative + "/" if value.endswith("/") and not relative.endswith("/") else relative
 
 
-def list_workflows(where):
+def facet_filter(where, pairs):
+    """([(name, value), ...] to keep, None), or (None, why the pairs can't be used) once they're checked against
+    the facets file. Only the first = splits a pair, so a value may hold a space or an =."""
+    wanted = []
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep or not name:
+            return None, "--facet {} isn't NAME=VALUE".format(pair)
+        wanted.append((name, value))
+    facets, problem = read_facets(facets_file(where))
+    if problem:
+        return None, "--facet can't be used: {}".format(problem)
+    for name, value in wanted:
+        if name not in facets:
+            return None, '--facet: "{}" isn\'t a declared facet; the facets are {}'.format(name, ", ".join(facets))
+        allowed = facets[name]["values"]
+        if value not in allowed:
+            return None, '--facet: "{}" isn\'t a value of {}; its values are {}'.format(value, name, ", ".join(allowed))
+    return wanted, None
+
+
+def matches(manifest, wanted):
+    """True when the manifest's facets hold every wanted pair."""
+    facets = facets_of(manifest)
+    return all(facets.get(name) == value for name, value in wanted)
+
+
+def list_workflows(where, pairs=None):
+    wanted = []
+    if pairs:
+        wanted, problem = facet_filter(where, pairs)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
     manifests = sorted(p for p in where.glob("*/workflow.json") if p.is_file())
     if not manifests:
         print("no workflows in {}".format(where))
@@ -103,14 +308,17 @@ def list_workflows(where):
         if problem:
             print(problem, file=sys.stderr)
             continue
+        if not matches(manifest, wanted):
+            continue
+        facets = ",".join("{}={}".format(name, value) for name, value in facets_of(manifest).items())
         print("\t".join([str(manifest.get("name", path.parent.name)), str(manifest.get("owner", "")),
-                         str(manifest.get("status", "")), ",".join(runs_of(manifest))]))
+                         str(manifest.get("status", "")), ",".join(runs_of(manifest)), facets]))
     return 0
 
 
 def show(where, name, mode):
     path = where / name / "workflow.json"
-    if name in ("", ".") or "/" in name or "\\" in name or ".." in name or not path.is_file():
+    if bad_name(name) or not path.is_file():
         print("no workflow named {} in {}".format(name, where), file=sys.stderr)
         return 1
     manifest, problem = read_manifest(path)
@@ -132,19 +340,290 @@ def show(where, name, mode):
     return 0
 
 
+def reach(start, edges):
+    """Every name reached from start over edges ({name: [names]}), start left out unless a loop returns to it."""
+    reached, waiting = set(), list(edges.get(start, []))
+    while waiting:
+        name = waiting.pop()
+        if name not in reached:
+            reached.add(name)
+            waiting.extend(edges.get(name, []))
+    return reached
+
+
+def in_order(names, edges):
+    """names in the order the work passes along edges, ties by name, and any it can't place (a loop and what
+    follows it) last by name."""
+    into = {name: 0 for name in names}
+    for name in names:
+        for receiver in edges.get(name, []):
+            if receiver in into:
+                into[receiver] += 1
+    order, ready = [], sorted(name for name in names if into[name] == 0)
+    while ready:
+        name = ready.pop(0)
+        order.append(name)
+        for receiver in edges.get(name, []):
+            if receiver in into:
+                into[receiver] -= 1
+                if into[receiver] == 0:
+                    ready = sorted(ready + [receiver])
+    return order + sorted(name for name in names if name not in order)
+
+
+def chain(where, name):
+    """Print the chain through the workflow name: what leads to it, it, and what it leads to."""
+    if bad_name(name) or not (where / name / "workflow.json").is_file():
+        print("no workflow named {} in {}".format(name, where), file=sys.stderr)
+        return 1
+    manifests = {}
+    for path in sorted(p for p in where.glob("*/workflow.json") if p.is_file()):
+        manifest, problem = read_manifest(path)
+        if problem:
+            if path.parent.name == name:
+                print(problem, file=sys.stderr)
+                return 1
+            continue  # a workflow that can't be read is on no chain this can show; its check names it
+        manifests[path.parent.name] = manifest
+    edges = {sender: [r for r in next_of(manifest) or [] if r in manifests]
+             for sender, manifest in manifests.items()}
+    back = {receiver: [] for receiver in manifests}
+    for sender, receivers in edges.items():
+        for receiver in receivers:
+            back[receiver].append(sender)
+    for step in in_order(reach(name, back) | {name} | reach(name, edges), edges):
+        manifest = manifests[step]
+        print("\t".join([step, str(manifest.get("owner", "")), str(manifest.get("approves", "")),
+                         ",".join(runs_of(manifest))]))
+    return 0
+
+
+class InProgress(Exception):
+    """A live process holds the workflow's lock."""
+
+
+def lock_file(path):
+    """The open file at path, locked for this process until it's closed, or InProgress, at once, while another
+    process holds it. The OS lets the lock go when its process ends, however it ends, so there's no pid to read
+    and nothing stale to clear; the file itself stays. As FileLock in scripts/loop.py, which an install of the
+    workflows alone doesn't have."""
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        fcntl = None
+        import msvcrt
+    handle = open(path, "a", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            handle.seek(0)  # the lock covers one byte from here
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):  # held: flock raises the first, msvcrt the second
+        handle.close()
+        raise InProgress()
+    except OSError:
+        handle.close()
+        raise
+    return handle
+
+
+def latest_time(schedule, now):
+    """The schedule's most recent time at or before now, for one of the forms check_workflow.py allows."""
+    days, clock = schedule.split(" ")
+    hour, minute = clock.split(":")
+    if days == "hourly":
+        latest = now.replace(minute=int(minute), second=0, microsecond=0)
+        return latest if latest <= now else latest - timedelta(hours=1)
+    on = {"daily": WEEK, "weekdays": WEEK[:5]}.get(days) or days.split(",")
+    # Seven days back, not six: on a Monday before its time, a mon schedule's latest is last Monday's.
+    times = (datetime.combine(now.date() - timedelta(days=back), time(int(hour), int(minute))) for back in range(8))
+    return next(at for at in times if at <= now and WEEK[at.weekday()] in on)
+
+
+def new_files(inputs, glob, taken):
+    """The files in the inputs folder that match the glob and aren't in taken, as a set of (name, size, modified
+    time in nanoseconds). As in a shell, case counts, and a dot-file matches only a glob that starts with a dot."""
+    found = set()
+    for path in inputs.iterdir():
+        if not fnmatch.fnmatchcase(path.name, glob) or (path.name.startswith(".") and not glob.startswith(".")):
+            continue
+        try:
+            if path.is_file():
+                stat = path.stat()
+                found.add((path.name, stat.st_size, stat.st_mtime_ns))
+        except FileNotFoundError:
+            pass  # gone since the folder was listed
+    return found - taken
+
+
+def read_state(path):
+    """(state, None), or (None, why it can't be used). state is {"fired": {trigger: when it last fired}, "taken":
+    {(name, size, modified time)}}, empty only when there's no file: reading a bad one as empty would run every
+    old input again."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"fired": {}, "taken": set()}, None
+    except (OSError, ValueError) as err:
+        return None, "{} can't be read: {}".format(path, err)
+    try:
+        fired = {trigger: datetime.fromisoformat(when) for trigger, when in data["fired"].items()}
+        taken = {(name, size, modified) for name, size, modified in data["taken"]}
+        sound = (isinstance(data["taken"], list) and all(when.tzinfo is None for when in fired.values())
+                 and all(isinstance(name, str) and isinstance(size, int) and isinstance(modified, int)
+                         for name, size, modified in taken))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        sound = False
+    if not sound:
+        return None, "{} isn't a record of what its triggers last fired for".format(path)
+    return {"fired": fired, "taken": taken}, None
+
+
+def save_state(path, state):
+    """Replace the workflow's state in one step, so a reader never sees half a file. Only under its lock."""
+    data = {"fired": {trigger: when.isoformat() for trigger, when in state["fired"].items()},
+            "taken": sorted(state["taken"])}
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def say(text, out=None):
+    """Print text as one line, at once: a cron log is read while a later run is still going."""
+    print(" ".join(text.split()), file=out or sys.stdout, flush=True)
+
+
+def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
+    """Start one run for each due trigger of each workflow in where, one at a time, and return the exit code.
+    agent is the command that takes -p and a prompt, and clock() gives the local time, with no time zone. One
+    workflow's problem never stops the next."""
+    import check_workflow  # here, because check_workflow.py imports this file
+    ok = True
+    for path in sorted(p for p in where.glob("*/workflow.json") if p.is_file()):
+        folder = path.parent
+        try:
+            manifest, problem = read_manifest(path)
+            problems = [problem] if problem else check_workflow.check_manifest(folder, manifest)
+            if problems:
+                say("skipped {}: {}".format(folder.name, "; ".join(problems)), sys.stderr)
+            elif manifest.get("triggers"):
+                ok = due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run) and ok
+        except InProgress:
+            say("{}: a run is in progress, so nothing was started".format(folder.name))
+        except OSError as err:
+            say("stopped at {}: {}".format(folder.name, err), sys.stderr)
+            ok = False
+    return 0 if ok else 1
+
+
+def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
+    """due for one workflow, holding its lock throughout: False when an agent couldn't be started. The state is
+    read only under the lock, so what another `due` has just fired isn't fired again."""
+    name = folder.name
+    lock, state_path = state_folder / (name + ".lock"), state_folder / (name + ".json")
+    if not dry_run:
+        state_folder.mkdir(parents=True, exist_ok=True)
+    handle = None if dry_run and not lock.exists() else lock_file(lock)  # a dry run creates no lock
+    try:
+        state, problem = read_state(state_path)
+        if problem:
+            say("skipped {}: {}".format(name, problem), sys.stderr)
+            return True
+        now, ok = clock(), True  # recorded as the firing's time, so a time that passes during a run still fires
+        for trigger in manifest["triggers"]:
+            (kind, value), = trigger.items()
+            label = "{} {}".format(kind, value)
+            files, how = set(), None
+            if kind == "inbox":
+                # Listed before the run starts, so a file that lands during it is still new to the next one.
+                files = new_files(folder / manifest["inputs"], value, state["taken"])
+                if not files:
+                    continue
+            elif label in state["fired"] and latest_time(value, now) <= state["fired"][label]:
+                continue
+            if kind == "inbox" or label in state["fired"]:  # else a schedule's first sighting, only recorded
+                if dry_run:
+                    say("would start {}: {}".format(name, label))
+                else:
+                    try:
+                        how = run_agent(agent, name, timeout, state_folder.with_name("workflow-runs"))
+                    except OSError as err:
+                        say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
+                            name, label, err), sys.stderr)
+                        ok = False
+                        continue
+            state["fired"][label] = now
+            state["taken"] |= files
+            try:
+                if not dry_run:
+                    save_state(state_path, state)
+            finally:
+                if how:
+                    say("started {}: {}: {}".format(name, label, how))
+        return ok
+    finally:
+        if handle is not None:
+            handle.close()
+
+
+def run_agent(agent, name, timeout, records):
+    """Run the workflow as run-workflow does on a schedule, and return how it ended: a run that left no new line
+    in its records failed, whatever the agent's exit code. OSError when the agent can't be started. What it
+    prints is discarded: it could put an input's text in cron's log."""
+    before = recorded(records, name)
+    try:
+        done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule".format(name)], cwd=str(ROOT),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
+    if done.returncode:
+        return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
+    if not recorded(records, name) - before:
+        return ("FAILED, the agent exited 0 but recorded no run, most often because it was refused a tool it needs, "
+                "and this run is not tried again. To see why, run it by hand: "
+                "claude -p \"/run-workflow {} --as schedule\"".format(name))
+    return "the agent exited 0 and recorded the run"
+
+
+def recorded(records, name):
+    """The lines workflow_runs.py has recorded for the workflow, as a set of bytes, empty when there's no file."""
+    try:
+        return set((records / (name + ".jsonl")).read_bytes().splitlines())
+    except FileNotFoundError:
+        return set()
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(description="List the workflows, or show one that may run in a given mode.")
+    parser = argparse.ArgumentParser(description="List the workflows, show one that may run in a given mode, or "
+                                                 "start the runs that are due.")
     commands = parser.add_subparsers(dest="command", required=True)
-    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs")
+    listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets")
     listing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    listing.add_argument("--facet", action="append", default=[], metavar="NAME=VALUE",
+                         help="only the workflows with this facet value; repeat it to match every pair")
     showing = commands.add_parser("show", help="print a workflow's manifest, or why it may not run")
     showing.add_argument("name")
     showing.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
     showing.add_argument("--as", dest="mode", choices=MODES, default="chat", help="how it was started")
+    chaining = commands.add_parser("chain", help="the chain through a workflow: name, owner, approves, runs")
+    chaining.add_argument("name")
+    chaining.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    starting = commands.add_parser("due", help="start every run a workflow's triggers make due, from cron or launchd")
+    starting.add_argument("--dir", default=str(ROOT / "workflows"),
+                          help="the folder of workflows; the agent it starts always looks in workflows/, so use "
+                               "another folder only with --dry-run")
+    starting.add_argument("--dry-run", action="store_true", help="print what would start, and start and record nothing")
     args = parser.parse_args(argv)
     where = Path(args.dir).resolve()
+    if args.command == "due":
+        return due(where, TRIGGER_STATE, [os.environ.get("SANVIO_WORKFLOW_AGENT", "claude")], datetime.now,
+                   dry_run=args.dry_run)
     if args.command == "list":
-        return list_workflows(where)
+        return list_workflows(where, args.facet)
+    if args.command == "chain":
+        return chain(where, args.name)
     return show(where, args.name, args.mode)
 
 

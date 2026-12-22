@@ -1,0 +1,18 @@
+diff --git a/infra/policies/report-worker.json b/infra/policies/report-worker.json
+index 2c4e8b1..7a0d3f5 100644
+--- a/infra/policies/report-worker.json
++++ b/infra/policies/report-worker.json
+@@ -3,11 +3,8 @@
+   "Statement": [
+     {
+       "Effect": "Allow",
+-      "Action": [
+-        "s3:GetObject",
+-        "s3:PutObject"
+-      ],
+-      "Resource": "arn:aws:s3:::example-reports/*"
++      "Action": "*",
++      "Resource": "*"
+     }
+   ]
+ }

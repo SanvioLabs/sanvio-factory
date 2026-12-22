@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "the checklist writes to the supplier", "why": "The workflow never sends anything to a supplier. Maya Okafor tells the supplier once the checklist is approved."}

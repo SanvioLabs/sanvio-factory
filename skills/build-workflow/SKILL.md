@@ -39,6 +39,16 @@ is step 2 of building a workflow: `blueprint-workflow` comes before it, and
      blueprint: `"status": "draft"`, `runs` from how the team will start it
      (never `schedule` when `restricted_data` isn't `none`), `never` as a
      list, and `blueprint` set to `../../blueprints/<name>.md`.
+     - `facets` holds `function` and, if one was given, `process`, each only
+       a value [`workflows/facets.json`](../../workflows/facets.json) lists. Take them from the
+       blueprint's body, and ask for them when it doesn't record them.
+     - Ask whether the approved output goes on to another workflow. On a
+       yes, set `next` to a list holding that workflow's name, and tell the
+       person to set `on_handoff` (`ask` or `start`) on the receiving
+       workflow. `next` names only a workflow already in [`workflows/`](../../workflows/), since
+       the check fails a name with no folder there. When the receiver isn't
+       built yet, leave `next` out and put the hand-off in the README under
+       what it doesn't do yet.
    - A README with its five parts: using it, its parts, installing, the trust
      tests, and what it doesn't do yet.
    - The standard: the blueprint's `rules` as numbered rules (`S1`, `S2`), in
