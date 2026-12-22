@@ -1883,13 +1883,14 @@ the log.
 ### Off your laptop
 
 The loop is one script, so it runs wherever `python3`, `git`, `gh` and your
-agent's CLI do. There are three places, and the script is the same in each:
+agent's CLI do. There are four places, and the script is the same in each:
 
 | Where | Needs | Costs |
 |---|---|---|
 | Your own machine, in tmux | Your laptop awake and online, `gh` signed in, your agent signed in | Nothing extra. It stops when the lid closes |
 | An always-on machine (a VM) beside the repo | A clone, `python3`, `git`, `gh` and the agent CLI signed in as you, and `loop.py run` in tmux | A machine that's billed whether or not there's work, and someone to patch it |
 | GitHub Actions | The workflow in [`examples/ci/loop.yml`](examples/ci/loop.yml), an API key as a repository secret, and the agent CLI installed on the runner each run | Runner minutes for as long as a pass iterates, and the agent's usage on the key |
+| A container | Docker on any machine, the image [`container/`](container/) builds, and the sign-ins as environment variables: a fine-grained GitHub token or an Azure DevOps service principal, and the agent's key or token. [`container/README.md`](container/README.md) says how | The machine it runs on while it runs, and the agent's usage. Started for one issue, it exits when the issue does, so a scheduler or a pipeline pays only for the work |
 
 Setting up the VM is yours: nothing here goes beyond naming it. Actions is the
 one this repo ships an example for: it runs `python3 scripts/loop.py run --once`
@@ -1967,7 +1968,8 @@ sign-ins, your other projects. Before the loop takes real work, set these:
   personal access token for the one repo the loop works on rather than your
   full login. Give it these repository permissions: Contents read and write,
   Pull requests read and write, Issues read and write, Commit statuses read,
-  Checks read, and Metadata read. Contents write is needed only where the loop
+  and Metadata read. A fine-grained token has no Checks permission: only a
+  GitHub App can be given one. Contents write is needed only where the loop
   pushes branches or `auto_merge` is on.
 - **Nothing you'd mind it reading.** Keep production cloud credentials and
   customer data out of the login the loop runs as: run it as a separate user,
@@ -1994,6 +1996,8 @@ apply to a caller project, which needs `network_allow` set and can't run in the
 container. Its README's *What the container
 doesn't stop* says what's still in reach: the two sign-ins, the workspace and
 the network. CI's `dev container on linux` job builds and starts it on Ubuntu for every pull request and push to main, runs `check_setup.py` and two test files inside it, and fails if git there sees a tracked file as changed.
+
+The dev container is for working on the factory by hand, in VS Code or a shell. For the loop with no one at a keyboard, on a server, a scheduler or a pipeline, use the container in [`container/`](container/) instead: it clones the factory and your projects itself, signs in from environment variables, and watches for issues, works one pass, or works one issue and exits. [`container/README.md`](container/README.md) has how, and the same *What the container doesn't stop*. CI's `container on linux` job builds its image and runs its tests inside it.
 
 #### Off your machine
 

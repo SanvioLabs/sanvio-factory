@@ -147,6 +147,31 @@ jobs:
       - name: Tests inside it
         run: devcontainer exec --workspace-folder . python3 -m unittest tests.test_line_endings tests.test_agent_hooks
 
+  # The factory's container (container/, SPEC-016): the image builds on Linux, an
+  # empty start exits 1, and the start script's tests pass inside it.
+  container:
+    name: container on linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build -t sanvio-factory container
+      - name: With no settings it exits 1
+        shell: bash
+        run: |
+          code=0
+          docker run --rm sanvio-factory || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the container exited $code with no settings, not 1"
+            exit 1
+          fi
+      - name: The container tests inside it
+        # The checkout read-only, as the image's own user, with its Python and git.
+        run: docker run --rm -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 sanvio-factory -m unittest tests.test_container
+
   # The TypeScript example on the lowest Node it supports. The last step runs its
   # Python test here, where Node is new enough that the test can't skip.
   typescript:
