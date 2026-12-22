@@ -52,6 +52,22 @@ Files: [`scripts/workflows.py`](scripts/workflows.py), [`tests/test_workflows_sc
 
 **Do:** if a script of yours reads `list`'s last column as the facets, read the fifth instead. If you install this version of `supplier-setup` where `due` is scheduled, each review `supplier-terms` hands on starts a run unattended, so answer no when the hand-off asks whether to run it now.
 
+## 2026-12-21: Local stage times for one project and window
+
+`python3 scripts/dashboard_data.py --json --local-timings` prints stage and
+VALIDATE-part times (runs, total, median and 90th percentile in minutes) and
+repeated rounds by cause (tests failed, review FIX, unknown) from local run
+history alone, with no GitHub call or cache write. `--history-project NAME`
+reads one project's history instead of the factory's, and `--until` closes the
+window, so two runs compare a before and an after. Without `--local-timings`
+the output is unchanged, and `--until` and `--history-project` are refused.
+
+**Needs:** 2026-11-29: VALIDATE's time is split into its parts; 2026-11-29: Stage times come from each run's history line; 2026-11-28: The dashboard shows where issues waited
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-21: A CI check that reports a pull request's npm dependency changes
 
 [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) and [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) compare a pull
