@@ -42,15 +42,27 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-21: The dependency check reports workflow action and permission changes
+## 2026-12-22: The dependency check reports workflow action and permission changes
 
 [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) now also runs its comparison on a pull request that changes a GitHub Actions workflow and no npm file. [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) lists each action added, removed or moved to another reference, and reports one that isn't at a full 40-character commit SHA, one from an owner no workflow on the base used, and a `permissions:` block that grants more than the base's or was removed. Seven new rule IDs, all starting `ACTIONS-`, go in the same JSON report and comment, and none fails the build. The script has no YAML library, so a changed workflow written in a form it doesn't follow is reported as `ACTIONS-UNREADABLE`. A pinned SHA makes a build repeatable and says nothing about whether the action is safe. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the forms it refuses and what it can't tell you.
 
-**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-21: The npm dependency check reports new and changed install scripts
 
 Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), `CHANGELOG.md`.
 
 **Do:** nothing in the factory. In a project that already copied the check, copy both the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
+
+## 2026-12-21: The npm dependency check reports new and changed install scripts
+
+[`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean, and so is one that comes inside another package's archive. Each download is checked against the lockfile's hash, where it lists one. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`examples/ci/README.md`](examples/ci/README.md), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In each project that uses the check, copy the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*), and list the registries you approve in `.npm-dep-diff.json`, the public one included: `{"registry_mirrors": ["https://registry.npmjs.org"]}`. Until that's on the base branch, each package a pull request adds or bumps is reported as `unknown`.
 
 ## 2026-12-21: A test run stopped at test_timeout blocks the issue
 
