@@ -119,13 +119,15 @@ backticks, angle brackets, newlines and other control characters removed, cut
 to 200 characters. A package name can't add markup, a hidden comment or an
 `@mention` to it. A user name, a password or a query value in a URL is left out
 of the summary and the JSON. In an install script's text, `[login hidden]` or
-`[value hidden]` shows where, and nothing else in it is left out.
+`[value hidden]` shows where, and the JSON has the rest of it whole. Only the
+first value in a query is hidden there, since an unquoted `&` ends a shell
+command and what follows it can run.
 
 The summary has at most 50 lines, the most serious rules first. Packages that
-are `unknown` for the same reasons share a line. The ones this check never asked
-a registry for, such as those from a registry you haven't listed, come after
-everything else. It stays short enough for GitHub to accept as a comment, and
-says how many more findings the JSON holds.
+are `unknown` for the same reasons share a line. The ones from somewhere this
+check doesn't ask, such as a registry you haven't listed, come after every rule
+but `NPM-ADDED`, `NPM-REMOVED` and `NPM-VERSION`. It stays short enough for
+GitHub to accept as a comment, and says how many more findings the JSON holds.
 
 ## Set it up in a project
 
@@ -213,16 +215,18 @@ lockfile's `hasInstallScript` isn't used: it has no text, and the pull request
 can edit it.
 
 Each download is checked against the lockfile's `integrity` hash, the strongest
-one listed, as npm does. One that doesn't match is `unknown`. Where the lockfile
+one listed, as npm does. One that doesn't match is `unknown`, and so is one with
+two different hashes of that kind, since npm takes either. Where the lockfile
 lists no hash, npm takes what the registry sends, and so does this check.
 
 A package is `unknown` when its download is over 50 MB, it unpacks to over
 300 MB, its `package.json` is over 1 MB, one of its scripts is over 64 KB, or its
-archive doesn't have exactly one `package.json` of its own. So is one whose
-scripts would take the report past 8 MB of script text. All the packages in a
-pull request share 120 seconds. At that point the check stops waiting, and any
-not read are `unknown` too. The workflow stops the script at 300 seconds, and the
-whole report would go with it.
+archive doesn't have exactly one `package.json` of its own. The report holds at
+most 8 MB of script text, and a finding says when a script was left out for that.
+
+All the packages in a pull request share 120 seconds. At that point the check
+stops waiting, and any not read are `unknown` too. The workflow stops the script
+at 300 seconds, and the whole report would go with it.
 
 A package can carry others inside its own archive (`bundleDependencies`), and
 npm installs those from there, whatever URL the lockfile gives them. The check
@@ -330,8 +334,8 @@ An `NPM-INSTALL-SCRIPT` finding has four more fields:
 
 `status` is `new`, `changed` or `unknown`. `before` is `null` for a `new` script,
 and `script`, `before` and `after` are all `null` for an `unknown` one. When the
-new version was read and the one it replaces wasn't, the `unknown` finding's
-`detail` has the new version's scripts. The texts aren't cut, but a login in a URL
+new version was read and the one it replaces wasn't, each script the new one has
+gets an `unknown` finding of its own, with the text in `detail`. The texts aren't cut, but a login in a URL
 shows as `[login hidden]` and a query value as `[value hidden]`. The scripts are
 compared before that's done, so two texts that look the same can still be a
 change, and the finding says when that's all that differs.
