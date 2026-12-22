@@ -54,6 +54,46 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** nothing. If an issue blocks on this, run `test_command` by hand in its worktree to see how long it takes, then narrow `test_command` or raise `test_timeout` in `loop.json`, and put the issue back.
 
+## 2026-12-21: Local stage times for one project and window
+
+`python3 scripts/dashboard_data.py --json --local-timings` prints stage and
+VALIDATE-part times (runs, total, median and 90th percentile in minutes) and
+repeated rounds by cause (tests failed, review FIX, unknown) from local run
+history alone, with no GitHub call or cache write. `--history-project NAME`
+reads one project's history instead of the factory's, and `--until` closes the
+window, so two runs compare a before and an after. Without `--local-timings`
+the output is unchanged, and `--until` and `--history-project` are refused.
+
+**Needs:** 2026-11-29: VALIDATE's time is split into its parts; 2026-11-29: Stage times come from each run's history line; 2026-11-28: The dashboard shows where issues waited
+
+Files: [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) and [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) compare a pull
+request's `package.json`, `.npmrc` and lockfile (`npm-shrinkwrap.json` or
+`package-lock.json`, whichever npm would read) with the base's. The check lists
+each package added, removed or bumped, with the direct dependency behind each
+indirect one. It also lists OSV advisories the pull request introduced (`MAL-`
+ones included), packages whose source, registry or integrity hash changed,
+packages whose tarball isn't what their name says, dependencies the lockfile
+has no copy of, aliases, local links, git and tarball dependencies, registry setting changes,
+`overrides` changes, and `package.json` and lockfile changes that don't match. Each finding carries a fixed rule ID in a
+versioned JSON report, kept as an artifact, and a summary goes on the pull
+request as one comment. It runs nothing from the pull request and fetches
+nothing it names, and no finding fails the build.
+[`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the setup, approved mirrors,
+what the check can't tell you, and a table for the replay against recent pull
+requests.
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/README.md`](examples/ci/README.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/fixtures/npm_dep_diff/`](tests/fixtures/npm_dep_diff/), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. To use it in a project, copy the script and the workflow into it, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
+
 ## 2026-12-21: One command starts every due workflow run
 
 `python3 scripts/workflows.py due` starts one run for each due entry in a workflow's `triggers`, through `/run-workflow <name> --as schedule`, and prints a line saying what it started and how it ended. A run that left no record in `local-data/workflow-runs/` is reported as failed even when the agent exited 0, which is what an agent refused a tool does. A schedule is due once its time has passed since it last fired. The first `due` to see a schedule only records it, and a machine that was off for several times starts one run. An inbox glob is due when a matching file is one no earlier run took, so files already in the inbox are due the first time. It starts nothing for a workflow whose last triggered run is still going, and doesn't try a failed run again. `--dry-run` prints what would start. It keeps each workflow's last firings and the names of the files taken in `local-data/workflow-triggers/`, which git ignores. Nothing prunes them, and deleting a workflow's `.json` there makes every matching file still in its inbox due again.
