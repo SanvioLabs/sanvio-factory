@@ -192,7 +192,7 @@ class Waits(unittest.TestCase):
     def history(self, lines, project=None):
         folder = self.root / ".loop" / ("projects/" + project if project else "")
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "history.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+        (folder / "history.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
 
     def waits(self, **kwargs):
         return wait_times.waits(self.root, "2026-11-01", UTC, **kwargs)
@@ -274,7 +274,7 @@ class Waits(unittest.TestCase):
         self.prs.clear()
         self.assertEqual(self.waits()["issues"], first["issues"])
         self.assertEqual(len([c for c in self.calls if c[:2] == ["api", "graphql"]]), 1)
-        cache = (wait_times.names.state_dir(self.root) / wait_times.CACHE).read_text()
+        cache = (wait_times.names.state_dir(self.root) / wait_times.CACHE).read_text(encoding="utf-8")
         self.assertNotIn("reviewer", cache)
 
     def test_lines_that_ended_before_since_are_not_read(self):
@@ -287,7 +287,7 @@ class Waits(unittest.TestCase):
         folder.mkdir()
         (folder / "history.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
         self.assertEqual(self.waits()["issues"], [])
-        (folder / "history.jsonl").write_text("[" * 100_000 + "\n" + json.dumps(line()) + "\n")
+        (folder / "history.jsonl").write_text("[" * 100_000 + "\n" + json.dumps(line()) + "\n", encoding="utf-8")
         self.prs[("acme/factory", "loop/issue-7")] = [raw_pr()]
         self.assertEqual(len(self.waits()["issues"]), 1)
 

@@ -51,13 +51,13 @@ const BROKEN = `{not json`
 const FIXTURES: [string, string][] = [['a-live', A_LIVE], ['b-draft', B_DRAFT], ['broken', BROKEN], ['c-retired', C_RETIRED]]
 
 // hooks/fixtures/workflows/expected.tsv's lines: what scripts/workflows.py list prints for the fixtures,
-// name, owner, status and runs. It prints broken's problem on stderr instead.
+// name, owner, status, runs and facets, which the fixtures have none of. It prints broken's problem on stderr instead.
 const EXPECTED = [
-  'a-live\tAna Ruiz, kitchen lead\tlive\tchat,loop,schedule',
-  'supplier-terms\tMaya Okafor, operations lead\tdraft\tchat,loop',
-  'c-retired\tSam Lee, operations\tretired\tchat',
+  'a-live\tAna Ruiz, kitchen lead\tlive\tchat,loop,schedule\t',
+  'supplier-terms\tMaya Okafor, operations lead\tdraft\tchat,loop\t',
+  'c-retired\tSam Lee, operations\tretired\tchat\t',
 ]
-const tsv = (w: Workflow): string | null => ('reason' in w ? null : [w.name, w.owner, w.status, w.runs.join(',')].join('\t'))
+const tsv = (w: Workflow): string | null => ('reason' in w ? null : [w.name, w.owner, w.status, w.runs.join(','), ''].join('\t'))
 
 const fixtureFiles = () => new Map(FIXTURES.map(([folder, text]): [string, string] => [`${WF}/${folder}/workflow.json`, text]))
 const statusText = (title: string) => JSON.stringify({ running: false, tmux: null, queue: [{ number: 30, title }], issues: [] })

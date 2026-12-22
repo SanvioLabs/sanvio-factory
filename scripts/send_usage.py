@@ -162,7 +162,7 @@ def deliver(raw, key, store, detailed=False):
                 raise Refused("a detailed bundle needs the store's detailed_key, the key only the owner can use")
             argv += ["--server-side-encryption", "aws:kms", "--ssekms-key-id", store["detailed_key"]]
         try:
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT)
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT, encoding="utf-8")
         except (OSError, subprocess.TimeoutExpired) as err:
             raise Refused("the cloud CLI didn't run: {}".format(type(err).__name__))
         if result.returncode != 0:
@@ -271,7 +271,7 @@ def github_repo(clone):
     which can carry a token."""
     try:
         result = subprocess.run(["git", "-C", str(clone), "remote", "get-url", "origin"], capture_output=True,
-                                text=True, timeout=10)
+                                text=True, timeout=10, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     found = GITHUB_RE.search(result.stdout.strip()) if result.returncode == 0 else None
@@ -358,7 +358,7 @@ def claude_login():
     if not found:
         return None
     try:
-        result = subprocess.run([found, "auth", "status", "--json"], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([found, "auth", "status", "--json"], capture_output=True, text=True, timeout=30, encoding="utf-8")
         status = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None

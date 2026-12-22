@@ -83,7 +83,7 @@ def pane_rows():
                            "delete it. Delete it once no run is going".format(OUT_TEST.relative_to(ROOT)))
     try:
         done = subprocess.run(command, cwd=MODS, capture_output=True, text=True, timeout=TIMEOUT,
-                              env=dict(os.environ, TZ="UTC"))
+                              env=dict(os.environ, TZ="UTC"), encoding="utf-8")
     finally:
         OUT_TEST.unlink(missing_ok=True)
     output = done.stdout + "\n" + done.stderr
@@ -194,13 +194,13 @@ def drawn():
 def main():
     try:
         picture, plain = drawn()
-        readme = README.read_text()
+        readme = README.read_text(encoding="utf-8")
         details(readme)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
         print("draw_dashboard: {}".format(e), file=sys.stderr)
         return 1
-    SVG.write_text(picture)
-    README.write_text(DETAILS.sub(lambda m: m.group(1) + plain + m.group(3), readme, count=1))
+    SVG.write_text(picture, encoding="utf-8")
+    README.write_text(DETAILS.sub(lambda m: m.group(1) + plain + m.group(3), readme, count=1), encoding="utf-8")
     print("Wrote {} and the text in {}".format(SVG.relative_to(ROOT), README.relative_to(ROOT)))
     return 0
 

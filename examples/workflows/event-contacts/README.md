@@ -1,6 +1,6 @@
 # Event contacts
 
-A worked workflow, built by following [`skills/build-workflow/`](../../../skills/build-workflow/) against the
+A worked workflow, built by following the `build-workflow` skill against the
 blueprint in [`examples/blueprints/event-contacts.md`](../../blueprints/event-contacts.md). Someone at an event takes
 a photo of a badge or a business card and sends it to the assistant in a
 direct message. The agent reads only the printed text and drafts a contact

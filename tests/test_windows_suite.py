@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest tests.test_windows_suite"""
+import io
 import sys
 import tempfile
 import unittest
@@ -69,9 +70,9 @@ class Pieces(unittest.TestCase):
     def test_a_small_module_runs_whole_and_a_large_one_by_class_each_class_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             tests = Path(tmp)
-            (tests / "test_small.py").write_text("class A(object):\n    pass\n")
+            (tests / "test_small.py").write_text("class A(object):\n    pass\n", encoding="utf-8")
             many = "".join("class T{}(object):\n    pass\n".format(n) for n in range(windows_suite.SPLIT_OVER + 5))
-            (tests / "test_big.py").write_text(many)
+            (tests / "test_big.py").write_text(many, encoding="utf-8")
             got = windows_suite.pieces(tests)
         names = [name for name, _ in got]
         self.assertIn("test_small", names)
@@ -80,6 +81,32 @@ class Pieces(unittest.TestCase):
         self.assertEqual(sorted(keys), sorted("test_big.T{}.".format(n) for n in range(windows_suite.SPLIT_OVER + 5)))
         self.assertEqual(dict(got)["test_small"], ["-p", "test_small.py"])
 
+
+    def test_a_class_past_tests_per_piece_runs_in_pieces_of_its_own_each_test_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            count = windows_suite.TESTS_PER_PIECE * 2 + 1
+            body = "".join("    def test_{}(self):\n        pass\n".format(n) for n in range(count))
+            small = "".join("class T{}(unittest.TestCase):\n    def test_x(self):\n        pass\n".format(n)
+                            for n in range(windows_suite.SPLIT_OVER))
+            mixin = "class Mixed(Base, unittest.TestCase):\n" + body
+            (tests / "test_big.py").write_text("import unittest\nclass Huge(unittest.TestCase):\n" + body + small
+                                               + mixin, encoding="utf-8")
+            got = dict(windows_suite.pieces(tests))
+        own = [name for name in got if name.startswith("test_big[Huge ")]
+        self.assertEqual(own, ["test_big[Huge 1/3]", "test_big[Huge 2/3]", "test_big[Huge 3/3]"])
+        keys = [arg for name in own for arg in got[name] if arg.startswith("*.")]
+        self.assertEqual(sorted(keys), sorted("*.Huge.test_{}".format(n) for n in range(count)))
+        sharded = [arg for name, args in got.items() if name not in own for arg in args]
+        self.assertNotIn("test_big.Huge.", sharded)
+        self.assertIn("test_big.Mixed.", sharded)  # a class that may inherit tests keeps running whole
+
+    def test_a_name_pattern_with_a_star_selects_that_test_alone(self):
+        loader = unittest.TestLoader()
+        loader.testNamePatterns = ["*.Case.test_a"]
+        case = type("Case", (unittest.TestCase,), {"test_a": lambda self: None, "test_a_b": lambda self: None,
+                                                    "__module__": "m"})
+        self.assertEqual(loader.getTestCaseNames(case), ["test_a"])
 
 class Summary(unittest.TestCase):
     def test_a_timeout_names_where_it_hung_and_causes_are_grouped_most_first(self):
@@ -101,6 +128,17 @@ class Summary(unittest.TestCase):
         text, bad = windows_suite.summary([("test_x", 0, windows_suite.read("t (m.C.t) ... ok\n\nRan 1 test in 0s\n"))])
         self.assertFalse(bad)
         self.assertIn("| test_x | passed |", text)
+
+
+class Emit(unittest.TestCase):
+    def test_the_summary_is_written_as_utf8_on_a_console_that_cant_encode_it(self):
+        # Windows' console is cp1252, which has no arrow: on 2026-12-17 printing a cause with one raised
+        # UnicodeEncodeError after every piece had run, and the run's summary came out empty.
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp1252")
+        console.write("before ")
+        windows_suite.emit("cause: a \u2192 b", console)
+        self.assertEqual(raw.getvalue().decode("utf-8"), "before cause: a \u2192 b\n")
 
 
 if __name__ == "__main__":

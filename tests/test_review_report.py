@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import review_report  # noqa: E402 (the import needs scripts/ on the path first)
 
 SCHEMA_PATH = ROOT / "skills" / "review-pr" / "report.schema.json"
-SCHEMA = json.loads(SCHEMA_PATH.read_text())
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 FINDING = {"file": "src/app.py", "line": 12, "severity": "blocks", "rule": "AGENTS.md: Rules",
            "summary": "Catches every exception and drops it."}
 
@@ -137,21 +137,21 @@ class Main(unittest.TestCase):
             (ws / "harness" / "scripts").mkdir(parents=True)
             (ws / "harness" / "skills" / "review-pr").mkdir(parents=True)
             (ws / "harness" / "scripts" / "review_report.py").write_text(
-                (ROOT / "scripts" / "review_report.py").read_text())
-            (ws / "harness" / "skills" / "review-pr" / "report.schema.json").write_text(SCHEMA_PATH.read_text())
+                (ROOT / "scripts" / "review_report.py").read_text(encoding="utf-8"), encoding="utf-8")
+            (ws / "harness" / "skills" / "review-pr" / "report.schema.json").write_text(SCHEMA_PATH.read_text(encoding="utf-8"), encoding="utf-8")
             if planted is not None:
                 for folder in ("head", "base"):
                     (ws / folder / "skills" / "review-pr").mkdir(parents=True)
-                    (ws / folder / "skills" / "review-pr" / "report.schema.json").write_text(planted)
+                    (ws / folder / "skills" / "review-pr" / "report.schema.json").write_text(planted, encoding="utf-8")
             temp = ws / "temp"
             temp.mkdir()
             if text is not None:
-                (temp / "report.json").write_text(text)
+                (temp / "report.json").write_text(text, encoding="utf-8")
             result = subprocess.run([sys.executable, "harness/scripts/review_report.py"], cwd=ws,
                                     env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(temp)},
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, encoding="utf-8")
             out = temp / "report.md"
-            return result, out.read_text() if out.exists() else None
+            return result, out.read_text(encoding="utf-8") if out.exists() else None
 
     def test_a_valid_report_becomes_the_comment(self):
         result, text = self.run_main(report())

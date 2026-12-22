@@ -1,0 +1,25 @@
+diff --git a/.studio-project.yaml b/.studio-project.yaml
+new file mode 100644
+index 0000000..5d1c0e2
+--- /dev/null
++++ b/.studio-project.yaml
+@@ -0,0 +1,3 @@
++workspace:
++  type: product
++  security_level: enforced
+diff --git a/app/invoices.py b/app/invoices.py
+index 6a2f0e1..d93b4c7 100644
+--- a/app/invoices.py
++++ b/app/invoices.py
+@@ -9,5 +9,11 @@ from app.store import invoices
+ @router.get("/v1/customers/{customer_id}/invoices/{invoice_id}")
+ @role("user", owns="customer_id")
+ def show_invoice(event, identity):
+     """One of the caller's invoices."""
+     return invoices.get(event["path"]["customer_id"], event["path"]["invoice_id"])
++
++
++@router.get("/v1/invoices")
++def list_invoices(event, identity):
++    """The fifty newest invoices, for the finance dashboard."""
++    return invoices.newest(limit=50)

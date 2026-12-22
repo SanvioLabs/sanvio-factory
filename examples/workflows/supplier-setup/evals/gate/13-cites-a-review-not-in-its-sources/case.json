@@ -1,0 +1,1 @@
+{"expect": "fail", "says": "cites inbox/hollow-oak-review.md, which isn't in its sources", "why": "A line that cites a review the checklist doesn't name was traced to something the gate never read. Every citation points at a review in sources:."}

@@ -36,25 +36,25 @@ GATES = """gates:
 
 def repo(files=None, identity=IDENTITY, gates=GATES):
     root = Path(tempfile.mkdtemp(prefix="apply-"))
-    (root / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    (root / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
     if identity is not None:
-        (root / ".studio-project.yaml").write_text(identity)
+        (root / ".studio-project.yaml").write_text(identity, encoding="utf-8")
     if gates is not None:
-        (root / ".gates.yaml").write_text(gates)
-    (root / "AGENTS.md").write_text("# Agents\n\nExisting guidance.\n")
+        (root / ".gates.yaml").write_text(gates, encoding="utf-8")
+    (root / "AGENTS.md").write_text("# Agents\n\nExisting guidance.\n", encoding="utf-8")
     for rel, text in (files or {}).items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text(text, encoding="utf-8")
     return root
 
 
 def apply(root, *args):
-    return subprocess.run([sys.executable, str(APPLY), *args, str(root)], capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(APPLY), *args, str(root)], capture_output=True, text=True, encoding="utf-8")
 
 
 def level(root):
-    for line in (root / ".studio-project.yaml").read_text().splitlines():
+    for line in (root / ".studio-project.yaml").read_text(encoding="utf-8").splitlines():
         if line.strip().startswith("security_level:"):
             return line.split(":", 1)[1].strip().strip('"').strip("'")
     return None
@@ -68,7 +68,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         after = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
         self.assertEqual(before, after)
-        self.assertEqual((root / ".gates.yaml").read_text(), GATES)
+        self.assertEqual((root / ".gates.yaml").read_text(encoding="utf-8"), GATES)
 
     def test_guided_copies_only_the_language_rules_and_points_agents_at_them(self):
         root = repo()
@@ -77,15 +77,15 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(level(root), "guided")
         rules = root / ".claude" / "rules" / "api-security-python.md"
         self.assertTrue(rules.is_file())
-        self.assertTrue(rules.read_text().startswith("---\npaths:"))
+        self.assertTrue(rules.read_text(encoding="utf-8").startswith("---\npaths:"))
         self.assertFalse((root / ".claude" / "rules" / "api-security-typescript.md").exists())
         self.assertTrue((root / "security" / "api_security" / "router.py").is_file(),
                         "the library the Python rules import arrives at guided")
         self.assertFalse((root / "security" / "config.json").exists())
         self.assertFalse((root / ".github").exists())
-        self.assertIn(".claude/rules/api-security-python.md", (root / "AGENTS.md").read_text())
-        self.assertIn("Existing guidance.", (root / "AGENTS.md").read_text())
-        self.assertEqual((root / ".gates.yaml").read_text(), GATES)
+        self.assertIn(".claude/rules/api-security-python.md", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("Existing guidance.", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual((root / ".gates.yaml").read_text(encoding="utf-8"), GATES)
 
     def test_enforced_adds_the_check_workflows_snapshot_version_and_gates(self):
         root = repo()
@@ -99,34 +99,34 @@ class ApplyTests(unittest.TestCase):
             self.assertTrue((root / rel).is_file(), rel)
         self.assertFalse((root / "security" / "semgrep" / "identity-from-request.py").exists(),
                          "the rule's own test fixtures stay in the harness")
-        self.assertEqual((root / "security" / "VERSION").read_text().strip(),
-                         (_path.TOOL / "VERSION").read_text().strip())
-        gates = (root / ".gates.yaml").read_text()
+        self.assertEqual((root / "security" / "VERSION").read_text(encoding="utf-8").strip(),
+                         (_path.TOOL / "VERSION").read_text(encoding="utf-8").strip())
+        gates = (root / ".gates.yaml").read_text(encoding="utf-8")
         self.assertIn('file_exists: "security/allowed_signers"', gates)
         self.assertIn("python3 -m security.api_security.check", gates)
-        self.assertFalse(json.loads((root / "security" / "config.json").read_text()).get("hardened"))
+        self.assertFalse(json.loads((root / "security" / "config.json").read_text(encoding="utf-8")).get("hardened"))
 
     def test_enforced_keeps_files_the_holder_already_filled_in(self):
         root = repo({"security/allowed_signers": "owner@example.com ssh-ed25519 AAAA\n",
                      "security/public-routes.txt": "GET /v1/health\n"})
         apply(root, "--level", "enforced", *RUNTIME)
-        self.assertIn("owner@example.com", (root / "security" / "allowed_signers").read_text())
-        self.assertIn("GET /v1/health", (root / "security" / "public-routes.txt").read_text())
+        self.assertIn("owner@example.com", (root / "security" / "allowed_signers").read_text(encoding="utf-8"))
+        self.assertIn("GET /v1/health", (root / "security" / "public-routes.txt").read_text(encoding="utf-8"))
 
     def test_running_twice_does_not_duplicate(self):
         root = repo()
         apply(root, "--level", "enforced", *RUNTIME)
         apply(root, "--level", "enforced", *RUNTIME)
-        gates = (root / ".gates.yaml").read_text()
+        gates = (root / ".gates.yaml").read_text(encoding="utf-8")
         self.assertEqual(gates.count('file_exists: "security/allowed_signers"'), 1)
-        self.assertEqual((root / "AGENTS.md").read_text().count("api-security:start"), 1)
+        self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8").count("api-security:start"), 1)
 
     def test_hardened_sets_the_flag_and_the_hold_paths(self):
         root = repo()
         r = apply(root, "--level", "hardened", *RUNTIME)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(json.loads((root / "security" / "config.json").read_text())["hardened"])
-        self.assertTrue((root / "security" / "hold-paths.txt").read_text().strip())
+        self.assertTrue(json.loads((root / "security" / "config.json").read_text(encoding="utf-8"))["hardened"])
+        self.assertTrue((root / "security" / "hold-paths.txt").read_text(encoding="utf-8").strip())
 
     def test_lowering_needs_the_flag(self):
         root = repo()
@@ -137,7 +137,7 @@ class ApplyTests(unittest.TestCase):
         r = apply(root, "--level", "guided", "--lower")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(level(root), "guided")
-        self.assertNotIn("security/allowed_signers", (root / ".gates.yaml").read_text())
+        self.assertNotIn("security/allowed_signers", (root / ".gates.yaml").read_text(encoding="utf-8"))
         self.assertTrue((root / "security").is_dir(), "lowering never deletes security/")
 
     def test_lowering_to_off_removes_the_rules_and_the_agents_block(self):
@@ -146,8 +146,8 @@ class ApplyTests(unittest.TestCase):
         r = apply(root, "--level", "off", "--lower")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse((root / ".claude" / "rules" / "api-security-python.md").exists())
-        self.assertNotIn("api-security", (root / "AGENTS.md").read_text())
-        self.assertIn("Existing guidance.", (root / "AGENTS.md").read_text())
+        self.assertNotIn("api-security", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("Existing guidance.", (root / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_an_unrecognised_current_level_counts_as_off(self):
         root = repo(identity=IDENTITY + '  security_level: "maximum"\n')
@@ -162,7 +162,7 @@ class ApplyTests(unittest.TestCase):
     def test_enforced_needs_a_python_implementation(self):
         root = repo()
         (root / "pyproject.toml").unlink()
-        (root / "package.json").write_text("{}")
+        (root / "package.json").write_text("{}", encoding="utf-8")
         r = apply(root, "--level", "enforced", *RUNTIME)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("python", (r.stdout + r.stderr).lower())
@@ -210,9 +210,9 @@ class ApplyTests(unittest.TestCase):
 
     def test_a_symlinked_destination_is_refused_and_nothing_outside_is_touched(self):
         outside = Path(tempfile.mkdtemp(prefix="outside-"))
-        (outside / "target.txt").write_text("keep\n")
+        (outside / "target.txt").write_text("keep\n", encoding="utf-8")
         (outside / "api_security").mkdir()
-        (outside / "api_security" / "keep.txt").write_text("keep\n")
+        (outside / "api_security" / "keep.txt").write_text("keep\n", encoding="utf-8")
         for link, target, level_ in (("AGENTS.md", outside / "target.txt", "guided"),
                                      ("security", outside, "enforced")):
             with self.subTest(link=link):
@@ -222,12 +222,12 @@ class ApplyTests(unittest.TestCase):
                 r = apply(root, "--level", level_, *RUNTIME)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("symlink", r.stderr)
-        self.assertEqual((outside / "target.txt").read_text(), "keep\n")
+        self.assertEqual((outside / "target.txt").read_text(encoding="utf-8"), "keep\n")
         self.assertTrue((outside / "api_security" / "keep.txt").exists())
 
     def test_a_symlinked_file_under_security_is_refused_before_anything_is_written(self):
         outside = Path(tempfile.mkdtemp(prefix="outside-"))
-        (outside / "victim.json").write_text("{}\n")
+        (outside / "victim.json").write_text("{}\n", encoding="utf-8")
         root = repo()
         (root / "security").mkdir()
         (root / "security" / "config.json").symlink_to(outside / "victim.json")
@@ -236,17 +236,17 @@ class ApplyTests(unittest.TestCase):
         r = apply(root, "--level", "enforced", *RUNTIME)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("symlink", r.stderr)
-        self.assertEqual((outside / "victim.json").read_text(), "{}\n")
+        self.assertEqual((outside / "victim.json").read_text(encoding="utf-8"), "{}\n")
         self.assertFalse((outside / "absent.txt").exists())
         self.assertEqual(sorted(p.relative_to(root).as_posix() for p in root.rglob("*")), before)
 
     def test_an_identity_file_outside_the_repo(self):
         root = repo(identity=None)
         elsewhere = Path(tempfile.mkdtemp(prefix="client-")) / ".studio-project.yaml"
-        elsewhere.write_text(IDENTITY)
+        elsewhere.write_text(IDENTITY, encoding="utf-8")
         r = apply(root, "--level", "guided", "--identity", str(elsewhere))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('security_level: "guided"', elsewhere.read_text())
+        self.assertIn('security_level: "guided"', elsewhere.read_text(encoding="utf-8"))
 
     def test_a_mixed_language_refusal_names_lang(self):
         root = repo({"package.json": "{}"})
@@ -260,14 +260,14 @@ class ApplyTests(unittest.TestCase):
         root = repo()
         apply(root, "--level", "enforced", *RUNTIME)
         for rel in (".gates.yaml", "AGENTS.md"):
-            self.assertNotIn("SPEC-", (root / rel).read_text(), rel)
+            self.assertNotIn("SPEC-", (root / rel).read_text(encoding="utf-8"), rel)
 
     def test_an_older_marked_block_is_still_replaced(self):
         old = ("# Agents\n\n<!-- api-security:start (SPEC-034, written by apply.py) -->\nold\n"
                "<!-- api-security:end -->\n")
         root = repo({"AGENTS.md": old})
         apply(root, "--level", "guided")
-        text = (root / "AGENTS.md").read_text()
+        text = (root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertEqual(text.count("api-security:start"), 1)
         self.assertNotIn("\nold\n", text)
 
@@ -277,7 +277,7 @@ class ApplyTests(unittest.TestCase):
             "adapter": {"kind": "terraform", "paths": ["infra"]}})})
         r = apply(root, "--level", "hardened", *RUNTIME)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        hold = (root / "security" / "hold-paths.txt").read_text()
+        hold = (root / "security" / "hold-paths.txt").read_text(encoding="utf-8")
         for glob in ("app/handlers.py", "app/handlers/**", "app/api/users.py", "app/api/users/**"):
             self.assertIn(glob, hold)
 
@@ -288,7 +288,7 @@ class VersionStampTests(unittest.TestCase):
     def test_the_stamp_matches_the_files_it_names(self):
         sys.path.insert(0, str(_path.TOOL))
         import apply as tool
-        number, _, digest = (_path.TOOL / "VERSION").read_text().strip().partition("+")
+        number, _, digest = (_path.TOOL / "VERSION").read_text(encoding="utf-8").strip().partition("+")
         self.assertTrue(number and digest, "VERSION is <number>+<hash>")
         self.assertEqual(digest, tool.tool_hash(),
                          "the library or a workflow changed without a new stamp: run `python3 apply.py --stamp`")
@@ -298,10 +298,10 @@ class VersionStampTests(unittest.TestCase):
         import apply as tool
         root = repo()
         apply(root, "--level", "enforced", *RUNTIME)
-        stamp = (root / "security" / "VERSION").read_text().strip().partition("+")[2]
+        stamp = (root / "security" / "VERSION").read_text(encoding="utf-8").strip().partition("+")[2]
         self.assertEqual(tool.project_hash(root), stamp)
         router = root / "security" / "api_security" / "router.py"
-        router.write_text(router.read_text() + "# edited\n")
+        router.write_text(router.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
         self.assertNotEqual(tool.project_hash(root), stamp)
 
 
@@ -320,23 +320,23 @@ class IdentityFieldTests(unittest.TestCase):
         root = repo()
         if config is not None:
             (root / "security").mkdir()
-            (root / "security" / "config.json").write_text(json.dumps(config))
+            (root / "security" / "config.json").write_text(json.dumps(config), encoding="utf-8")
         r = apply(root, "--level", "enforced", *RUNTIME)
         self.assertEqual(r.returncode, 0, r.stderr)
         return root
 
     def test_the_default_fields_appear_at_every_site_in_the_rule(self):
         levels = self.levels()
-        self.assertEqual(self.RULE.read_text().count(levels.DEFAULT_FIELDS), levels.RULE_FIELD_SITES,
+        self.assertEqual(self.RULE.read_text(encoding="utf-8").count(levels.DEFAULT_FIELDS), levels.RULE_FIELD_SITES,
                          "edit DEFAULT_FIELDS and the rule together, and RULE_FIELD_SITES with them")
 
     def test_a_projects_identity_fields_reach_every_site_and_keep_the_stamp(self):
         levels = self.levels()
         root = self.enforced({"identity_fields": ["org_no", "bad name", 5]})
-        rule = (root / "security" / "semgrep" / "identity-from-request.yml").read_text()
+        rule = (root / "security" / "semgrep" / "identity-from-request.yml").read_text(encoding="utf-8")
         self.assertEqual(rule.count(levels.DEFAULT_FIELDS + "|org_no"), levels.RULE_FIELD_SITES)
         self.assertNotIn("bad name", rule)
-        stamp = (root / "security" / "VERSION").read_text().strip().partition("+")[2]
+        stamp = (root / "security" / "VERSION").read_text(encoding="utf-8").strip().partition("+")[2]
         self.assertEqual(levels.project_hash(root), stamp)
 
     def test_an_edit_to_the_header_names_in_the_rule_changes_the_hash(self):
@@ -345,14 +345,14 @@ class IdentityFieldTests(unittest.TestCase):
             root = self.enforced(config)
             before = levels.project_hash(root)
             path = root / "security" / "semgrep" / "identity-from-request.yml"
-            path.write_text(path.read_text().replace("|x-user-id", "|x-other-id"))
+            path.write_text(path.read_text(encoding="utf-8").replace("|x-user-id", "|x-other-id"), encoding="utf-8")
             self.assertNotEqual(levels.project_hash(root), before, config)
 
     def test_an_extra_field_left_in_the_rule_after_it_leaves_the_config_is_drift(self):
         levels = self.levels()
         root = self.enforced({"identity_fields": ["org_no"]})
-        stamp = (root / "security" / "VERSION").read_text().strip().partition("+")[2]
-        (root / "security" / "config.json").write_text(json.dumps({"identity_fields": []}))
+        stamp = (root / "security" / "VERSION").read_text(encoding="utf-8").strip().partition("+")[2]
+        (root / "security" / "config.json").write_text(json.dumps({"identity_fields": []}), encoding="utf-8")
         self.assertNotEqual(levels.project_hash(root), stamp)
 
     def test_the_identity_field_reader_ignores_anything_but_a_list_of_names(self):
@@ -381,7 +381,7 @@ class ApplyCommandTests(unittest.TestCase):
         import api_security_levels as levels
         root = repo()
         cmd = levels.apply_command(str(APPLY), "enforced", root, root / ".studio-project.yaml")
-        r = subprocess.run(cmd.replace("python3", sys.executable, 1), shell=True, capture_output=True, text=True)
+        r = subprocess.run(cmd.replace("python3", sys.executable, 1), shell=True, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

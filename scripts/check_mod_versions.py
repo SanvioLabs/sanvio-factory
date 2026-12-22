@@ -26,7 +26,7 @@ NOT_BEHAVIOUR = (".md", ".test.ts", ".test.tsx", "/hooks/sample.ts")
 
 
 def git(*args):
-    done = subprocess.run(["git"] + list(args), capture_output=True, text=True)
+    done = subprocess.run(["git"] + list(args), capture_output=True, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise RuntimeError("git {} failed: {}".format(" ".join(args), done.stderr.strip()))
     return done.stdout

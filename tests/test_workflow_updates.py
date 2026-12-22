@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflow_updates.py"
@@ -55,7 +57,7 @@ UPSTREAM = {
 def git(repo, *args):
     done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] + list(args),
-                          capture_output=True, text=True, env=GIT_ENV, timeout=60)
+                          capture_output=True, text=True, env=GIT_ENV, timeout=60, encoding="utf-8")
     if done.returncode != 0:
         raise AssertionError("git {} failed: {}".format(" ".join(args), done.stderr))
     return done.stdout.strip()
@@ -65,7 +67,7 @@ def write(folder, files):
     for name, text in files.items():
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
+        target.write_text(text, encoding="utf-8")
 
 
 def snapshot(root):
@@ -113,7 +115,7 @@ class Fixture(unittest.TestCase):
                          "runs": ["chat"],
                          "source": {"repo": ORIGIN, "ref": "main", "path": "wf", "commit": self.installed}}
         self.write_manifest(self.manifest)
-        (self.folder / "edited.md").write_text("edited here\n")
+        (self.folder / "edited.md").write_text("edited here\n", encoding="utf-8")
         (self.folder / "gone.md").unlink()
         write(self.folder, {"clash.md": "our own clash\n", "notes.md": "only here\n", ".settings": "LOCAL=1\n",
                             "inbox/private.md": "a real input\n"})
@@ -121,14 +123,14 @@ class Fixture(unittest.TestCase):
         self.backups = self.tmp / "backups"
 
     def write_manifest(self, manifest):
-        (self.folder / "workflow.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (self.folder / "workflow.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     def run_script(self, *args, path=None):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         if path is not None:
             env["PATH"] = path
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(ROOT), env=env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, encoding="utf-8")
 
     def plan(self, path=None):
         return self.run_script("plan", "demo", str(self.clone), "--dir", str(self.dir), path=path)
@@ -139,18 +141,22 @@ class Fixture(unittest.TestCase):
 
     def logging_git(self):
         """(a PATH whose git logs each call's arguments and runs the real git, the log)."""
+        stand_ins.skip_on_windows("git")  # the script starts git by name, which finds git.exe first there
         real = shutil.which("git")
         self.assertIsNotNone(real)
         bin_dir, log = self.tmp / "bin", self.tmp / "git-calls.log"
         bin_dir.mkdir()
         wrapper = bin_dir / "git"
-        wrapper.write_text("#!/bin/sh\nprintf '%s\\037' \"$@\" >> '{}'\nprintf '\\n' >> '{}'\nexec '{}' \"$@\"\n"
-                           .format(log, log, real))
-        wrapper.chmod(0o755)
+        # Python, not sh: Git bash would re-read each argument on its way to git.exe, as origin/main^{commit}.
+        stand_ins.install(wrapper.parent, wrapper.name, (
+            "#!/usr/bin/env python3\nimport subprocess, sys\n"
+            "with open({log!r}, 'a', encoding='utf-8', newline='\\n') as out:\n"
+            "    out.write(''.join(arg + '\\x1f' for arg in sys.argv[1:]) + '\\n')\n"
+            "sys.exit(subprocess.call([{real!r}] + sys.argv[1:]))\n").format(log=str(log), real=real), test=self)
         return str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), log
 
     def calls(self, log):
-        return [line.split("\x1f")[:-1] for line in log.read_text().splitlines() if line]
+        return [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines() if line]
 
     def assertRefusedInOneLine(self, done, words):
         self.assertEqual(done.returncode, 1, done.stdout)
@@ -215,7 +221,7 @@ class Plan(Fixture):
 
     def test_a_commit_that_isnt_on_the_ref_is_refused_and_nothing_changes(self):
         git(self.clone, "checkout", "--quiet", "-b", "side", self.installed)
-        (self.clone / "wf" / "take.md").write_text("side\n")
+        (self.clone / "wf" / "take.md").write_text("side\n", encoding="utf-8")
         git(self.clone, "commit", "--quiet", "-am", "side")
         side = git(self.clone, "rev-parse", "HEAD")
         git(self.clone, "checkout", "--quiet", "main")
@@ -262,7 +268,7 @@ class Apply(Fixture):
         self.assertEqual(done.returncode, 0, done.stderr)
 
         for name in ("take.md", "skills/x/SKILL.md", "new.md"):
-            self.assertEqual((self.folder / name).read_text(), UPSTREAM[name], name)
+            self.assertEqual((self.folder / name).read_text(encoding="utf-8"), UPSTREAM[name], name)
         for name, data in guarded.items():
             self.assertEqual((self.folder / name).read_bytes(), data, name)
         self.assertFalse((self.folder / "gone.md").exists())
@@ -276,7 +282,7 @@ class Apply(Fixture):
             self.assertEqual((saved / name).read_bytes(), data, name)
         self.assertFalse((saved / "new.md").exists())
 
-        written = (self.folder / "workflow.json").read_text()
+        written = (self.folder / "workflow.json").read_text(encoding="utf-8")
         manifest = json.loads(written)
         self.assertEqual(manifest["source"]["commit"], self.tip)
         self.assertEqual(written, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "indent 2")
@@ -305,6 +311,101 @@ class Apply(Fixture):
         before = snapshot(self.tmp)
         self.assertRefusedInOneLine(self.apply("new.md"), "nothing was written")
         self.assertEqual(snapshot(self.tmp), before)
+
+
+FACETS = {
+    "function": {"description": "The team the work belongs to", "required": True,
+                 "values": {"finance": "Money in and out", "operations": "Running the day to day"}},
+    "process": {"description": "The kind of work the workflow does", "required": False,
+                "values": {"review": "Checks something against a standard"}},
+}
+
+
+class Facets(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.facets_upstream()
+        self.manifest["facets"] = {"function": "finance"}
+        self.write_manifest(self.manifest)
+        (self.dir / "facets.json").write_text(json.dumps(FACETS, indent=2) + "\n", encoding="utf-8")
+
+    def move_upstream(self, files, message):
+        """Commit files under wf/ in the clone, and move origin/main to it."""
+        write(self.clone / "wf", files)
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "--quiet", "-m", message)
+        git(self.clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.tip = git(self.clone, "rev-parse", "HEAD")
+
+    def facets_upstream(self):
+        upstream = json.loads(UPSTREAM["workflow.json"])
+        upstream["facets"] = {"function": "sales", "process": "review"}
+        self.move_upstream({"workflow.json": json.dumps(upstream, indent=2) + "\n"}, "upstream sets its facets")
+
+    def facet_lines(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr.strip().splitlines()
+
+    def test_a_facet_value_not_on_the_list_is_named(self):
+        lines = [line for line in self.facet_lines(self.plan()) if "function" in line]
+        self.assertEqual(len(lines), 1, lines)
+        for words in ('"sales"', '"finance"', "isn't on this factory's list", "Keep this factory's value"):
+            self.assertIn(words, lines[0])
+
+    def test_a_facet_value_on_the_list_is_not_named(self):
+        lines = self.facet_lines(self.plan())
+        self.assertTrue(lines, "the function line is there, so the facets were checked")
+        for line in lines:
+            self.assertNotIn("process", line)
+            self.assertNotIn('"review"', line)
+
+    def test_with_no_facets_file_plan_says_it_cant_check_facets_and_names_nothing_else(self):
+        (self.dir / "facets.json").unlink()
+        lines = self.facet_lines(self.plan())
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("facets can't be checked", lines[0])
+
+    def test_facet_lines_leave_the_plan_json_and_every_file_alone(self):
+        (self.dir / "facets.json").unlink()
+        without = self.plan()
+        (self.dir / "facets.json").write_text(json.dumps(FACETS, indent=2) + "\n", encoding="utf-8")
+        before = snapshot(self.tmp)
+        done = self.plan()
+        self.assertIn("function", done.stderr)
+        self.assertEqual(snapshot(self.tmp), before)
+        self.assertEqual(done.stdout, without.stdout)
+        plan = json.loads(done.stdout)
+        self.assertEqual(done.stdout, json.dumps(plan, indent=2) + "\n")
+        self.assertEqual(plan, {
+            "commit": self.installed,
+            "tip": self.tip,
+            "take": ["skills/x/SKILL.md", "take.md"],
+            "merge": ["clash.md", "edited.md", "gone.md", "link.md", "workflow.json"],
+            "new": ["new.md"],
+            "removed": ["dropped.md"],
+            "never": ["inbox/", "out/", ".settings", ".settings.example", "inbox/sample.md", "notes.md",
+                      "out/report.md"],
+        })
+
+    def test_no_facet_line_when_workflow_json_isnt_in_merge(self):
+        self.move_upstream({"workflow.json": INSTALLED["workflow.json"]}, "upstream puts workflow.json back")
+        done = self.plan()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("workflow.json", json.loads(done.stdout)["merge"])
+        self.assertEqual(done.stderr, "")
+        (self.dir / "facets.json").unlink()
+        done = self.plan()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, "", "no facet line, not even that they can't be checked")
+
+    def test_apply_still_writes_only_source_commit_with_facets_upstream(self):
+        done = self.apply("take.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        manifest = json.loads((self.folder / "workflow.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["source"]["commit"], self.tip)
+        self.assertEqual(manifest["facets"], {"function": "finance"})
+        manifest["source"]["commit"] = self.installed
+        self.assertEqual(manifest, self.manifest)
 
 
 class TheScript(unittest.TestCase):
@@ -339,7 +440,7 @@ class TheScript(unittest.TestCase):
 
 class TheSkill(unittest.TestCase):
     def test_it_plans_with_the_script_and_runs_nothing_from_the_clone(self):
-        text = " ".join(SKILL.read_text().split())
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
         for words in ("scripts/workflow_updates.py plan", "scripts/workflows.py show",
                       "Nothing in the clone is ever run", "can't be updated until its source is recorded",
                       "its own yes", "python3 scripts/check_workflow.py"):

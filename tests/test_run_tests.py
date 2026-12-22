@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -75,8 +76,39 @@ def git_env(ceiling):
 
 def clone_status_folder():
     out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         cwd=ROOT, capture_output=True, text=True, check=True)
+                         cwd=ROOT, capture_output=True, text=True, check=True, encoding="utf-8")
     return Path(out.stdout.strip()).parent / ".sanvio" / "tests"
+
+
+class ReplaceRetries(unittest.TestCase):
+    """The status file's replace is tried again after a PermissionError, as Windows gives one while it's open."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import run_tests
+        self.run_tests = run_tests
+
+    def test_a_replace_refused_once_is_tried_again(self):
+        slept = []
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=[PermissionError(13, "in use"), None]) as rep:
+            self.run_tests.replace("a", "b", sleep=slept.append)
+        self.assertEqual(rep.call_count, 2)
+        self.assertEqual(slept, [self.run_tests.REPLACE_WAIT])
+
+    def test_a_replace_refused_every_time_raises_after_the_last_try(self):
+        slept = []
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=PermissionError(13, "in use")) as rep:
+            with self.assertRaises(PermissionError):
+                self.run_tests.replace("a", "b", sleep=slept.append)
+        self.assertEqual(rep.call_count, self.run_tests.REPLACE_TRIES)
+        self.assertEqual(len(slept), self.run_tests.REPLACE_TRIES - 1)
+
+    def test_another_error_is_raised_at_once(self):
+        with mock.patch.object(self.run_tests.os, "replace", side_effect=FileNotFoundError(2, "gone")) as rep:
+            with self.assertRaises(FileNotFoundError):
+                self.run_tests.replace("a", "b", sleep=lambda _: None)
+        self.assertEqual(rep.call_count, 1)
 
 
 class RunTests(unittest.TestCase):
@@ -90,7 +122,7 @@ class RunTests(unittest.TestCase):
         folder = clone_status_folder()
         for path in folder.glob("*.json") if folder.is_dir() else []:
             try:
-                worktree = json.loads(path.read_text()).get("worktree", "")
+                worktree = json.loads(path.read_text(encoding="utf-8")).get("worktree", "")
             except (OSError, ValueError):
                 continue
             self.assertFalse(str(worktree).startswith(str(self.tmp)),
@@ -103,13 +135,13 @@ class RunTests(unittest.TestCase):
         path = self.tmp / name
         (path / "tests").mkdir(parents=True)
         for file, text in (files or {"test_x.py": PASSING}).items():
-            (path / "tests" / file).write_text(text)
+            (path / "tests" / file).write_text(text, encoding="utf-8")
         self.git(path, "init", "-q", "-b", "trunk")
         return path
 
     def run_script(self, cwd, *args, heartbeat=None, env=None):
         return subprocess.run(self.command(*args, heartbeat=heartbeat), cwd=cwd, env=env or self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, encoding="utf-8")
 
     def command(self, *args, heartbeat=None):
         if heartbeat is None:
@@ -120,7 +152,7 @@ class RunTests(unittest.TestCase):
 
     def statuses(self, repo):
         folder = repo / ".sanvio" / "tests"
-        return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))]
 
     def only_status(self, repo):
         found = self.statuses(repo)
@@ -133,7 +165,7 @@ class RunTests(unittest.TestCase):
         repo = self.repo(files={"test_x.py": PASSING, "test_y.py": FAILING})
         ours = self.run_script(repo)
         theirs = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-                                cwd=repo, env=self.env, capture_output=True, text=True, timeout=60)
+                                cwd=repo, env=self.env, capture_output=True, text=True, timeout=60, encoding="utf-8")
         self.assertEqual(ours.returncode, theirs.returncode)
         self.assertNotEqual(ours.returncode, 0)
         self.assertIn("Ran 6 tests", ours.stderr)
@@ -231,8 +263,10 @@ class RunTests(unittest.TestCase):
         while proc.poll() is None:
             for path in folder.glob("*.json"):
                 try:
-                    text = path.read_text()
+                    text = path.read_text(encoding="utf-8")
                 except FileNotFoundError:
+                    continue
+                except PermissionError:  # Windows, as the next status is swapped in: not readable for that moment
                     continue
                 status = json.loads(text)  # a half-written file fails here
                 if status["state"] == "running" and status["ran"] == 1:
@@ -266,7 +300,7 @@ class RunTests(unittest.TestCase):
 
     def test_an_unwritable_folder_still_runs_the_tests_and_says_so_once(self):
         repo = self.repo(files={"test_y.py": FAILING})
-        (repo / ".sanvio").write_text("a file where the folder would go")
+        (repo / ".sanvio").write_text("a file where the folder would go", encoding="utf-8")
         out = self.run_script(repo)
         self.assertEqual(out.returncode, 1)
         self.assertIn("Ran 4 tests", out.stderr)
@@ -275,7 +309,7 @@ class RunTests(unittest.TestCase):
     def test_outside_a_git_repo_it_runs_the_tests_and_says_so(self):
         plain = self.tmp / "plain"
         (plain / "tests").mkdir(parents=True)
-        (plain / "tests" / "test_x.py").write_text(PASSING)
+        (plain / "tests" / "test_x.py").write_text(PASSING, encoding="utf-8")
         out = self.run_script(plain)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("Ran 2 tests", out.stderr)
@@ -291,11 +325,11 @@ class RunTests(unittest.TestCase):
         utc = datetime.timezone.utc
         old = (datetime.datetime.now(utc) - datetime.timedelta(days=31)).isoformat()
         recent = (datetime.datetime.now(utc) - datetime.timedelta(days=29)).isoformat()
-        (folder / "old.json").write_text(json.dumps({"updated": old}))
-        (folder / "recent.json").write_text(json.dumps({"updated": recent}))
-        (folder / "broken.json").write_text("{not json")
-        (folder / "nofield.json").write_text("{}")
-        (folder / "notes.txt").write_text(old)
+        (folder / "old.json").write_text(json.dumps({"updated": old}), encoding="utf-8")
+        (folder / "recent.json").write_text(json.dumps({"updated": recent}), encoding="utf-8")
+        (folder / "broken.json").write_text("{not json", encoding="utf-8")
+        (folder / "nofield.json").write_text("{}", encoding="utf-8")
+        (folder / "notes.txt").write_text(old, encoding="utf-8")
         self.run_script(repo)
         left = sorted(p.name for p in folder.iterdir())
         self.assertNotIn("old.json", left)
@@ -308,7 +342,7 @@ class RunTests(unittest.TestCase):
                                               "class T(unittest.TestCase):\n"
                                               "    def test_a(self):\n"
                                               "        self.assertEqual(names.WHO, 'project')\n"})
-        (repo / "names.py").write_text("WHO = 'project'\n")
+        (repo / "names.py").write_text("WHO = 'project'\n", encoding="utf-8")
         result = self.run_script(repo)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -317,7 +351,7 @@ class RunTests(unittest.TestCase):
         folder = repo / ".sanvio" / "tests"
         folder.mkdir(parents=True)
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).isoformat()
-        (folder / "old.json").write_text(json.dumps({"updated": old}))
+        (folder / "old.json").write_text(json.dumps({"updated": old}), encoding="utf-8")
         self.run_script(repo, env=dict(self.env, SANVIO_HOLD="on"))
         self.assertIn("old.json", [p.name for p in folder.iterdir()])
 

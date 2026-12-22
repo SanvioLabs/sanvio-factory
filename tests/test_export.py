@@ -186,13 +186,13 @@ class Bundle(unittest.TestCase):
 class TheCommand(unittest.TestCase):
     def run_export(self, *args, env=None, code=None):
         cmd = [sys.executable] + (["-c", code, str(SCRIPT)] if code else [str(SCRIPT)]) + list(args)
-        return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30)
+        return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30, encoding="utf-8")
 
     def test_since_defaults_to_14_days_ago(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "export.json"
             self.assertEqual(export.main(["--out", str(out)]), 0)
-            got = json.loads(out.read_text())
+            got = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(got["since"], (export.utc_today() - datetime.timedelta(days=14)).isoformat())
 
     def test_an_impossible_since_is_refused(self):
@@ -210,7 +210,7 @@ class TheCommand(unittest.TestCase):
             out = Path(tmp) / "export.json"
             result = self.run_export("--out", str(out), env={"PATH": ""})
             self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
-            self.assertEqual(sorted(json.loads(out.read_text())), TOP_KEYS)
+            self.assertEqual(sorted(json.loads(out.read_text(encoding="utf-8"))), TOP_KEYS)
 
     def test_it_never_loads_a_network_or_subprocess_module(self):
         # None in sys.modules makes any later import of that module fail.

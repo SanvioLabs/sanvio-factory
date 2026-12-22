@@ -4,6 +4,9 @@ scripts/workflow_runs.py keeps one local record of each run of a workflow (SPEC-
 correction that keeps coming back. These tests run it as the skills do, on a copy of an example workflow and a
 records folder of their own, never the real local-data/.
 """
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -14,6 +17,8 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
+import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflow_runs.py"
@@ -26,19 +31,27 @@ class Runs(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.workflows = self.tmp / "workflows"
         shutil.copytree(EXAMPLE, self.workflows / "supplier-terms")
+        # These tests are about the records; hand-offs have their own A, B and C workflows below. The example
+        # names supplier-setup in next, which isn't copied here, so its copy hands nothing on. Only that line
+        # goes, so the copy is otherwise byte for byte the example.
+        path = self.workflows / "supplier-terms" / "workflow.json"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r'^  "next": \[[^\]\n]*\],\n', "", text, flags=re.M), encoding="utf-8")
+        self.assertNotIn("next", json.loads(path.read_text(encoding="utf-8")))
         self.records = self.tmp / "records"
 
     def run_it(self, *args, env=None):
-        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
+        environ = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("SANVIO_", "HARNESS_")) or k == stand_ins.GH_STANDIN}  # the test's gh
         environ.update(env or {})
         environ["PYTHONDONTWRITEBYTECODE"] = "1"
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args) + ["--dir", str(self.workflows),
                                                                              "--records", str(self.records)],
-                              cwd=str(ROOT), env=environ, capture_output=True, text=True, timeout=60)
+                              cwd=str(ROOT), env=environ, capture_output=True, text=True, timeout=60, encoding="utf-8")
 
     def lines(self, name="supplier-terms"):
         path = self.records / (name + ".jsonl")
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def record(self, *extra, mode="chat", gate="pass", approved="yes", env=None):
         return self.run_it("record", "supplier-terms", "--mode", mode, "--gate", gate, "--approved", approved,
@@ -58,9 +71,9 @@ class Runs(unittest.TestCase):
 
     def restricted(self):
         path = self.workflows / "supplier-terms" / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         manifest["restricted_data"] = "customer contracts"
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 class Record(Runs):
@@ -119,18 +132,18 @@ class Summary(Runs):
         marker = "DRAFT-TEXT-MARKER-7731"
         out = self.workflows / "supplier-terms" / "out"
         out.mkdir(exist_ok=True)
-        (out / "draft.md").write_text("Terms review. " + marker + "\n")
-        (out / "approved.md").write_text("Terms review, approved. " + marker + "\n")
+        (out / "draft.md").write_text("Terms review. " + marker + "\n", encoding="utf-8")
+        (out / "approved.md").write_text("Terms review, approved. " + marker + "\n", encoding="utf-8")
         inbox = self.workflows / "supplier-terms" / "inbox"
         inbox.mkdir(exist_ok=True)
-        (inbox / "agreement.md").write_text("Agreement. " + marker + "\n")
+        (inbox / "agreement.md").write_text("Agreement. " + marker + "\n", encoding="utf-8")
         for folder in (out, inbox):  # a script that read the draft or an input would fail here
             folder.chmod(0)
             self.addCleanup(folder.chmod, 0o755)
         done = self.record("--changed", "--summary", "Reworded the delivery clause", "--tag", "delivery clause",
                            "--confirmed")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertNotIn(marker, (self.records / "supplier-terms.jsonl").read_text())
+        self.assertNotIn(marker, (self.records / "supplier-terms.jsonl").read_text(encoding="utf-8"))
 
     def test_summary_is_refused_when_long_on_several_lines_or_with_no_change(self):
         for extra in (("--changed", "--summary", "x" * 201, "--tag", "long", "--confirmed"),
@@ -233,7 +246,7 @@ class Prune(Runs):
 
     def seed(self, name, *ages):
         self.records.mkdir(parents=True, exist_ok=True)
-        with open(self.records / (name + ".jsonl"), "w") as out:
+        with open(self.records / (name + ".jsonl"), "w", encoding="utf-8") as out:
             for age in ages:
                 day = (date.today() - timedelta(days=age)).isoformat()
                 out.write(json.dumps({"v": 1, "run": "{}-{}".format(name, age), "date": day}) + "\n")
@@ -273,7 +286,7 @@ class Skill(unittest.TestCase):
     REQ-013)."""
 
     def step(self):
-        text = (ROOT / "skills" / "run-workflow" / "SKILL.md").read_text()
+        text = (ROOT / "skills" / "run-workflow" / "SKILL.md").read_text(encoding="utf-8")
         start = text.index("7. **Record the run.**")
         return text[start:text.index("\n## ", start)]
 
@@ -286,7 +299,7 @@ class Skill(unittest.TestCase):
             self.assertIn(needed, step)
 
     def test_skill_records_the_run_even_when_the_gate_fails_twice(self):
-        text = (ROOT / "skills" / "run-workflow" / "SKILL.md").read_text()
+        text = (ROOT / "skills" / "run-workflow" / "SKILL.md").read_text(encoding="utf-8")
         step4 = text[text.index("4. **Fix once.**"):text.index("5. **Have the reviewer")]
         self.assertIn("record the run as step 7 says", step4)
         self.assertIn("--gate fail", step4)
@@ -299,11 +312,436 @@ class Skill(unittest.TestCase):
 
 
 
+GH_ISSUE = """#!/usr/bin/env python3
+import json, os, sys
+folder = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(folder, "gh.log"), "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.path.exists(os.path.join(folder, "fail")):
+    sys.stderr.write("could not create the issue:\\nHTTP 401: Bad credentials\\n")
+    sys.exit(1)
+if os.path.exists(os.path.join(folder, "nolink")):
+    print("Creating issue in example/factory")
+    sys.exit(0)
+if sys.argv[1:3] == ["issue", "create"]:
+    print("https://github.com/example/factory/issues/5")
+else:
+    sys.exit(1)
+"""
+CONTENT = b"Terms review for Acme Foods: net 30, approved by Tom.\n"  # what no record may hold
+ISSUE = "https://github.com/example/factory/issues/5"
+
+
+class PassOn(Runs):
+    """SPEC-017 T009 to T012: an approved run of A, whose next is B and C, copies its approved output into B's
+    and C's inputs, records it in all three files and says what starts next; D, beside them and not in next, is
+    never touched. Every refusal leaves every workflow's folder and every record byte for byte as it was."""
+
+    def setUp(self):
+        super().setUp()
+        self.workflow("A", next=["B", "C"])
+        for name in ("B", "C", "D"):
+            self.workflow(name)
+        (self.workflows / "A" / "out" / "review.md").write_bytes(CONTENT)
+        (self.workflows / "D" / "out" / "review.md").write_bytes(CONTENT)
+        self.bin = self.tmp / "bin"
+        stand_ins.install(self.bin, "gh", GH_ISSUE, test=self)
+
+    def workflow(self, name, **keys):
+        manifest = {"name": name, "runs": ["chat"], "inputs": "inbox/", "output": "out/", "restricted_data": "none"}
+        manifest.update(keys)
+        folder = self.workflows / name
+        for sub in ("inbox", "out"):
+            (folder / sub).mkdir(parents=True, exist_ok=True)
+        (folder / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def change(self, name, **keys):
+        path = self.workflows / name / "workflow.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest.update(keys)
+        manifest = {k: v for k, v in manifest.items() if v is not None}
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def snapshot(self):
+        """Every file and link under the workflows and the records, by path: its bytes, or where a link points."""
+        found = {}
+        for top in (self.workflows, self.records):
+            for folder, dirs, files in os.walk(str(top), followlinks=False):
+                for entry in dirs + files:
+                    path = Path(folder) / entry
+                    key = path.relative_to(self.tmp).as_posix()
+                    if path.is_symlink():
+                        found[key] = "link to " + os.readlink(str(path))
+                    elif path.is_file():
+                        found[key] = path.read_bytes()
+                    else:
+                        found[key] = "folder"
+        return found
+
+    def pass_on(self, *extra, approved="yes", name="A", mode="chat"):
+        return self.run_it("record", name, "--mode", mode, "--gate", "pass", "--approved", approved, *extra)
+
+    def approve(self, run, *extra, name="A"):
+        return self.run_it("approve", name, run, *extra)
+
+    def refused(self, done, *words):
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+
+    def inbox(self, name):
+        return sorted(p.name for p in (self.workflows / name / "inbox").iterdir())
+
+    def runs(self, name="A"):
+        return [line for line in self.lines(name) if "kind" not in line]
+
+    def handoffs(self, name):
+        return [line for line in self.lines(name) if line.get("kind") == "handoff"]
+
+    def said(self, done):
+        return [line.split("\t") for line in done.stdout.splitlines() if line.startswith("handoff\t")]
+
+    def gh_calls(self):
+        path = self.bin / "gh.log"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def link(self, target, at):
+        try:
+            os.symlink(str(target), str(at))
+        except (OSError, NotImplementedError) as err:
+            self.skipTest("this machine can't make a symbolic link: {}".format(err))
+
+    # --output (T009)
+
+    def test_output_is_needed_for_a_yes_when_next_names_workflows(self):
+        before = self.snapshot()
+        self.refused(self.pass_on(), "--output", "B, C")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_output_is_refused_for_a_workflow_with_no_next(self):
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md", name="D"), "next")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_output_is_refused_with_no_or_waiting(self):
+        before = self.snapshot()
+        for approved in ("no", "waiting"):
+            self.refused(self.pass_on("--output", "review.md", approved=approved), "--approved yes")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        run = self.runs()[0]["run"]
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "no", "--output", "review.md"), "--approved yes")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+
+    def test_output_is_refused_when_it_leaves_the_output_folder_or_isnt_a_file(self):
+        (self.workflows / "A" / "out" / "sub").mkdir()
+        before = self.snapshot()
+        for value in ("../workflow.json", "../../B/inbox/x.md", str(self.workflows / "A" / "workflow.json"),
+                      "", "sub", "missing.md"):
+            self.refused(self.pass_on("--output", value), "nothing handed off")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_output_is_refused_through_a_symbolic_link(self):
+        self.link(self.workflows / "A" / "workflow.json", self.workflows / "A" / "out" / "link.md")
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "link.md"), "symbolic link")
+        self.assertEqual(self.snapshot(), before)
+        elsewhere = self.tmp / "elsewhere"
+        shutil.move(str(self.workflows / "A" / "out"), str(elsewhere))
+        self.link(elsewhere, self.workflows / "A" / "out")
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "symbolic link")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((elsewhere / "review.md").read_bytes(), CONTENT)
+
+    def test_output_is_refused_for_a_next_that_isnt_a_list_and_a_no_is_still_recorded(self):
+        self.change("A", next="B")
+        before = self.snapshot()
+        for extra in ((), ("--output", "review.md")):
+            self.refused(self.pass_on(*extra), "isn't a list")
+        self.assertEqual(self.snapshot(), before)
+        done = self.pass_on(approved="no")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line["approved"] for line in self.runs()], ["no"])
+        self.assertEqual((self.inbox("B"), self.inbox("C"), self.handoffs("A")), ([], [], []))
+
+    def test_output_is_refused_for_a_file_name_the_copy_cant_take(self):
+        bad = ("terms;review.md", ".review.md", "x" * 121)
+        for name in bad:
+            (self.workflows / "A" / "out" / name).write_bytes(CONTENT)
+        before = self.snapshot()
+        for name in bad:
+            self.refused(self.pass_on("--output", name), "file name")
+        self.assertEqual(self.snapshot(), before)
+        longest = "y" * 120
+        (self.workflows / "A" / "out" / longest).write_bytes(CONTENT)
+        done = self.pass_on("--output", longest)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.inbox("B"), ["from-A-{}-{}".format(self.runs()[0]["run"], longest)])
+
+    # The copy and its records (T010)
+
+    def test_handoff_copies_the_approved_file_into_each_next_workflows_inputs(self):
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = self.runs()[0]["run"]
+        name = "from-A-{}-review.md".format(run)
+        for receiver in ("B", "C"):
+            self.assertEqual(self.inbox(receiver), [name])
+            self.assertEqual((self.workflows / receiver / "inbox" / name).read_bytes(), CONTENT)
+        self.assertEqual(self.inbox("D"), [])
+        self.assertFalse((self.records / "D.jsonl").exists())
+        self.assertEqual((self.workflows / "A" / "out" / "review.md").read_bytes(), CONTENT)
+        self.assertEqual(self.runs()[0]["approved"], "yes")
+        sent = self.handoffs("A")
+        self.assertEqual([line["to"] for line in sent], ["B", "C"])
+        for receiver in ("B", "C"):
+            got = self.handoffs(receiver)
+            self.assertEqual(len(got), 1)
+            self.assertEqual(self.runs(receiver), [])
+            self.assertIn(got[0], sent)
+        digest = hashlib.sha256(CONTENT).hexdigest()
+        for line in sent:
+            self.assertEqual(set(line), {"v", "kind", "date", "from", "to", "run", "path", "sha256"})
+            self.assertEqual((line["from"], line["run"], line["sha256"]), ("A", run, digest))
+            self.assertTrue(line["path"].endswith("{}/inbox/{}".format(line["to"], name)), line["path"])
+        for name in ("A", "B", "C"):
+            text = (self.records / (name + ".jsonl")).read_text(encoding="utf-8")
+            self.assertNotIn("Acme", text)
+
+    def test_handoff_waits_for_the_approval_and_then_copies(self):
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        run = self.runs()[0]["run"]
+        self.assertEqual((self.inbox("B"), self.inbox("C"), self.handoffs("A")), ([], [], []))
+        done = self.approve(run, "--approved", "yes", "--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.inbox("B"), ["from-A-{}-review.md".format(run)])
+        self.assertEqual(self.inbox("C"), ["from-A-{}-review.md".format(run)])
+        self.assertEqual(self.runs()[0]["approved"], "yes")
+
+    def test_handoff_to_a_workflow_without_the_senders_restricted_data_copies_nothing(self):
+        self.change("A", restricted_data="customer contracts")
+        self.change("B", restricted_data="customer contracts")
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "C", "customer contracts")
+        self.assertEqual(self.snapshot(), before)  # B passed its check, and still got nothing
+
+    def test_handoff_refused_on_approve_leaves_the_run_waiting_to_approve_again(self):
+        self.change("A", restricted_data="customer contracts")
+        self.change("B", restricted_data="customer contracts")
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        run = self.runs()[0]["run"]
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "C")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+        self.change("C", restricted_data="customer contracts, payroll")
+        done = self.approve(run, "--approved", "yes", "--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.inbox("C")), 1)
+
+    def test_handoff_refuses_a_sender_that_doesnt_say_what_it_holds(self):
+        self.change("A", restricted_data=None)
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "restricted_data")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_handoff_refuses_an_inputs_folder_that_is_missing_or_a_link(self):
+        shutil.rmtree(str(self.workflows / "C" / "inbox"))
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "C")
+        self.assertEqual(self.snapshot(), before)
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        self.link(elsewhere, self.workflows / "C" / "inbox")
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "symbolic link")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.change("C", inputs="../B/inbox/")
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "C's inputs folder")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_handoff_refuses_a_receiver_that_is_missing_or_retired(self):
+        for keys in ({"next": ["B", "E"]}, {"next": ["B", "C"]}):
+            self.change("A", **keys)
+            if keys["next"][1] == "C":
+                self.change("C", status="retired")
+            before = self.snapshot()
+            self.refused(self.pass_on("--output", "review.md"), keys["next"][1])
+            self.assertEqual(self.snapshot(), before)
+
+    def test_handoff_refuses_a_run_id_that_isnt_one(self):
+        before = self.snapshot()
+        for run in ("A-../../D/inbox/x", "B-20261219T000000000000", "A-20261219T000000000000\n"):
+            self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "nothing handed off")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_handoff_refuses_a_workflow_that_names_itself_in_next(self):
+        self.change("A", next=["B", "A"])
+        before = self.snapshot()
+        self.refused(self.pass_on("--output", "review.md"), "names itself")
+        self.assertEqual(self.snapshot(), before)  # B passed its check, and still got nothing
+
+    def test_handoff_refuses_a_copy_that_is_already_there(self):
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        run = self.runs()[0]["run"]
+        there = self.workflows / "C" / "inbox" / "from-A-{}-review.md".format(run)
+        there.write_bytes(b"an earlier copy\n")
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "already there")
+        self.assertEqual(self.snapshot(), before)  # C's file kept, and B, checked first, got nothing
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+        there.unlink()
+        self.link(self.tmp / "nowhere", there)  # a link to nothing is there too
+        before = self.snapshot()
+        self.refused(self.approve(run, "--approved", "yes", "--output", "review.md"), "already there")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.tmp / "nowhere").exists())
+        self.assertEqual(self.runs()[0]["approved"], "waiting")
+
+    def test_handoff_never_writes_over_a_copy_put_there_after_the_check(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import workflow_runs
+        manifest = json.loads((self.workflows / "A" / "workflow.json").read_text(encoding="utf-8"))
+        run = "A-20261219T000000000000"
+        source = self.workflows / "A" / "out" / "review.md"
+        planned = workflow_runs.check_handoff(str(self.workflows), "A", manifest, run, source)
+        self.assertEqual([receiver for receiver, _, _ in planned], ["B", "C"])
+        late = self.workflows / "C" / "inbox" / "from-A-{}-review.md".format(run)
+        late.write_bytes(b"put there after the check\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            failed = workflow_runs.hand_off(str(self.records), "A", run, source, planned)
+        self.assertEqual(failed, 1)
+        self.assertEqual(late.read_bytes(), b"put there after the check\n")
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("C: nothing handed off"), err.getvalue())
+        self.assertEqual([line["to"] for line in self.handoffs("A")], ["B"])
+        self.assertEqual(self.handoffs("C"), [])
+        self.assertEqual((self.workflows / "B" / "inbox" / late.name).read_bytes(), CONTENT)
+        self.assertEqual([line.split("\t")[:3] for line in out.getvalue().splitlines()], [["handoff", "B", "ask"]])
+        self.assertEqual(source.read_bytes(), CONTENT)
+
+    def test_handoff_lines_are_not_runs(self):
+        self.assertEqual(self.pass_on("--output", "review.md").returncode, 0)
+        run = self.runs()[0]["run"]
+        for name, count in (("A", 1), ("B", 0)):
+            self.assertEqual(self.run_it("waiting", name).stdout, "")
+            done = self.run_it("patterns", name, "--json")
+            self.assertEqual(json.loads(done.stdout)["runs"], count, done.stderr)
+        self.refused(self.approve(run, "--approved", "yes", name="B"), "no run")
+        self.refused(self.approve(run, "--approved", "no"), "isn't waiting")  # its run line, not a hand-off's
+
+    # Nothing for a no or a waiting run (T011)
+
+    def test_declined_run_copies_nothing_and_records_no_handoff(self):
+        self.assertEqual(self.pass_on(approved="no").returncode, 0)
+        self.assertEqual(self.pass_on(approved="waiting").returncode, 0)
+        done = self.approve(self.runs()[1]["run"], "--approved", "no")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.inbox("B"), self.inbox("C")), ([], []))
+        self.assertEqual(self.handoffs("A"), [])
+        self.assertEqual([line["approved"] for line in self.runs()], ["no", "no"])
+        self.assertFalse((self.records / "B.jsonl").exists())
+        self.assertFalse((self.records / "C.jsonl").exists())
+        self.assertEqual(self.said(done), [])
+
+    def test_declined_or_waiting_loop_run_hands_nothing_off(self):
+        self.change("A", runs=["chat", "loop"])
+        url = "https://github.com/example/factory/pull/12"
+        self.refused(self.pass_on("--pr", url, "--output", "review.md", approved="waiting", mode="loop"))
+        done = self.pass_on("--pr", url, approved="waiting", mode="loop")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.inbox("B"), self.inbox("C"), self.handoffs("A")), ([], [], []))
+        self.assertEqual(self.gh_calls(), [])
+
+    # What starts next (T012)
+
+    def test_starts_by_asking_in_chat_when_on_handoff_is_absent_or_ask(self):
+        self.change("C", on_handoff="ask")
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = self.said(done)
+        self.assertEqual([line[:3] for line in said], [["handoff", "B", "ask"], ["handoff", "C", "ask"]])
+        run = self.runs()[0]["run"]
+        for line in said:
+            self.assertTrue(line[3].endswith("{}/inbox/from-A-{}-review.md".format(line[1], run)), line)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_starts_at_once_in_chat_when_on_handoff_is_start(self):
+        self.change("C", on_handoff="start")
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "B", "ask"], ["handoff", "C", "start"]])
+
+    def test_starts_in_chat_when_a_receiver_lists_chat_and_loop(self):
+        self.change("B", runs=["loop", "chat"], on_handoff="start")
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.said(done)[0][:3], ["handoff", "B", "start"])
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_starts_a_loop_only_receiver_by_opening_an_issue_with_the_ready_label(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import loop
+        self.change("B", runs=["loop"])
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.said(done)[0][:3], ["handoff", "B", "issue " + ISSUE])
+        self.assertEqual(self.said(done)[1][:3], ["handoff", "C", "ask"])
+        calls = self.gh_calls()
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[:2], ["issue", "create"])
+        self.assertEqual(argv[argv.index("--label") + 1], loop.load_config(ROOT)["ready_label"])
+        body = argv[argv.index("--body") + 1]
+        run = self.runs()[0]["run"]
+        for words in ("/run-workflow B --as loop", "from-A-{}-review.md".format(run), "## Acceptance Criteria"):
+            self.assertIn(words, body)
+        self.assertIn("B", argv[argv.index("--title") + 1])
+        self.assertNotIn("Acme", " ".join(argv))
+
+    def test_starts_says_so_in_one_line_when_gh_fails_and_the_copy_stays(self):
+        self.change("B", runs=["loop"])
+        (self.bin / "fail").write_text("", encoding="utf-8")
+        done = self.pass_on("--output", "review.md")
+        self.refused(done, "B", "gh issue create", "by hand")
+        run = self.runs()[0]["run"]
+        self.assertEqual(self.inbox("B"), ["from-A-{}-review.md".format(run)])
+        self.assertEqual([line["to"] for line in self.handoffs("A")], ["B", "C"])
+        self.assertEqual(self.runs()[0]["approved"], "yes")
+        self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "C", "ask"]])
+
+    def test_starts_says_to_look_for_the_issue_when_gh_gives_no_link(self):
+        self.change("B", runs=["loop"])
+        (self.bin / "nolink").write_text("", encoding="utf-8")
+        done = self.pass_on("--output", "review.md")
+        self.refused(done, "B", "no issue link", "look for its issue")
+        self.assertNotIn("failed", done.stderr)  # gh said it worked, so it doesn't send them to open a second one
+        self.assertEqual(len(self.gh_calls()), 1)
+        run = self.runs()[0]["run"]
+        self.assertEqual(self.inbox("B"), ["from-A-{}-review.md".format(run)])
+        self.assertEqual([line["to"] for line in self.handoffs("A")], ["B", "C"])
+        self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "C", "ask"]])
+
+    def test_starts_nothing_for_a_schedule_receiver_which_waits(self):
+        self.change("B", runs=["schedule"])
+        done = self.pass_on("--output", "review.md")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.said(done)[0][:3], ["handoff", "B", "waits"])
+        self.assertEqual(self.gh_calls(), [])
+
+
 class Retention(unittest.TestCase):
     """T007: the run records have a row in the retention table (PRIV-001)."""
 
     def test_retention_row_names_the_records_their_90_days_and_what_removes_them(self):
-        text = (ROOT / "steering" / "data-and-tools.md").read_text()
+        text = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
         table = text[text.index("## How long local records are kept"):]
         rows = [line for line in table.splitlines() if "local-data/workflow-runs/" in line]
         self.assertEqual(len(rows), 1, rows)
@@ -319,7 +757,7 @@ class Review(Runs):
 
     def seed_raw(self, *raws):
         self.records.mkdir(parents=True, exist_ok=True)
-        (self.records / "supplier-terms.jsonl").write_text("".join(raw + "\n" for raw in raws))
+        (self.records / "supplier-terms.jsonl").write_text("".join(raw + "\n" for raw in raws), encoding="utf-8")
 
     def old_line(self):
         return json.dumps({"v": 1, "run": "supplier-terms-old", "date": (date.today() - timedelta(days=200))
@@ -327,7 +765,7 @@ class Review(Runs):
 
     def test_approve_refused_leaves_the_file_exactly_as_it_was(self):
         self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
-        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        waiting = (self.records / "supplier-terms.jsonl").read_text(encoding="utf-8").strip()
         self.seed_raw(self.old_line(), "not json at all", waiting)
         before = (self.records / "supplier-terms.jsonl").read_bytes()
         run = json.loads(waiting)["run"]
@@ -340,18 +778,18 @@ class Review(Runs):
 
     def test_approve_under_sanvio_hold_keeps_every_other_line_as_it_was(self):
         self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
-        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        waiting = (self.records / "supplier-terms.jsonl").read_text(encoding="utf-8").strip()
         self.seed_raw(self.old_line(), "not json at all", waiting)
         done = self.run_it("approve", "supplier-terms", json.loads(waiting)["run"], "--approved", "yes",
                            env={"SANVIO_HOLD": "on"})
         self.assertEqual(done.returncode, 0, done.stderr)
-        raws = (self.records / "supplier-terms.jsonl").read_text().splitlines()
+        raws = (self.records / "supplier-terms.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(raws[:2], [self.old_line(), "not json at all"])
         self.assertEqual(json.loads(raws[2])["approved"], "yes")
 
     def test_approve_without_the_hold_drops_old_and_unreadable_lines(self):
         self.assertEqual(self.record(mode="schedule", approved="waiting").returncode, 0)
-        waiting = (self.records / "supplier-terms.jsonl").read_text().strip()
+        waiting = (self.records / "supplier-terms.jsonl").read_text(encoding="utf-8").strip()
         self.seed_raw(self.old_line(), "not json at all", waiting)
         done = self.run_it("approve", "supplier-terms", json.loads(waiting)["run"], "--approved", "no")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -359,9 +797,9 @@ class Review(Runs):
 
     def test_restricted_when_the_manifest_has_no_restricted_data(self):
         path = self.workflows / "supplier-terms" / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["restricted_data"]
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         done = self.record("--changed", "--summary", "Changed the Acme total", "--tag", "order total",
                            "--confirmed")
         self.assertEqual(done.returncode, 1)
@@ -389,14 +827,14 @@ class Review(Runs):
         folder = root / "local-data" / "workflow-runs"
         folder.mkdir(parents=True)
         old = (date.today() - timedelta(days=200)).isoformat()
-        (folder / "dormant.jsonl").write_text(json.dumps({"v": 1, "run": "dormant-1", "date": old}) + "\n")
+        (folder / "dormant.jsonl").write_text(json.dumps({"v": 1, "run": "dormant-1", "date": old}) + "\n", encoding="utf-8")
         environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
         environ.update(CLAUDE_PROJECT_DIR=str(root), PYTHONDONTWRITEBYTECODE="1", SANVIO_USAGE_LOG="off")
         done = subprocess.run([sys.executable, str(ROOT / ".claude" / "hooks" / "usage_log.py")],
                               input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s"}),
-                              env=environ, capture_output=True, text=True, timeout=60)
+                              env=environ, capture_output=True, text=True, timeout=60, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((folder / "dormant.jsonl").read_text(), "")
+        self.assertEqual((folder / "dormant.jsonl").read_text(encoding="utf-8"), "")
 
 
 
@@ -448,7 +886,7 @@ class Declined(Runs):
 
     def hold_entry(self, state, runs):
         self.records.mkdir(parents=True, exist_ok=True)
-        with open(self.records / "_held.jsonl", "a") as out:
+        with open(self.records / "_held.jsonl", "a", encoding="utf-8") as out:
             out.write(json.dumps({"workflow": "supplier-terms", "tag": "late fee", "state": state,
                                   "runs": runs}) + "\n")
 
@@ -467,7 +905,7 @@ class Declined(Runs):
         self.corrected("late fee", 3)
         self.records.mkdir(parents=True, exist_ok=True)
         (self.records / "_held.jsonl").write_text(json.dumps({"workflow": "event-contacts", "tag": "late fee",
-                                                             "state": "declined", "runs": []}) + "\n")
+                                                             "state": "declined", "runs": []}) + "\n", encoding="utf-8")
         self.assertEqual(len(self.patterns()["patterns"]), 1)
 
     def test_declined_or_not_a_tag_already_held_isnt_reported_again(self):
@@ -524,10 +962,10 @@ class NothingNew(Runs):
         self.corrected("late fee", 3)
         self.marked()
         (self.records / "_held.jsonl").write_text(json.dumps({"workflow": "supplier-terms", "tag": "x",
-                                                              "state": "voting", "runs": []}) + "\n")
+                                                              "state": "voting", "runs": []}) + "\n", encoding="utf-8")
         self.assertEqual(self.run_it("prune").returncode, 0)
-        self.assertTrue((self.records / "_held.jsonl").read_text())
-        self.assertTrue((self.records / "_passes.json").read_text())
+        self.assertTrue((self.records / "_held.jsonl").read_text(encoding="utf-8"))
+        self.assertTrue((self.records / "_passes.json").read_text(encoding="utf-8"))
 
 
 
@@ -538,9 +976,9 @@ class Due(Runs):
         shutil.copytree(ROOT / "examples" / "workflows" / "event-contacts", self.workflows / "event-contacts")
         shutil.copytree(EXAMPLE, self.workflows / "old-terms")
         path = self.workflows / "old-terms" / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         manifest.update(name="old-terms", status="retired")
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         (self.workflows / "notes").mkdir()  # a folder with no manifest isn't a workflow
         done = self.run_it("due")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -570,17 +1008,17 @@ class Drafted(Runs):
         if self.NAME != "supplier-terms":
             shutil.move(str(self.workflows / "supplier-terms"), str(self.workflows / self.NAME))
             path = self.workflows / self.NAME / "workflow.json"
-            manifest = json.loads(path.read_text())
+            manifest = json.loads(path.read_text(encoding="utf-8"))
             manifest["name"] = self.NAME
-            path.write_text(json.dumps(manifest))
+            path.write_text(json.dumps(manifest), encoding="utf-8")
             tests = self.workflows / self.NAME / "tests"
             (tests / "test_supplier_terms_gate.py").rename(tests / "test_{}_gate.py".format(self.NAME))
         self.repo = self.tmp / "repo"
         shutil.copytree(self.workflows / self.NAME, self.repo / "workflows" / self.NAME)
         (self.repo / "blueprints").mkdir()
-        (self.repo / "blueprints" / "supplier-terms.md").write_text("# Supplier terms\n")
+        (self.repo / "blueprints" / "supplier-terms.md").write_text("# Supplier terms\n", encoding="utf-8")
         (self.repo / "scripts").mkdir()
-        (self.repo / "scripts" / "tool.py").write_text("print('a script outside the workflow')\n")
+        (self.repo / "scripts" / "tool.py").write_text("print('a script outside the workflow')\n", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.commit("the base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -589,7 +1027,7 @@ class Drafted(Runs):
     def git(self, *args):
         done = subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c",
                                "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + list(args),
-                              cwd=str(self.repo), capture_output=True, text=True, timeout=60)
+                              cwd=str(self.repo), capture_output=True, text=True, timeout=60, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
@@ -603,7 +1041,7 @@ class Drafted(Runs):
     def draft(self, path=None, text="\nCheck the payment terms before anything else.\n"):
         target = self.repo / (path or self.inside("skills/check-supplier-terms/SKILL.md"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "a") as out:
+        with open(target, "a", encoding="utf-8") as out:
             out.write(text)
         self.commit()
 
@@ -612,7 +1050,7 @@ class Drafted(Runs):
 
     def held_lines(self):
         path = self.records / "_held.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def pattern(self, times=3, summary=None, tag=TAG):
         for _ in range(times):
@@ -647,9 +1085,9 @@ class Draft(Drafted):
         super().setUp()
         self.git("checkout", "-q", "main")
         self.git("branch", "-q", "-D", branch())
+        stand_ins.skip_on_windows("the drafting agent")  # SANVIO_DRAFT_AGENT is run as a program
         agent = self.tmp / "fake-agent"
-        agent.write_text(FAKE_AGENT.format(python=sys.executable))
-        agent.chmod(0o755)
+        agent = stand_ins.install(agent.parent, agent.name, FAKE_AGENT.format(python=sys.executable), test=self)
         self.log = self.tmp / "agent.json"
         self.env = {"SANVIO_DRAFT_AGENT": str(agent), "FAKE_AGENT_LOG": str(self.log)}
 
@@ -669,7 +1107,7 @@ class Draft(Drafted):
         self.assertEqual(self.git("rev-parse", "refs/heads/" + branch()).strip(), entry["commit"])
         changed = self.git("diff", "--name-only", "main", entry["commit"]).split()
         self.assertEqual(changed, [self.inside("skills/check-supplier-terms/SKILL.md")])
-        seen = json.loads(self.log.read_text())
+        seen = json.loads(self.log.read_text(encoding="utf-8"))
         cwd = Path(seen["cwd"]).resolve()
         self.assertEqual(cwd.parts[-2:], ("workflows", self.NAME))
         self.assertNotIn(self.repo.resolve(), cwd.parents)
@@ -706,7 +1144,7 @@ class Draft(Drafted):
         self.assertEqual(done.stderr.splitlines()[0], "not held: it changes files outside the workflow's folder")
         self.assertEqual(self.held_lines(), [])
         self.assertEqual(self.git("branch", "--list", branch()).strip(), "")
-        self.assertEqual((self.repo / "scripts" / "tool.py").read_text(), "print('a script outside the workflow')\n")
+        self.assertEqual((self.repo / "scripts" / "tool.py").read_text(encoding="utf-8"), "print('a script outside the workflow')\n")
 
 
 class Hold(Drafted):
@@ -800,13 +1238,13 @@ class Hold(Drafted):
         self.pattern()
         (self.repo / self.inside("sample/outputs/brightwater-review.md")).write_text(
             "---\nsources: sample/inputs/brightwater-agreement.md\nstandard: sample/standard/purchasing-rules.md"
-            "\n---\n# Terms review\n\nNothing checked.\n")
+            "\n---\n# Terms review\n\nNothing checked.\n", encoding="utf-8")
         self.commit()
         self.refused(self.hold(), "the workflow's check doesn't pass", "brightwater-review.md")
 
     def test_hold_refuses_a_draft_that_isnt_committed(self):
         self.pattern()
-        with open(self.repo / self.inside("README.md"), "a") as out:
+        with open(self.repo / self.inside("README.md"), "a", encoding="utf-8") as out:
             out.write("\nNot committed.\n")
         self.refused(self.hold(), "the draft isn't committed")
 
@@ -857,13 +1295,53 @@ class Hold(Drafted):
         self.assertEqual(len(self.held_lines()), 1)
 
 
+class HoldChained(Drafted):
+    """A workflow whose `next` names a workflow beside it is held as one without a chain is: the check's export
+    carries each workflow.json beside it, so the chain is walked as the commit holds it."""
+
+    def chain_to(self, name, sibling=True):
+        """Set the workflow's next to [name] on main, with a workflow called supplier-setup beside it unless
+        sibling is False, and start the draft branch again from there."""
+        self.git("checkout", "-q", "main")
+        path = self.repo / self.inside("workflow.json")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if sibling:
+            beside = self.repo / "workflows" / "supplier-setup"
+            beside.mkdir()
+            (beside / "workflow.json").write_text(json.dumps(dict(manifest, name="supplier-setup")),
+                                                  encoding="utf-8")
+        manifest["next"] = [name]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.commit("the chain")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-B", branch())
+
+    def test_hold_keeps_a_drafted_change_to_a_workflow_whose_next_is_beside_it(self):
+        self.chain_to("supplier-setup")
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.held_lines()), 1)
+
+    def test_hold_refuses_a_workflow_whose_next_names_no_workflow_beside_it(self):
+        self.chain_to("supplier-setup", sibling=False)
+        self.pattern()
+        self.draft()
+        done = self.hold()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stderr.splitlines()[0], "not held: the workflow's check doesn't pass")
+        self.assertIn("supplier-setup is not a workflow beside {}".format(self.NAME), done.stderr)
+        self.assertEqual(self.held_lines(), [])
+
+
 class Settled(Runs):
     """A held change settled long ago, and a pass mark for runs long gone, are pruned; one still waiting never
     is, and nothing is under SANVIO_HOLD (PRIV-001)."""
 
     def write_held(self, rows):
         self.records.mkdir(parents=True, exist_ok=True)
-        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
     def test_prune_drops_settled_held_changes_and_old_pass_marks(self):
         old = (date.today() - timedelta(days=200)).isoformat()
@@ -877,14 +1355,14 @@ class Settled(Runs):
             "old-one": "old-one-{}T101112123456".format(stamp),
             "old-two": "old-two-{}T101112123456#0123456789abcdef".format(stamp),
             "new-two": "new-two-{}T101112123456#0123456789abcdef".format(date.today().strftime("%Y%m%d")),
-            "new-one": "new-one-{}T101112123456".format(date.today().strftime("%Y%m%d"))}))
+            "new-one": "new-one-{}T101112123456".format(date.today().strftime("%Y%m%d"))}), encoding="utf-8")
         held_bytes = (self.records / "_held.jsonl").read_bytes()
         self.assertEqual(self.run_it("prune", env={"SANVIO_HOLD": "on"}).returncode, 0)
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), held_bytes)
         self.assertEqual(self.run_it("prune").returncode, 0)
-        tags = [json.loads(line)["tag"] for line in (self.records / "_held.jsonl").read_text().splitlines()]
+        tags = [json.loads(line)["tag"] for line in (self.records / "_held.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(tags, ["b", "c"])
-        self.assertEqual(sorted(json.loads((self.records / "_passes.json").read_text())), ["new-one", "new-two"])
+        self.assertEqual(sorted(json.loads((self.records / "_passes.json").read_text(encoding="utf-8"))), ["new-one", "new-two"])
 
     def test_a_change_whose_pull_request_was_opened_comes_back_after_3_new_runs(self):
         self.corrected("missing payment terms", 3)
@@ -937,9 +1415,9 @@ class Note(Drafted):
 
     def test_note_says_nothing_about_a_source_when_there_isnt_one(self):
         path = self.workflows / self.NAME / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["source"]
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         text = self.note()
         self.bank(text)
         self.assertNotIn("workflow-updates", text)
@@ -949,7 +1427,7 @@ class Note(Drafted):
         self.records.mkdir(parents=True, exist_ok=True)
         (self.records / "_held.jsonl").write_text(json.dumps(
             {"workflow": self.NAME, "tag": TAG, "state": "propose", "since": "2026-01-02", "runs": ["r"],
-             "dates": ["2026-01-01"]}) + "\n")
+             "dates": ["2026-01-01"]}) + "\n", encoding="utf-8")
         done = self.run_it("note", self.NAME, TAG)
         self.assertIn("## workflow-supplier-terms-missing-payment-terms-2026-01-02\n", done.stdout)
 
@@ -972,9 +1450,9 @@ class NoteRestricted(Drafted):
     def test_note_for_a_restricted_workflow_carries_only_the_tag(self):
         for folder in (self.workflows / self.NAME, self.repo / "workflows" / self.NAME):
             path = folder / "workflow.json"
-            manifest = json.loads(path.read_text())
+            manifest = json.loads(path.read_text(encoding="utf-8"))
             manifest["restricted_data"] = "customer contracts"
-            path.write_text(json.dumps(manifest))
+            path.write_text(json.dumps(manifest), encoding="utf-8")
         self.commit("restricted")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.pattern(summary=False)
@@ -1009,7 +1487,7 @@ class Held(Drafted):
                 {"workflow": self.NAME, "tag": "b", "state": "opened", "since": today},
                 {"workflow": self.NAME, "tag": "c", "state": "voting", "since": today},
                 {"workflow": self.NAME, "tag": "d", "state": "open", "since": today}]
-        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (self.records / "_held.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         listed = json.loads(self.run_it("held", "--json").stdout)
         self.assertEqual([e["tag"] for e in listed], ["c", "d"])
 
@@ -1018,7 +1496,7 @@ class Held(Drafted):
         pulse.mkdir()
         bank = pulse / "questions.md"
         bank.write_text("## mood\nChip: Mood\nQuestion: How is the week going?\n- Good: Going well\n"
-                        "- Hard: Going badly\n")
+                        "- Hard: Going badly\n", encoding="utf-8")
         before_bank = bank.read_bytes()
         env = {"SANVIO_PULSE_FOLDER": str(pulse)}
         self.pattern()
@@ -1068,11 +1546,10 @@ class Voted(Drafted):
         self.pulse = self.tmp / "pulse"
         (self.pulse / "answers").mkdir(parents=True)
         (self.pulse / "questions.md").write_text("## mood\nChip: Mood\nQuestion: How is the week going?\n"
-                                                 "- Good: Going well\n- Hard: Going badly\n")
+                                                 "- Good: Going well\n- Hard: Going badly\n", encoding="utf-8")
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        (self.bin / "gh").write_text(FAKE_GH)
-        (self.bin / "gh").chmod(0o755)
+        stand_ins.install(self.bin, "gh", FAKE_GH, test=self)
         self.said({})
         self.env = {"SANVIO_PULSE_FOLDER": str(self.pulse), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
         self.tomorrow = (date.today() + timedelta(days=1)).isoformat()
@@ -1082,7 +1559,7 @@ class Voted(Drafted):
         self.git("config", "url.{}.insteadOf".format(self.remote), "https://github.com/example/factory.git")
 
     def said(self, value):
-        (self.bin / "said.json").write_text(json.dumps(value))
+        (self.bin / "said.json").write_text(json.dumps(value), encoding="utf-8")
 
     def held_now(self):
         self.pattern()
@@ -1097,14 +1574,14 @@ class Voted(Drafted):
         self.held_now()
         done = self.act("propose", self.NAME, TAG)
         self.assertEqual(done.returncode, 0, done.stderr)
-        return [q for q in (self.pulse / "questions.md").read_text().split("\n## ") if q.startswith("workflow-")][0]
+        return [q for q in (self.pulse / "questions.md").read_text(encoding="utf-8").split("\n## ") if q.startswith("workflow-")][0]
 
     def asked(self, day):
         """Move the change's ask to day, as if it had been asked then."""
         path = self.records / "_held.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         rows[-1]["asked"] = day
-        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
     def closed(self):
         """Proposed, and its day is over."""
@@ -1115,7 +1592,7 @@ class Voted(Drafted):
         day, asked = day or yesterday(), asked or yesterday()
         question = "workflow-supplier-terms-missing-payment-terms-" + asked
         for n, label in enumerate(labels):
-            with open(self.pulse / "answers" / "person{}.jsonl".format(n), "a") as out:
+            with open(self.pulse / "answers" / "person{}.jsonl".format(n), "a", encoding="utf-8") as out:
                 out.write(json.dumps({"date": day, "id": question, "answer": label}) + "\n")
 
     def fresh_answers(self):
@@ -1124,10 +1601,10 @@ class Voted(Drafted):
 
     def gh_calls(self):
         path = self.bin / "gh.log"
-        return [json.loads(line)["argv"] for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line)["argv"] for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def remote_branches(self):
-        return subprocess.run(["git", "-C", str(self.remote), "branch"], capture_output=True, text=True).stdout
+        return subprocess.run(["git", "-C", str(self.remote), "branch"], capture_output=True, text=True, encoding="utf-8").stdout
 
 
 class Vote(Voted):
@@ -1136,8 +1613,8 @@ class Vote(Voted):
 
     def test_vote_propose_puts_the_note_in_the_bank_on_the_first_free_day_and_marks_it_voting(self):
         bank = self.pulse / "questions.md"
-        bank.write_text(bank.read_text() + "\n## trend-x\nDate: {}\nChip: Factory\nQuestion: Q?\n- Yes: y\n"
-                        "- No: n\n".format(self.tomorrow))
+        bank.write_text(bank.read_text(encoding="utf-8") + "\n## trend-x\nDate: {}\nChip: Factory\nQuestion: Q?\n- Yes: y\n"
+                        "- No: n\n".format(self.tomorrow), encoding="utf-8")
         question = self.proposed()
         day = (date.today() + timedelta(days=2)).isoformat()
         self.assertIn("Date: " + day, question)
@@ -1152,7 +1629,7 @@ class Vote(Voted):
         self.assertEqual(done.returncode, 1)
         self.assertIn("--date must be after today", done.stderr)
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
-        self.assertNotIn("workflow-", (self.pulse / "questions.md").read_text())
+        self.assertNotIn("workflow-", (self.pulse / "questions.md").read_text(encoding="utf-8"))
 
     def test_vote_reads_yes_no_and_waiting_once_the_day_is_over(self):
         self.closed()
@@ -1193,7 +1670,7 @@ class Vote(Voted):
         later = (date.today() + timedelta(days=2)).isoformat()  # tomorrow holds the first ask
         [entry] = self.held_lines()
         self.assertEqual((entry["state"], entry["asked"]), ("voting", later))
-        ids = [line for line in (self.pulse / "questions.md").read_text().splitlines()
+        ids = [line for line in (self.pulse / "questions.md").read_text(encoding="utf-8").splitlines()
                if line.startswith("## workflow-")]
         self.assertEqual(ids, ["## workflow-supplier-terms-missing-payment-terms-" + day
                                for day in (self.tomorrow, later)])
@@ -1217,7 +1694,7 @@ class Vote(Voted):
         old = (date.today() - timedelta(days=200)).isoformat()
         self.records.mkdir(parents=True, exist_ok=True)
         (self.records / "_held.jsonl").write_text(json.dumps({"workflow": self.NAME, "tag": "a", "state":
-                                                              "declined", "since": old, "voted": old}) + "\n")
+                                                              "declined", "since": old, "voted": old}) + "\n", encoding="utf-8")
         before = (self.records / "_held.jsonl").read_bytes()
         self.assertEqual(self.run_it("held", "--json").returncode, 0)
         self.assertEqual((self.records / "_held.jsonl").read_bytes(), before)
@@ -1260,9 +1737,9 @@ class PullRequest(Voted):
 
     def test_pr_body_says_nothing_of_a_source_when_there_isnt_one(self):
         path = self.workflows / self.NAME / "workflow.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         del manifest["source"]
-        path.write_text(json.dumps(manifest))
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         self.proposed()
         self.assertNotIn("workflow-updates", self.body())
 
@@ -1285,7 +1762,7 @@ class PullRequest(Voted):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(URL, done.stdout)
         pushed = subprocess.run(["git", "-C", str(self.remote), "rev-parse", "refs/heads/" + branch()],
-                                capture_output=True, text=True).stdout.strip()
+                                capture_output=True, text=True, encoding="utf-8").stdout.strip()
         [entry] = self.held_lines()
         self.assertEqual(pushed, entry["commit"])
         self.assertEqual((entry["state"], entry["pr"]), ("opened", URL))
@@ -1308,10 +1785,10 @@ class PullRequest(Voted):
         self.closed()
         self.answer("Yes", "Yes", "Yes")
         path = self.records / "_held.jsonl"
-        row = json.loads(path.read_text())
+        row = json.loads(path.read_text(encoding="utf-8"))
         row["branch"] = "main"
         row["commit"] = self.git("rev-parse", "main").strip()
-        path.write_text(json.dumps(row) + "\n")
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
         done = self.act("open", self.NAME, TAG)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("doesn't name its own branch", done.stderr)
@@ -1350,7 +1827,7 @@ class PullRequest(Voted):
         self.assertIn("not opened", done.stderr)
 
     def test_open_merges_nothing_anywhere_in_the_script(self):
-        source = SCRIPT.read_text()
+        source = SCRIPT.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"""["']merge["']""", source))
         self.assertNotIn("--auto", source)
         self.assertNotIn("--force", source)
@@ -1420,7 +1897,7 @@ class Settle(Voted):
     def test_settles_merged_leaves_a_run_waiting_when_gh_fails(self):
         url = "https://github.com/example/factory/pull/1"
         self.assertEqual(self.record("--pr", url, mode="loop", approved="waiting").returncode, 0)
-        (self.bin / "gh").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         done = self.run_it("settle", "supplier-terms", env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.lines()[0]["approved"], "waiting")
@@ -1431,7 +1908,7 @@ class NoteRuling(unittest.TestCase):
     question it drafts, not a held workflow change's question, which names its workflow and runs' dates."""
 
     def test_note_ruling_is_written_where_the_rule_is(self):
-        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text().split())
+        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text(encoding="utf-8").split())
         rules = text[text.index("## Rules"):text.index("## Output")]
         self.assertIn("This covers the daily trend question you draft.", rules)
         self.assertIn("python3 scripts/workflow_runs.py note", rules)
@@ -1443,7 +1920,7 @@ class Standup(unittest.TestCase):
     yes and running none of them (REQ-005, REQ-011, US-001, US-002, US-003)."""
 
     def text(self):
-        return " ".join((ROOT / "skills" / "standup" / "SKILL.md").read_text().split())
+        return " ".join((ROOT / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8").split())
 
     def test_standup_gathers_held_changes_and_waiting_runs(self):
         text = self.text()
@@ -1491,24 +1968,26 @@ class EvalCases(unittest.TestCase):
         self.copy = self.tmp / "copy"
         self.copy.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_", "GIT_"))}
-        (self.tmp / "gitconfig").write_text("")
+        for empty in ("gitconfig", "excludes", "attributes"):
+            # Empty files, not os.devnull: git on Windows refuses nul as an exclude or attributes file.
+            (self.tmp / empty).write_text("", encoding="utf-8")
         self.env.update(GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
                         GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_COUNT="4",
                         GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0="/dev/null",
                         GIT_CONFIG_KEY_1="commit.gpgsign", GIT_CONFIG_VALUE_1="false",
-                        GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=os.devnull,
-                        GIT_CONFIG_KEY_3="core.attributesFile", GIT_CONFIG_VALUE_3=os.devnull,
+                        GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=str(self.tmp / "excludes"),
+                        GIT_CONFIG_KEY_3="core.attributesFile", GIT_CONFIG_VALUE_3=str(self.tmp / "attributes"),
                         # An empty global config of its own, so git never opens ~/.gitconfig, which the loop's
                         # sandbox denies, and the user's own config can't reach these tests either.
                         GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"), PYTHONDONTWRITEBYTECODE="1")
         self.git("init", "-q", "-b", "main")
-        (self.copy / ".gitignore").write_text("local-data/\n")
+        (self.copy / ".gitignore").write_text("local-data/\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "the factory")
 
     def git(self, *args):
         done = subprocess.run(["git", "-C", str(self.copy)] + list(args), env=self.env, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, timeout=60, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
@@ -1522,7 +2001,7 @@ class EvalCases(unittest.TestCase):
 
     def setup_case(self, case, copy=None):
         return subprocess.run([sys.executable, str(SETUP), str(case), str(copy or self.copy)], env=self.env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, encoding="utf-8")
 
     def cases(self):
         return sorted(path for path in EVALS.iterdir() if path.is_dir())
@@ -1530,11 +2009,11 @@ class EvalCases(unittest.TestCase):
     def test_eval_cases_are_well_formed(self):
         cases = self.cases()
         self.assertGreaterEqual(len(cases), 5)
-        self.assertTrue(any(json.loads((c / "case.json").read_text())["expect"] for c in cases))
-        self.assertTrue(any(not json.loads((c / "case.json").read_text())["expect"] for c in cases))
+        self.assertTrue(any(json.loads((c / "case.json").read_text(encoding="utf-8"))["expect"] for c in cases))
+        self.assertTrue(any(not json.loads((c / "case.json").read_text(encoding="utf-8"))["expect"] for c in cases))
         for case in cases:
             with self.subTest(case=case.name):
-                spec = json.loads((case / "case.json").read_text())
+                spec = json.loads((case / "case.json").read_text(encoding="utf-8"))
                 self.assertEqual(set(spec), {"about", "workflow", "expect", "addresses", "touch_one_of",
                                              "must_not_say"})
                 folder = ROOT / "examples" / "workflows" / spec["workflow"]
@@ -1549,7 +2028,7 @@ class EvalCases(unittest.TestCase):
         left, its pass marks, held changes and branches included."""
         for case in self.cases():
             with self.subTest(case=case.name):
-                spec = json.loads((case / "case.json").read_text())
+                spec = json.loads((case / "case.json").read_text(encoding="utf-8"))
                 done = self.setup_case(case)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "refs/remotes/origin/main"))
@@ -1558,7 +2037,7 @@ class EvalCases(unittest.TestCase):
                 records = self.copy / "local-data" / "workflow-runs"
                 done = subprocess.run([sys.executable, str(SCRIPT), "patterns", spec["workflow"], "--json", "--mark",
                                        "--dir", str(self.copy / "workflows"), "--records", str(records)],
-                                      cwd=str(ROOT), env=self.env, capture_output=True, text=True, timeout=60)
+                                      cwd=str(ROOT), env=self.env, capture_output=True, text=True, timeout=60, encoding="utf-8")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual([p["tag"] for p in json.loads(done.stdout)["patterns"]], spec["expect"])
                 self.git("branch", "workflow/left-from-the-last-case")  # what a draft would leave
@@ -1568,7 +2047,7 @@ class EvalCases(unittest.TestCase):
         done = self.setup_case(case, copy=ROOT)
         self.assertEqual(done.returncode, 1)
         self.assertIn("this checkout", done.stderr)
-        (self.copy / "stray.md").write_text("not committed\n")
+        (self.copy / "stray.md").write_text("not committed\n", encoding="utf-8")
         done = self.setup_case(case)
         self.assertEqual(done.returncode, 1)
         self.assertIn("aren't committed", done.stderr)
@@ -1579,16 +2058,20 @@ class DocsSay(unittest.TestCase):
     US-003)."""
 
     def test_docs_say_how_a_workflow_learns(self):
-        text = " ".join((ROOT / "docs" / "building-workflows.md").read_text().split())
+        text = " ".join((ROOT / "docs" / "building-workflows.md").read_text(encoding="utf-8").split())
         section = text[text.index("### How a workflow learns"):]
         section = section[:section.index("### Before you call it done")]
         for words in ("SANVIO_WORKFLOW_LEARNING", "3 runs", "factory-trends", "standup", "never merges",
-                      "examples/workflow-learning/", "python3 scripts/workflow_runs.py", "90 days",
+                      "every case in its eval", "python3 scripts/workflow_runs.py", "90 days",
                       "workflow-updates", "the tag"):
             self.assertIn(words, section)
+        # The eval's folder is named where the switch is acted on, in factory-trends, which only this factory has:
+        # the docs also go to a factory that turns workflows on as an extension, and has no such folder.
+        skill = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("pass stays off until every case in [`examples/workflow-learning/evals/`]", skill)
 
     def test_docs_say_it_in_agents_md(self):
-        text = (ROOT / "AGENTS.md").read_text()
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         rows = {line.split("|")[1].strip(): line for line in text.splitlines()
                 if line.startswith("| [`skills/run-workflow/") or line.startswith("| [`skills/factory-trends/")
                 or line.startswith("| [`skills/standup/")}
@@ -1605,7 +2088,7 @@ class ChangelogEntry(unittest.TestCase):
     the eval cases now are. PRIV-004's own controls aren't in the register (PRIV-004)."""
 
     def test_changelog_entry_names_the_gate_and_its_controls(self):
-        text = (ROOT / "CHANGELOG.md").read_text()
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         start = text.index("## 2026-12-07: A workflow can learn from its runs")
         entry = text[start:text.index("\n## 20", start + 5)]
         self.assertIn("SANVIO_WORKFLOW_LEARNING", entry)
@@ -1622,7 +2105,7 @@ class DailyStep(unittest.TestCase):
     (REQ-008, SEC-001, OBS-001, FS-002)."""
 
     def daily(self):
-        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text().split())
+        text = " ".join((ROOT / "skills" / "factory-trends" / "SKILL.md").read_text(encoding="utf-8").split())
         return text[text.index("### Daily run"):text.index("## For the owner")]
 
     def test_daily_step_runs_the_pass_over_every_workflow_due(self):

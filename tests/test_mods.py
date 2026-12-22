@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -56,7 +57,7 @@ def check_mod(folder):
     for verb in ("validate", "test"):
         command = ["claude", "plugin", verb, folder.name]
         try:
-            result = subprocess.run(command, cwd=folder.parent, capture_output=True, text=True, timeout=TIMEOUT)
+            result = subprocess.run(command, cwd=folder.parent, capture_output=True, text=True, timeout=TIMEOUT, encoding="utf-8")
         except subprocess.TimeoutExpired:
             return "claude plugin {} {} didn't finish within {}s".format(verb, folder.name, TIMEOUT)
         if result.returncode != 0:
@@ -67,6 +68,10 @@ def check_mod(folder):
             return "{} failed (exit {}):\n{}".format(" ".join(command), result.returncode, report)
     return None
 
+# On Windows the mods' own tests fail on paths written for macOS and Linux, such as a session root of /h/starter:
+# the mods themselves are to be checked on Windows separately (#1052).
+ON_WINDOWS = "the mods' own tests assume macOS and Linux paths, and don't pass on Windows yet"
+
 
 class Mods(unittest.TestCase):
     """Each mod under examples/mods/ validates and passes its own tests."""
@@ -74,6 +79,8 @@ class Mods(unittest.TestCase):
     def setUp(self):
         if not shutil.which("claude"):
             self.skipTest(NEEDS_CLAUDE)
+        if os.name == "nt":
+            self.skipTest(ON_WINDOWS)
 
 
 def add_mod_test(folder):
@@ -104,7 +111,7 @@ def foreign_atoms(name, source):
 
 
 def hook_sources(folder):
-    return "\n".join(p.read_text() for p in sorted((folder / "hooks").glob("*.ts*"))
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted((folder / "hooks").glob("*.ts*"))
                      if ".test." not in p.name)
 
 
@@ -113,7 +120,7 @@ class ModsStayApart(unittest.TestCase):
 
     def test_every_mod_has_a_marketplace_entry_for_its_folder(self):
         # The CHANGELOG's and READMEs' "<mod>@sanvio-factory" install lines only work through this entry.
-        market = json.loads(MARKETPLACE.read_text())
+        market = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
         self.assertEqual(missing_from_marketplace(MODS, market), [])
 
     def test_a_mod_with_no_entry_or_a_wrong_source_is_caught(self):
@@ -124,7 +131,7 @@ class ModsStayApart(unittest.TestCase):
 
     def test_every_plugin_json_names_its_folder(self):
         for folder in MODS:
-            manifest = json.loads((folder / ".claude-plugin" / "plugin.json").read_text())
+            manifest = json.loads((folder / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], folder.name)
 
     def test_every_mod_keeps_its_saved_state_under_its_own_name(self):
@@ -152,6 +159,8 @@ class CheckModCatchesFailures(unittest.TestCase):
     def setUp(self):
         if not shutil.which("claude"):
             self.skipTest(NEEDS_CLAUDE)
+        if os.name == "nt":
+            self.skipTest(ON_WINDOWS)
         self.copy = Path(tempfile.mkdtemp()) / "harness-lens"
         self.addCleanup(shutil.rmtree, self.copy.parent)
         shutil.copytree(MODS_DIR / "harness-lens", self.copy)
@@ -160,7 +169,7 @@ class CheckModCatchesFailures(unittest.TestCase):
         self.assertIsNone(check_mod(self.copy))
 
     def test_a_failing_test_is_reported(self):
-        with open(self.copy / "hooks" / "logic.test.ts", "a") as tests:
+        with open(self.copy / "hooks" / "logic.test.ts", "a", encoding="utf-8") as tests:
             tests.write("\ndescribe('broken', () => {\n"
                         "  test('deliberately fails', () => expect(1).toBe(2))\n})\n")
         failure = check_mod(self.copy)

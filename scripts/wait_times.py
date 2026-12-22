@@ -66,9 +66,10 @@ QUERY = """query($owner: String!, $name: String!, $head: String!) {
 
 def gh_json(cwd, args):
     """What gh prints, parsed as JSON, or None when gh is missing, fails, times out or prints something else."""
+    import loop
     try:
-        done = subprocess.run(["gh"] + list(args), cwd=str(cwd), capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT)
+        done = subprocess.run(loop.gh_argv(args), cwd=str(cwd), capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:  # gh prints a failed call's error as JSON on stdout, so it's never parsed

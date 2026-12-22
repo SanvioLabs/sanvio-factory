@@ -16,6 +16,7 @@ to run twice.
 """
 import argparse
 import os
+import posixpath  # git's paths, and a link's, use / on Windows too
 import re
 import subprocess
 import sys
@@ -31,17 +32,17 @@ def resolve(md, ref, files, dirs):
     """The link target for `ref` written in `md`, or None when it isn't a tracked path."""
     if not PATHY.match(ref) or ref.startswith(("/", "-", "..")):
         return None
-    if os.path.normpath(ref) == ".":  # `.` or `./` means "this folder", never a link
+    if posixpath.normpath(ref) == ".":  # `.` or `./` means "this folder", never a link
         return None
     # A bare word with no dot or slash links only to a file of that name, like LICENSE:
     # `tests` or `skills` in a sentence is usually the idea, not the folder.
     bare = "/" not in ref and "." not in ref
-    for base in (os.path.dirname(md), ""):
-        cand = os.path.normpath(os.path.join(base, ref.rstrip("/")))
+    for base in (posixpath.dirname(md), ""):
+        cand = posixpath.normpath(posixpath.join(base, ref.rstrip("/")))
         if cand in files or (cand in dirs and not bare):
             if cand == md:
                 return None
-            rel = os.path.relpath(cand, os.path.dirname(md) or ".")
+            rel = posixpath.relpath(cand, posixpath.dirname(md) or ".")
             return rel + ("/" if cand in dirs and ref.endswith("/") else "")
     return None
 
@@ -87,20 +88,20 @@ def link_text(md, text, files, dirs):
 
 def tracked(root):
     files = set(subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True,
-                               check=True).stdout.split())
+                               check=True, encoding="utf-8").stdout.split())
     dirs = set()
     for f in files:
-        d = os.path.dirname(f)
+        d = posixpath.dirname(f)
         while d:
             dirs.add(d)
-            d = os.path.dirname(d)
+            d = posixpath.dirname(d)
     return files, dirs
 
 
 def suite_issue(md, files):
     """True for an eval suite's issue: its body is posted in another repo, so it stays as written."""
-    folder = os.path.dirname(md)
-    return os.path.basename(folder) == "issues" and os.path.join(os.path.dirname(folder), "suite.json") in files
+    folder = posixpath.dirname(md)
+    return posixpath.basename(folder) == "issues" and posixpath.join(posixpath.dirname(folder), "suite.json") in files
 
 
 def main(argv):
@@ -114,14 +115,14 @@ def main(argv):
         path = os.path.join(root, md)
         if os.path.islink(path):
             continue
-        with open(path) as f:
+        with open(path, encoding="utf-8", newline="") as f:  # newline="": line endings kept
             text = f.read()
         new, count = link_text(md, text, files, dirs)
         if count:
             total += count
             print("{:4d}  {}".format(count, md))
             if not check:
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8", newline="") as f:
                     f.write(new)
     print("{} file name{} {}".format(total, "" if total == 1 else "s", "to link" if check else "linked"))
     return 1 if check and total else 0

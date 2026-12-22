@@ -159,7 +159,7 @@ def touched(path, base):
         print("controls.py: the base must be a branch or commit, not an option: {}".format(base))
         return 1
     done = subprocess.run(["git", "diff", "--name-only", "--no-renames", "{}...HEAD".format(base)],
-                          cwd=os.path.dirname(path), capture_output=True, text=True)
+                          cwd=os.path.dirname(path), capture_output=True, text=True, encoding="utf-8")
     if done.returncode:
         print("controls.py: git diff against {} failed: {}".format(base, done.stderr.strip()), file=sys.stderr)
         return 1
@@ -187,7 +187,7 @@ def cell(value):
 def git_out(folder, args):
     """What git prints in folder, stripped, or '' when it fails, prints nothing or isn't installed."""
     try:
-        done = subprocess.run(["git", "--literal-pathspecs"] + args, cwd=folder, capture_output=True, text=True)
+        done = subprocess.run(["git", "--literal-pathspecs"] + args, cwd=folder, capture_output=True, text=True, encoding="utf-8")
     except OSError:
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -304,7 +304,7 @@ def report(path, fmt, out):
 def default_register():
     """controls.json at the git root of the current directory, or in it when it isn't in a git repo."""
     try:
-        done = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        done = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, encoding="utf-8")
         top = done.stdout.strip() if done.returncode == 0 else ""
     except OSError:
         top = ""

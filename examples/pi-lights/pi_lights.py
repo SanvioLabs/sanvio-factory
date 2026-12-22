@@ -143,7 +143,7 @@ class Light:
     def release(self):
         """Take the light off any kernel trigger, so only this process switches it."""
         try:
-            with open(os.path.join(LEDS, self.label, "trigger"), "w") as f:
+            with open(os.path.join(LEDS, self.label, "trigger"), "w", encoding="utf-8") as f:
                 f.write("none")
         except OSError:
             pass  # not there until the overlay's reboot; write() skips it the same way

@@ -143,6 +143,12 @@ something that moved, or anything someone has to act on) adds an entry at the
 top of [`CHANGELOG.md`](CHANGELOG.md) in the same change. Its header has what counts and the
 shape of an entry. That's how the next person finds out with "what's new".
 
+That entry, and a row in a folder's README for a file the change adds to that
+folder, are part of every change. A ticket's Scope never excludes them and
+never names them: **Out** can't rule them out, and naming
+[`CHANGELOG.md`](CHANGELOG.md) under **In** would hold the ticket behind every running issue, since
+every issue touches it.
+
 ## Agents
 
 After the gate passes, hand the work to a reviewer before a human sees it.

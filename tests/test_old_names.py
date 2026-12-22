@@ -178,7 +178,7 @@ class Warning(unittest.TestCase):
             with self.subTest(hook=hook):
                 result = subprocess.run([sys.executable, str(ROOT / ".claude" / "hooks" / hook)],
                                         input=json.dumps(event), capture_output=True, text=True,
-                                        env=environ, timeout=30)
+                                        env=environ, timeout=30, encoding="utf-8")
                 self.assertEqual(result.returncode, 0)
                 self.assertNotIn("HARNESS_", result.stderr)
                 self.assertEqual(list(markers.glob("sanvio-old-names-*")), [])

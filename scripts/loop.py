@@ -60,7 +60,7 @@ issue-N, that follows its agent.log and closes when the issue ends. An issue who
 path a running issue's Scope names waits for it, with a HELD line in the log.
 
 --project projects/<name> works a clone under projects/ instead of this repo: its GitHub repo's
-issues and pull requests, its loop.json, which has to set test_command, and its checkouts under
+issues and pull requests, its loop.json, which has to set test_command ("" runs none), and its checkouts under
 ~/.sanvio-loop/<factory>/<name>/. Its state stays in this repo, in .loop/projects/<name>/. The
 agents get the harness's rules in their prompts, and a claude build agent the harness's guard.
 Standard library only; needs git and the gh CLI, signed in.
@@ -157,7 +157,9 @@ DEFAULTS = {
     # sandbox, for CLAIM_TIMEOUT seconds at most. Its owner releases the claim. Empty asks nothing. A machine
     # key: a clone anyone can push to mustn't choose what runs here.
     "claim_command": "",
-    # Run by this script, never by the agent, so the agent can't grade its own work.
+    # Run by this script, never by the agent, so the agent can't grade its own work. Empty runs no tests: a round
+    # passes on the review alone, the log, status.json, the pull request and its comment say it's untested, and
+    # auto_merge merges nothing. test_first needs it set, and so does a caller project.
     "test_command": "python3 -m unittest discover -s tests",
     # Run by this script after each build, in the worktree, and what it writes goes in that round's commit.
     # For files the build agent can't make itself. Empty means nothing runs.
@@ -427,6 +429,9 @@ REFUSED = 125
 # step-back, tester, build, reviewer, evaluator or retro) because the issue went over max_issue_tokens.
 # Past 255, so no exit status an agent gives itself is taken for it.
 OVER_BUDGET = 1000
+# A reviewer's exit codes that get no retry on green tests (#1047): it timed out (124), was refused (125, REFUSED),
+# couldn't be run (126) or wasn't found (127). Running it again would end the same way.
+NO_REVIEW_RETRY = (124, REFUSED, 126, 127)
 # How the commit of a build or tester stopped over max_issue_tokens ends, after "Loop: issue #N, round R, ".
 STOPPED_OVER_BUDGET = "stopped over max_issue_tokens."
 # How a block note begins when this run went over max_issue_tokens or max_issue_cost_usd: over_budget()'s
@@ -749,6 +754,59 @@ def on_windows():
     return os.name == "nt"
 
 
+def git_exec_path():
+    """What git --exec-path prints, or "" where git can't be run. Its own function, so a test can answer it."""
+    try:
+        return subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8",
+                              timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def context_programs(exec_path=None, windows=None):
+    """(env, sh) the context connector's server is started through: /usr/bin/env and /bin/sh, or on Windows Git
+    for Windows' usr/bin/env.exe and its bin/bash.exe, else usr/bin/bash.exe, found beside what git --exec-path
+    names (<Git>/mingw64/libexec/git-core), as check_setup.py's hook_shell() finds Git's sh. Not a bash.exe on
+    PATH, which may be WSL's. Either is None where it isn't there (#1064)."""
+    if not (on_windows() if windows is None else windows):
+        return "/usr/bin/env", "/bin/sh"
+    if exec_path is None:
+        exec_path = git_exec_path()
+    parents = Path(exec_path).parents if exec_path else ()
+    if len(parents) < 3:
+        return None, None
+    top = parents[2]
+    env = top / "usr" / "bin" / "env.exe"
+    shell = next((found for found in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe")
+                  if found.is_file()), None)
+    return (str(env) if env.is_file() else None), (str(shell) if shell else None)
+
+
+def split_command(text):
+    """A command line from loop.json as a list. On Windows a backslash is part of a path, not an escape, so
+    the line splits without POSIX rules and each word loses the quotes around it: under shlex's POSIX rules,
+    C:\\tools\\claude.exe would become C:toolsclaude.exe."""
+    if not on_windows():
+        return shlex.split(text)
+    words = shlex.split(text, posix=False)
+    return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+
+
+# What Windows runs a bare name as, so claude.exe and claude.cmd are both claude.
+WINDOWS_RUNNABLE = (".exe", ".cmd", ".bat", ".com")
+
+
+def tool_name(word):
+    """The program a command's first word runs, by name: the last part of its path. On Windows, read as a
+    Windows path, in lower case and without .exe, .cmd, .bat or .com, so C:\\bin\\Claude.EXE is claude, as it
+    is everywhere else, and gets claude's guard, settings and output format."""
+    if not on_windows():
+        return Path(word).name
+    from pathlib import PureWindowsPath
+    stem, ext = os.path.splitext(PureWindowsPath(word).name.lower())
+    return stem if ext in WINDOWS_RUNNABLE else stem + ext
+
+
 def multiplexer():
     """The terminal multiplexer the loop's session and issue windows run in: psmux on Windows when it's
     installed, tmux everywhere else. The bare name, as tmux has always been called."""
@@ -814,6 +872,27 @@ def kill_tree(proc):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     else:
         os.killpg(proc.pid, signal.SIGKILL)
+
+
+def run_ending_tree(cmd, timeout=None, input=None, capture_output=False, **kwargs):
+    """subprocess.run, except that on Windows a timeout ends everything the command started, not cmd.exe alone.
+    There run() kills only the process it started, then waits for the output pipes, which a child the command
+    started (Git's sleep.exe under cmd.exe, a test runner's workers) still holds, so the timeout wasn't kept
+    (#1052). Elsewhere it's run() itself."""
+    if not on_windows() or timeout is None:
+        return subprocess.run(cmd, timeout=timeout, input=input, capture_output=capture_output, **kwargs)
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def end_app(proc):
@@ -1738,7 +1817,8 @@ def project_root(path, root=None):
     line on stderr saying why.
 
     It has to be a folder directly under this repo's projects/, a git clone of its own with a GitHub or Azure
-    Repos origin, and its loop.json has to set test_command: the default tests this repo, not the project.
+    Repos origin, and its loop.json has to set test_command: the default tests this repo, not the project. Set
+    to "", it runs no tests.
     """
     projects = Path(root or ROOT).resolve() / "projects"
     folder = Path(path).expanduser().resolve()
@@ -1786,8 +1866,10 @@ def project_root(path, root=None):
     if not isinstance(cfg, dict):
         return refuse("its loop.json isn't a JSON object")
     caller = is_caller(harness, entries.get(folder.name, {}))
-    if not caller and (not isinstance(cfg.get("test_command"), str) or not cfg["test_command"].strip()):
-        return refuse("its loop.json doesn't set test_command, the command that tests the project")
+    # Absent is refused, since the default tests this repo, not the project. Set empty, it skips the tests.
+    if not caller and not isinstance(cfg.get("test_command"), str):
+        return refuse("its loop.json doesn't set test_command, the command that tests the project, or \"\" "
+                      "to run no tests")
     machine = sorted(set(cfg) & MACHINE_KEYS)
     if machine:
         return refuse('its loop.json sets {}, which only the factory\'s loop.json may set; move it there under '
@@ -1951,7 +2033,7 @@ def confined(cmd, tools=None):
     the command isn't claude itself, since only claude's flags are known to confine it.
     tools, a string, replaces UNTRUSTED_CLAUDE's Read,Grep,Glob as the one --tools value: "" gives none of
     Claude Code's built-in tools, as the evaluator has (#788). Every --tools the command had goes either way."""
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or tool_name(cmd[0]) != "claude":
         return None
     out, skip = [], False
     for word in cmd:
@@ -2199,10 +2281,10 @@ def command_name(value):
     name = named(value)[0]
     if name:
         return name
-    words = shlex.split(value or "")
+    words = split_command(value or "")
     while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words = words[1:]
-    return os.path.basename(words[0]) if words else None
+    return tool_name(words[0]) if words else None
 
 
 def command(cfg, which):
@@ -2214,7 +2296,7 @@ def command(cfg, which):
     """
     name, model = named(cfg[which])
     if name is None:
-        return shlex.split(cfg[which]), None
+        return split_command(cfg[which]), None
     build = which in ("agent", "tester_agent")
     if name == "claude":
         argv = ["claude", "-p"] + (["--permission-mode", "acceptEdits"] if build else [])
@@ -2360,7 +2442,7 @@ def opencode_session_env(env, extra):
 
 def kiro_agent_name(cmd):
     """The agent a named kiro session runs as, when kiro_agent() wrote it, else None."""
-    if not cmd or Path(cmd[0]).name != "kiro-cli" or "--agent" not in cmd:
+    if not cmd or tool_name(cmd[0]) != "kiro-cli" or "--agent" not in cmd:
         return None
     at = cmd.index("--agent") + 1
     name = cmd[at] if at < len(cmd) else ""
@@ -2751,6 +2833,29 @@ def reader_unheld(cfg, which):
 def env_for_tests(environ):
     """The environment the test command gets: this one, less anything named like a secret."""
     return {k: v for k, v in environ.items() if not SECRET_ENV.search(k)}
+
+
+# Names a Python file that runs in place of gh for every gh call the scripts make, for tests (#1059). Whoever sets
+# it picks what runs as you, as whoever sets PATH does.
+GH_STANDIN = "SANVIO_GH_STANDIN"
+
+
+def gh_argv(args):
+    """The command line for a gh call with these arguments: gh, or where SANVIO_GH_STANDIN is set, that file on
+    this Python. Every gh call in scripts/ gets its program here and keeps its own options. It starts nothing.
+
+    A file that isn't there still goes to Python, which fails, so a mistyped path never reaches the real gh. The
+    path is made absolute because the calls run in different folders."""
+    standin = os.environ.get(GH_STANDIN)
+    if standin:
+        return [sys.executable, os.path.abspath(standin), *args]
+    return ["gh", *args]
+
+
+def gh_installed():
+    """Whether gh_argv()'s program is there to run: the stand-in's file where one is named, else gh on PATH."""
+    standin = os.environ.get(GH_STANDIN)
+    return os.path.isfile(standin) if standin else shutil.which("gh") is not None
 
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -3944,10 +4049,10 @@ def sandbox_problem(cfg, platform=None, which=None):
         if missing:
             return "Claude Code's sandbox needs bwrap and socat on Linux, and {} isn't installed".format(
                 " and ".join(missing))
-    if named(cfg["agent"])[0] != "claude" and Path(shlex.split(cfg["agent"])[0]).name != "claude":
+    if named(cfg["agent"])[0] != "claude" and tool_name(split_command(cfg["agent"])[0]) != "claude":
         return "only a claude build agent runs in Claude Code's sandbox"
     tester = cfg.get("tester_agent")
-    if tester and named(tester)[0] != "claude" and Path(shlex.split(tester)[0]).name != "claude":
+    if tester and named(tester)[0] != "claude" and tool_name(split_command(tester)[0]) != "claude":
         return "only a claude tester agent runs in Claude Code's sandbox"
     return None
 
@@ -4023,7 +4128,7 @@ def account_problem(argv, env, run=None):
     told, so it fails. Each status is asked with env, the agents' own environment, and only the plan's name, one
     word, ever reaches the message: never an account, an email or a key."""
     run = run or subprocess.run
-    tool = Path(argv[0]).name
+    tool = tool_name(argv[0])
 
     def ask(words):
         try:
@@ -4100,7 +4205,7 @@ def confidential_problem(cfg, environ, run=None):
     env = env_for_agents(environ, cfg.get("agent_env") or ())
     asked = {}
     for which, argv in agent_commands(cfg):
-        tool = Path(argv[0]).name
+        tool = tool_name(argv[0])
         key = (tool, tuple(argv[2:3])) if tool == "ollama" else tool
         if key not in asked:
             asked[key] = account_problem(argv, env, run)
@@ -4527,7 +4632,7 @@ def diagnosis_steps(plan, last_code=None, bug=False, fresh=False, test_command="
 
 
 def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed=(), test_command="",
-                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context=""):
+                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context="", tested=True):
     """Everything goes in the prompt: an agent in a worktree can't read the loop's own folder.
 
     fixed is the files a separate agent's tests are in, when one wrote them first. test_command is set
@@ -4535,7 +4640,8 @@ def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed
     to a bug whose plan has a ## Diagnosis: diagnosis_steps() says what they add. evaluation is the last
     round's evaluation.md, the evaluator's report on the running app (#757), under its own heading. step_back is
     step_back_note()'s section for the step-back's answer (#833), last, or "" to add nothing. context is the context
-    reader's report (SPEC-008), quoted by context_note() after the plan, or "" to add nothing.
+    reader's report (SPEC-008), quoted by context_note() after the plan, or "" to add nothing. tested is False when
+    test_command is empty, so the build isn't told the loop runs the tests.
     """
     held = (" A separate agent already wrote these tests, and they are fixed: {}. Don't change or delete them. "
             "The job is to make them pass. You may add other test files.".format(", ".join(fixed))) if fixed else ""
@@ -4550,7 +4656,8 @@ def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed
              diagnosis=diagnosis_steps(plan, last_code, bug, fresh, test_command),
              run_tests=("Run the tests with `{}` before you finish, and fix what fails: the loop runs them "
                         "again after you.".format(test_command) if test_command
-                        else "Don't run the test suite: the loop runs it."),
+                        else "Don't run the test suite: the loop runs it." if tested
+                        else "No tests run for this project: a reviewer reads your diff and is the only check."),
              generate=generated(generate, "Don't run it, and don't write its files by hand."))
     prompt += context_note(context)
     if review or tests or evaluation.strip():
@@ -4703,6 +4810,16 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
             "did.".format(", ".join(fixed))) if fixed else ""
     # With tests written first, working around them is a reason for FIX too, so the list says so.
     worked = ", the build worked around the tests a separate agent wrote first" if fixed else ""
+    # code None: test_command is empty, so no tests ran (the loop refuses test_first then, so fixed is empty). The
+    # reviewer is the only check, and with no tests to run a missing test is a problem to list, not a reason for FIX.
+    if code is None:
+        below = ("Below are the plan and the diff. No tests ran: test_command is empty in this factory's loop.json, "
+                 "so you are the only check, and a requirement with no test is not a reason for FIX.")
+        fix_tests, test_output = "", ""
+    else:
+        below = "Below are the plan, the diff, and the test output (the tests exited {}).".format(code)
+        fix_tests = "the tests didn't exit 0, a requirement in the plan has no test{}, or ".format(worked)
+        test_output = "\nTEST OUTPUT:\n{}\n".format(tail(tests))
     entries = review_list()
     # Through a placeholder, so a brace in the skill can't break format().
     listing = ("What blocks a change and what is a nit, from skills/review-pr/SKILL.md step 5:\n"
@@ -4716,7 +4833,7 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
         "A record skipped, a default such as 0 or an empty string put in, or a count kept and the run carried "
         "on, when required data on a path that records, totals or shows money is missing or blank, in code the "
         "diff neither changes nor newly calls, is a problem to list and doesn't make the verdict FIX.\n"
-        "Below are the plan, the diff, and the test output (the tests exited {code}). Say "
+        "{below} Say "
         "whether the change does what the plan asks, and list the problems that matter, "
         "most important first, one line each.\n"
         "If the change adds a value to a state, status or kind, such as a new status, "
@@ -4739,11 +4856,12 @@ def review_prompt(plan, diff, tests, code, rules="", generate="", fixed=(), cont
         "around tests written before it), real-cost (a problem that would cost something real). On a PASS "
         "the line is REASONS: none.\n"
         "Your last line must be exactly VERDICT: PASS or VERDICT: FIX. Say VERDICT: FIX only for one of "
-        "these: the tests didn't exit 0, a requirement in the plan has no test{worked}, or a finding of a Blocks "
+        "these: {fix_tests}a finding of a Blocks "
         "entry above not marked (loop lists). Otherwise say VERDICT: PASS. A departure from the plan that changes no requirement's outcome is a "
         "problem to list, not a reason for FIX.{generate}{held}\n\n"
-        "PLAN:\n{plan}\n\nDIFF:\n{diff}\n{controls}\nTEST OUTPUT:\n{tests}\n"
-    ).format(code=code, plan=plan.strip(), diff=tail(diff, 60_000), tests=tail(tests), held=held, worked=worked,
+        "PLAN:\n{plan}\n\nDIFF:\n{diff}\n{controls}{test_output}"
+    ).format(below=below, fix_tests=fix_tests, test_output=test_output, plan=plan.strip(), diff=tail(diff, 60_000),
+             held=held,
              controls=controls, listing=listing,
              generate=generated(generate, "Its files in the diff aren't outside the plan, and don't ask for it to be "
                                           "run by hand.")) + context_note(context) + step_back + previous_review(previous)
@@ -4760,7 +4878,9 @@ def previous_review(previous):
             "contradicts a finding in it, say so.\n\n~~~~\n" + tail(previous.strip()) + "\n~~~~\n\n"
             "On a line of its own just above the REASONS line, write REVERSES: followed by each earlier finding this "
             "review contradicts, as \"<the earlier finding> -> <this review's finding>\", separated by semicolons, "
-            "or REVERSES: none. Put it just below the CONFLICT line, so the order is CONFLICT, REVERSES, REASONS.\n")
+            "or REVERSES: none. A finding the build has since fixed is not a reversal and doesn't go on the line: "
+            "list only an earlier finding this review now judges was wrong. Put it just below the CONFLICT line, so "
+            "the order is CONFLICT, REVERSES, REASONS.\n")
 
 
 def retro_prompt(digest, plan, review, diff, rules=""):
@@ -5290,13 +5410,13 @@ def reports_usage(cmd):
     """Whether stream() can read this command's usage: claude, asking for no format of its own, json or stream-json,
     or a named opencode, which always runs with --format json (#960), or a named copilot, whose usage file stream()
     reads once the run ends (#985), or a named goose, whose stream ends with its usage (#987)."""
-    if cmd and Path(cmd[0]).name == "opencode":
+    if cmd and tool_name(cmd[0]) == "opencode":
         return "--format" in cmd[:-1] and cmd[cmd.index("--format") + 1] == "json"
-    if cmd and Path(cmd[0]).name == "copilot":
+    if cmd and tool_name(cmd[0]) == "copilot":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "json"
-    if cmd and Path(cmd[0]).name == "goose":
+    if cmd and tool_name(cmd[0]) == "goose":
         return "--output-format" in cmd[:-1] and cmd[cmd.index("--output-format") + 1] == "stream-json"
-    if not cmd or Path(cmd[0]).name != "claude":
+    if not cmd or tool_name(cmd[0]) != "claude":
         return False
     return output_format(cmd) in (None, "json", "stream-json")
 
@@ -5486,10 +5606,11 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
         # List items, so the lines don't run together into one paragraph on GitHub.
         counts = "\n".join("- " + summary for summary in test_counts(tests)) or NO_TEST_COUNTS
         shown = "{}\n\n{}".format(counts, shown)
+    tested = bool((test_command or "").strip())
     head = ("Closes #{n}.\n\nOpened by the loop after {r} round{s}. {who}\n\n"
-            "## Files\n\n{files}\n\n## Tests\n\n`{cmd}`\n\n{shown}\n\n").format(
+            "## Files\n\n{files}\n\n## Tests\n\n{tests}\n\n").format(
         n=number, r=rounds, s="" if rounds == 1 else "s", who=who_merges(merges, "The loop doesn't merge."),
-        files=files, cmd=test_command, shown=shown)
+        files=files, tests="`{}`\n\n{}".format(test_command, shown) if tested else "**{}**".format(UNTESTED))
     if tests_first:
         head += ("## Tests written first\n\nA separate agent wrote these tests first, before the build started, "
                  "and the build could not change them:\n\n{}\n\n").format(
@@ -6019,6 +6140,12 @@ def agent_rows(out):
     return "\n".join(kept)
 
 
+# What a round with an empty test_command saves as its test output, and what its pull request says instead of a
+# Tests section.
+NO_TESTS_OUTPUT = "No tests ran: test_command is empty.\n"
+UNTESTED = "Untested: test_command is empty, so no tests ran and only the reviewer checked this change."
+
+
 def outside_rules(text):
     """The respond-to-review skill's triage rules in text, from OUTSIDE_RULES_FROM up to OUTSIDE_RULES_TO, or None
     when text has no such section (#1029)."""
@@ -6234,10 +6361,12 @@ def who_merges(min_grade, off):
             "passes.").format(min_grade)
 
 
-def pr_comment(url, rounds, updated=False, merges=None):
-    """The issue's comment on its pull request. merges is as pr_body's."""
-    return "The loop {} {} after {} round{}: the tests and the review passed. {}".format(
+def pr_comment(url, rounds, updated=False, merges=None, tested=True):
+    """The issue's comment on its pull request. merges is as pr_body's. tested is False when test_command is
+    empty and no tests ran."""
+    return "The loop {} {} after {} round{}: {}. {}".format(
         "updated" if updated else "opened", url, rounds, "" if rounds == 1 else "s",
+        "the tests and the review passed" if tested else "no tests ran, and only the review passed",
         who_merges(merges, "It doesn't merge; a person does."))
 
 
@@ -6264,7 +6393,8 @@ def reversal_quotes(n, entries):
         more="\n\nAnd {} more in its review.".format(more) if more > 0 else "")
 
 
-def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None):
+def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None, conflict=None, heading=None,
+                  fix=None):
     """Why it stopped and how to put it back. The reason is the loop's own words, never agent output.
 
     said, when given, is the build agent's reply. Its tail follows the reason as a quote, apart from
@@ -6277,12 +6407,14 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
     asks a person which holds.
     heading is the line above that quote: the build agent's last reply when it's None, and the loop's own words
     for any other agent's text, such as PLAN_CONFLICT_HEADING over a plan check's answer (#892).
+    fix, when given, is what to do before trying again, in place of fixing the ticket, for a block the ticket
+    didn't cause.
     """
     took = " after {} round{}".format(rounds, "" if rounds == 1 else "s") if rounds else ""
     text = ("The loop stopped on this issue{took}: {why}. The plan, test output and review are in "
-            ".loop/issue-{n}/ on the machine that ran it. To try again, fix the ticket (usually the "
-            "Acceptance Criteria), take {blocked} off and put {ready} back.").format(
-        took=took, why=why, n=number, blocked=cfg["blocked_label"], ready=cfg["ready_label"])
+            ".loop/issue-{n}/ on the machine that ran it. To try again, {fix}, take {blocked} off and put "
+            "{ready} back.").format(took=took, why=why, n=number, fix=fix or "fix the ticket (usually the "
+                                    "Acceptance Criteria)", blocked=cfg["blocked_label"], ready=cfg["ready_label"])
     if usage is not None:
         tokens, cost = usage_totals(usage)
         if tokens is None and cost is None:
@@ -6778,20 +6910,32 @@ class AzureTracker(AzureSide):
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
+    # How many times a tag change reads the work item and tries again when its revision moved in between.
+    TAG_TRIES = 3
+
     def set_tag(self, number, label, on):
         """Put label on the work item or take it off, keeping its other tags. Read, then a JSON Patch whose first
-        operation tests the revision read, so an edit a person made in between fails the change rather than
-        being overwritten. Nothing is sent when the tag is already as asked."""
+        operation tests the revision read, so an edit made in between fails the change rather than being
+        overwritten. A failed test (HTTP 412) reads the item again and works out the tags afresh, up to TAG_TRIES
+        times: Azure Repos links a pushed commit that mentions the work item by itself, a moment after the push,
+        which moves the revision under the loop's first change (T020, 2026-12-21). Nothing is sent when the tag
+        is already as asked."""
         def change():
-            item = self.item(number)
-            tags = self.tags(item)
-            has = label.casefold() in (t.casefold() for t in tags)
-            if has == on:
-                return ""
-            tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
-            self.client.call("update_work_item", id=number, body=[
-                {"op": "test", "path": "/rev", "value": item.get("rev")},
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            for tries in range(1, self.TAG_TRIES + 1):
+                item = self.item(number)
+                tags = self.tags(item)
+                has = label.casefold() in (t.casefold() for t in tags)
+                if has == on:
+                    return ""
+                tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
+                try:
+                    self.client.call("update_work_item", id=number, body=[
+                        {"op": "test", "path": "/rev", "value": item.get("rev")},
+                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+                    return ""
+                except self.ado.AzureDevOpsError as err:
+                    if err.status != 412 or tries == self.TAG_TRIES:
+                        raise
             return ""
         return self.answer(change)
 
@@ -6930,13 +7074,29 @@ class AzureTracker(AzureSide):
         return None
 
 
+def utf16_units(text):
+    """text's length as .NET counts it, in UTF-16 code units: a character past U+FFFF is two."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def utf16_head(text, units):
+    """The longest start of text that takes at most units UTF-16 code units, never half a character."""
+    taken = 0
+    for at, char in enumerate(text):
+        taken += 2 if ord(char) > 0xFFFF else 1
+        if taken > units:
+            return text[:at]
+    return text
+
+
 class AzureCodeHost(AzureSide):
     """Azure Repos as the loop's code host (SPEC-013): pull requests, their threads and policies, and the
     repository permissions a run needs."""
 
     STATUS = {"active": "OPEN", "abandoned": "CLOSED", "completed": "MERGED"}
-    # The most a description takes in Azure Repos' own pull request form. Microsoft's REST reference gives no
-    # limit, so this is the cautious one: a shorter description costs text, a refused one the pull request.
+    # The most a description takes, in UTF-16 code units, which is how Azure Repos counts it: a character past
+    # U+FFFF, such as an emoji, counts twice. Measured 2026-12-21 (T020): 4,000 code points holding one 🟢 were
+    # refused, "A description for a pull request must not be longer than 4000 characters".
     DESCRIPTION_MOST = 4000
     PENDING = ("rejected", "queued", "running")  # a required policy in one of these holds completion back
     # The repository permissions the loop needs, by their bits in the Git Repositories security namespace
@@ -7065,7 +7225,8 @@ class AzureCodeHost(AzureSide):
             return 1, "azure-devops: a pull request is opened linked to its work item, and none was named"
         cut = ("\n\n*Cut to fit Azure Repos. The whole description is in `.loop/issue-{}/` where the loop ran.*"
                .format(issue))
-        text = body if len(body) <= self.DESCRIPTION_MOST else body[:self.DESCRIPTION_MOST - len(cut)] + cut
+        text = body if utf16_units(body) <= self.DESCRIPTION_MOST else \
+            utf16_head(body, self.DESCRIPTION_MOST - utf16_units(cut)) + cut
 
         def open_one():
             made = self.client.call("create_pull_request", body={
@@ -7226,8 +7387,10 @@ class Loop:
         # The worker's own issue number is .issue on it too, so save_status() knows whose state_sink_command to run
         # (#870): None on the main thread and the review watcher's.
         self.picked = threading.local()
+        self.found_clean = set()  # issues whose checkout this run found holding nothing uncommitted, by left_edits()
         self.ticketed = set()  # issues whose process() wrote ticket.md, so worker() runs the sink's done for them
         self.agents = set()  # the agents stream() is running, so a Ctrl-C can end them
+        self.owner_seen = None  # this loop's (start time, command line), read once, for note_agent()'s records
         self.apps = set()  # the apps app_up() is running, so a Ctrl-C can end them too (#756)
         # The realpath of each folder a held command ran in whose session end_session() couldn't confirm empty: no
         # git of the loop's runs there or below it until this process exits, as what it left may still run (#765).
@@ -7294,6 +7457,9 @@ class Loop:
     def log(self, step, text, number=None):
         """One line per event: time, issue, step, detail. The whole monitor is tail -f."""
         who = "#{}".format(number) if number else "-"
+        # One line: a failure's output, such as a traceback, would otherwise put the tail of one event on lines
+        # of their own, and Windows tools end theirs with \r\n, which splitlines() also splits at (#1052).
+        text = " ".join(str(text).replace("\r", "\n").split("\n"))
         line = "{} {} {} {}".format(datetime.now().isoformat(timespec="seconds"), who, step, text)
         with self.write_lock:
             with open(self.dir / "loop.log", "a", encoding="utf-8") as handle:
@@ -7784,14 +7950,15 @@ class Loop:
         with every name server_unset() gives unset but the ones context_connector's env names, which look_up() hands
         the reader's process for the server to inherit, so no credential is in this text or any argv. The command is
         shell text as written, not exec'd, so a && or a pipe works. Where sandboxed() says so it runs in
-        sandbox-exec under context_profile() (SEC-003)."""
+        sandbox-exec under context_profile() (SEC-003). env and sh are context_programs()': on Windows, Git's
+        env.exe and bash.exe (#1064)."""
+        env, shell = context_programs()
         text = 'cd -- "$SANVIO_CONTEXT_HOME" && {}'.format(self.cfg["context_connector"]["command"].strip())
         handed = set(self.cfg["context_connector"].get("env") or {})
-        argv = ["/usr/bin/env"] + [word for name in self.server_unset() if name not in handed
-                                   for word in ("-u", name)]
+        argv = [env] + [word for name in self.server_unset() if name not in handed for word in ("-u", name)]
         if self.context_sandboxed():
             argv += [SANDBOX_EXEC, "-p", self.context_profile(home, tree)]
-        argv += ["/bin/sh", "-c", text]
+        argv += [shell, "-c", text]
         return json.dumps({"mcpServers": {CONTEXT_SERVER: {"command": argv[0], "args": argv[1:], "env": {
             "SANVIO_CONTEXT_HOME": str(home), "HOME": str(home), "TMPDIR": str(home)}}}})
 
@@ -7888,6 +8055,8 @@ class Loop:
         handed, why = self.context_env()
         if why:
             return skip(why)
+        if None in context_programs():  # run checked them at start; Git can be moved or removed since (#1064)
+            return skip("Git for Windows' env.exe or bash.exe, which the context server runs through, isn't found")
         tools = list(connector["tools"])
         self.log("CONTEXT", "looking up the issue's terms with {}".format(", ".join(tools))[:300], number)
         home = tempfile.mkdtemp(prefix="sanvio-context-")
@@ -8072,6 +8241,10 @@ class Loop:
             marker = folder / "{}{}-{}".format(UNATTENDED_MARKER, os.getpid(), self.marked)
             try:
                 # "x" creates the file only where nothing is at its path, a link included, live or dangling (#786).
+                # On Windows "x" follows a dangling link and creates its target, so a link is refused first: there
+                # that's a backstop, since a link made between the two isn't seen (#1052).
+                if os.path.lexists(marker):
+                    raise FileExistsError(errno.EEXIST, "something is already at its path", str(marker))
                 with open(marker, "x", encoding="utf-8") as out:
                     out.write("an agent scripts/loop.py started is running here\n")
             except OSError as err:
@@ -8536,6 +8709,61 @@ class Loop:
                 with contextlib.suppress(OSError):
                     os.unlink(name)
 
+    def note_agent(self, proc, which, number, cwd):
+        """Record proc, an agent stream() just started in a session of its own, as .loop/agent-<pid>.json: its
+        pid, start time and command line as process_seen() reads them, and the same for this loop. A loop
+        killed outright can't end the agent, and the record is what end_left_agents() finds it by on the next
+        start. Returns the record's path, which stream() removes once the agent ends, or None where ps can't
+        read the process. On Windows it records nothing and runs nothing: ps there, where one is on PATH at all,
+        is Git's, which can't read a start time, so nothing could confirm the agent later."""
+        if on_windows():
+            return None
+        seen = process_seen(proc.pid)
+        if self.owner_seen is None:
+            self.owner_seen = process_seen(os.getpid()) or False
+        if not seen or not self.owner_seen:
+            return None
+        path = self.dir / "agent-{}.json".format(proc.pid)
+        try:
+            path.write_text(json.dumps({"pid": proc.pid, "started": seen[0], "command": seen[1], "which": which,
+                                        "issue": number, "cwd": str(cwd), "owner": os.getpid(),
+                                        "owner_started": self.owner_seen[0]}), encoding="utf-8")
+        except OSError:
+            return None
+        return path
+
+    def end_left_agents(self):
+        """End each agent a loop in this clone was running when it was killed outright, and everything in its
+        session, then remove its record. Run before any issue, by run and run-one. A record whose loop is still
+        running is that loop's, as review --pr's are while a run starts beside it, and stays. An agent is ended
+        only while its pid runs with the start time and command line its record names, so a pid the system has
+        since given to another process is left alone; either way the record goes."""
+        try:
+            names = sorted(os.listdir(str(self.dir)))
+        except OSError:
+            return
+        for name in names:
+            if not (name.startswith("agent-") and name.endswith(".json")):
+                continue
+            path = self.dir / name
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                pid, owner = int(record["pid"]), int(record["owner"])
+                started, command, owner_started = record["started"], record["command"], record["owner_started"]
+            except (OSError, ValueError, TypeError, KeyError):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                continue
+            owner_seen = process_seen(owner)
+            if owner_seen and owner_seen[0] == owner_started:
+                continue  # its loop still runs, and ends its own agents
+            if pid > 1 and started and process_seen(pid) == (started, command):
+                end_session(pid)
+                self.log("CLEANUP", "ended the {} a stopped loop left running in {} (pid {})".format(
+                    record.get("which") or "agent", record.get("cwd") or "?", pid), record.get("issue"))
+            with contextlib.suppress(OSError):
+                path.unlink()
+
     def end_left_streams(self):
         """Ends each log stream a loop in this clone left running when it was killed before its refusals() ended
         it, and removes the refusals-* files it left (#848). Run under the lock, before any issue, so no stream of
@@ -8646,14 +8874,14 @@ class Loop:
         couldn't be confirmed empty, or naming a path there, as git -C or git worktree remove from the clone does, no
         git runs at all, in any mode (#765). In any other project a git command gets SUBMODULE_SAFE before its
         subcommand and SUBMODULE_FLAGS after it, so it never runs fsmonitor or looks inside a submodule (#822)."""
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git":
             held = self.unconfirmed_under(cwd) or next(
                 (top for top in (self.unconfirmed_under(arg) for arg in cmd[1:] if os.path.isabs(str(arg))) if top),
                 None)
             if held:
                 return 1, ("refused: a command's session in {} couldn't be confirmed empty, so the loop runs no git "
                            "there").format(held)
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.caller():
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.caller():
             marked = self.marked_refusal()
             if marked:
                 return 1, marked
@@ -8671,7 +8899,7 @@ class Loop:
                 if why:
                     self.mark_tampered("the worktree's index: " + why)
                     return 1, "refused: the worktree's index {}, so the loop runs no git there".format(why)
-        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.strict_git():
+        elif not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.strict_git():
             # Before anything else, in the clone as in a worktree: a bad index found once stops all of it (#755).
             marked = self.marked_refusal()
             if marked:
@@ -8698,7 +8926,7 @@ class Loop:
             if at is not None and args[at] in CALLER_GIT_FLAGS:
                 args[at + 1:at + 1] = CALLER_GIT_FLAGS[args[at]]
             cmd = [cmd[0], *CALLER_GIT_SAFE, *args]
-        elif not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git":
+        elif not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git":
             # #822: a repository a command or a build left in a worktree is never looked inside.
             args = list(cmd[1:])
             at = git_subcommand(args)
@@ -8706,7 +8934,7 @@ class Loop:
                 args[at + 1:at + 1] = SUBMODULE_FLAGS[args[at]]
             cmd = [cmd[0], *SUBMODULE_SAFE, *args]
         fds = ()
-        if not shell and isinstance(cmd, list) and cmd and Path(cmd[0]).name == "git" and self.token_command():
+        if not shell and isinstance(cmd, list) and cmd and tool_name(cmd[0]) == "git" and self.token_command():
             # No git of the loop's fetches anything on its own: an LFS smudge or a partial clone's lazy fetch would go
             # on the machine's own login (#872).
             env = dict(os.environ if env is None else env, GIT_LFS_SKIP_SMUDGE="1", GIT_NO_LAZY_FETCH="1")
@@ -8734,9 +8962,12 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            done = subprocess.run(cmd, cwd=str(cwd or self.root), input=stdin, shell=shell, env=env,  # nosec B602
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                                  pass_fds=fds)
+            given = dict(cwd=str(cwd or self.root), input=stdin, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=timeout, pass_fds=fds)
+            if on_windows():  # a timeout there has to end what the command started too (#1052)
+                done = run_ending_tree(cmd, shell=shell, **given)
+            else:
+                done = subprocess.run(cmd, shell=shell, **given)  # nosec B602
         except FileNotFoundError:
             return 127, "command not found: {}".format(cmd if shell else cmd[0])
         except subprocess.TimeoutExpired as err:
@@ -9002,7 +9233,7 @@ class Loop:
                 return 1, "refused: gh's private folder for the token is gone"
             env = {k: v for k, v in os.environ.items() if k not in GH_TOKEN_UNSET + ("GH_HOST",)}
             env["GH_CONFIG_DIR"] = str(folder)
-        return self.sh(["gh"] + args, cwd=self.repo, stdin=stdin, timeout=timeout, env=env)
+        return self.sh(gh_argv(args), cwd=self.repo, stdin=stdin, timeout=timeout, env=env)
 
     def token_command(self):
         """github_token_command, or "" when it's unset or isn't a string (start_checks() refuses one that isn't)."""
@@ -9135,7 +9366,7 @@ class Loop:
                     cmd = None
                 if named(value)[0] == "ollama":
                     continue
-                if not cmd or Path(cmd[0]).name != "claude":
+                if not cmd or tool_name(cmd[0]) != "claude":
                     return ("{} gives {} {}, which no sandbox holds; with the token every role is claude, or ollama, "
                             "which runs no tools").format(whose, role, marked(value, cap=100))
                 if own_settings(cmd):
@@ -9545,7 +9776,7 @@ class Loop:
         if cmd is None:
             return None
         guarded = named(self.role_cfg()[which])[0] in ("kiro", "opencode", "copilot", "goose")
-        if not guarded and (not self.caller() or Path(cmd[0]).name != "claude"):
+        if not guarded and (not self.caller() or tool_name(cmd[0]) != "claude"):
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
@@ -9571,7 +9802,7 @@ class Loop:
         if cmd is None:
             return None, "{} can't run: {}".format(which, why)
         name = named(roles[which])[0]
-        claude = Path(cmd[0]).name == "claude"
+        claude = tool_name(cmd[0]) == "claude"
         plugins = self.plugin_settings(checkout) if claude and not own_settings(cmd) else {}
         held = confined(cmd, tools)
         if (untrusted or confine) and held is not None:
@@ -9679,7 +9910,7 @@ class Loop:
         if settings:
             cmd = cmd + ["--settings", json.dumps(settings)]
         cmd = cmd + sources
-        if which == "agent" and self.builder_runs_tests() and Path(cmd[0]).name == "claude":
+        if which == "agent" and self.builder_runs_tests() and tool_name(cmd[0]) == "claude":
             # The project's own test command and nothing else: the rest of Bash stays as it was.
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
@@ -9870,6 +10101,10 @@ class Loop:
             # model "not found".
         return env
 
+    def tested(self):
+        """Whether the loop runs test_command: set to something other than blanks. Empty skips the tests."""
+        return bool(str(self.cfg.get("test_command") or "").strip())
+
     def builder_runs_tests(self):
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
@@ -9938,17 +10173,17 @@ class Loop:
         model = configured_model(self.role_cfg(), which)
         # Unless the command already chose a format: that's kept as written, and usage is read only if
         # it's json or stream-json.
-        if Path(cmd[0]).name == "claude" and output_format(cmd) is None:
+        if tool_name(cmd[0]) == "claude" and output_format(cmd) is None:
             cmd = cmd + ["--output-format", "stream-json", "--verbose"]
-        streaming = Path(cmd[0]).name == "claude" and output_format(cmd) == "stream-json"
-        opencode = Path(cmd[0]).name == "opencode" and "--format" in cmd[:-1] and \
+        streaming = tool_name(cmd[0]) == "claude" and output_format(cmd) == "stream-json"
+        opencode = tool_name(cmd[0]) == "opencode" and "--format" in cmd[:-1] and \
             cmd[cmd.index("--format") + 1] == "json"
         steps = []  # opencode: each step_finish's usage
-        copilot = Path(cmd[0]).name == "copilot" and "--output-format" in cmd[:-1] and \
+        copilot = tool_name(cmd[0]) == "copilot" and "--output-format" in cmd[:-1] and \
             cmd[cmd.index("--output-format") + 1] == "json"
         usage_file = cmd[cmd.index("--usage-output-file") + 1] if copilot and "--usage-output-file" in cmd[:-1] \
             else None
-        goose = Path(cmd[0]).name == "goose" and "--output-format" in cmd[:-1] and \
+        goose = tool_name(cmd[0]) == "goose" and "--output-format" in cmd[:-1] and \
             cmd[cmd.index("--output-format") + 1] == "stream-json"
         midline = False  # goose: the log's last write was a piece of a reply with no newline yet
         try:
@@ -10019,6 +10254,7 @@ class Loop:
             threading.Thread(target=look, daemon=True).start()
         with proc:
             self.agents.add(proc)
+            noted = self.note_agent(proc, which, number, cwd)
             if self.interrupted.is_set():
                 expire()  # started as a Ctrl-C was ending the others: it goes too
             threading.Thread(target=feed, daemon=True).start()
@@ -10181,6 +10417,9 @@ class Loop:
                 done_looking.set()
                 timer.cancel()
                 self.agents.discard(proc)
+                if noted is not None:
+                    with contextlib.suppress(OSError):
+                        noted.unlink()
                 try:
                     self.record_usage(number, step, round_no, usage, model, session, stopped=stopped)
                 except OSError as err:
@@ -10969,7 +11208,7 @@ class Loop:
             reason = "claim refused: could not name the repo, so claim_command didn't run"
         else:
             try:
-                done = subprocess.run(shlex.split(command) + [repo, str(number)], cwd=str(self.root),
+                done = subprocess.run(split_command(command) + [repo, str(number)], cwd=str(self.root),
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
                                       env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
             except subprocess.TimeoutExpired:
@@ -11038,7 +11277,7 @@ class Loop:
         self.log("SETUP", "done", number)
         return True
 
-    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None):
+    def block(self, number, why, rounds=None, said=None, reversal=None, conflict=None, heading=None, fix=None):
         """Take the issue off the queue: drop the ready label first, then mark it blocked.
 
         said, the build agent's reply, goes on the issue's comment only, never the log or status; a comment that
@@ -11072,7 +11311,7 @@ class Loop:
         added, _ = self.tracker.add_label(number, self.cfg["blocked_label"])
         self.log("BLOCKED", why, number)
         text = block_comment(number, why, rounds, self.cfg, said, self.usage(number), reversal=reversal,
-                             conflict=conflict, heading=heading)
+                             conflict=conflict, heading=heading, fix=fix)
         commented = self.comment(number, text)
         kept = self.dir / "issue-{}".format(number) / BLOCK_COMMENT
         if commented:
@@ -11515,6 +11754,8 @@ class Loop:
         self.outcomes[number] = {}
         started = datetime.now().isoformat(timespec="seconds")
         first_seen, held = self.pickup_times(number, started)
+        with self.write_lock:  # how the issue's last run ended, before this run's row replaces it
+            prior = next((r.get("state") for r in self.status["issues"] if r.get("number") == number), None)
         self.mark(number, title=issue["title"], step="SHAPE", state="working", round=0,
                   tests=None, review=None, pr=None, note="", max_rounds=self.cfg["max_rounds"],
                   started=started, window=self.windows.get(number),
@@ -11549,6 +11790,10 @@ class Loop:
             _, head = self.git("rev-parse", "HEAD", cwd=tree)
             review = self.with_outside(number, self.pr_review(pr, head.strip()))
         if not self.setup(number, tree):
+            return
+        # After a round's reset and setup, which each block on changes nobody committed in their own words, and
+        # before any agent: the context reader and the planner discard what they edit (Pat, 2026-12-18).
+        if not self.left_edits(number, tree, branch, prior):
             return
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
@@ -11633,7 +11878,7 @@ class Loop:
                                                           last_code=last_code, bug=bug, fresh=fresh,
                                                           evaluation=last_evaluation,
                                                           step_back=noted + round_noted,
-                                                          context=self.context_text(number)),
+                                                          context=self.context_text(number), tested=self.tested()),
                                     tree, number=number, step="build", round_no=round_no)
             if code == OVER_BUDGET:
                 return self.stop_over_budget(number, tree, "build", round_no)
@@ -11753,7 +11998,11 @@ class Loop:
 
             # VALIDATE's tests part: the test command, the HEAD check after it and the register check.
             tests_started = clock()
-            tcode, tout = self.own_command(self.cfg["test_command"], tree)
+            # An empty test_command runs nothing: tcode None says no tests ran, and the round passes on the review.
+            if self.tested():
+                tcode, tout = self.own_command(self.cfg["test_command"], tree)
+            else:
+                tcode, tout = None, NO_TESTS_OUTPUT
             if reviewed is not None and self.git("rev-parse", "HEAD", cwd=tree)[1].strip() != reviewed:
                 self.add_part(number, "tests", clock() - tests_started)
                 # A caller's tests committed or moved the branch: what would be pushed isn't what was reviewed.
@@ -11767,7 +12016,7 @@ class Loop:
                 check_code, check_out = register
                 tout = "{}{}register check (scripts/controls.py check) exited {}:\n{}".format(
                     tout, "\n" if tout and not tout.endswith("\n") else "", check_code, check_out)
-                if tcode == 0 and check_code != 0:
+                if tcode in (0, None) and check_code != 0:
                     tcode = check_code
             self.add_part(number, "tests", clock() - tests_started)
             last_code = tcode  # for the next round's build prompt: held here, never read from test-output.txt
@@ -11778,25 +12027,49 @@ class Loop:
             why = self.over_budget(number)
             if why:
                 return self.block(number, why)
-            # After the budget check, so a block there records the picked reviewer, never a stepped-up one.
-            review_rule = self.step_up(tree, number)
-            # Read tools only: the worktree's settings and hooks are the build agent's to write.
-            review_started = clock()
             # This run's review of the round before, never review.md, which an earlier run may have left (#893). Round
             # 1, and the round after a bug's replan, have none.
             previous = reviews.get(round_no - 1, "")
-            try:
-                rcode, review = self.agent(self.reviewer(),
-                                           review_prompt(plan, diff, tout or "(no output)", tcode, self.rules,
-                                                         generate, fixed, reached, step_back=noted + round_noted,
-                                                         previous=previous, context=self.context_text(number)),
-                                           tree, confine=True, number=number, step="review", round_no=round_no)
-            finally:
-                self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
-            self.add_part(number, "review", clock() - review_started)
-            self.discard_edits(tree, "REVIEW", "reviewer", number)
+            # Built once, so a retry sends the same prompt (#1047).
+            asked = review_prompt(plan, diff, tout or "(no output)", tcode, self.rules, generate, fixed, reached,
+                                  step_back=noted + round_noted, previous=previous, context=self.context_text(number))
+            # The commit this review reads, for a retry to find again (#1047). Not reviewed, which is a caller's alone.
+            hcode, head = self.git("rev-parse", "HEAD", cwd=tree)
+            # After the budget check, so a block there records the picked reviewer, never a stepped-up one.
+            review_rule = self.step_up(tree, number)
+            stepped = self.picked.step_up  # for a retry, which steps up as this review does (#1047)
+            rcode, review = self.review_once(tree, number, round_no, asked, stepped)
             if rcode == OVER_BUDGET:  # stopped part way (#871): no verdict, no review.md for a later build to read
                 return self.budget_stop(number, "review", round_no)
+            # A reviewer that didn't run on green tests gave no verdict, and a FIX for it would cost a rebuild (#1047).
+            # It runs once more, on the same commit with nothing left over. An exit that says it timed out, was
+            # refused or couldn't start, or a second failure, goes to a person. Red tests keep their FIX: the next
+            # build has their output to work from. Before review.md and the round's lists, so nothing records a
+            # verdict it never gave.
+            if tcode in (0, None) and rcode != 0:
+                if rcode not in NO_REVIEW_RETRY:
+                    ncode, now = self.git("rev-parse", "HEAD", cwd=tree)
+                    scode, left = self.git("status", "--porcelain", cwd=tree)
+                    if (hcode != 0 or ncode != 0 or not head.strip() or now.strip() != head.strip()
+                            or scode != 0 or left.strip()):
+                        return self.block(number, "the reviewer failed in round {}, and loop/issue-{} changed under "
+                                                  "it, so it wasn't run again".format(round_no, number))
+                    if self.stopped():
+                        self.mark(number, state="stopped",
+                                  note="stopped before the review's retry in round {}".format(round_no))
+                        return self.log("STOPPED", "before the review's retry in round {}".format(round_no), number)
+                    self.halt_if_interrupted()
+                    why = self.over_budget(number)
+                    if why:
+                        return self.block(number, why)
+                    self.log("REVIEW", "round {} reviewer exit {}, run once more".format(round_no, rcode), number)
+                    rcode, review = self.review_once(tree, number, round_no, asked, stepped)
+                    if rcode == OVER_BUDGET:
+                        return self.budget_stop(number, "review", round_no)
+                if rcode != 0:
+                    # Its output stays out: only the exit code and the round are safe to post.
+                    return self.block(number, "the reviewer didn't run in round {} (exit {}), so it gave no verdict "
+                                              "and no build followed".format(round_no, rcode))
             (folder / "review.md").write_text(review, encoding="utf-8")
             reviews[round_no] = review
             verdict = parse_verdict(review) if rcode == 0 else "FIX"
@@ -11817,10 +12090,11 @@ class Loop:
             else:
                 tests_changed = any(path_matches(p, paths) for p in mout.split("\0") if p)
 
-            passed = tcode == 0 and verdict == "PASS"
+            passed = tcode in (0, None) and verdict == "PASS"
+            ran = "passed" if tcode == 0 else "skipped" if tcode is None else "failed"
             self.log("VALIDATE", "round {} tests {} review {}".format(
-                round_no, "passed" if tcode == 0 else "failed ({})".format(tcode), verdict), number)
-            self.rounds[number]["tests"].append("passed" if tcode == 0 else "failed")
+                round_no, ran if ran != "failed" else "failed ({})".format(tcode), verdict), number)
+            self.rounds[number]["tests"].append(ran)
             self.rounds[number]["verdicts"].append(verdict)
             self.rounds[number].setdefault("review_rules", []).append(review_rule)
             self.rounds[number]["fix_reasons"].append(reasons)
@@ -11830,8 +12104,8 @@ class Loop:
             if reversed_:
                 self.rounds[number].setdefault("reversals", []).append((round_no, reversed_))
             self.rounds[number].setdefault("round_ends", []).append(now_stamp())
-            self.outcomes[number][round_no] = {"tests": "passed" if tcode == 0 else "failed", "verdict": verdict}
-            self.mark(number, tests="passed" if tcode == 0 else "failed ({})".format(tcode), review=verdict)
+            self.outcomes[number][round_no] = {"tests": ran, "verdict": verdict}
+            self.mark(number, tests=ran if ran != "failed" else "failed ({})".format(tcode), review=verdict)
             # A plan the review says disagrees with itself is checked before anything else (#899, #949): another
             # build would only pick one side, and a pull request would carry the pick. A check that finds it
             # consistent lets the round go on; one that agrees replans once, and the next round builds the new plan.
@@ -11901,8 +12175,8 @@ class Loop:
                 return self.scale(issue, branch, round_no, problems, fixed, reviewed=reviewed)
             # Only the tests and the review count: an app that didn't answer and an evaluator's FIX went on above.
             # The tests run first, so a round where both failed counts as the tests'.
-            if failed is None and (tcode != 0 or verdict == "FIX"):
-                failed = (round_no, "tests failed" if tcode != 0 else "review FIX")
+            if failed is None and (tcode not in (0, None) or verdict == "FIX"):
+                failed = (round_no, "tests failed" if tcode not in (0, None) else "review FIX")
             problems.append("round {}: {}".format(
                 round_no, findings(review) if rcode == 0 else "review did not run"))
 
@@ -12071,6 +12345,59 @@ class Loop:
         return self.block(number, "{}; the {} was stopped part way, and what it had made is committed on "
                                   "loop/issue-{}, not pushed".format(why, who, number))
 
+    def review_once(self, tree, number, round_no, prompt, stepped):
+        """Run the round's reviewer once on prompt and return (exit code, what it said): the review, and its one
+        retry (#1047). stepped is the step-up the round picked (#826), for this run alone. Its time goes to VALIDATE's
+        review part, and whatever it changed in the worktree is thrown away."""
+        started = clock()
+        self.picked.step_up = stepped
+        try:
+            # Read tools only: the worktree's settings and hooks are the build agent's to write.
+            found = self.agent(self.reviewer(), prompt, tree, confine=True, number=number, step="review",
+                               round_no=round_no)
+        finally:
+            self.picked.step_up = None  # this review alone: the next build, tests and history read the pick
+        self.add_part(number, "review", clock() - started)
+        self.discard_edits(tree, "REVIEW", "reviewer", number)
+        return found
+
+    def left_edits(self, number, tree, branch, prior):
+        """Before any agent: what to do with changes nobody committed that the issue's checkout already holds.
+        True to go on. A loop killed outright (its row still working) left its own build's half-done edits, so
+        they're discarded and the log says whose they were. Otherwise they may be a person's, made in a blocked
+        or stopped issue's checkout, so they're kept and the issue blocks, naming them (Pat, 2026-12-18: keep and
+        block, and a stopped run's are kept too, since a person may stop the loop to edit)."""
+        code, out = self.git("status", "--porcelain", "--untracked-files=all", cwd=tree)
+        files = [line[3:] for line in out.splitlines() if len(line) > 3] if code == 0 else []
+        if code == 0 and not files:
+            self.found_clean.add(number)
+            return True
+        if code == 0 and prior == "working":
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("SHAPE", "discarded the edits nobody committed that a loop killed outright left", number)
+            self.found_clean.add(number)
+            return True
+        named = ", ".join(files[:10]) + (" and {} more".format(len(files) - 10) if len(files) > 10 else "")
+        why = ("couldn't read whether its checkout at {} holds changes nobody committed, so nothing ran" if code != 0
+               else "its checkout at {} holds changes nobody committed, from before this run: {}. They're kept, "
+                    "since they may be a person's").format(tree, marked(named, cap=600))
+        self.block(number, why, fix="commit those changes to {} or discard them".format(branch) if code == 0
+                   else "check the checkout on the machine that ran it")
+        return False
+
+    def drop_own_edits(self, number):
+        """After a run stopped part way, such as by a token command that failed: discard what it left uncommitted,
+        so the issue is taken again from its last commit. Only once left_edits() found the checkout clean this run,
+        so everything there since is the run's own; before that, it may be a person's, and stays."""
+        if number not in self.found_clean:
+            return
+        tree = self.worktrees() / "issue-{}".format(number)
+        if tree.is_dir() and self.git("status", "--porcelain", cwd=tree)[1].strip():
+            self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)  # staged files too
+            self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
+            self.log("STOPPED", "discarded the edits this run left uncommitted", number)
+
     def discard_edits(self, tree, step, who, number):
         """Throw away whatever a reader changed in the worktree. It was told not to edit, and only
         claude can be held to read tools; codex or another command could have written anyway."""
@@ -12166,7 +12493,8 @@ class Loop:
                     self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
             self.label_pr(reopened["url"], number)
             self.mark(number, state="pr", pr=reopened["url"])
-            self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade()))
+            self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade(),
+                                            tested=self.tested()))
             if problems:
                 self.lesson(number, rounds, problems, passed=True)
             return
@@ -12197,7 +12525,7 @@ class Loop:
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
         self.mark(number, state="pr", pr=url, pr_opened_at=now_stamp())
-        self.comment(number, pr_comment(url, rounds, merges=self.merge_grade()))
+        self.comment(number, pr_comment(url, rounds, merges=self.merge_grade(), tested=self.tested()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
 
@@ -12828,7 +13156,8 @@ class Loop:
                 return self.update_error(number, out)
             merge = out.strip()
 
-            code, out = self.own_command(self.cfg["test_command"], tree)
+            # An empty test_command runs nothing here either: the merge is pushed untested, and both lines say so.
+            code, out = self.own_command(self.cfg["test_command"], tree) if self.tested() else (0, NO_TESTS_OUTPUT)
             # From here each line can appear only once for this commit of the base, so plain log() will do.
             self.mark(number, update_tried=target)
             folder = self.dir / "issue-{}".format(number)
@@ -12862,11 +13191,14 @@ class Loop:
             code, out = self.git(*NO_HOOKS, "branch", "-f", branch, merge)
             if code != 0:
                 self.log("ERROR", UPDATE_FAILED + out.strip()[:200], number)
-            self.log("UPDATE", "merged {}, kept both CHANGELOG.md entries".format(base), number)
+            self.log("UPDATE", "merged {}, kept both CHANGELOG.md entries{}".format(
+                base, "" if self.tested() else ", untested"), number)
             redated = "".join(" It re-dated `{}` from {} to {}, so the log stays newest first.".format(
                 safe_to_post(name), old, new) for name, old, new in changes)
             self.comment_on_pr(row, "The loop merged `{}` into this branch to keep both `CHANGELOG.md` entries, "
-                                    "this one on top. The tests passed.{}".format(base, redated))
+                                    "this one on top. {}{}".format(
+                                        base, "The tests passed." if self.tested() else NO_TESTS_OUTPUT.strip(),
+                                        redated))
         finally:
             if self.merging(tree):
                 self.git(*NO_HOOKS, "merge", "--abort", cwd=tree)
@@ -13057,7 +13389,7 @@ class Loop:
                 cmd = command(self.cfg, which)[0]
             except ValueError:  # a command line shlex can't split; it can't run either
                 continue
-            if not cmd or Path(cmd[0]).name != "claude":
+            if not cmd or tool_name(cmd[0]) != "claude":
                 continue
             claudes.append(cmd)
             if own_settings(cmd):
@@ -13160,7 +13492,7 @@ class Loop:
             self.log("ERROR", why, number)
             return 1
 
-        if self.checked() or self.preflight(forget=False):
+        if self.checked() or self.preflight(forget=False, end_left=True):
             return 1
 
         # After preflight(), which pins the repo gh reads, so with fork set the issue read is origin's.
@@ -13214,11 +13546,12 @@ class Loop:
             return 3 if OVER_BUDGET_NOTE.match(str(found.get("note") or "")) else 2
         return 1
 
-    def preflight(self, forget=True):
+    def preflight(self, forget=True, end_left=False):
         """What work() checks before it takes any issue, and run-one before its one: 1 with an ERROR line for the
         first thing that stops it, else None, with a WARN line for each thing worth saying. forget is False for
         run --dry-run, which changes nothing, and for run-one, which leaves other issues' rows and folders as they
-        are."""
+        are. end_left, which run-one sets, still ends the agents a killed loop left (end_left_agents()): one may be
+        editing the checkout it's about to build in."""
         self.started_with = fingerprint()
         # The loop's review sorts findings by this list, so without it nothing is taken. Here, not in
         # start_checks(): the review watcher and review --pr start as they did.
@@ -13229,6 +13562,8 @@ class Loop:
         if forget:
             self.forget_old_issues()
             self.end_left_streams()
+        if forget or end_left:
+            self.end_left_agents()
         test_first = self.cfg.get("test_first") is True
         agents = ("agent", "reader_agent", self.reviewer()) + ((self.tester(),) if test_first else ())
         # An agent that can't do its job is found before any issue is taken, not one blocked issue later.
@@ -13281,6 +13616,11 @@ class Loop:
             if why:
                 self.log("ERROR", "step_back_agent in loop.json: {}, so no issue is taken".format(why)[:300])
                 return 1
+        # The tester's tests are proven to fail by running test_command, so with none there's nothing to prove them.
+        if test_first and not self.tested():
+            self.log("ERROR", "test_first in loop.json is on and test_command is empty, so the tester's tests "
+                     "couldn't be run: set test_command or turn test_first off. No issue is taken")
+            return 1
         paths = self.cfg.get("test_paths")
         if test_first and not (isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths)):
             self.log("ERROR", "test_paths in loop.json: {} isn't a non-empty list of strings, "
@@ -13314,6 +13654,13 @@ class Loop:
                                  "for this project, set it in projects.{}").format(Path(self.project).name)[:300])
         if not found and self.cfg.get("context_connector"):
             found = self.context_repo_problem()
+        if not found and self.cfg.get("context_connector"):
+            # On Windows the server runs through Git's env.exe and bash.exe: without them every lookup would fail.
+            missing = [name for name, path in zip(("env.exe", "bash.exe"), context_programs()) if path is None]
+            if missing:
+                found = ("context_connector", "set, and Git for Windows' {} {} found beside {}".format(
+                    " and ".join(missing), "wasn't" if len(missing) == 1 else "weren't",
+                    git_exec_path() or "what git --exec-path names, which is nothing"))
         if not found and self.cfg.get("context_connector") and self.cfg.get("context_allow"):
             self.log("CONTEXT", ("context_allow lets {} through the tool-name check, on loop.json's word that each "
                                  "returns definitions only").format(", ".join(self.cfg["context_allow"]))[:300])
@@ -13563,6 +13910,7 @@ class Loop:
                 # Never blocked: GitHub would need the token for that too (#872).
                 self.log("ERROR", "{}, so the issue is left as it was, to be taken again once the command prints a "
                                   "token".format(err.why), number)
+                self.drop_own_edits(number)
                 self.mark(number, state="stopped", note=err.why)
             except Exception as err:
                 folder = self.dir / "issue-{}".format(number)
@@ -14061,6 +14409,9 @@ class Loop:
 
         if pr.get("isDraft"):
             return hold("it's a draft")
+        # The loop's own pull requests carry no test run while test_command is empty, so none is merged unseen.
+        if not self.tested():
+            return hold("test_command is empty, so the loop's pull requests are untested")
         grade = row.get("grade") if row.get("state") == "posted" else None
         if grade == "pending":
             return hold("its grade is pending")
