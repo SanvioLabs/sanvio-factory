@@ -2196,6 +2196,24 @@ NAME` prints one project's. Find the slowest span before changing anything,
 then test one change against it with `eval_factory.py --repeat 3`
 ([SPEC-005](docs/specs/005-where-work-waits/SPEC.md)).
 
+To see whether a change made one project's loop faster, compare a window
+before it with one after it. `--local-timings` reads only that project's
+`.loop/projects/NAME/history.jsonl`, with no GitHub call, and counts the runs
+that started from `--since` to `--until`, both days included. Leave out
+`--history-project` for the factory's own runs:
+
+```
+python3 scripts/dashboard_data.py --json --local-timings --history-project NAME --since 2026-11-01 --until 2026-11-30
+python3 scripts/dashboard_data.py --json --local-timings --history-project NAME --since 2026-12-01 --until 2026-12-14
+```
+
+Each prints, for SHAPE, BUILD, VALIDATE and SCALE and for VALIDATE's parts
+(tests, app, evaluate and review), the runs, total, median and 90th
+percentile in minutes. A part is never added into VALIDATE. Each also prints
+the rounds repeated, by what sent them round: tests failed, a review FIX, or
+unknown, for a replan or a line that doesn't say. A window with no runs prints
+`"why": "no runs in window"`, not zeros.
+
 ## Context: who remembers what
 
 - **Each agent has its own context.** A review agent, or any subagent, starts
