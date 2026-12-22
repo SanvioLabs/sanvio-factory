@@ -24,7 +24,7 @@ folder in [`workflows/`](../../workflows/). `--as` says how the run was started,
 |---|---|
 | `chat` | A person in a session |
 | `loop` | An issue on the loop that names the workflow. The draft comes back as a pull request, and merging it is the approval |
-| `schedule` | cron, launchd or a CI job, with nobody watching |
+| `schedule` | cron, launchd or a CI job, with nobody watching. `python3 scripts/workflows.py due` may have started it, when one of the workflow's `triggers` was due |
 
 If the person didn't name a workflow, run
 `python3 scripts/workflows.py list` and ask which. Don't guess.

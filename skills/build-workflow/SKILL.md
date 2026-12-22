@@ -42,6 +42,12 @@ is step 2 of building a workflow: `blueprint-workflow` comes before it, and
      - `facets` holds `function` and, if one was given, `process`, each only
        a value [`workflows/facets.json`](../../workflows/facets.json) lists. Take them from the
        blueprint's body, and ask for them when it doesn't record them.
+     - When `runs` lists `schedule`, ask when it should run: at set times,
+       when a file lands in its inbox, or both. Write `triggers` to match the
+       `trigger` sentence, in the forms *Triggers* in the contract lists, and
+       if the answer and the sentence differ, ask which is right. Leave
+       `triggers` out when a CI job or the person's own cron entry will start
+       it, since `due` would start it as well.
      - Ask whether the approved output goes on to another workflow. On a
        yes, set `next` to a list holding that workflow's name, and tell the
        person to set `on_handoff` (`ask` or `start`) on the receiving
