@@ -141,11 +141,17 @@ class SupplierSetupExample(unittest.TestCase):
         self.assertEqual(manifest["restricted_data"], "none")
         self.assertEqual(manifest["inputs"], "inbox/")
         self.assertTrue((SUPPLIER_SETUP / "inbox").is_dir())
-        self.assertEqual(manifest["runs"], ["chat", "loop"])
+        self.assertEqual(manifest["runs"], ["chat", "loop", "schedule"])
+        self.assertEqual(manifest["triggers"], [{"inbox": "from-supplier-terms-*"}])
         self.assertEqual(manifest["status"], "draft")
         self.assertEqual(manifest["blueprint"], "../../blueprints/supplier-setup.md")
         self.assertEqual((SUPPLIER_SETUP / manifest["blueprint"]).resolve(), BLUEPRINTS / "supplier-setup.md")
         self.assertNotIn("source", manifest)
+
+    def test_supplier_terms_still_has_no_schedule_and_no_triggers(self):
+        terms = self.manifest(SUPPLIER_TERMS)
+        self.assertNotIn("schedule", terms["runs"])
+        self.assertNotIn("triggers", terms)
 
     def test_supplier_terms_hands_on_to_it_and_nothing_else_names_next(self):
         self.assertEqual(self.manifest(SUPPLIER_TERMS)["next"], ["supplier-setup"])

@@ -32,7 +32,22 @@ output folder, so whoever approves the terms review fills in its approval lines
 before the run is recorded as approved. A review handed on with those lines
 blank is refused here, and goes back to them.
 
-It runs in a session or from the loop, as [`workflow.json`](workflow.json) lists.
+It runs in a session, from the loop, or unattended, as [`workflow.json`](workflow.json) lists.
+Once it's installed in your factory and `python3 scripts/workflows.py due` is
+scheduled there, a file supplier-terms hands on starts a run with nobody
+watching, and the draft waits in [`out/`](out/). Its trigger matches
+`from-supplier-terms-*` only: a review you put in the inbox under another name
+doesn't start it, so ask for that one yourself.
+The factory's guide to building workflows says how to schedule `due`, under
+*Triggers*.
+
+Two things to watch once `due` is scheduled:
+
+- **Answer no when the hand-off asks whether to run it now.** `due` takes the
+  same file, so a yes drafts the review twice.
+- **A run drafts from what's in the inbox**, and no run moves a review out of
+  it. Once its checklist is approved, move the review out yourself, or a later
+  run can draft it again. Not before: the gate reads the review where it is.
 
 ## Its parts
 
