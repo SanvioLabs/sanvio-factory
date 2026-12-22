@@ -5,8 +5,11 @@ It reads package.json, .npmrc and the lockfile npm would use (npm-shrinkwrap.jso
 or else package-lock.json) from a base tree and a head tree, as data, and the
 JSON osv-scanner wrote for each lockfile. It writes the findings as JSON, and a
 short markdown summary for the pull request. It never installs, builds or runs
-anything from either tree, fetches nothing, and always exits 0: it reports, and
-a person decides.
+anything from either tree, and always exits 0: it reports, and a person decides.
+
+The one thing it fetches is each package the pull request adds or bumps, and the
+version it replaces, to read their install scripts. It reads them in memory, as
+data, and only from a registry the base's .npm-dep-diff.json lists.
 
     python3 npm_dep_diff.py --base base --head head \\
         --osv-base osv-base.json --osv-head osv-head.json \\
@@ -16,12 +19,18 @@ docs/npm-dependency-diff.md in Sanvio Factory has the rules and the setup.
 Standard library only, so a project copies this one file.
 """
 import argparse
+import gzip
+import io
 import json
 import os
 import posixpath
 import re
 import sys
+import tarfile
+import time
 import unicodedata
+import urllib.error
+import urllib.request
 
 FORMAT_VERSION = 1
 NPMRC = ".npmrc"
@@ -41,6 +50,7 @@ RULES = (
     "NPM-GIT-OR-URL",
     "NPM-SOURCE-CHANGED",
     "NPM-INTEGRITY-CHANGED",
+    "NPM-INSTALL-SCRIPT",
     "NPM-ALIAS",
     "NPM-LINK",
     "NPM-REGISTRY-CONFIG",
@@ -57,6 +67,16 @@ SUMMARY_BYTES = 55000  # GitHub refuses a comment over 65,536 characters, and th
 CUT = 200
 VIA_SHOWN = 5
 STEPS = 2000000  # the most work spent tracing who needs what, so a huge lockfile can't stall the job
+# What npm runs when it installs a package.
+INSTALL_SCRIPTS = ("preinstall", "install", "postinstall")
+MB = 1024 * 1024
+DOWNLOAD_LIMIT = 50 * MB
+UNPACKED_LIMIT = 300 * MB
+MANIFEST_LIMIT = MB
+SOCKET_SECONDS = 10
+# For all the packages together, unpacking included. The workflow stops the script at 300 seconds, and the whole
+# report would go with it.
+SCRIPT_SECONDS = 120
 
 URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", re.S)
 HOST_PORT = re.compile(r"^(\[[^\]]*\]|[^:]*)(?::([0-9]{0,5}))?$")
@@ -128,10 +148,17 @@ class Findings:
         via = kwargs.get("via")
         if via:
             item["via"] = sorted(redact(v) for v in via)
+        if "status" in kwargs:
+            item["status"], item["script"] = kwargs["status"], kwargs.get("script")
+            for side in ("before", "after"):
+                text = kwargs.get(side)
+                item[side] = None if text is None else redact(text)
         self.items.append((item, template, values))
 
     def ordered(self):
-        return sorted(self.items, key=lambda i: (RULES.index(i[0]["rule"]), i[0]["package"], i[0]["detail"]))
+        """By rule, with what's unknown after everything that was found, so it can't push that out of the summary."""
+        return sorted(self.items, key=lambda i: (i[0].get("status") == "unknown", RULES.index(i[0]["rule"]),
+                                                 i[0]["package"], i[0]["detail"]))
 
 
 # Reading the trees, as data.
@@ -622,6 +649,146 @@ def advisories(path, label, findings):
     return found
 
 
+# Published packages, read as data in memory. Nothing is unpacked to disk, installed or run.
+
+class Unread(Exception):
+    """Why a package's install scripts can't be known: a template and its values, as Findings.add takes them."""
+
+
+def in_time(deadline):
+    if time.monotonic() >= deadline:
+        raise Unread("the {} seconds this check has for reading packages ran out", SCRIPT_SECONDS)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: it could lead to a host nobody approved."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def download(url, deadline):
+    """The bytes at this URL, sent for with no login. Raises Unread when there are too many or they don't all come."""
+    too_large = Unread("its download is over {} MB", DOWNLOAD_LIMIT // MB)
+    request = urllib.request.Request(url, headers={"User-Agent": "npm_dep_diff"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=SOCKET_SECONDS) as response:
+            expected, data = response.length, bytearray()
+            if expected is not None and expected > DOWNLOAD_LIMIT:
+                raise too_large
+            while expected is None or len(data) < expected:
+                in_time(deadline)
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > DOWNLOAD_LIMIT:
+                    raise too_large
+    except Unread:
+        raise
+    except urllib.error.HTTPError as error:
+        error.close()
+        if 300 <= error.code < 400:
+            raise Unread("the registry redirects its download ({}), and this check doesn't follow", error.code)
+        raise Unread("the registry answered {}", error.code)
+    except Exception as error:  # http.client's errors aren't all OSErrors.
+        raise Unread("its download failed ({})", type(error).__name__)
+    if expected is not None and len(data) < expected:
+        raise Unread("its download stopped before the end")
+    return bytes(data)
+
+
+class Unpacked:
+    """A gzipped archive's bytes as they unpack, stopped at the size limit and the deadline. gzip reads every member of
+    the file, as npm does. tarfile's own r|gz reads only the first, so a second could hide a package.json."""
+
+    def __init__(self, data, deadline):
+        self.stream = gzip.GzipFile(fileobj=io.BytesIO(data))
+        self.deadline = deadline
+        self.left = UNPACKED_LIMIT
+
+    def read(self, size):
+        in_time(self.deadline)
+        chunk = self.stream.read(min(size, self.left + 1))
+        self.left -= len(chunk)
+        if self.left < 0:
+            raise Unread("it unpacks to more than {} MB", UNPACKED_LIMIT // MB)
+        return chunk
+
+
+def is_package_json(name):
+    """Whether npm could unpack this archive member as the package's own package.json. npm drops the first folder,
+    whatever it's called, and on some disks Package.json is the same file. Both orders of dropping the folder and
+    tidying the path count: one that only looks like it makes the package unknown, and never clean."""
+    name = name.replace("\\", "/")
+    return any(posixpath.normpath("/".join(spelled.split("/")[1:])).strip("/").casefold() == "package.json"
+               for spelled in (name, posixpath.normpath(name)))
+
+
+def install_scripts(data, deadline):
+    """{script: text} from a published package's bytes. Raises Unread when its package.json can't be told for sure."""
+    found = None
+    # ignore_zeros: tarfile otherwise stops, without a word, at the first empty or broken block, and npm reads on.
+    with tarfile.open(fileobj=Unpacked(data, deadline), mode="r|", ignore_zeros=True, encoding="utf-8") as archive:
+        while True:
+            member = archive.next()
+            if member is None:
+                break
+            archive.members = []  # tarfile keeps every member it has read, and an archive can hold a great many
+            if any(key.startswith("GNU.sparse.") for key in member.pax_headers):
+                # tarfile takes the name one of these gives, and npm the member's own.
+                raise Unread("its archive has a sparse file, which npm can read under another name")
+            if not is_package_json(member.name):
+                continue
+            if found is not None:
+                raise Unread("its archive has more than one package.json")
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.sparse is not None:
+                raise Unread("its package.json isn't a plain file")
+            if member.size > MANIFEST_LIMIT:
+                raise Unread("its package.json is over {} MB", MANIFEST_LIMIT // MB)
+            found = archive.extractfile(member).read()
+    if found is None:
+        raise Unread("its archive has no package.json")
+    try:
+        manifest = json.loads(found.decode("utf-8-sig", errors="replace"), parse_int=parse_int)
+    except (ValueError, RecursionError):
+        raise Unread("its package.json isn't valid JSON")
+    scripts = manifest.get("scripts", {}) if isinstance(manifest, dict) else None
+    if not isinstance(scripts, dict) or not all(isinstance(scripts.get(name, ""), str) for name in INSTALL_SCRIPTS):
+        raise Unread("the scripts in its package.json aren't text")
+    return {name: scripts[name] for name in INSTALL_SCRIPTS if scripts.get(name)}
+
+
+def published_scripts(url, deadline):
+    """(scripts, None), or (None, why they can't be known) as a template and its values. Whatever goes wrong with one
+    package is about that one, so the others are still read."""
+    try:
+        in_time(deadline)
+        return install_scripts(download(url, deadline), deadline), None
+    except Unread as error:
+        return None, error.args
+    except Exception as error:
+        return None, ("its archive couldn't be read ({})", type(error).__name__)
+
+
+def package_url(entry, real, mirrors):
+    """The URL to read this copy's published package from: the lockfile's own, when it's the tarball of this package
+    and version on a registry the base's config lists. Raises Unread for any other, so nothing is asked of it."""
+    kind, where = source_of(entry, real, mirrors)
+    if kind == "registry":
+        url = canonical(entry["resolved"])  # a mirror's package comes from the mirror
+        if any(url.startswith(mirror + "/") for mirror in mirrors):
+            return url
+    if kind in ("registry", "other"):
+        raise Unread("it comes from {}, which the base branch doesn't list in registry_mirrors in " + CONFIG +
+                     ". List it there if you approve it", where)
+    if kind == "none":
+        raise Unread("the lockfile doesn't say where it comes from")
+    if kind in KINDS:
+        raise Unread("it comes from " + KINDS[kind] + ", and only a registry's packages are read")
+    raise Unread("its URL isn't the tarball of that package and version")
+
+
 # The rules.
 
 def compared(base, head):
@@ -976,6 +1143,93 @@ def compare_sources(base, head, mirrors, via, findings):
                              via=via["head"].of(lost))
 
 
+def compare_install_scripts(base, head, mirrors, via, findings):
+    """The scripts npm would run on installing each package that's new or on another version, against the ones of the
+    version it replaces. The new and the old are both always read: an old one that can't be is no reason to call a
+    script the same, or its absence a fact."""
+    if not compared(base, head):
+        return
+    deadline, steps, read = time.monotonic() + SCRIPT_SECONDS, Steps(), {}
+    old, new = index(base["packages"]), index(head["packages"])
+
+    def what(name, entry):
+        return text_field(entry, "name") or name, text_field(entry, "version")
+
+    def scripts_of(entry, real):
+        try:
+            url = package_url(entry, real, mirrors)
+        except Unread as error:
+            return None, error.args
+        if url not in read:
+            read[url] = published_scripts(url, deadline)
+        return read[url]
+
+    def source(entry):
+        return same_json(entry.get("resolved"))
+
+    for name in sorted(new):
+        kept = {what(name, entry) for _path, entry in new[name]}
+        known, there, gone = set(), {}, {}
+        for path, entry in old.get(name, []):
+            real, version = what(name, entry)
+            known.add((real, version))
+            there[path] = (real, version, entry)
+            if (real, version) not in kept:
+                gone.setdefault(real, {})[(version, source(entry))] = entry
+        came = {}  # {(real name, version, URL): (an entry, its paths, the copies it replaces)}
+        for path, entry in new[name]:
+            real, version = what(name, entry)
+            if (real, version) in known:
+                continue
+            _entry, paths, replaced = came.setdefault((real, version, source(entry)), (entry, [], {}))
+            paths.append(path)
+            before = there.get(path)
+            if before and before[0] == real:
+                replaced[(before[1], source(before[2]))] = before[2]
+            else:
+                steps.take(1 + len(gone.get(real, ())))
+                replaced.update(gone.get(real, {}))
+
+        for key in sorted(came):
+            real, version, _source = key
+            entry, paths, replaced = came[key]
+
+            def shown(number):
+                number = number or "a copy with no version"
+                return number if real == name else real + " " + number
+
+            def say(status, template, *values, **texts):
+                findings.add("NPM-INSTALL-SCRIPT", name, template, *values, via=via["head"].of(paths), status=status,
+                             **texts)
+
+            now, why = scripts_of(entry, real)
+            unread = [(version, why)] if now is None else []
+            earlier = [] if replaced else [(None, {})]
+            for number, copy_url in sorted(replaced):
+                scripts, why = scripts_of(replaced[(number, copy_url)], real)
+                if scripts is None:
+                    unread.append((number, why))
+                else:
+                    earlier.append((number, scripts))
+            for number, scripts in earlier if now is not None else []:
+                for script in INSTALL_SCRIPTS:
+                    was, text = scripts.get(script), now.get(script)
+                    if text is None or text == was:
+                        continue
+                    if was is not None:
+                        say("changed", "the {} script changed from {} to {}. It was {} and is now {}", script,
+                            shown(number), shown(version), was, text, script=script, before=was, after=text)
+                    elif number is None:
+                        say("new", "new {} script in {}: {}", script, shown(version), text, script=script, after=text)
+                    else:
+                        say("new", "new {} script in {}, which {} didn't have: {}", script, shown(version),
+                            shown(number), text, script=script, after=text)
+            if unread:
+                values = [value for number, why in unread for value in (shown(number),) + tuple(why[1:])]
+                say("unknown", "install scripts unknown" + "".join(
+                    ". {} couldn't be read: " + why[0] for _number, why in unread), *values)
+
+
 def compare_aliases(base, head, via, findings, flagged):
     """A package installed under another's name: npm: in package.json, and a name of its own in the lockfile."""
     if not compared(base, head):
@@ -1292,6 +1546,7 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     attempt("comparing package.json with the lockfile", None, compare_manifest_and_lock, base, head, findings)
     attempt("comparing what the packages need", None, compare_needs, base, head, findings)
     attempt("comparing the packages", None, compare_packages, base, head, via, findings)
+    attempt("comparing the install scripts", None, compare_install_scripts, base, head, mirrors, via, findings)
     return findings
 
 

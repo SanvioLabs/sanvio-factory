@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-21: The npm dependency check reports new and changed install scripts
+
+[`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** AC-5
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`examples/ci/README.md`](examples/ci/README.md), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In each project that uses the check, copy the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*), and list the registries you approve in `.npm-dep-diff.json`, the public one included: `{"registry_mirrors": ["https://registry.npmjs.org"]}`. Until that's on the base branch, each package a pull request adds or bumps is reported as `unknown`.
+
 ## 2026-12-21: The workflow list shows triggers and when each last fired
 
 `python3 scripts/workflows.py list` adds a sixth tab-separated field, after the facets, for a workflow with `triggers`: each trigger and when it last fired, or `never`, joined by `; `. A workflow without triggers still lists with five fields. `due` records a schedule's first sighting as its last firing, so `list` shows that time for one that hasn't started a run yet. If the recorded times can't be read, `list` shows `unknown`, says why on stderr and exits 0. [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/) now lists `schedule` in `runs` and carries an `inbox` trigger for the files `supplier-terms` hands it. [`skills/build-workflow/SKILL.md`](skills/build-workflow/SKILL.md) asks when a scheduled workflow should run and writes its `triggers`, and [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md) says `due` may have started a `schedule` run. [`docs/building-workflows.md`](docs/building-workflows.md) has a new *Triggers* section: the forms, a crontab line and a launchd example that run `due` every five minutes, and the permission rules an unattended run needs.
