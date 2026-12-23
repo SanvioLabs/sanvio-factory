@@ -1,4 +1,5 @@
 """scripts/gateway.py: one way in and one way out for a caller's jobs (SPEC-007)."""
+import hashlib
 import json
 import os
 import subprocess
@@ -395,6 +396,16 @@ class Command(unittest.TestCase):
 class Core(unittest.TestCase):
     def test_the_gateway_knows_no_caller(self):
         self.assertNotIn("workflow", (ROOT / "scripts" / "gateway.py").read_text().lower())
+
+
+class TheSkeletonsCopy(unittest.TestCase):
+    def test_the_gateway_is_the_skeletons_file_byte_for_byte(self):
+        self.assertEqual(
+            hashlib.sha256((ROOT / "scripts" / "gateway.py").read_bytes()).hexdigest(),
+            "8c317dddcd05836ec893791f9a5fe0bda6757e45c7fb5fa9e6967475f7a1a9b8",
+            "scripts/gateway.py isn't the file Sanvio Factory Skeleton has at commit "
+            "95af83ff530f61692b21fabddb7322316f65d2f1. The two copies change together: make the change in both, "
+            "then update this hash and commit.")
 
 
 if __name__ == "__main__":
