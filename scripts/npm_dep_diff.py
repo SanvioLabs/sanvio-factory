@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Report what a pull request changes in a project's npm dependencies.
+"""Report what a pull request changes in a project's npm dependencies and its GitHub Actions workflows.
 
 It reads package.json, .npmrc and the lockfile npm would use (npm-shrinkwrap.json,
 or else package-lock.json) from a base tree and a head tree, as data, and the
-JSON osv-scanner wrote for each lockfile. It writes the findings as JSON, and a
-short markdown summary for the pull request. It never installs, builds or runs
-anything from either tree, and always exits 0: it reports, and a person decides.
+JSON osv-scanner wrote for each lockfile. It also reads the workflows in
+.github/workflows/, for the actions they use and the permissions they ask for. It
+writes the findings as JSON, and a short markdown summary for the pull request.
+It never installs, builds or runs anything from either tree, and always exits 0:
+it reports, and a person decides.
 
 The one thing it fetches is each package the pull request adds or bumps, and the
 version it replaces, to read their install scripts. It reads them in memory, as
@@ -20,6 +22,7 @@ Standard library only, so a project copies this one file.
 """
 import argparse
 import base64
+import collections
 import gzip
 import hashlib
 import io
@@ -49,6 +52,10 @@ RULES = (
     "NPM-INPUT-ERROR",
     "NPM-LOCK-UNSUPPORTED",
     "NPM-SOURCE-UNEXPECTED",
+    "ACTIONS-UNREADABLE",
+    "ACTIONS-PERMISSIONS",
+    "ACTIONS-UNPINNED",
+    "ACTIONS-NEW-OWNER",
     "NPM-GIT-OR-URL",
     "NPM-SOURCE-CHANGED",
     "NPM-INTEGRITY-CHANGED",
@@ -60,6 +67,9 @@ RULES = (
     "NPM-LOCK-INCOMPLETE",
     "NPM-MANIFEST-WITHOUT-LOCK",
     "NPM-LOCK-WITHOUT-MANIFEST",
+    "ACTIONS-ADDED",
+    "ACTIONS-REMOVED",
+    "ACTIONS-MOVED",
     "NPM-ADDED",
     "NPM-REMOVED",
     "NPM-VERSION",
@@ -138,6 +148,19 @@ NPMRC_KEYS = frozenset("""
 NPMRC_SCOPED = re.compile(r"^@[a-z0-9._~-]+:registry\Z", re.I)
 NPMRC_HOST = re.compile(r"^//[a-z0-9.-]+(?::[0-9]{1,5})?/(?:[a-z0-9._~/-]*/)?:"
                         r"(?:_authToken|_auth|_password|username|email|always-auth|certfile|keyfile)\Z", re.I)
+WORKFLOWS = ".github/workflows"
+WORKFLOW_BYTES = 1000000  # far past any real workflow, so a huge one can't stall the job
+COMMIT_SHA = re.compile(r"^[0-9a-f]{40}\Z", re.I)
+DOCKER = "docker://"
+LEVELS = ("none", "read", "write")  # a permission's levels, each granting more than the one before
+FLOW_PERMISSION = re.compile(r"[ \t]*(['\"]?)([A-Za-z0-9_-]+)\1[ \t]*:[ \t]+(['\"]?)(none|read|write)\3[ \t]*\Z")
+# What YAML parsers disagree on, or don't allow: most control characters, and the line breaks only some of them know.
+YAML_REFUSED = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]")
+YAML_COMMENT = re.compile(r"[ \t]#")
+YAML_COLON = re.compile(r":(?=[ \t]|\Z)")
+YAML_MARKER = re.compile(r"(?:---|\.\.\.)(?=[ \t]|\Z)")
+YAML_BLOCK = re.compile(r"[|>](?:([1-9])[+-]?|[+-]([1-9])?)?(?:[ \t]+#.*)?\Z")
+YAML_NULLS = frozenset(("~", "null", "Null", "NULL"))
 
 
 def redact(text):
@@ -186,12 +209,12 @@ class Findings:
 
     def ordered(self):
         """By rule, and what was found before what couldn't be read. A package from somewhere this check doesn't ask,
-        such as a registry nobody listed, comes after every other finding but the plain list of what was added, removed
-        and bumped, so those can't push a finding out of the summary."""
+        such as a registry nobody listed, comes after every other finding but the plain lists of what was added, removed
+        and moved, so those can't push a finding out of the summary."""
         def place(kept):
             item, _template, _values, reasons = kept
             never_asked = bool(reasons) and not any(asked for asked, _why, _rest in reasons)
-            rule = RULES.index("NPM-ADDED") - 0.5 if never_asked else RULES.index(item["rule"])
+            rule = RULES.index("ACTIONS-ADDED") - 0.5 if never_asked else RULES.index(item["rule"])
             return rule, bool(reasons), item["package"], item["detail"]
         return sorted(self.items, key=place)
 
@@ -1828,6 +1851,494 @@ def compare_manifest_and_lock(base, head, findings):
                          key[0], lock_was.get(key, "none"), locked)
 
 
+# The workflows, as data. This file is copied alone and has no YAML library to call on, so it reads the part of YAML
+# that workflows are written in and refuses the rest: a file it can't follow is reported, never guessed at.
+
+class UnreadWorkflow(Exception):
+    """Why a workflow file couldn't be read."""
+
+
+class Flow(str):
+    """A [list] or a {mapping} written on one line, as its text."""
+
+
+# A value that's there and that nothing here looks inside: a block of text, a value over several lines, or one with
+# an escape in it.
+OPAQUE = object()
+
+
+def quote_end(text, start):
+    """Where the quoted value that opens at `start` ends, just past its closing quote. None when it's left open."""
+    quote, at = text[start], start + 1
+    while at < len(text):
+        if quote == '"' and text[at] == "\\":
+            at += 2
+        elif text[at] != quote:
+            at += 1
+        elif quote == "'" and text[at + 1:at + 2] == "'":
+            at += 2
+        else:
+            return at + 1
+    return None
+
+
+def flow_end(text):
+    """Where the bracket that `text` starts with is closed, just past it. None when it's left open."""
+    depth, at, fresh = 0, 0, True  # fresh: a value can start here, so a quote opens one and isn't an apostrophe
+    while at < len(text):
+        ch = text[at]
+        if fresh and ch in "'\"":
+            at, fresh = quote_end(text, at), False
+            if at is None:
+                return None
+            continue
+        if ch == "#" and text[at - 1] in " \t":
+            return None  # a comment, so the bracket is closed on a later line if at all
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if not depth:
+                return at + 1
+        if ch not in " \t":
+            fresh = ch in "[{,:"
+        at += 1
+    return None
+
+
+class WorkflowYaml:
+    """Reads a workflow file into dicts, lists, text, Flow, OPAQUE and None. A line is only ever passed over as part of
+    a value when it's indented past the key that value belongs to, where YAML can't have another key either."""
+
+    def __init__(self, text):
+        self.lines = []  # [number, indent, the text after it]
+        for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
+            rest = line.lstrip(" ")
+            self.lines.append([number, len(line) - len(rest), rest.rstrip(" \t")])
+        self.at = 0
+        self.passed_comment = False  # whether the last peek went past one
+
+    def refuse(self, why):
+        raise UnreadWorkflow("line {}: {}".format(self.lines[min(self.at, len(self.lines) - 1)][0], why))
+
+    def peek(self):
+        """The next line that isn't blank or a comment, or None at the end."""
+        self.passed_comment = False
+        while self.at < len(self.lines):
+            line = self.lines[self.at]
+            _number, indent, text = line
+            if text.startswith("#"):
+                self.passed_comment = True
+            elif text:
+                if text[0] == "\t":
+                    self.refuse("a tab in the indentation")
+                if not indent and YAML_MARKER.match(text):
+                    self.refuse("more than one document")
+                return line
+            self.at += 1
+        return None
+
+    def parse(self):
+        for place, (_number, indent, text) in enumerate(self.lines):
+            if text and text[0] != "#":
+                if not indent and re.match(r"---(?:[ \t]+#.*)?\Z", text):
+                    self.at = place + 1
+                break
+        line = self.peek()
+        found = None if line is None else self.block(line[1])
+        if self.peek() is not None:
+            self.refuse("indentation it can't follow")
+        return found
+
+    def dash(self, text):
+        if text.startswith("-\t"):
+            self.refuse("a tab after a dash")
+        return text == "-" or text.startswith("- ")
+
+    def block(self, indent):
+        return self.sequence(indent) if self.dash(self.peek()[2]) else self.mapping(indent)
+
+    def split_key(self, text):
+        """(key, what follows its colon), or None when the text doesn't start with a key."""
+        if text[0] in "[{|>":
+            return None
+        if text[0] in "'\"":
+            end = quote_end(text, 0)
+            if end is None:
+                self.refuse("a quote left open")
+            rest = text[end:].lstrip(" \t")
+            if not YAML_COLON.match(rest):
+                return None
+            key, rest = self.unquote(text[:end]), rest[1:]
+            if key is OPAQUE:
+                self.refuse("an escape in a key")
+        else:
+            self.refuse_forms(text)
+            colon, comment = YAML_COLON.search(text), YAML_COMMENT.search(text)
+            if not colon or comment and comment.start() < colon.start():
+                return None
+            key, rest = text[:colon.start()].rstrip(" \t"), text[colon.end():]
+        if key in ("", "<<"):
+            self.refuse("a merge key or an empty one")
+        rest = rest.lstrip(" \t")
+        return key, "" if rest.startswith("#") else rest
+
+    def refuse_forms(self, text):
+        if text[0] in "&*!%@`,]}" or re.match(r"[?:](?:[ \t]|\Z)", text):
+            self.refuse("an anchor, an alias, a tag or another form it doesn't read")
+
+    @staticmethod
+    def unquote(text):
+        if text[0] == "'":
+            return text[1:-1].replace("''", "'")
+        return OPAQUE if "\\" in text else text[1:-1]
+
+    def mapping(self, indent):
+        found = {}
+        while True:
+            line = self.peek()
+            if line is None or line[1] < indent:
+                return found
+            if line[1] > indent:
+                self.refuse("indentation it can't follow")
+            pair = None if self.dash(line[2]) else self.split_key(line[2])
+            if pair is None:
+                self.refuse("something other than a key and its value")
+            key, rest = pair
+            if key in found:
+                self.refuse("the same key twice")
+            found[key] = self.inline(rest, indent) if rest else self.below(indent, True)
+
+    def sequence(self, indent):
+        found = []
+        while True:
+            line = self.peek()
+            if line is None or line[1] < indent or line[1] == indent and not self.dash(line[2]):
+                return found
+            if line[1] > indent:
+                self.refuse("indentation it can't follow")
+            content = line[2][1:].lstrip(" ")
+            if content.startswith("\t"):
+                self.refuse("a tab after a dash")
+            if not content or content[0] == "#":
+                found.append(self.below(indent, False))
+            elif self.dash(content) or self.split_key(content):
+                # The rest of the item's keys, or of its own list, line up with this first one.
+                line[1], line[2] = indent + len(line[2]) - len(content), content
+                found.append(self.block(line[1]))
+            else:
+                found.append(self.inline(content, indent))
+
+    def below(self, indent, in_mapping):
+        """The value on the lines under a key or a dash that has none beside it."""
+        self.at += 1
+        line = self.peek()
+        if line is None or line[1] < indent:
+            return None
+        if line[1] == indent:
+            return self.sequence(indent) if in_mapping and self.dash(line[2]) else None
+        if self.dash(line[2]) or self.split_key(line[2]):
+            return self.block(line[1])
+        self.inline(line[2], indent)
+        return OPAQUE
+
+    def inline(self, text, indent):
+        """The value that starts on this line, for the key or the dash at `indent`."""
+        if text[0] in "|>":
+            self.block_text(text, indent)
+            return OPAQUE
+        if text[0] in "'\"[{":
+            quoted = text[0] in "'\""
+            end = quote_end(text, 0) if quoted else flow_end(text)
+            if end is None:
+                self.refuse("a quote or a bracket left open")
+            if text[end:] and not re.match(r"[ \t]+#", text[end:]):
+                self.refuse("something after a closing quote or bracket")
+            self.at += 1
+            line = self.peek()
+            if line is not None and line[1] > indent:
+                self.refuse("indentation it can't follow")
+            return self.unquote(text[:end]) if quoted else Flow(text[:end])
+        self.refuse_forms(text)
+        if self.dash(text):
+            self.refuse("a list beside its key")
+        found, commented = self.plain(text)
+        while True:
+            self.at += 1
+            line = self.peek()
+            if line is None or line[1] <= indent:
+                return None if found in YAML_NULLS else found
+            if commented or self.passed_comment:
+                self.refuse("a value that goes on after a comment")
+            commented = self.plain(line[2])[1]
+            found = OPAQUE
+
+    def plain(self, text):
+        """(one line of an unquoted value, whether a comment follows it)"""
+        comment = YAML_COMMENT.search(text)
+        value = text[:comment.start()].rstrip(" \t") if comment else text
+        if YAML_COLON.search(value):
+            self.refuse("a key inside a value")
+        return value, bool(comment)
+
+    def block_text(self, header, indent):
+        """Pass over the lines of a | or > value."""
+        match = YAML_BLOCK.match(header)
+        if not match:
+            self.refuse("a | or > with something else after it")
+        width = match.group(1) or match.group(2)
+        least = indent + int(width) if width else None
+        self.at += 1
+        while self.at < len(self.lines):
+            _number, at, text = self.lines[self.at]
+            if text:
+                least = max(at, indent + 1) if least is None else least
+                if at < least:
+                    return
+            self.at += 1
+
+
+def child(mapping, key, where):
+    """mapping[key], or None without one. One with nothing in it, or spelled in another case, is refused."""
+    if key in mapping and mapping[key] is None:
+        raise UnreadWorkflow("{} has {} with nothing in it".format(where, key))
+    if any(other != key and other.casefold() == key for other in mapping):
+        raise UnreadWorkflow("{} has {} spelled in another case".format(where, key))
+    return mapping.get(key)
+
+
+def permissions_of(mapping, where):
+    """{scope: level}, with the level of every scope it doesn't name under None. None when there's no block."""
+    node, unknown = child(mapping, "permissions", where), UnreadWorkflow(where + " has permissions it can't read")
+    if node is None:
+        return None
+    if node in ("read-all", "write-all"):
+        return {None: LEVELS.index(node[:-len("-all")])}
+    if isinstance(node, Flow):
+        inside = node[1:-1].strip(" \t")
+        found = [FLOW_PERMISSION.match(part) for part in inside.split(",")] if inside else []
+        if node[0] != "{" or None in found or len({match.group(2) for match in found}) != len(found):
+            raise unknown
+        node = {match.group(2): match.group(4) for match in found}
+    if not isinstance(node, dict) or not all(isinstance(level, str) and level in LEVELS for level in node.values()):
+        raise unknown
+    granted = {scope: LEVELS.index(level) for scope, level in node.items()}
+    granted[None] = 0
+    return granted
+
+
+def read_workflow(there):
+    """(the workflow's permissions, {job: its own permissions}, [what each uses: says]) for one of workflow_files'
+    values. Raises UnreadWorkflow when any of it can't be followed."""
+    kind, data = there
+    if kind != "file":
+        raise UnreadWorkflow(data if kind == "error" else "it's a symlink" if kind == "link" else "it isn't a file")
+    if len(data) > WORKFLOW_BYTES:
+        raise UnreadWorkflow("it's over {} bytes".format(WORKFLOW_BYTES))
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise UnreadWorkflow("it isn't UTF-8")
+    text = text[1:] if text.startswith("\ufeff") else text
+    if YAML_REFUSED.search(text):
+        raise UnreadWorkflow("it has a control character, or a line break only some tools read as one")
+    tree = WorkflowYaml(text).parse()
+    if not isinstance(tree, dict):
+        raise UnreadWorkflow("it isn't a workflow's keys and values")
+    jobs, granted, uses = child(tree, "jobs", "the workflow"), {}, []
+    if not isinstance(jobs, dict):
+        raise UnreadWorkflow("it has no jobs it can read")
+    for name, job in jobs.items():
+        where = "job " + name
+        if not isinstance(job, dict):
+            raise UnreadWorkflow(where + " isn't one it can read")
+        granted[name] = permissions_of(job, where)
+        steps = child(job, "steps", where)
+        if steps is not None and not (isinstance(steps, list) and all(isinstance(step, dict) for step in steps)):
+            raise UnreadWorkflow(where + " has steps it can't read")
+        for holder in [job] + (steps or []):
+            said = child(holder, "uses", where)
+            if said is None:
+                continue
+            if not isinstance(said, str) or isinstance(said, Flow) or not said.strip():
+                raise UnreadWorkflow(where + " has a uses: that isn't one value on its line")
+            uses.append(said)
+    return permissions_of(tree, "the workflow"), granted, uses
+
+
+def workflow_files(root):
+    """(link, files). `link` is where .github or .github/workflows points when either is a symlink, and None
+    otherwise. `files` has, by name, what each workflow file is and holds. No symlink is followed."""
+    folder = root
+    for part in WORKFLOWS.split("/"):
+        folder = os.path.join(folder, part)
+        if os.path.islink(folder):
+            return (part, os.readlink(folder)), {}
+        if not os.path.isdir(folder):
+            return None, {}
+    files = {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        if os.path.islink(path):
+            files[name] = ("link", os.readlink(path))
+        elif not os.path.isfile(path):
+            files[name] = ("other", None)
+        else:
+            try:
+                with open(path, "rb") as handle:
+                    files[name] = ("file", handle.read())
+            except OSError as error:
+                files[name] = ("error", type(error).__name__)
+    return None, files
+
+
+def action_of(uses):
+    """(what it's compared by, name, reference, owner) for an external action or image, and None for a local one. The
+    name and the reference stay apart: joined, redact would take docker://image@ for a login."""
+    if uses.startswith("./"):
+        return None
+    name, _at, ref = uses.partition("@")
+    if uses[:len(DOCKER)].lower() == DOCKER:
+        image = name[len(DOCKER):]
+        folder, slash, last = image.rpartition("/")
+        last, _colon, tag = last.partition(":")
+        image = folder + slash + last
+        # As Docker reads it, a first part with a dot or a port is the registry.
+        parts = image.lower().split("/")
+        host = parts[:1] if len(parts) > 1 and re.search(r"[.:]|^localhost\Z", parts[0]) else []
+        owner = DOCKER + "/".join(host + (parts[len(host):-1][:1] or ([] if host else ["library"])))
+        return DOCKER + image.lower(), DOCKER + image, "@".join(part for part in (tag, ref) if part), owner
+    parts = name.split("/")
+    return ("/".join([part.lower() for part in parts[:2]] + parts[2:]), name,
+            ref.lower() if COMMIT_SHA.match(ref) else ref, parts[0].lower())
+
+
+def compare_actions(path, was, now, owners, findings):
+    """One file's actions. Each use counts, so a step that goes from one reference to another shows even where the
+    file already had both."""
+    names = {}
+
+    def counted(uses):
+        found = {}
+        for action in filter(None, map(action_of, uses)):
+            key, name, ref, owner = action
+            names[key] = (name, owner)
+            found.setdefault(key, collections.Counter())[ref] += 1
+        return found
+
+    def shown(refs):
+        return ", ".join(ref or "no reference" for ref in sorted(refs))
+    old, new = counted(was), counted(now)
+    for key in sorted(set(old) | set(new)):
+        name, owner = names[key]
+        before, after = old.get(key, collections.Counter()), new.get(key, collections.Counter())
+        gone, came = before - after, after - before
+        if not before:
+            findings.add("ACTIONS-ADDED", name, "added at {} in {}", shown(after), path)
+        elif not after:
+            findings.add("ACTIONS-REMOVED", name, "removed from {}, was at {}", path, shown(before))
+        elif gone and came:
+            findings.add("ACTIONS-MOVED", name, "{} to {} in {}", shown(gone), shown(came), path)
+        elif came:
+            findings.add("ACTIONS-ADDED", name, "used in more places in {}, at {}", path, shown(came))
+        elif gone:
+            findings.add("ACTIONS-REMOVED", name, "used in fewer places in {}, was at {}", path, shown(gone))
+        for ref in sorted(set(after) - set(before)):
+            if name.startswith(DOCKER) or not COMMIT_SHA.match(ref):
+                findings.add("ACTIONS-UNPINNED", name, "{} uses it at {}, which isn't a full 40-character commit SHA",
+                             path, shown([ref]))
+        if after and owner not in owners:
+            findings.add("ACTIONS-NEW-OWNER", name, "{} uses it, and no workflow this check could read on the base "
+                         "uses anything from {}", path, owner)
+
+
+def more_granted(was, now):
+    """What `now` grants over `was`, as text, or "" for nothing. Without a block on the base, what applied is a
+    setting this can't see, so only a write counts as more."""
+    found = []
+    for scope in set(now) | set(was or ()):
+        before = LEVELS.index("read") if was is None else was.get(scope, was[None])
+        after = now.get(scope, now[None])
+        if after > before:
+            others = "every scope" if len(now) == 1 else "every other scope"
+            found.append((-after, scope or "", (scope or others) + ": " + LEVELS[after] + (
+                "" if was is None else " (was {})".format(LEVELS[before]))))
+    return ", ".join(text for _after, _scope, text in sorted(found))
+
+
+def compare_permissions(path, was, now, findings):
+    """One file's permissions: the workflow's own block, then each job where either side has one, by what applies to
+    that job. A job without a block of its own gets the workflow's."""
+    (whole_was, jobs_was, _), (whole_now, jobs_now, _) = was, now
+    pairs = [("the workflow", (), whole_was, whole_now)]
+    for job in sorted(jobs_now):
+        own_was, own_now = jobs_was.get(job), jobs_now[job]
+        if own_was is not None or own_now is not None:
+            pairs.append(("job {}", (job,), whole_was if own_was is None else own_was,
+                          whole_now if own_now is None else own_now))
+    for who, job, before, after in pairs:
+        if after is None:
+            if before is not None:
+                findings.add("ACTIONS-PERMISSIONS", path, who + " has no permissions block any more, so the "
+                             "repository's default applies, which this check can't see", *job)
+            continue
+        more = more_granted(before, after)
+        if more and before is None:
+            findings.add("ACTIONS-PERMISSIONS", path, who + " now asks for {}, and had no permissions block on the "
+                         "base", *(job + (more,)))
+        elif more:
+            findings.add("ACTIONS-PERMISSIONS", path, who + " now grants {}", *(job + (more,)))
+
+
+def compare_workflows(base_dir, head_dir, findings):
+    """The workflow files that differ, each on its own, so one that can't be read costs no other its findings. Returns
+    whether they're all the same."""
+    sides = []
+    for side, root in (("base", base_dir), ("head", head_dir)):
+        try:
+            sides.append(workflow_files(root))
+        except OSError as error:
+            findings.add("ACTIONS-UNREADABLE", WORKFLOWS, "{} couldn't be listed ({}), so no workflow was compared",
+                         side + "/" + WORKFLOWS, type(error).__name__)
+            return False
+    (link_was, was), (link_now, now) = sides
+    if link_was != link_now:
+        findings.add("ACTIONS-UNREADABLE", WORKFLOWS, "{} is a symlink or inside one, which is never followed, so no "
+                     "workflow was compared", ("head/" if link_now else "base/") + WORKFLOWS)
+        return False
+    # Two files that couldn't be opened might differ, so they count as changed.
+    changed = [name for name in sorted(set(was) | set(now))
+               if was.get(name) != now.get(name) or was[name][0] == "error"]
+    if not changed:
+        return True
+
+    def read(there):
+        """(what read_workflow makes of it, None), or (None, why it couldn't)."""
+        try:
+            return (read_workflow(there) if there else (None, {}, [])), None
+        except UnreadWorkflow as error:
+            return None, str(error)
+        except Exception as error:  # nested past Python's limit, say
+            return None, type(error).__name__
+    before = {name: read(there) for name, there in was.items()}
+    owners = {action[3] for found, _why in before.values() if found for action in map(action_of, found[2]) if action}
+    for name in changed:
+        path = WORKFLOWS + "/" + name
+        old, new = before.get(name) or read(None), read(now.get(name))
+        for side, (found, why) in (("head", new), ("base", old)):
+            if found is None:
+                findings.add("ACTIONS-UNREADABLE", path, "{} couldn't be read, so what changed in it wasn't compared: "
+                             "{}", side + "/" + path, why)
+                break
+        else:
+            compare_actions(path, old[0][2], new[0][2], owners, findings)
+            if name in now:  # a deleted workflow asks for nothing
+                compare_permissions(path, old[0], new[0], findings)
+    return False
+
+
 # Output.
 
 def code(value):
@@ -1865,10 +2376,11 @@ def summary(findings):
     items = findings.ordered()
     if not items and not findings.same:
         return ("### npm dependency changes\n\n"
-                "The npm files changed, and nothing in them is what this check looks for. Read their diff.\n")
+                "The npm files or the workflows changed, and nothing in them is what this check looks for. "
+                "Read their diff.\n")
     if not items:
         return ("### npm dependency changes\n\n"
-                "No change to the npm packages, their sources or the registry settings.\n")
+                "No change to the npm packages, their sources, the registry settings or the workflows.\n")
     counts, rows, groups = {}, [], {}
     for item, template, values, reasons in items:
         label = item["rule"] + (" unknown" if item.get("status") == "unknown" else "")
@@ -1938,6 +2450,8 @@ def compare(base_dir, head_dir, osv_base, osv_head, npmrc_name=NPMRC):
     attempt("comparing package.json with the lockfile", None, compare_manifest_and_lock, base, head, findings)
     attempt("comparing what the packages need", None, compare_needs, base, head, findings)
     attempt("comparing the packages", None, compare_packages, base, head, via, findings)
+    same = attempt("comparing the workflows", False, compare_workflows, base_dir, head_dir, findings)
+    findings.same = findings.same and same
     attempt("comparing the install scripts", None, compare_install_scripts, base, head, mirrors, via, findings)
     return findings
 
@@ -1960,7 +2474,8 @@ def run(base_dir, head_dir, osv_base, osv_head, out, summary_path, npmrc_name=NP
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Report what a pull request changes in its npm dependencies.")
+    parser = argparse.ArgumentParser(description="Report what a pull request changes in its npm dependencies and its "
+                                                 "workflows.")
     parser.add_argument("--base", required=True, help="the base branch's checkout")
     parser.add_argument("--head", required=True, help="the pull request's checkout")
     parser.add_argument("--osv-base", required=True, help="osv-scanner's JSON output for the base lockfile")
