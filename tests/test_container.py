@@ -367,6 +367,24 @@ class TheConfig(Harness):
         self.start()
         self.assertEqual((self.home / "company" / "DATA.md").read_text(encoding="utf-8"), "| Source | Cleared |\n")
 
+    def test_company_in_config_takes_the_place_of_one_the_factory_commits(self):
+        repo = Path(self.repos[self.factory_url])
+        (repo / "company").mkdir()
+        for name in ("DATA.md", "OLD.md"):
+            (repo / "company" / name).write_text("committed\n", encoding="utf-8")
+        git("add", "-f", "company", cwd=repo)
+        git("commit", "-q", "-m", "company", cwd=repo)
+        code, out = self.start()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.home / "company" / "OLD.md").read_text(encoding="utf-8"), "committed\n")
+        shutil.rmtree(self.home)
+        (self.config / "company").mkdir()
+        (self.config / "company" / "DATA.md").write_text("mounted\n", encoding="utf-8")
+        code, out = self.start()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p.name for p in (self.home / "company").iterdir()], ["DATA.md"])
+        self.assertEqual((self.home / "company" / "DATA.md").read_text(encoding="utf-8"), "mounted\n")
+
     def test_the_loops_records_live_in_state_and_outlast_the_container(self):
         self.state.mkdir()
         (self.state / "status.json").write_text('{"issues": []}', encoding="utf-8")

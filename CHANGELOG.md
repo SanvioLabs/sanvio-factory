@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-23: The container starts when the factory's repository has a company folder
+
+A private factory can commit its own `company/`. With a `company/` in the config folder too, the container stopped at start with a Python error. The one in the config folder is now used in place of the committed one.
+
+**Needs:** 2026-12-21: The factory in a container
+
+Files: [`container/start.py`](container/start.py), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py)
+
+**Do:** if you use the container, rebuild its image.
+
 ## 2026-12-21: The npm dependency check reports new and changed install scripts
 
 [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean, and so is one that comes inside another package's archive. Each download is checked against the lockfile's hash, where it lists one. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
