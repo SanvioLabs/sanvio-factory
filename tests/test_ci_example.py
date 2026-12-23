@@ -392,7 +392,7 @@ class BanditScan(unittest.TestCase):
         self.assertIsNotNone(triggers, "no on: block")
         push = re.search(r"(?m)^  push:[ \t]*\n((?:    .*\n?)*)", triggers)
         self.assertIsNotNone(push, "no push: trigger")
-        self.assertRegex(push.group(1), r"(?m)^\s+branches:\s*\[main\]\s*$")
+        self.assertRegex(push.group(1), r"(?m)^\s+branches:\s*\[main, staging\]\s*$")
         pull_request = re.search(r"(?m)^  pull_request:[ \t]*\n((?:    .*\n?)*)", triggers)
         self.assertIsNotNone(pull_request, "no pull_request: trigger")
         self.assertNotRegex(pull_request.group(1), r"(?m)^\s+paths(?:-ignore)?:")
