@@ -644,6 +644,19 @@ class AzureIssues(OnTheFake, unittest.TestCase):
                                       {"op": "add", "path": "/fields/System.Tags", "value": "bug"}])
         self.assertEqual(patches[1][0], {"op": "test", "path": "/rev", "value": 2})
 
+    def test_an_items_last_tag_comes_off(self):
+        self.boards.add(3, tags=["loop-ready"])
+        self.assertEqual(self.host.remove_label(3, "loop-ready")[0], 0)
+        self.assertEqual(self.boards.item_tags(3), [])
+        (patch,) = self.fake.named("update_work_item")
+        self.assertEqual(patch["body"][1], {"op": "remove", "path": "/fields/System.Tags"})
+
+    def test_an_item_with_no_tags_is_asked_about_without_removing_a_field_it_lacks(self):
+        self.boards.add(3)
+        self.assertIsNone(self.host.can_take(3, "loop-ready"))
+        (asked,) = self.fake.named("validate_work_item")
+        self.assertEqual(asked["body"], [{"op": "add", "path": "/fields/System.Tags", "value": ""}])
+
     def test_a_tag_change_that_holds_already_sends_nothing(self):
         self.boards.add(3, tags=["bug"])
         self.assertEqual(self.host.remove_label(3, "loop-ready")[0], 0)
@@ -1382,7 +1395,7 @@ class AzureTake(ARun, unittest.TestCase):
                 (asked,) = self.fake.named("validate_work_item")
                 self.assertEqual(asked["query"]["validateOnly"], "true")
                 self.assertEqual(asked["params"]["id"], "3")
-                self.assertEqual(asked["body"], [{"op": "add", "path": "/fields/System.Tags", "value": ""}])
+                self.assertEqual(asked["body"], [{"op": "remove", "path": "/fields/System.Tags"}])
 
     def test_one_work_item_it_cant_edit_doesnt_stop_the_others(self):
         self.boards.add(4, "Four", "<div>Write <code>feature.txt</code>.</div>", tags=["loop-ready"])

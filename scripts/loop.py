@@ -6916,6 +6916,15 @@ class AzureTracker(AzureSide):
                 "body": self.ado.markdown_of(fields.get("System.Description")),
                 "labels": [{"name": t} for t in self.tags(item)], "assignees": [{"login": who}] if who else []}
 
+    @staticmethod
+    def tags_change(item, tags):
+        """The JSON Patch operation that gives item these tags. Azure answers 200 to tags set to "" and leaves them
+        as they were, so the last one comes off by removing the field, which only an item that has tags holds."""
+        path = "/fields/System.Tags"
+        if tags or not (item.get("fields") or {}).get("System.Tags"):
+            return {"op": "add", "path": path, "value": "; ".join(tags)}
+        return {"op": "remove", "path": path}
+
     # How many times a tag change reads the work item and tries again when its revision moved in between.
     TAG_TRIES = 3
 
@@ -6936,8 +6945,7 @@ class AzureTracker(AzureSide):
                 tags = tags + [label] if on else [t for t in tags if t.casefold() != label.casefold()]
                 try:
                     self.client.call("update_work_item", id=number, body=[
-                        {"op": "test", "path": "/rev", "value": item.get("rev")},
-                        {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+                        {"op": "test", "path": "/rev", "value": item.get("rev")}, self.tags_change(item, tags)])
                     return ""
                 except self.ado.AzureDevOpsError as err:
                     if err.status != 412 or tries == self.TAG_TRIES:
@@ -7066,9 +7074,9 @@ class AzureTracker(AzureSide):
             return None
         held, self.client.log = self.client.log, lambda line: None
         try:
-            tags = [t for t in self.tags(self.item(number)) if t.casefold() != label.casefold()]
-            self.client.call("validate_work_item", id=number, body=[
-                {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)}])
+            item = self.item(number)
+            tags = [t for t in self.tags(item) if t.casefold() != label.casefold()]
+            self.client.call("validate_work_item", id=number, body=[self.tags_change(item, tags)])
         except self.ado.AzureDevOpsError as err:
             if err.status in (401, 403):
                 return ("the identity az signs in as can't change its tags ({}), which takes Edit work items in this "
