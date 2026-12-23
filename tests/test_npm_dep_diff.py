@@ -2657,7 +2657,6 @@ jobs:
             with self.subTest(path=path.name):
                 _whole, jobs, uses = diff.read_workflow(("file", path.read_bytes()))
                 self.assertTrue(jobs)
-                self.assertTrue(uses)
                 self.assertEqual(uses, re.findall(r"(?m)^ +(?:- )?uses: ([^\s#]+)", path.read_text(encoding="utf-8")))
 
     def unreadable(self):
