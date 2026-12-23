@@ -110,7 +110,9 @@ in Claude Code. It compares your [`CHANGELOG.md`](CHANGELOG.md) with the one on 
 remote and tells you what you don't have yet and what to do to take it.
 For what the public Sanvio Factory has shipped since you copied it, ask "check
 the starter": [`skills/factory-updates/`](skills/factory-updates/) asks what you want to bring over, then lists
-each commit and says which to take.
+each commit and says which to take. A new version comes out on the last
+Tuesday of each month, with an urgent fix in between when one is needed. The
+[Releases page](https://github.com/SanvioLabs/sanvio-factory/releases) says what each one changes.
 
 Copied before 2026-11-08, when this repo was `sanvio-harness-starter`?
 [`docs/upgrading-to-sanvio-factory.md`](docs/upgrading-to-sanvio-factory.md) has the steps to take the rename, in order.

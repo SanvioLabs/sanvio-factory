@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-23: Monthly releases
+
+`main` now changes once a month, on the month's last Tuesday, with a version such as `2027.01` and notes on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases). An urgent fix still ships at once, as `2027.01.1`. Until a release, work collects on `staging`. [`docs/maintaining.md`](docs/maintaining.md) has the steps. The jobs that do this run in Sanvio Labs' own repo only, so a copy skips them.
+
+Files: [`.github/release.py`](.github/release.py), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/staging-issues.yml`](.github/workflows/staging-issues.yml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/secrets.yml`](.github/workflows/secrets.yml), [`.github/dependabot.yml`](.github/dependabot.yml), [`docs/maintaining.md`](docs/maintaining.md), [`README.md`](README.md), [`tests/test_release.py`](tests/test_release.py), [`tests/test_ci_example.py`](tests/test_ci_example.py)
+
+**Do:** nothing. To hear about each release, choose **Watch > Custom > Releases** on the repo. If you copy [`.github/dependabot.yml`](.github/dependabot.yml), leave out its `target-branch` lines unless your repo has a `staging` branch.
+
 ## 2026-12-22: The dependency check reports workflow action and permission changes
 
 [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) now also runs its comparison on a pull request that changes a GitHub Actions workflow and no npm file. [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) lists each action added, removed or moved to another reference, and reports one that isn't at a full 40-character commit SHA, one from an owner no workflow on the base used, and a `permissions:` block that grants more than the base's or was removed. Seven new rule IDs, all starting `ACTIONS-`, go in the same JSON report and comment, and none fails the build. The script has no YAML library, so a changed workflow written in a form it doesn't follow is reported as `ACTIONS-UNREADABLE`. A pinned SHA makes a build repeatable and says nothing about whether the action is safe. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the forms it refuses and what it can't tell you.
