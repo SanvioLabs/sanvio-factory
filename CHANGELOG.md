@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-23: The last tag comes off an Azure DevOps work item
+
+A work item whose only tag was the ready label kept it after the loop opened its pull request. Azure DevOps answers yes to an empty list of tags and leaves the old ones on. The loop now removes the last tag in the way Azure DevOps acts on.
+
+**Needs:** 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description; 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py)
+
+**Do:** nothing.
+
 ## 2026-12-23: Monthly releases
 
 `main` now changes once a month, on the month's last Tuesday, with a version such as `2027.01` and notes on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases). An urgent fix still ships at once, as `2027.01.1`. Until a release, work collects on `staging`. [`docs/maintaining.md`](docs/maintaining.md) has the steps. The jobs that do this run in Sanvio Labs' own repo only, so a copy skips them.
