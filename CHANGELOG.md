@@ -52,6 +52,14 @@ Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tes
 
 **Do:** nothing.
 
+## 2026-12-23: Monthly releases
+
+`main` now changes once a month, on the month's last Tuesday, with a version such as `2027.01` and notes on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases). An urgent fix still ships at once, as `2027.01.1`. Until a release, work collects on `staging`. [`docs/maintaining.md`](docs/maintaining.md) has the steps. The jobs that do this run in Sanvio Labs' own repo only, so a copy skips them.
+
+Files: [`.github/release.py`](.github/release.py), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/staging-issues.yml`](.github/workflows/staging-issues.yml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/secrets.yml`](.github/workflows/secrets.yml), [`.github/dependabot.yml`](.github/dependabot.yml), [`docs/maintaining.md`](docs/maintaining.md), [`README.md`](README.md), [`tests/test_release.py`](tests/test_release.py), [`tests/test_ci_example.py`](tests/test_ci_example.py)
+
+**Do:** nothing. To hear about each release, choose **Watch > Custom > Releases** on the repo. If you copy [`.github/dependabot.yml`](.github/dependabot.yml), leave out its `target-branch` lines unless your repo has a `staging` branch.
+
 ## 2026-12-21: The npm dependency check reports new and changed install scripts
 
 [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) has a new rule, `NPM-INSTALL-SCRIPT`. For each package a pull request adds or bumps, the check reads the `preinstall`, `install` and `postinstall` scripts in the published package and in the version it replaces. It reports a script that's new and one whose text changed, with both texts in the JSON. A package it can't read is `unknown`, never clean, and so is one that comes inside another package's archive. Each download is checked against the lockfile's hash, where it lists one. It downloads only from a registry the base branch lists in `registry_mirrors` in `.npm-dep-diff.json`, sends no login, follows no redirect, and reads the archive in memory without unpacking it to disk. The public registry has to be listed too. Still nothing fails the build. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the limits.
