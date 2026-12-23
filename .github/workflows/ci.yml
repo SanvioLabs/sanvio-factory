@@ -4,13 +4,28 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
+  workflow_dispatch:   # release.yml starts this on a release branch
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  # main changes only by a release or an urgent fix. A copy of this repo skips the check.
+  gate:
+    name: main takes releases only
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The branch is a release or an urgent fix
+        if: >-
+          github.repository == 'SanvioLabs/sanvio-factory' && github.base_ref == 'main'
+          && !((startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))
+          && github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          echo "::error::Work goes to staging. Only a release/ or hotfix/ branch of this repo merges to main."
+          exit 1
+
   checks:
     name: checks (python ${{ matrix.python }})
     # Pinned: ubuntu-latest moved to 26.04 on 2026-11-10, which has no Python 3.9 for setup-python.
