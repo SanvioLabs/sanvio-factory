@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-23: The container starts when the factory's repository has a company folder
+
+A private factory can commit its own `company/`. With a `company/` in the config folder too, the container stopped at start with a Python error. The one in the config folder is now used in place of the committed one.
+
+**Needs:** 2026-12-21: The factory in a container
+
+Files: [`container/start.py`](container/start.py), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py)
+
+**Do:** if you use the container, rebuild its image.
+
 ## 2026-12-23: Monthly releases
 
 `main` now changes once a month, on the month's last Tuesday, with a version such as `2027.01` and notes on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases). An urgent fix still ships at once, as `2027.01.1`. Until a release, work collects on `staging`. [`docs/maintaining.md`](docs/maintaining.md) has the steps. The jobs that do this run in Sanvio Labs' own repo only, so a copy skips them.
