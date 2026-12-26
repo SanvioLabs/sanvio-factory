@@ -1516,6 +1516,14 @@ elif step == "step-back":
         "## 1. Problem or symptom\\nThe problem.\\n## 2. Already here\\nNothing.\\n## 3. Outside the Scope\\nNothing.\\n"
         "## 4. Another way\\nNone better.\\n## 5. Before approving\\nNothing. STEP-BACK-MARKER\\n"
         "VERDICT: PROCEED: the plan fixes the cause"))
+elif step in ("plan", "review") and os.path.exists(os.path.join(state, "session-on-stderr-" + step)):
+    # As codex exec: the whole session on stderr, the prompt's own words in it, and the reply on stdout: blank unless
+    # the file holds one, and exit 4 for one that starts with fails.
+    says = open(os.path.join(state, "session-on-stderr-" + step)).read()
+    sys.stderr.write("SESSION-MARKER\\nVERDICT: PASS\\n")
+    sys.stderr.flush()
+    print("" if says.startswith("fails") else says)
+    sys.exit(4 if says.startswith("fails") else 0)
 elif "You are planning" in prompt:
     open(os.path.join(state, "plan-cwd"), "w").write(os.getcwd())
     # Every planner prompt, one JSON string a line, for a replan's prompt beside the first (#715).
@@ -6138,6 +6146,49 @@ class TestAPass(unittest.TestCase):
         self.tag_agents(review_agent="second")
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.started(), ["reader plan", "builder build", "second review"])
+
+    def test_a_verdict_in_a_reviewers_session_never_passes_a_blank_review(self):
+        (self.state / "session-on-stderr-review").write_text("", encoding="utf-8")
+        self.cfg["reader_agent"] = "codex" if os.name != "nt" else self.cfg["reader_agent"]
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["review"]), ("blocked", "FIX"))
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+        folder = self.work / ".loop" / "issue-12"
+        self.assertNotIn("SESSION-MARKER", (folder / "review.md").read_text(encoding="utf-8"))
+        self.assertIn("SESSION-MARKER", (folder / "agent.log").read_text(encoding="utf-8"))
+
+    def test_a_reviewers_own_verdict_counts_whatever_its_session_says(self):
+        for says, want in (("It is wrong.\nREASONS: untested-requirement\nVERDICT: FIX", ("blocked", "FIX")),
+                           ("It holds.\nREASONS: none\nVERDICT: PASS", ("pr", "PASS"))):
+            with self.subTest(want=want):
+                (self.state / "session-on-stderr-review").write_text(says, encoding="utf-8")
+                self.go()
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], row["review"]), want)
+
+    def test_a_session_with_no_plan_in_it_blocks_before_any_build(self):
+        (self.state / "session-on-stderr-plan").write_text("", encoding="utf-8")
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertIn("shape failed", "\n".join(self.lines()))
+        self.assertFalse(self.builds())
+
+    def test_a_reviewer_that_fails_is_never_a_pass_whatever_its_session_says(self):
+        (self.state / "session-on-stderr-review").write_text("fails", encoding="utf-8")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual(row["state"], "blocked")
+        self.assertIn("the reviewer didn't run in round 1 (exit 4)", row["note"])
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+
+    def test_an_agent_that_fails_still_says_why_from_its_stderr(self):
+        runner = loop.Loop(self.work, self.cfg)
+        (self.state / "session-on-stderr-review").write_text("fails", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, said = runner.agent("reader_agent", "You are the reviewer", self.work, number=12, step="review")
+        self.assertEqual(code, 4)
+        self.assertIn("SESSION-MARKER", said)
 
     def test_a_review_agent_that_edits_files_has_them_thrown_away(self):
         self.tag_agents(review_agent="second")
@@ -14480,6 +14531,21 @@ class TestProject(unittest.TestCase):
         cfg["max_issue_tokens"] = 150
         return loop.Loop(self.harness, cfg, project=self.project)
 
+    @unittest.skipIf(os.name == "nt", "a child in a session of its own")
+    def test_a_stopped_agent_whose_child_holds_its_stderr_doesnt_hold_the_loop(self):
+        claude, lp = self.three_events(), self.capped_loop()
+        script = Path(claude)
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            "sys.stdin.read()\n", "sys.stdin.read()\nimport subprocess\nsubprocess.Popen(['sleep', '20'], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)\n"), encoding="utf-8")
+        started = time.time()
+        with mock.patch.object(loop, "STDERR_WAIT", 0.5), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code, _ = lp.stream([claude], self.project, "prompt", Path(self.tmp.name) / "plan.log",
+                                "reader_agent", number=12, step="plan", round_no=0)
+        self.assertEqual(code, loop.OVER_BUDGET)
+        self.assertLess(time.time() - started, 10)
+
     def test_a_streaming_evaluator_over_the_budget_is_stopped(self):
         claude, lp = self.three_events(), self.capped_loop()
         with mock.patch.object(loop, "end_session") as ended, contextlib.redirect_stdout(io.StringIO()), \
@@ -17891,7 +17957,7 @@ class TestEvaluator(unittest.TestCase):
             pid, returncode = 424242, 0
 
             def __init__(self):
-                self.stdin, self.stdout = io.StringIO(), iter(())
+                self.stdin, self.stdout, self.stderr = io.StringIO(), iter(()), io.StringIO()
 
             def __enter__(self):
                 return self
