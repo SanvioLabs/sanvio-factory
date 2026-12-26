@@ -42,17 +42,15 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-25: Both loop reviews list every changed file
+## 2026-12-25: A workflow run can go through the gateway
 
-A review prompt holds 60,000 characters of a diff, and nothing said which files the rest was in, so a deletion past the cut could go unseen. Now the build's reviewer and `loop.py review`'s both get a list of every changed file, from git's own comparison: its status, both names of a rename, and whether its patch text in the prompt is `full`, `partial` or `absent`. A cut diff says so on a line of its own, with which end was kept. When the list can't be made, doesn't match the diff or is over 20,000 characters, a fixed line says it's unavailable, and the review still runs. The verdicts, the reviewer's checks, its read-only tools and what merges are as they were. The list shows what the reviewer was given, not what it read, so a person still reads the patches a cut left out: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *What a cut diff leaves out*.
+[`scripts/workflows.py`](scripts/workflows.py) has three new commands that take one run of a workflow through [`scripts/gateway.py`](scripts/gateway.py). `invoke <name> --as chat|loop|schedule` opens the run and prints its id. It refuses for the reasons `show --as` gives for a mode, a loop or schedule call with no `--request`, a request already open or finished, another open run of the workflow, or a `pre:` hook that blocks. `at <run> pre:<step>` and `post:<step>` run the hooks around `draft`, `gate`, `review` and `approve`. `finish <run>` closes the run and writes its line in `.loop/calls/<name>.jsonl`. A workflow can list its own hooks under `hooks` in `workflow.json`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `record` takes `--run <id>`, so a run's record and its call-log line carry the same id. It refuses an id `finish` hasn't logged yet, or one it already has a record for. The call log stays on your machine, in a folder git ignores, and a chat run's line holds your login name. Lines older than 90 days (`SANVIO_KEEP_DAYS`) go the next time that workflow runs through the gateway. `run-workflow` and `due` don't use these commands yet.
 
-**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-17: An empty test_command skips the loop's tests
+**Needs:** 2026-12-23: The gateway, shared with the skeleton; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows; 2026-12-05: Each workflow run leaves a local record
 
-**Controls:** AC-5
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
-
-**Do:** nothing. A loop that's running uses it once it's stopped and started again.
+**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py), from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
 
 ## 2026-12-25: Orientation shows the setup check once
 
@@ -65,6 +63,18 @@ Orientation's first step ran the setup check, then the quick check, which runs t
 Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_quick_check.py`](tests/test_quick_check.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
 
 **Do:** nothing.
+
+## 2026-12-25: Both loop reviews list every changed file
+
+A review prompt holds 60,000 characters of a diff, and nothing said which files the rest was in, so a deletion past the cut could go unseen. Now the build's reviewer and `loop.py review`'s both get a list of every changed file, from git's own comparison: its status, both names of a rename, and whether its patch text in the prompt is `full`, `partial` or `absent`. A cut diff says so on a line of its own, with which end was kept. When the list can't be made, doesn't match the diff or is over 20,000 characters, a fixed line says it's unavailable, and the review still runs. The verdicts, the reviewer's checks, its read-only tools and what merges are as they were. The list shows what the reviewer was given, not what it read, so a person still reads the patches a cut left out: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *What a cut diff leaves out*.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing. A loop that's running uses it once it's stopped and started again.
 
 ## 2026-12-25: An edit a reader stages is thrown away too
 

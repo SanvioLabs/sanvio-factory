@@ -241,6 +241,90 @@ class Approve(Runs):
 
 
 
+class RunIds(Runs):
+    """record --run keeps the id workflows.py invoke gave the run, once the run's call-log line is there. The
+    gateway runs from a copied scripts/, so this repo's own loop.json hooks never take part."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = self.tmp / "calls"
+        self.env = {"SANVIO_GATEWAY_CALLS": str(self.calls)}
+        (self.tmp / "scripts").mkdir()
+        for name in ("workflows.py", "gateway.py", "hooks.py"):
+            shutil.copyfile(str(ROOT / "scripts" / name), str(self.tmp / "scripts" / name))
+
+    def gateway(self, *args):
+        environ = {k: v for k, v in os.environ.items() if not k.startswith("SANVIO_")}
+        environ.update(self.env, PYTHONDONTWRITEBYTECODE="1")
+        done = subprocess.run([sys.executable, str(self.tmp / "scripts" / "workflows.py")] + list(args),
+                              cwd=str(self.tmp), env=environ, capture_output=True, text=True, timeout=60,
+                              encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def opened(self):
+        return self.gateway("invoke", "supplier-terms", "--as", "chat", "--dir", str(self.workflows)).split()[1]
+
+    def old_record(self):
+        """A record past the 90 days, which any record that goes through prunes, and the file's bytes."""
+        self.records.mkdir(exist_ok=True)
+        path = self.records / "supplier-terms.jsonl"
+        day = (date.today() - timedelta(days=120)).isoformat()
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"v": 1, "run": "supplier-terms-old", "date": day}) + "\n")
+        return path, path.read_bytes()
+
+    def refused(self, done, *words):
+        self.assertEqual((done.returncode, done.stdout, len(done.stderr.splitlines())), (1, "", 1), done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+
+    def test_run_id_from_invoke_is_the_records_once_finish_has_logged_it(self):
+        for outcome in ("done", "failed"):
+            run = self.opened()
+            path, before = self.old_record()
+            self.refused(self.record("--run", run, env=self.env), "workflows.py finish " + run)
+            self.assertEqual(path.read_bytes(), before)
+            self.gateway("finish", run, "--outcome", outcome)
+            log = (self.calls / "supplier-terms.jsonl").read_bytes()
+            done = self.record("--run", run, env=self.env)
+            self.assertEqual((done.returncode, done.stdout), (0, "Recorded {}.\n".format(run)), done.stderr)
+            self.assertEqual(self.lines()[-1]["run"], run)
+            self.assertEqual((self.calls / "supplier-terms.jsonl").read_bytes(), log)
+        self.assertEqual(len(self.lines()), 2)
+
+    def test_run_id_already_recorded_is_refused_and_writes_nothing(self):
+        run = self.opened()
+        self.gateway("finish", run)
+        self.assertEqual(self.record("--run", run, env=self.env).returncode, 0)
+        path, before = self.old_record()
+        self.refused(self.record("--run", run, env=self.env), "already has a record of run " + run)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_run_id_only_in_another_workflows_call_log_is_refused(self):
+        run = "supplier-terms-20261225T090000000000"
+        self.calls.mkdir()
+        (self.calls / "supplier-setup.jsonl").write_text(json.dumps({"run": run}) + "\n", encoding="utf-8")
+        self.refused(self.record("--run", run, env=self.env), "workflows.py finish " + run)
+        self.assertFalse(self.records.exists())
+
+    def test_run_id_thats_empty_or_on_two_lines_is_refused_in_one(self):
+        self.gateway("finish", self.opened())
+        for run in ("", "supplier-terms-1\nsupplier-terms-2"):
+            with self.subTest(run=run):
+                self.refused(self.record("--run", run, env=self.env), "workflows.py finish")
+        self.assertEqual(self.lines(), [])
+
+    def test_run_ids_are_looked_up_where_the_gateway_logs_its_calls(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import gateway, workflow_runs; " \
+               "print(gateway.CALLS == workflow_runs.CALLS, workflow_runs.CALLS)"
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("SANVIO_")}
+        for env, folder in ((clean, ROOT / ".loop" / "calls"), (dict(clean, **self.env), self.calls)):
+            done = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "scripts")], env=env,
+                                  capture_output=True, text=True, timeout=60, encoding="utf-8")
+            self.assertEqual(done.stdout.strip(), "True {}".format(folder), done.stderr)
+
+
 class Prune(Runs):
     """T005: records go after keep_days(), 90 by default, and none while SANVIO_HOLD is on (PRIV-001)."""
 
@@ -511,6 +595,26 @@ class PassOn(Runs):
         for name in ("A", "B", "C"):
             text = (self.records / (name + ".jsonl")).read_text(encoding="utf-8")
             self.assertNotIn("Acme", text)
+
+    def test_handoff_of_a_run_with_an_id_of_its_own_names_the_copies_by_it(self):
+        run, calls = "A-20261225T090000000000", self.tmp / "calls"
+
+        def record():
+            return self.run_it("record", "A", "--mode", "chat", "--gate", "pass", "--approved", "yes", "--run", run,
+                               "--output", "review.md", env={"SANVIO_GATEWAY_CALLS": str(calls)})
+        before = self.snapshot()
+        self.refused(record(), "workflows.py finish " + run)
+        self.assertEqual(self.snapshot(), before)
+        calls.mkdir()
+        (calls / "A.jsonl").write_text(json.dumps({"run": run, "outcome": "done"}) + "\n", encoding="utf-8")
+        done = record()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line["run"] for line in self.runs() + self.handoffs("A")], [run] * 3)
+        for receiver in ("B", "C"):
+            self.assertEqual(self.inbox(receiver), ["from-A-{}-review.md".format(run)])
+        before = self.snapshot()
+        self.refused(record(), "already has a record of run " + run)
+        self.assertEqual(self.snapshot(), before)
 
     def test_handoff_waits_for_the_approval_and_then_copies(self):
         self.assertEqual(self.pass_on(approved="waiting").returncode, 0)

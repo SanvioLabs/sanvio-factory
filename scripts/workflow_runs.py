@@ -8,7 +8,7 @@
                                              [--dir D] [--records R]
     python3 scripts/workflow_runs.py record <name> --mode chat|loop|schedule --gate pass|fail
                                             --approved yes|no|waiting [--finding KIND ...] [--pr URL]
-                                            [--output FILE] [--dir D] [--records R]
+                                            [--output FILE] [--run ID] [--dir D] [--records R]
 
 `record` appends one JSON line to R/<name>.jsonl (R is local-data/workflow-runs/ unless --records says, and git
 ignores it): the run, today's date, the mode, whether the gate passed, the reviewer's findings counted by kind,
@@ -27,6 +27,10 @@ session start by .claude/hooks/usage_log.py; nothing is dropped while SANVIO_HOL
 file's lock, as the usage log does. A workflow with no restricted_data counts as restricted. It refuses a workflow that isn't in D
 (workflows/ unless --dir says) and a value it doesn't know, with one line on stderr and exit 1, and writes nothing
 then. It never holds a draft's text or an input's.
+
+A run opened with `workflows.py invoke` is recorded with --run and the id that printed, so its record and its
+call-log line name the same run. `record` refuses an id with no line yet in .loop/calls/<name>.jsonl, which
+`workflows.py finish <id>` writes, and an id it already has a record for. Without --run it makes an id of its own.
 
 The hand-off (SPEC-017): a run of a workflow whose `next` names others, approved yes by `record` or `approve`,
 needs --output FILE, the approved file's path inside its `output` folder; --output is refused anywhere else. Before
@@ -77,6 +81,7 @@ ISSUE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues
 MAIN = "main"  # the branch a drafted change's pull request asks to go into
 CHECK = ROOT / "scripts" / "check_workflow.py"  # this checkout's, never the draft branch's copy
 HANDOFF = "handoff"  # the kind of a hand-off's line in the run records; a run's own line has no kind
+CALLS = Path(os.environ.get("SANVIO_GATEWAY_CALLS") or ROOT / ".loop" / "calls")  # the same as scripts/gateway.py's
 OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}")  # the approved file's name, whole, as the copy's takes it
 
 
@@ -277,6 +282,17 @@ def run_prune(args):
     return 0
 
 
+def finished_run(records, name, run):
+    """run, the id the gateway gave a run of name, or Refused: before `finish` it has no call-log line, and each
+    run is recorded once."""
+    if not any(entry is not None and entry.get("run") == run for _, entry in read_lines(CALLS, name)):
+        raise Refused("{0} has no call-log line for run {1} yet: run `workflows.py finish {1}` first".format(
+            name, plain(run)))
+    if any(entry.get("run") == run for entry in read_records(records, name)):
+        raise Refused("{} already has a record of run {}".format(name, run))
+    return run
+
+
 def run_record(args):
     manifest = manifest_of(args.dir, args.name)
     if args.mode not in MODES:
@@ -297,8 +313,11 @@ def run_record(args):
         findings[kind] = findings.get(kind, 0) + 1
     changed, summary, tag, confirmed = change_fields(args, manifest)
     source = output_file(args.dir, args.name, manifest, args.output, args.approved)
-    started = datetime.now().strftime("%Y%m%dT%H%M%S%f")
-    entry = {"v": VERSION, "run": "{}-{}".format(args.name, started), "date": date.today().isoformat(),
+    if args.run is None:
+        run = "{}-{}".format(args.name, datetime.now().strftime("%Y%m%dT%H%M%S%f"))
+    else:
+        run = finished_run(args.records, args.name, args.run)
+    entry = {"v": VERSION, "run": run, "date": date.today().isoformat(),
              "mode": args.mode, "gate": args.gate, "findings": findings, "approved": args.approved,
              "changed": changed, "summary": summary, "tag": tag, "confirmed": confirmed, "pr": args.pr}
     planned = check_handoff(args.dir, args.name, manifest, entry["run"], source) if source else []
@@ -1295,6 +1314,7 @@ def build_parser():
     record.add_argument("--approved", required=True)
     record.add_argument("--finding", action="append")
     record.add_argument("--pr")
+    record.add_argument("--run", help="the id workflows.py invoke printed, once workflows.py finish has closed it")
     waiting = commands.add_parser("waiting", help="list a workflow's runs still waiting for an answer")
     waiting.add_argument("name")
     patterns = commands.add_parser("patterns", help="the corrections that recur in a workflow's runs")
