@@ -1663,23 +1663,39 @@ if step == "build" and had_feature and os.path.exists(os.path.join(state, "build
     print(open(os.path.join(state, "build-says-again")).read())
 """
 
+# Lines added to files several stand-ins write at once, one stand-in at a time: on Windows two appends at once can
+# land on each other (#1150's run). It goes in each stand-in's text, which has no other file to import.
+APPEND = """
+def append(*rows):
+    with open(os.path.join(os.environ["LOOP_TEST_STATE"], "append-lock"), "a+b") as turn:
+        if os.name == "nt":
+            import msvcrt
+            turn.seek(0)
+            msvcrt.locking(turn.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(turn, fcntl.LOCK_EX)
+        for name, text in rows:
+            with open(os.path.join(os.environ["LOOP_TEST_STATE"], name), "a") as f:
+                f.write(text)
+        if os.name == "nt":
+            turn.seek(0)
+            msvcrt.locking(turn.fileno(), msvcrt.LK_UNLCK, 1)
+"""
+
 GH = """#!/usr/bin/env python3
 import os, sys
+""" + APPEND + """
 state = os.environ["LOOP_TEST_STATE"]
 args = sys.argv[1:]
-with open(os.path.join(state, "gh-calls"), "a") as f:
-    f.write(" ".join(args) + "\\n")
-with open(os.path.join(state, "gh-cwds"), "a") as f:  # where each call ran, which says whose repo it reached
-    f.write(os.getcwd() + "\\n")
 # The token each call ran with, "" for none (#872): GH_TOKEN's, else its GH_CONFIG_DIR's hosts.yml's; and GH_TOKEN's.
 hosts = os.path.join(os.environ.get("GH_CONFIG_DIR", "/nonexistent"), "hosts.yml")
 token = os.environ.get("GH_TOKEN") or "".join(
     l.split(":", 1)[1].strip() for l in (open(hosts).read().splitlines() if os.path.exists(hosts) else [])
     if l.strip().startswith("oauth_token:"))
-with open(os.path.join(state, "gh-tokens"), "a") as f:
-    f.write(token + "\\n")
-with open(os.path.join(state, "gh-env-tokens"), "a") as f:
-    f.write(os.environ.get("GH_TOKEN", "") + "\\n")
+append(("gh-calls", " ".join(args) + "\\n"),
+       ("gh-cwds", os.getcwd() + "\\n"),  # where each call ran, which says whose repo it reached
+       ("gh-tokens", token + "\\n"), ("gh-env-tokens", os.environ.get("GH_TOKEN", "") + "\\n"))
 if args[:2] == ["repo", "view"]:
     # Whether the repo is private, for the context connector's check (SPEC-008): repo-private holds the answer, true
     # when a test doesn't set it, and repo-view-fails fails the call.
@@ -1978,12 +1994,12 @@ def sink_calls(state):
 # set, once two builds have begun.
 TIMED_AGENT = """#!/usr/bin/env python3
 import os, re, sys, time
+""" + APPEND + """
 prompt = sys.stdin.read()
 state = os.environ["LOOP_TEST_STATE"]
 times = os.path.join(state, "times")
 def note(n, what):
-    with open(times, "a") as f:
-        f.write("%s %s %f\\n" % (n, what, time.time()))
+    append(("times", "%s %s %f\\n" % (n, what, time.time())))
 if "You are planning" in prompt:
     note(re.search(r"TICKET #(\\d+)", prompt).group(1), "start")
     print("Plan: add feature.txt.")
@@ -6246,6 +6262,39 @@ class TestAPass(unittest.TestCase):
         self.assertNotIn("SESSION-MARKER", (folder / "review.md").read_text(encoding="utf-8"))
         self.assertIn("SESSION-MARKER", (folder / "agent.log").read_text(encoding="utf-8"))
 
+    def test_an_agents_errors_and_reply_never_overwrite_each_other_in_its_log(self):
+        """Windows' append, on any system: find the file's end, then write there, with a gap another write fits in."""
+        class Slow(io.FileIO):
+            def write(self, data):
+                end = os.stat(self.name).st_size
+                time.sleep(0.01)
+                self.seek(end)
+                return super().write(data)
+
+        path = self.work / "said.log"
+        path.write_bytes(b"")
+        real = open
+
+        def opened(name, mode="r", *args, **kwargs):
+            if str(name) != str(path):
+                return real(name, mode, *args, **kwargs)
+            return io.TextIOWrapper(io.BufferedWriter(Slow(str(name), "r+")), encoding="utf-8", newline="\n")
+        says = ("import sys, threading\n"
+                "def say(out, what):\n"
+                "    for n in range(20):\n"
+                "        out.write('%s %d\\n' % (what, n)); out.flush()\n"
+                "other = threading.Thread(target=say, args=(sys.stderr, 'error'))\n"
+                "other.start(); say(sys.stdout, 'reply'); other.join()\n")
+        with mock.patch.object(loop, "open", opened, create=True), contextlib.redirect_stdout(io.StringIO()):
+            code, _ = loop.Loop(self.work, self.cfg).stream([sys.executable, "-c", says], self.work, "", path, "agent")
+        self.assertEqual(code, 0)
+        for _ in range(100):  # what it says on stderr is read by a thread of its own
+            lines = path.read_text(encoding="utf-8").splitlines()[1:]
+            if len(lines) == 40:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sorted(lines), sorted("{} {}".format(what, n) for what in ("error", "reply") for n in range(20)))
+
     def test_a_reviewers_own_verdict_counts_whatever_its_session_says(self):
         for says, want in (("It is wrong.\nREASONS: untested-requirement\nVERDICT: FIX", ("blocked", "FIX")),
                            ("It holds.\nREASONS: none\nVERDICT: PASS", ("pr", "PASS"))):
@@ -8358,6 +8407,16 @@ class TestAPass(unittest.TestCase):
         for n in (12, 13):
             self.assertTrue((Path(self.cfg["worktree_dir"]) / "issue-{}".format(n) / "feature.txt").exists())
         self.assertEqual(self.prs_opened(), ["loop/issue-12", "loop/issue-13"])
+
+    def test_gh_stand_ins_that_run_at_once_each_leave_their_lines(self):
+        gh, env = self.state.parent / "bin" / "gh", dict(os.environ, LOOP_TEST_STATE=str(self.state))
+        runs = [subprocess.Popen([sys.executable, str(gh), "issue", "edit", str(n)], env=env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL) for n in range(24)]
+        for run in runs:
+            run.wait(60)
+        self.assertEqual(sorted(self.calls()), sorted("issue edit {}".format(n) for n in range(24)))
+        for name in ("gh-cwds", "gh-tokens", "gh-env-tokens"):
+            self.assertEqual(len((self.state / name).read_text(encoding="utf-8").splitlines()), 24, name)
 
     def test_a_third_issue_waits_for_one_of_two_workers_to_end(self):
         self.timed(issue(12), issue(13), issue(14))

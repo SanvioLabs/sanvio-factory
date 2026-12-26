@@ -7425,6 +7425,27 @@ class AzureCodeHost(AzureSide):
         return self.not_here("merging")
 
 
+class SharedLog:
+    """One writer's handle on a log another thread writes too, each write whole and on disk before the other's starts.
+    Opened to append is enough for that on macOS and Linux. On Windows a write finds the file's end, then writes
+    there, so two at once can land on each other and lose what one said."""
+
+    def __init__(self, path, turn):
+        self.path, self.turn = path, turn  # turn: the one lock the log's writers share
+
+    def __enter__(self):
+        self.handle = open(self.path, "a", encoding="utf-8")
+        return self
+
+    def __exit__(self, *_):
+        self.handle.close()  # nothing is left to write: write() flushes
+
+    def write(self, text):
+        with self.turn:
+            self.handle.write(text)
+            self.handle.flush()
+
+
 class Loop:
     def __init__(self, root=ROOT, cfg=None, project=None):
         """root is the factory. project, from project_root(), is a clone under projects/ to work instead.
@@ -10361,15 +10382,16 @@ class Loop:
             # listen()'s alone: closing proc would wait on a pipe that's still being read.
             pipe, proc.stderr = proc.stderr, None
 
+        turn = threading.Lock()
+
         def listen():
-            # A handle of its own on the log, so each line lands whole beside the reply's.
-            with pipe, open(path, "a", encoding="utf-8") as log:
+            # A handle of its own on the log, since this can outlast the reply's.
+            with pipe, SharedLog(path, turn) as log:
                 for line in pipe:
                     for value in handed:
                         line = line.replace(value, "[credential]")
                     errors.append(line)
                     log.write(line)
-                    log.flush()
 
         listening = threading.Thread(target=listen, daemon=True) if stderr else None
         expired = threading.Event()
@@ -10415,9 +10437,8 @@ class Loop:
             threading.Thread(target=feed, daemon=True).start()
             timer.start()
             try:
-                with open(path, "a", encoding="utf-8") as handle:
+                with SharedLog(path, turn) as handle:
                     handle.write("== {} {} ==\n".format(datetime.now().isoformat(timespec="seconds"), which))
-                    handle.flush()
                     if listening:
                         listening.start()
                     for line in proc.stdout:
@@ -10428,7 +10449,6 @@ class Loop:
                             if events is None:  # its banner, or the CLI's own words: kept as for claude
                                 stray.append(line)
                                 handle.write(line)
-                                handle.flush()
                                 continue
                             for kind, value in events:
                                 if kind == "text":
@@ -10444,14 +10464,12 @@ class Loop:
                                     midline = False
                                 elif kind == "usage":
                                     usage = value
-                            handle.flush()
                             continue
                         if copilot:
                             event = copilot_event(line)
                             if event is None:  # not one of its events: the CLI's own words, kept as for claude
                                 stray.append(line)
                                 handle.write(line)
-                                handle.flush()
                                 continue
                             kind, value = event
                             if kind == "text":
@@ -10463,14 +10481,12 @@ class Loop:
                                 handle.write(said[-1])
                             elif kind == "tool":
                                 handle.write(value + "\n")
-                            handle.flush()
                             continue
                         if opencode:
                             event = opencode_event(line)
                             if event is None:  # not one of its events: the CLI's own words, kept as for claude
                                 stray.append(line)
                                 handle.write(line)
-                                handle.flush()
                                 continue
                             kind, value = event
                             if kind == "text":
@@ -10493,7 +10509,6 @@ class Loop:
                                     except (ProcessLookupError, PermissionError):
                                         pass  # it ended on its own meanwhile
                                     break
-                            handle.flush()
                             continue
                         found = result_line(line)
                         if found:
@@ -10505,7 +10520,6 @@ class Loop:
                             # in case no result comes.
                             stray.append(line)
                             handle.write(line)
-                            handle.flush()
                             continue
                         elif streaming:
                             if watching:
@@ -10523,7 +10537,6 @@ class Loop:
                                 # It comes before any tool call, so the window says the model first.
                                 model = init
                                 handle.write("· model {}\n".format(model))
-                                handle.flush()
                                 if number is not None:
                                     self.mark(number, model=model)
                                 continue
@@ -10535,7 +10548,6 @@ class Loop:
                             shown = progress_line(line)
                             if shown is not None:
                                 handle.write(shown + "\n")
-                                handle.flush()
                             found = assistant_usage(line) if limit else None
                             if found:
                                 ident, event = found
@@ -10553,7 +10565,6 @@ class Loop:
                             continue
                         said.append(line)
                         handle.write(line)
-                        handle.flush()
                 if listening:
                     # Before the wait, while the timer can still end whatever holds stderr open. Once it was stopped
                     # over the budget, only something in a session of its own can, and nothing ends that.
