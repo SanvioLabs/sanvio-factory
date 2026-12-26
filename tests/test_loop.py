@@ -1911,6 +1911,9 @@ elif args[:2] == ["pr", "view"]:
         print("HTTP 502")  # on stdout, as gh prints its errors
         sys.exit(1)
     path, head = os.path.join(state, "pr-state"), os.path.join(state, "pr-head")
+    # pr-head-N is pull request N's own head, for a test with more than one; any other's is pr-head.
+    own_head = "{}-{}".format(head, args[2].split("/")[-1])
+    head = own_head if os.path.exists(own_head) else head
     fields = [open(path).read().strip() if os.path.exists(path) else "OPEN",
               open(head).read().strip() if os.path.exists(head) else ""]
     asked = args[args.index("--json") + 1].split(",")
@@ -7789,6 +7792,269 @@ class TestAPass(unittest.TestCase):
         self.go()
         self.assertEqual(self.update_lines(), [])
         self.changed_nothing(tree, sha)
+
+    # -- more than one of them, in a run that goes on polling (#1043) --
+
+    def changelog_conflicts(self, *more):
+        """changelog_conflict() for #12, then the same for each issue in more, each with a pull request of its own.
+        Returns {number: (the worktree, the pushed commit)}. status.json lists them in that order, #12 first."""
+        found = {12: self.changelog_conflict()}
+        entries = self.BASE_ENTRY + self.OLD_ENTRY
+        for n in more:
+            (self.state / "issues.json").write_text(json.dumps([issue(n)]), encoding="utf-8")
+            self.go()
+            tree = Path(self.cfg["worktree_dir"]) / "issue-{}".format(n)
+            own = "## 2026-01-03: From branch {0}\n\nBranch {0}'s entry.\n\n".format(n)
+            sha = self.commit_and_push(tree, "loop/issue-{}".format(n), "CHANGELOG.md",
+                                       self.CHANGELOG_HEAD + own + entries)
+            found[n] = (tree, sha)
+            # Only now, so the branch started from the base without it and conflicts with it.
+            entries = "## 2026-01-02: From the base after {0}\n\nAnother entry.\n\n".format(n) + entries
+            self.commit_and_push(self.work, "main", "CHANGELOG.md", self.CHANGELOG_HEAD + entries)
+        (self.state / "issues.json").write_text("[]", encoding="utf-8")
+        for n in reversed(list(found)):  # mark() moves each to the top
+            sha = found[n][1]
+            loop.Loop(self.work, self.cfg).mark(n, pushed=sha, pr="https://example.test/pull/{}".format(n))
+            (self.state / "pr-head-{}".format(n)).write_text(sha, encoding="utf-8")
+        return found
+
+    def stop_loop(self):
+        (self.work / ".loop" / "STOP").write_text("", encoding="utf-8")
+
+    def idle_events(self, during=None, fails=False, sleeps=1, clock=None, **kwargs):
+        """A run, one that goes on polling unless kwargs say otherwise, stopped at its sleep number sleeps. Returns
+        what it did, in order: "look" at the queue, "update N" as an update's test_command starts in #N's worktree,
+        "start N" and "end N" of a worker, "outside" for the outside reviews, and "sleep".
+
+        during(runner, nth) is called while the nth update's command runs. With fails, that command fails, and a
+        worker's own tests still pass. The clock moves on a second with each update."""
+        events, working, clock = [], set(), clock or Clock()
+        own_command, discover = loop.Loop.own_command, loop.Loop.discover
+        process, answer_outside = loop.Loop.process, loop.Loop.answer_outside
+
+        def slept():
+            events.append("sleep")
+            if events.count("sleep") == sleeps:
+                self.stop_loop()
+
+        def looking(runner, *args, **kwargs):
+            events.append("look")
+            if events.count("look") > 30:
+                self.fail("the run never settled: {}".format(events))
+            return discover(runner, *args, **kwargs)
+
+        def running(runner, command, tree, *args, **kwargs):
+            number = int(Path(tree).name[len("issue-"):])
+            if number in working:
+                return own_command(runner, command, tree, *args, **kwargs)
+            events.append("update {}".format(number))
+            clock.now += 1
+            if during:
+                during(runner, len([e for e in events if e.startswith("update")]))
+            result = own_command(runner, command, tree, *args, **kwargs)
+            return (1, "TESTS-BROKE") if fails else result
+
+        def worked(runner, issue):
+            working.add(issue["number"])
+            events.append("start {}".format(issue["number"]))
+            try:
+                return process(runner, issue)
+            finally:
+                events.append("end {}".format(issue["number"]))
+                working.discard(issue["number"])
+
+        def outside(runner):
+            events.append("outside")
+            return answer_outside(runner)
+
+        clock.then = slept
+        skip_named_agents_on_windows(self.cfg)
+        sh_on_windows(self.cfg, self.state)
+        with mock.patch.multiple(loop.Loop, own_command=running, discover=looking, process=worked,
+                                 answer_outside=outside), clock.patch(), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(loop.Loop(self.work, self.cfg).run(**kwargs), 0)
+        return events
+
+    def origin_at(self, number):
+        return git(self.origin, "rev-parse", "loop/issue-{}".format(number)).stdout.strip()
+
+    def commented_on(self, number):
+        """How many comments pull request number got."""
+        return len([c for c in self.calls() if c.startswith("pr comment https://example.test/pull/{} ".format(number))])
+
+    def untouched(self, number, tree, sha):
+        """The pull request, its branch, its worktree and its row are as changelog_conflicts() left them."""
+        self.assertEqual(self.origin_at(number), sha)
+        self.assertEqual(git(tree, "symbolic-ref", "HEAD").stdout.strip(), "refs/heads/loop/issue-{}".format(number))
+        self.assertEqual(git(tree, "rev-parse", "HEAD").stdout.strip(), sha)
+        self.assertEqual(git(tree, "status", "--porcelain").stdout, "")
+        row = self.row(number)
+        self.assertEqual((row["state"], row["pushed"]), ("pr", sha))
+        self.assertNotIn("update_tried", row)
+        self.assertNotIn("update_tried_at", row)
+        self.assertEqual(self.commented_on(number), 0)
+
+    def a_ticket_arrives_during_the_first_update(self, fails):
+        """Two pull requests to update, and #20 made ready while the first's tests run. Returns the two."""
+        found = self.changelog_conflicts(13)
+        (self.state / "labels-follow").write_text("", encoding="utf-8")  # so #20 is taken once
+
+        def arrive(runner, nth):
+            if nth == 1:
+                (self.state / "issues.json").write_text(json.dumps([issue(20)]), encoding="utf-8")
+
+        events = self.idle_events(arrive, fails=fails)
+        # The issue before the second update, whose tests start only once its worker has ended.
+        self.assertEqual(events, ["look", "update 12", "look", "start 20", "end 20", "look", "update 13", "look",
+                                  "outside", "sleep"])
+        self.assertEqual(self.row(20)["state"], "pr")
+        self.assertEqual([self.commented_on(n) for n in found], [1, 1])
+        return found
+
+    def test_a_ticket_that_arrives_during_a_changelog_update_runs_before_the_next_update(self):
+        for number, (tree, before) in self.a_ticket_arrives_during_the_first_update(fails=False).items():
+            merged = self.origin_at(number)
+            self.assertNotEqual(merged, before)
+            self.assertEqual(self.row(number)["pushed"], merged)
+
+    def test_a_ticket_that_arrives_during_a_failing_changelog_update_runs_before_the_next_update(self):
+        for number, (tree, before) in self.a_ticket_arrives_during_the_first_update(fails=True).items():
+            self.assertEqual(self.origin_at(number), before)
+            self.assertEqual(self.row(number)["pushed"], before)
+
+    def test_with_nothing_ready_idle_passes_update_every_pull_request_once_for_the_same_base(self):
+        found = self.changelog_conflicts(13)
+        base = git(self.origin, "rev-parse", "main").stdout.strip()
+        # No wait between the two, one look at the queue after each, and nothing tested again at a later poll.
+        self.assertEqual(self.idle_events(fails=True, sleeps=3),
+                         ["look", "update 12", "look", "update 13"] + ["look", "outside", "sleep"] * 3)
+        for number in found:
+            self.assertEqual(self.row(number)["update_tried"], base)
+            self.assertEqual(self.commented_on(number), 1)
+        self.assertLess(self.row(12)["update_tried_at"], self.row(13)["update_tried_at"])
+
+    def test_a_stop_during_a_changelog_update_starts_no_other(self):
+        found = self.changelog_conflicts(13)
+        self.assertEqual(self.idle_events(lambda runner, nth: self.stop_loop()), ["look", "update 12"])
+        self.assertEqual(self.lines()[-1].split()[2], "STOPPED")
+        self.assertNotEqual(self.origin_at(12), found[12][1])  # the update under way is finished
+        self.untouched(13, *found[13])
+
+    def test_the_end_of_for_during_a_changelog_update_starts_no_other(self):
+        found = self.changelog_conflicts(13)
+        clock = Clock()
+
+        def expire(runner, nth):
+            clock.now += 8 * 3600
+
+        self.assertEqual(self.idle_events(expire, clock=clock, until=("8h", 8 * 3600)), ["look", "update 12"])
+        self.assertEqual(self.lines()[-1].split()[2], "END")
+        self.assertNotEqual(self.origin_at(12), found[12][1])
+        self.untouched(13, *found[13])
+
+    def ends_during_the_second_ones_checks(self, end, **kwargs):
+        """end() is called as the loop commits #13's merge, after #12's update and just before #13's tests."""
+        found = self.changelog_conflicts(13)
+        real, ended = loop.Loop.git, []
+
+        def git_then_end(runner, *args, **kwargs):
+            if "commit" in args and Path(str(kwargs.get("cwd"))).name == "issue-13":
+                ended.append(args)
+                end()
+            return real(runner, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "git", git_then_end):
+            # No tests for #13, and no outside review, which could start an agent.
+            self.assertEqual(self.idle_events(**kwargs), ["look", "update 12", "look"])
+        self.assertEqual(len(ended), 1)
+        self.untouched(13, *found[13])
+
+    def test_a_stop_during_a_changelog_updates_checks_starts_no_tests(self):
+        self.ends_during_the_second_ones_checks(self.stop_loop)
+        self.assertEqual(self.lines()[-1].split()[2], "STOPPED")
+
+    def test_the_end_of_for_during_a_changelog_updates_checks_starts_no_tests(self):
+        clock = Clock()
+
+        def expire():
+            clock.now += 8 * 3600
+
+        self.ends_during_the_second_ones_checks(expire, clock=clock, until=("8h", 8 * 3600))
+        self.assertEqual(self.lines()[-1].split()[2], "END")
+
+    def test_an_idle_pass_looks_at_no_other_pull_request_after_a_stop_or_the_end_of_for(self):
+        runner = loop.Loop(self.work, self.cfg)
+        for n in (13, 12):
+            runner.mark(n, state="pr", pr="https://example.test/pull/{}".format(n))
+            (Path(self.cfg["worktree_dir"]) / "issue-{}".format(n)).mkdir(parents=True)
+        looked = []
+        with mock.patch.object(runner, "update_pr", side_effect=lambda row, *args: looked.append(row["number"])):
+            for ending in ("stopped", "expired"):
+                for after in (1, 2):  # 2: during the last one, when there's no next row to stop at
+                    with self.subTest(ending=ending, after=after), \
+                            mock.patch.object(runner, ending, side_effect=lambda: len(looked) >= after):
+                        looked.clear()
+                        self.assertTrue(runner.update_prs(continuous=True))
+                        self.assertEqual(looked, [12, 13][:after])
+            looked.clear()
+            self.assertFalse(runner.update_prs(continuous=True))  # no tests ran and nothing ended it
+            self.assertEqual(looked, [12, 13])
+
+    def test_a_base_that_moves_during_every_changelog_update_starves_no_pull_request(self):
+        found = self.changelog_conflicts(13, 14, 15)
+        (self.state / "pr-head-12").write_text("f" * 40, encoding="utf-8")  # passed over each time, ahead of the rest
+
+        def move(runner, nth):
+            self.commit_and_push(self.work, "main", "other.txt", "commit {}".format(nth))
+            if nth == 4:
+                runner.mark(14, note="looked at")  # to the top of the list, which must not cost it its turn
+            if nth == 6:
+                self.stop_loop()
+
+        events = self.idle_events(move, fails=True)
+        self.assertEqual([e for e in events if e.startswith("update")], ["update 13", "update 14", "update 15"] * 2)
+        self.assertNotIn("update_tried", self.row(12))
+        self.assertEqual(self.origin_at(12), found[12][1])
+
+    def test_a_continuous_idle_pass_takes_untried_rows_first_then_the_one_tried_longest_ago(self):
+        rows = [{"number": 1, "update_tried": "a"}, {"number": 2, "update_tried": "a", "update_tried_at": 5.0},
+                {"number": 3}, {"number": 4, "update_tried": "a"},
+                {"number": 5, "update_tried": "a", "update_tried_at": 2.0}, {"number": 6}]
+        self.assertEqual([row["number"] for row in loop.Loop.update_order(rows)], [3, 6, 4, 1, 5, 2])
+
+    def test_a_changelog_update_whose_tests_tamper_with_git_ends_the_pass_and_the_next_goes_on(self):
+        found = self.changelog_conflicts(13)
+
+        def tamper(runner, nth):
+            if nth == 1:
+                raise loop.GitTampered("a command the loop ran", ["config"])
+
+        self.assertEqual(self.idle_events(tamper),
+                         ["look", "update 12", "look", "update 13", "look", "outside", "sleep"])
+        self.assertEqual(self.row(12)["state"], "blocked")
+        self.assertEqual(self.origin_at(12), found[12][1])
+        self.assertNotEqual(self.origin_at(13), found[13][1])
+
+    def test_with_the_tests_skipped_one_idle_pass_does_every_changelog_update(self):
+        found = self.changelog_conflicts(13)
+        self.cfg["test_command"] = ""
+        self.assertEqual(self.idle_events(), ["look", "outside", "sleep"])
+        for number, (tree, before) in found.items():
+            self.assertNotEqual(self.origin_at(number), before)
+
+    def test_a_one_shot_run_does_every_changelog_update_in_its_one_idle_pass(self):
+        self.changelog_conflicts(13)
+        self.assertEqual(self.idle_events(fails=True, once=True), ["look", "update 12", "update 13", "outside"])
+        self.commit_and_push(self.work, "main", "other.txt", "more on the base")
+        # --issue for one that isn't ready: as listed, where the last one tried is on top.
+        self.assertEqual(self.idle_events(fails=True, only=99), ["look", "update 13", "update 12", "outside"])
+
+    def test_a_dry_run_that_finds_nothing_ready_does_no_changelog_update(self):
+        found = self.changelog_conflicts(13)
+        self.assertEqual(self.idle_events(dry_run=True), ["look"])
+        for number, (tree, sha) in found.items():
+            self.untouched(number, tree, sha)
 
     def run_issue_flag(self):
         """A run with --issue 12 and no --once. Sleeping means it went on polling, so that fails at once."""

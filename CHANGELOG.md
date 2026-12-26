@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: A ready issue goes before the next changelog update
+
+When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.
+
+**Needs:** 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** stop the loop and start it again.
+
 ## 2026-12-25: An edit a reader stages is thrown away too
 
 The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
