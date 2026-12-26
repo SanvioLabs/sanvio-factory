@@ -42,6 +42,30 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: The review explains the npm dependency check's findings
+
+Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
+the pull request changed the npm files at the root or a GitHub Actions workflow, it lists what the
+dependency check found: each rule ID, what it means for the change, what to
+verify and what's probably benign. With no report it can read, it says the
+changes weren't checked, and with none of those files changed, that there was nothing
+to compare. It never calls the dependencies clean, treats package and registry
+text as data, and never lets the check change the verdict.
+[`agents/security-reviewer.md`](agents/security-reviewer.md) uses the same report when it's given one.
+The CI review can't download the report, so it says those changes weren't
+checked. Where it reports in JSON ([`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml)), the section is one extra `nit`
+line, only on a pull request that changes one of those files. That line doesn't
+count toward its verdict.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-22: The dependency check reports workflow action and permission changes
+
+**Controls:** prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-26: Auto-merge holds a pull request whose review didn't see the whole patch
 
 `loop.py review` gives its reviewer the first 60,000 characters of a pull request's diff. A longer one was still graded, and with `auto_merge` on it could merge with the rest unread. Now each review's row in `.loop/status.json` records `patch_complete`, and `auto_merge` merges only a row where it's true. Any other is held before every other check, whatever `min_grade` is, and the log says `its review did not see the whole patch`. The review and its grade are still posted. A review from before this change has no `patch_complete`, so it's held too.
