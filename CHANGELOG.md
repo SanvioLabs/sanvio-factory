@@ -88,6 +88,18 @@ Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/
 
 **Do:** nothing.
 
+## 2026-12-25: Both loop reviews list every changed file
+
+A review prompt holds 60,000 characters of a diff, and nothing said which files the rest was in, so a deletion past the cut could go unseen. Now the build's reviewer and `loop.py review`'s both get a list of every changed file, from git's own comparison: its status, both names of a rename, and whether its patch text in the prompt is `full`, `partial` or `absent`. A cut diff says so on a line of its own, with which end was kept. When the list can't be made, doesn't match the diff or is over 20,000 characters, a fixed line says it's unavailable, and the review still runs. The verdicts, the reviewer's checks, its read-only tools and what merges are as they were. The list shows what the reviewer was given, not what it read, so a person still reads the patches a cut left out: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *What a cut diff leaves out*.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing. A loop that's running uses it once it's stopped and started again.
+
 ## 2026-12-25: An edit a reader stages is thrown away too
 
 The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
