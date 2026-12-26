@@ -66,6 +66,18 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/securi
 
 **Do:** nothing.
 
+## 2026-12-26: Auto-merge holds a pull request whose review didn't see the whole patch
+
+`loop.py review` gives its reviewer the first 60,000 characters of a pull request's diff. A longer one was still graded, and with `auto_merge` on it could merge with the rest unread. Now each review's row in `.loop/status.json` records `patch_complete`, and `auto_merge` merges only a row where it's true. Any other is held before every other check, whatever `min_grade` is, and the log says `its review did not see the whole patch`. The review and its grade are still posted. A review from before this change has no `patch_complete`, so it's held too.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-12-21: The loop answers outside review agents' findings on its own pull requests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), `CHANGELOG.md`
+
+**Do:** if a `review` loop is running, stop it and start it again. With `auto_merge` on, look for open pull requests it had already reviewed: they're held until a new head or base is reviewed, so read each one and merge it by hand. Do the same for any later one the log says is held for this reason, starting with the part of the diff past 60,000 characters.
+
 ## 2026-12-26: Every workflow run goes through the gateway
 
 `run-workflow`, `python3 scripts/workflows.py due` and hand-offs now use the commands the entry below added, so each run has one id, one line in `.loop/calls/<name>.jsonl` and the workflow's hooks around its steps, and a workflow has one run open at a time. The skill opens its run with `invoke`, runs `at` around the draft, the gate, the review and the approval, then closes the run with `finish` before it records it with `--run`. `due` opens each firing's run itself and starts the agent with `/run-workflow <name> --as schedule --run <id>`. It judges the run by whether that id was recorded, and closes a run its agent left open. While another run of the workflow is open, such as a chat run, `due` prints `waiting <name>: <reason>` and the next `due` tries the firing again. A firing the gateway refuses for any other reason prints `refused <name>: <reason>`, starts no agent and isn't tried again, so a refused inbox firing's files wait for you to run them by hand. A run open for more than 30 minutes no longer holds the workflow: the next one closes it as abandoned, and its approver's answer can still be recorded. A chat or loop run started by a hand-off carries `--parent`, the run that handed it work. One run at a time holds within one copy of the repo, so a loop run can still overlap a scheduled or chat run.
