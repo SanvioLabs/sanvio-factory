@@ -66,6 +66,16 @@ Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.p
 
 **Do:** if workflows run unattended here, add `Bash(python3 scripts/workflows.py at:*)` and `Bash(python3 scripts/workflows.py finish:*)` to `permissions.allow` in `.claude/settings.local.json`, or those runs stop partway with nobody to answer. A run that cron, launchd or a CI job starts without `due` also needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`. In a smaller factory that turns workflows on as an extension, first take the skeleton's release of 2026-12-21 or later, for [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py). Without them no workflow runs, and `due` refuses each firing and records it as fired.
 
+## 2026-12-26: On Windows an agent's log keeps everything it said
+
+The loop writes an agent's errors and its reply to `.loop/issue-N/agent.log` from two threads. On Windows, when both wrote at the same moment, one could land on the other and lose part of it. Now they take turns. The loop reads an agent's reply another way, so no verdict was affected. macOS and Linux don't lose text this way.
+
+**Needs:** 2026-12-25: Only a reviewer's own reply can pass a change
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`
+
+**Do:** on Windows, stop the loop and start it again.
+
 ## 2026-12-25: A ready issue goes before the next changelog update
 
 When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.
