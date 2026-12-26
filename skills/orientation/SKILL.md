@@ -69,21 +69,22 @@ names the desktop app at the Code tab. If it's empty, unknown, or the read is
 refused, mark nothing. Never assume a surface without their answer. Say that
 Claude Desktop's chat, outside the Code tab, can't run this skill.
 
-**Checks.** Run both and pass their lines through as printed:
+**Checks.** Run it and pass its lines through as printed:
 
 ```bash
-python3 scripts/check_setup.py
-python3 scripts/quick_check.py
+python3 scripts/quick_check.py --show-setup
 ```
 
-`check_setup.py` prints one `PASS`, `WARN` or `FAIL` line per item with the fix
+It runs three parts, and a line with a time in brackets is a whole part's
+result. The setup part comes first. Under its result, `check_setup.py` prints
+one `PASS`, `WARN` or `FAIL` line per item with the fix
 under it: Python version, whether the hook is switched on, whether the
 [`CLAUDE.md`](../../CLAUDE.md), [`.claude/skills`](../../.claude/skills) and Kiro links work, whether the example in
 [`examples/proposal/`](../../examples/proposal/) passes its gate, whether a company record exists yet,
 whether a personal skill is hiding one of the repo's, where `origin` points,
-and whether the mods are installed and current. `quick_check.py` prints PASS or
-FAIL for the setup check, the link check and the tests that cover a copy's
-setup and updates. Say the full test suite runs in CI on every pull request.
+and whether the mods are installed and current. Then the link check and the
+tests that cover a copy's setup and updates each print PASS or FAIL, even when
+the setup part fails. Say the full test suite runs in CI on every pull request.
 
 **GitHub login.** Only when `gh` is installed and `origin` is on GitHub, run:
 
