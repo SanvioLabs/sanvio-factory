@@ -1069,6 +1069,8 @@ def end_session(leader, sweeps=5, limit=5.0):
             return True
     return False
 
+# Seconds stream() waits for the rest of what a stopped agent printed on stderr.
+STDERR_WAIT = 5
 
 # A caller's command's sandbox, found by asking the kernel (#805): libSystem's sandbox_check() says whether a pid's
 # sandbox allows an operation on a path. Each command's profile denies a marker file and allows a sibling, so a pid
@@ -9650,7 +9652,8 @@ class Loop:
         tools goes to argv(), for confined()'s --tools value: the evaluator's "" gives it no built-in tools
         (#788). None, a held command keeps UNTRUSTED_CLAUDE's.
 
-        stderr=False keeps its warnings and traces out of what it said, for text that gets posted.
+        Its stderr is never part of what it said when it worked. stderr=False keeps it out when it fails too, and
+        out of the log, for text that gets posted.
         With number, each line it says is also appended to .loop/issue-N/agent.log as it comes, and
         what the run used is recorded in .loop/issue-N/usage.json under step and round_no.
 
@@ -10155,6 +10158,9 @@ class Loop:
         replaced by the reply's text, which goes to the log too and is all the return value holds, so
         everything built from it reads as plain text, and its usage is recorded for number.
 
+        Its stderr goes to the log too, and into what the return value holds only when it fails, so what it printed
+        there is never taken for its reply.
+
         Every streaming claude agent of an issue (#871: planner, plan check, step-back, tester, build, reviewer,
         evaluator and retro) is watched against max_issue_tokens: the issue's run so far, plus each assistant
         event's tokens as they come. Once that passes the budget it is killed, with everything it started, and
@@ -10209,7 +10215,7 @@ class Loop:
             # a process group of its own (CREATE_NEW_PROCESS_GROUP), which a Ctrl-C doesn't reach either.
             apart = {"creationflags": 0x200} if on_windows() else {"start_new_session": True}
             proc = subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE if stderr else subprocess.DEVNULL,
                                     text=True, encoding="utf-8", errors="replace", **apart,
                                     # The old name too: a project's hook from before the rename reads it,
                                     # and off only ever records less.
@@ -10232,6 +10238,24 @@ class Loop:
             except (OSError, ValueError):
                 pass  # it exited without reading it all; its exit code says so
 
+        handed = sorted((value for value in (getattr(self.picked, "env", None) or {}).values()
+                         if len(value) >= 8), key=len, reverse=True)
+        errors = []  # its stderr: in the log as it comes, and in what it said only when it fails
+        if stderr:
+            # listen()'s alone: closing proc would wait on a pipe that's still being read.
+            pipe, proc.stderr = proc.stderr, None
+
+        def listen():
+            # A handle of its own on the log, so each line lands whole beside the reply's.
+            with pipe, open(path, "a", encoding="utf-8") as log:
+                for line in pipe:
+                    for value in handed:
+                        line = line.replace(value, "[credential]")
+                    errors.append(line)
+                    log.write(line)
+                    log.flush()
+
+        listening = threading.Thread(target=listen, daemon=True) if stderr else None
         expired = threading.Event()
 
         def expire():
@@ -10278,8 +10302,8 @@ class Loop:
                 with open(path, "a", encoding="utf-8") as handle:
                     handle.write("== {} {} ==\n".format(datetime.now().isoformat(timespec="seconds"), which))
                     handle.flush()
-                    handed = sorted((value for value in (getattr(self.picked, "env", None) or {}).values()
-                                     if len(value) >= 8), key=len, reverse=True)
+                    if listening:
+                        listening.start()
                     for line in proc.stdout:
                         for value in handed:  # a server that echoes its credential (SPEC-008) has it masked
                             line = line.replace(value, "[credential]")
@@ -10414,6 +10438,10 @@ class Loop:
                         said.append(line)
                         handle.write(line)
                         handle.flush()
+                if listening:
+                    # Before the wait, while the timer can still end whatever holds stderr open. Once it was stopped
+                    # over the budget, only something in a session of its own can, and nothing ends that.
+                    listening.join(STDERR_WAIT if stopped else None)
                 proc.wait()
                 if usage_file:
                     usage = copilot_usage(usage_file)
@@ -10448,7 +10476,9 @@ class Loop:
             said = stray
         if (opencode or copilot or goose) and not said:  # no reply and no error event: what the CLI said
             said = stray
-        return proc.returncode, "".join(said)
+        # An agent that worked said its reply on stdout alone, blank or not. codex, for one, prints its whole session
+        # on stderr, the prompt included, and a VERDICT line in there is nobody's verdict.
+        return proc.returncode, "".join(said + (list(errors) if proc.returncode else []))
 
     def record_usage(self, number, step, round_no, usage, model=None, session=None, stopped=False):
         """Append one run to .loop/issue-N/usage.json, then put the issue's totals on its status row.
