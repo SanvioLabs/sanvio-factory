@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: A loop run of a workflow uses the main folder's hooks
+
+A run in a checkout linked with `git worktree`, as the loop's are, now gets the hooks in the main folder's `loop.json` and in its copy of the workflow, and they run from the main folder. When the checkout's own copy lists different ones, a `WARN` line says so. [`scripts/gateway.py`](scripts/gateway.py) is again the skeleton's current file. That also brings two fixes: `SANVIO_KEEP_DAYS` at 0 or below no longer lets a request run twice, and a run closed as abandoned while its hooks were still running stays closed.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-23: The gateway, shared with the skeleton
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_gateway.py`](tests/test_gateway.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-26: Every workflow run goes through the gateway
 
 `run-workflow`, `python3 scripts/workflows.py due` and hand-offs now use the commands the entry below added, so each run has one id, one line in `.loop/calls/<name>.jsonl` and the workflow's hooks around its steps, and a workflow has one run open at a time. The skill opens its run with `invoke`, runs `at` around the draft, the gate, the review and the approval, then closes the run with `finish` before it records it with `--run`. `due` opens each firing's run itself and starts the agent with `/run-workflow <name> --as schedule --run <id>`. It judges the run by whether that id was recorded, and closes a run its agent left open. While another run of the workflow is open, such as a chat run, `due` prints `waiting <name>: <reason>` and the next `due` tries the firing again. A firing the gateway refuses for any other reason prints `refused <name>: <reason>`, starts no agent and isn't tried again, so a refused inbox firing's files wait for you to run them by hand. A run open for more than 30 minutes no longer holds the workflow: the next one closes it as abandoned, and its approver's answer can still be recorded. A chat or loop run started by a hand-off carries `--parent`, the run that handed it work. One run at a time holds within one copy of the repo, so a loop run can still overlap a scheduled or chat run.

@@ -77,7 +77,8 @@ request that's open or finished, another open run, or a `pre:` hook that blocks.
 `finish` closes the run, `done` unless --outcome says `failed`, and writes its
 call-log line, which `workflow_runs.py record --run <id>` needs. The hooks are
 loop.json's for `workflows` or `workflows/<name>`, then the manifest's own
-`hooks` list. `at` and `finish` print nothing when they work. A refusal is one
+`hooks` list. In a linked checkout, as the loop's are, both come from the main
+folder's copies. `at` and `finish` print nothing when they work. A refusal is one
 line on stderr and exit 1, and an error one line and exit 2, each after a WARN
 line for every hook that failed. Without scripts/gateway.py beside this file,
 these three say so and exit 1, `due` refuses each run with that reason, and the
@@ -734,7 +735,22 @@ def open_run(folder, manifest, mode, request, parent=None):
     import gateway
     return gateway.invoke("workflows", folder.name, mode, request, parent,
                           policy=lambda job, door: refusal(manifest, door), steps=STEPS,
-                          job_hooks=manifest.get("hooks"), folder=str(folder))
+                          job_hooks=own_hooks(folder, manifest), folder=str(folder))
+
+
+def own_hooks(folder, manifest):
+    """The workflow's own hooks. In a checkout linked to another folder, as the loop's are, they're the ones in that
+    main folder's copy of the workflow, with a WARN line when this checkout's differ."""
+    import gateway
+    here, main = manifest.get("hooks"), getattr(gateway, "MAIN", ROOT)  # an older gateway.py has no MAIN
+    if main is None or main == ROOT or ROOT not in folder.parents:
+        return here  # with no main folder to be found, the gateway refuses the run itself
+    reviewed, _ = sibling(main / folder.relative_to(ROOT).parent, folder.name)
+    hooks = (reviewed or {}).get("hooks")
+    if hooks != here:
+        say("WARN {}: its hooks differ from the main folder's, so the main folder's are used".format(folder.name),
+            sys.stderr)
+    return hooks
 
 
 def gateway_error(command, subject, err):

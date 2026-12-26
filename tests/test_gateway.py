@@ -165,6 +165,33 @@ class OneRunAtATime(Gate):
         self.invoke()
         self.assertEqual(self.log()[0]["outcome"], "abandoned")
 
+    def expire_during_pre_invoke(self, result):
+        def hook(entry, point, **kwargs):
+            if point == "pre:invoke" and entry["request"] == "first":
+                self.assertFalse((self.calls / "report.lock").exists())
+                self.later(seconds=61)
+                self.second = self.invoke("schedule", request="second")
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+        with mock.patch.object(gateway, "run_hooks", hook):
+            with self.assertRaisesRegex(gateway.Refused, "closed.*pre:invoke"):
+                self.invoke("schedule", request="first", timeout=60)
+        self.assertEqual(list(self.state()["open"]), [self.second])
+        gateway.finish(self.second)
+        self.assertEqual([(line["request"], line["outcome"]) for line in self.log()],
+                         [("first", "abandoned"), ("second", "done")])
+
+    def test_a_late_hook_success_cannot_start_an_abandoned_run(self):
+        self.expire_during_pre_invoke(None)
+
+    def test_a_late_hook_block_cannot_refuse_an_abandoned_run_again(self):
+        self.expire_during_pre_invoke("hook refused")
+
+    def test_a_late_hook_error_cannot_fail_an_abandoned_run_again(self):
+        self.expire_during_pre_invoke(ValueError("bad hook"))
+
 
 class Policy(Gate):
     def test_the_callers_refusal_is_refused_and_recorded(self):
@@ -212,6 +239,16 @@ class Keeping(Gate):
 
     def test_keep_days_is_read_from_the_environment(self):
         os.environ["SANVIO_KEEP_DAYS"] = "200"
+        self.finished_long_ago()
+        self.assertIn("old", self.state()["done"])
+
+    def test_a_keep_days_that_makes_no_sense_is_the_default(self):
+        for value in ("0", "-5", "soon", " "):
+            os.environ["SANVIO_KEEP_DAYS"] = value
+            self.assertEqual(gateway.keep_days(), gateway.KEEP_DAYS, value)
+
+    def test_a_very_long_keep_days_keeps_everything(self):
+        os.environ["SANVIO_KEEP_DAYS"] = "9999999999"
         self.finished_long_ago()
         self.assertIn("old", self.state()["done"])
 
@@ -367,6 +404,68 @@ class Hooks(Gate):
         self.config.write_text(json.dumps({"hooks": []}))
         gateway.at(run, "pre:draft")
         self.assertEqual(len(self.seen()), 1)
+
+
+class LinkedCheckout(unittest.TestCase):
+    """A run in a checkout of its own, as the loop's are, gets the main folder's hooks, run from there."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main, self.linked = Path(tmp.name).resolve() / "main", Path(tmp.name).resolve() / "linked"
+        (self.main / "scripts").mkdir(parents=True)
+        for name in ("gateway.py", "hooks.py"):
+            (self.main / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        self.hook("main")
+        (self.main / ".gitignore").write_text("loop.json\n.loop/\n__pycache__/\n")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "factory")
+        self.git("worktree", "add", "-q", "-b", "loop/issue-1", str(self.linked))
+        (self.main / "loop.json").write_text(json.dumps({"hooks": [
+            {"at": "pre:request", "for": "workflows", "run": '"{}" scripts/note.py'.format(sys.executable)}]}))
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test"] + list(args),
+                       cwd=str(self.main), check=True, capture_output=True)
+
+    def hook(self, whose, root=None):
+        ((root or self.main) / "scripts" / "note.py").write_text(
+            "import sys\nsys.stdin.read()\nopen({!r}, 'a').write({!r})\n".format(
+                str(self.main.parent / "ran"), whose + " "))
+
+    def invoke(self, root):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SANVIO_")}
+        return subprocess.run([sys.executable, str(root / "scripts" / "gateway.py"), "invoke", "report", "--caller",
+                               "workflows", "--as", "chat"], cwd=str(root), env=env, capture_output=True, text=True)
+
+    def ran(self):
+        path = self.main.parent / "ran"
+        return path.read_text().split() if path.exists() else []
+
+    def test_the_main_folders_hooks_run_though_the_checkout_has_no_loop_json(self):
+        done = self.invoke(self.linked)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(self.ran(), ["main"])
+        self.assertTrue((self.linked / ".loop" / "calls" / "report.json").exists())  # its log is still its own
+        self.assertFalse((self.main / ".loop").exists())
+
+    def test_a_loop_json_or_a_hooks_script_changed_in_the_checkout_isnt_used(self):
+        self.hook("linked", self.linked)
+        (self.linked / "loop.json").write_text(json.dumps({"hooks": [
+            {"at": "pre:request", "for": "workflows", "run": "exit 1", "on_fail": "block"}]}))
+        self.assertEqual(self.invoke(self.linked).returncode, 0)
+        self.assertEqual(self.ran(), ["main"])
+
+    def test_the_main_folder_uses_its_own(self):
+        self.assertEqual(self.invoke(self.main).returncode, 0)
+        self.assertEqual(self.ran(), ["main"])
+
+    def test_a_checkout_whose_main_folder_cant_be_found_is_refused(self):
+        (self.linked / ".git").write_text("not a link\n")
+        done = self.invoke(self.linked)
+        self.assertEqual((done.returncode, done.stderr), (1, "this checkout's main folder can't be found\n"))
+        self.assertEqual(self.ran(), [])
 
 
 class Command(unittest.TestCase):

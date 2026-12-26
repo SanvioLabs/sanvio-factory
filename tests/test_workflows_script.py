@@ -1430,6 +1430,42 @@ class ThroughTheGateway(CopiedScripts):
         self.assertEqual([event["at"] for event in self.seen()], points)
         self.assertEqual({(event["run"], event["folder"]) for event in self.seen()}, {(run, str(self.dir / "terms"))})
 
+    def linked(self, main_hooks, branch_hooks):
+        """Commit the workflow terms with main_hooks, link a checkout, and give the copy there branch_hooks."""
+        self.add("terms", runs=self.MODES, **({} if main_hooks is None else {"hooks": main_hooks}))
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "factory"],
+                     ["worktree", "add", "-q", "-b", "loop/issue-1", str(self.root / "linked")]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test"] + args,
+                           cwd=str(self.root), check=True, capture_output=True)
+        path = self.root / "linked" / "workflows" / "terms" / "workflow.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["hooks"] = branch_hooks
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SANVIO_")}
+        env.update(SANVIO_GATEWAY_CALLS=str(self.calls), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run([sys.executable, str(self.root / "linked" / "scripts" / "workflows.py"), "invoke",
+                               "terms", "--as", "loop", "--request", "issue-1-1"], cwd=str(self.root / "linked"),
+                              env=env, capture_output=True, text=True, timeout=60, encoding="utf-8")
+
+    def test_a_linked_checkouts_run_uses_the_main_folders_hooks_for_the_workflow(self):
+        done = self.linked([self.hook("pre:request")], [self.hook("pre:request", 3, on_fail="block")])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stderr, r"\AWARN terms: .*main folder.*\n\Z")
+        (event,) = self.seen()
+        self.assertEqual(event["folder"], str(self.root / "linked" / "workflows" / "terms"))
+
+    def test_a_linked_checkout_says_nothing_when_its_hooks_are_the_main_folders(self):
+        hooks = [self.hook("pre:request")]
+        done = self.linked(hooks, hooks)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(len(self.seen()), 1)
+
+    def test_hooks_only_a_linked_checkout_has_dont_run(self):
+        done = self.linked(None, [self.hook("pre:request")])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("WARN terms: ", done.stderr)
+        self.assertEqual(self.seen(), [])
+
     def test_invoke_refuses_a_workflow_thats_missing_or_cant_be_read(self):
         for name, text in (("not-json", "{ half a manifest"), ("a-list", "[1, 2]")):
             (self.dir / name).mkdir()
