@@ -10638,6 +10638,9 @@ class Loop:
         # Acceptance first: an issue no one here has accepted gets nothing else, not even a dependency's block.
         # Each one held says why in reasons, for queue_times.
         free, reasons = [], {}
+        # What this pass has read of the issues others depend on, so a shared one is read once (#1044). It lives only
+        # as long as the pass, and is never kept on self: workers call held() at the same time, and each reads afresh.
+        reads = {} if isinstance(self.tracker, GitHubTracker) else None
         for i in waiting:
             if i["number"] in busy:
                 continue
@@ -10648,7 +10651,7 @@ class Loop:
             if not self.accepted(i):
                 reasons[i["number"]] = "not_accepted"
                 continue
-            verdict = self.held(i, dry_run, busy)
+            verdict = self.held(i, dry_run, busy, reads)
             if verdict != "ok":
                 if verdict == "wait":
                     reasons[i["number"]] = "dependency"
@@ -10822,12 +10825,16 @@ class Loop:
         return dict(issue, title=data.get("title") or issue["title"], body=data.get("body") or "",
                     ready_at=ready_since(data, self.cfg["ready_label"]))
 
-    def dependencies(self, number, body, busy=()):
+    def dependencies(self, number, body, busy=(), reads=None):
         """What this issue waits on, from its "Depends on" lines and the issues GitHub lists as blocking it.
 
         ("ok", []) when nothing is left, ("wait", [what's open]), ("block", why) when one can never be
-        met, or ("error", gh's output) when GitHub couldn't say. Each issue is read once per call.
-        One in busy, which a worker here is still on, counts as open whatever GitHub says.
+        met, or ("error", gh's output) when GitHub couldn't say. One in busy, which a worker here is still on,
+        counts as open whatever GitHub says.
+
+        Each issue is read once per call. reads, a dict one discover() pass hands to every call it makes, shares
+        those reads between them: each issue as the tracker has it, and the numbers the tracker lists as blocking it.
+        Only an answer goes in, never a failure, a missing issue or what a call decided. None reads all of it afresh.
 
         A #N that is a pull request counts once it's merged into base and waits while it's open. On GitHub, an
         owner/repo#N is read in that repo: a pull request there counts once it's merged into any branch, an issue
@@ -10839,6 +10846,9 @@ class Loop:
 
         def read(n, repo=None):
             key = "{}#{}".format(repo, n) if repo else n
+            shared = ("issue", repo, n)
+            if key not in found and reads is not None and shared in reads:
+                found[key] = reads[shared]
             if key not in found:
                 code, out = self.tracker.issue(n, repo) if repo else self.tracker.issue(n)
                 if code != 0 and "HTTP 404" in out:
@@ -10847,13 +10857,23 @@ class Loop:
                     raise LookupError(out)
                 else:
                     found[key] = json.loads(out)
+                    if reads is not None and isinstance(found[key], dict):
+                        reads[shared] = found[key]
             return found[key]
 
         def needs(n, text):
-            code, out = self.tracker.blocked_by(n)
-            if code != 0:
-                raise LookupError(out)
-            return sorted(set(depends_on(text)) | {int(w) for w in out.split() if w.isdigit()})
+            shared = ("blocked_by", None, n)
+            if reads is not None and shared in reads:
+                blockers = reads[shared]
+            else:
+                code, out = self.tracker.blocked_by(n)
+                if code != 0:
+                    raise LookupError(out)
+                blockers = frozenset(int(w) for w in out.split() if w.isdigit())
+                if reads is not None:
+                    reads[shared] = blockers
+            # The text's own lines each time: the body the ready list gave can differ from the one read() gets.
+            return sorted(blockers.union(depends_on(text)))
 
         def merged(n, repo=None):
             """Whether a merged change closed n the last time it was closed, not a hand.
@@ -10982,14 +11002,15 @@ class Loop:
             return "error", str(err)
         return ("wait", waits) if waits else ("ok", [])
 
-    def held(self, issue, dry_run=False, busy=()):
+    def held(self, issue, dry_run=False, busy=(), reads=None):
         """dependencies() for one issue, acted on. Returns "ok", "wait", "block" or "error".
 
         One that can never be met is blocked, which takes its ready label off, so it's said once.
         One that waits, or that GitHub couldn't answer for, is logged once per run and left as it is.
+        reads goes to dependencies(): discover() passes its pass's, and process() none, so its check reads afresh.
         """
         number = issue["number"]
-        verdict, detail = self.dependencies(number, issue.get("body"), busy)
+        verdict, detail = self.dependencies(number, issue.get("body"), busy, reads)
         if verdict == "block":
             if dry_run:
                 self.log_once("DISCOVER", "would block: not taken: " + detail, number)

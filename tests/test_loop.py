@@ -6776,6 +6776,141 @@ class TestAPass(unittest.TestCase):
         self.assertFalse((self.state / "plan-cwd").exists())
         self.assertIn("#12 WAITING on #3", "\n".join(self.lines()))
 
+    @contextlib.contextmanager
+    def counted_reads(self, listed, deps, blocked_by=None, fails=()):
+        """A loop whose tracker answers the dependency walk's two reads from memory, and the list each one goes in, as
+        ("issue", repo, n) or ("blocked_by", None, n). deps is read at each call, so a test can change it part way;
+        the listed issues are in it as open unless it says otherwise. fails lists reads that fail, each once. How a
+        closed issue was closed still comes from the stand-in gh."""
+        for i in listed:
+            deps.setdefault(str(i["number"]), {"state": "open", "body": i["body"]})
+        self.with_dependencies(listed, deps=deps)
+        reads, failing = [], list(fails)
+
+        def answer(key, found):
+            reads.append(key)
+            if key in failing:
+                failing.remove(key)
+                return 1, "HTTP 502"
+            return found()
+
+        def read_issue(this, n, repo=None):
+            def found():
+                got = deps.get("{}#{}".format(repo, n) if repo else str(n))
+                return (0, json.dumps(got)) if got is not None else (1, "gh: Not Found (HTTP 404)")
+            return answer(("issue", repo, n), found)
+
+        def read_blockers(this, n):
+            return answer(("blocked_by", None, n),
+                          lambda: (0, "\n".join(str(b) for b in (blocked_by or {}).get(str(n), []))))
+
+        with mock.patch.object(loop.GitHubTracker, "issue", read_issue), \
+                mock.patch.object(loop.GitHubTracker, "blocked_by", read_blockers), \
+                contextlib.redirect_stdout(io.StringIO()):
+            yield loop.Loop(self.work, self.cfg), reads
+
+    def waits(self):
+        """What each issue on the queue waits on, for those that wait."""
+        return {row["number"]: row["waiting_on"] for row in self.status()["queue"] if "waiting_on" in row}
+
+    def test_a_chain_of_ten_dependencies_is_read_once_each_in_one_discover(self):
+        for how in ("Depends on lines", "GitHub's blocked by"):
+            with self.subTest(how=how):
+                chain, blocked_by = [issue(n) for n in range(1, 11)], {}
+                for i in chain[:-1]:
+                    if how == "Depends on lines":
+                        i["body"] = "Depends on #{}".format(i["number"] + 1)
+                    else:
+                        blocked_by[str(i["number"])] = [i["number"] + 1]
+                with self.counted_reads(chain, {}, blocked_by) as (runner, reads):
+                    self.assertEqual(runner.discover()["number"], 10)
+                self.assertLessEqual(len([r for r in reads if r[0] == "blocked_by"]), 10, reads)
+                self.assertLessEqual(len([r for r in reads if r[0] == "issue"]), 9, reads)
+                self.assertEqual(self.waits(), {n: [n + 1] for n in range(1, 10)})
+
+    def test_twenty_issues_that_depend_on_one_open_issue_read_it_once_in_one_discover(self):
+        listed = [dict(issue(n), body="Depends on #99") for n in range(1, 21)]
+        with self.counted_reads(listed, {"99": {"state": "open", "body": ""}}) as (runner, reads):
+            self.assertIsNone(runner.discover())
+        self.assertLessEqual(len(reads), 22, reads)
+        self.assertEqual(self.waits(), {n: [99] for n in range(1, 21)})
+
+    def test_a_dependency_here_and_one_of_that_number_in_another_repo_are_read_apart(self):
+        listed = [dict(issue(1), body="Depends on #3"), dict(issue(2), body="Depends on o/r#3")]
+        deps = {"3": {"state": "open", "body": ""},
+                "o/r#3": {"state": "closed", "state_reason": "completed", "body": ""}}
+        with self.counted_reads(listed, deps) as (runner, reads):
+            self.assertEqual(runner.discover()["number"], 2)
+        self.assertEqual(self.waits(), {1: [3]})
+        self.assertIn(("issue", None, 3), reads)
+        self.assertIn(("issue", "o/r", 3), reads)
+
+    def test_a_failed_dependency_read_is_never_reused_for_the_next_issue(self):
+        # The shared blocker's own reads, since each issue's own blocker list is read for it alone.
+        for failed in (("issue", None, 99), ("blocked_by", None, 99)):
+            with self.subTest(failed=failed):
+                (self.work / ".loop" / "loop.log").unlink(missing_ok=True)
+                listed = [dict(issue(n), body="Depends on #99") for n in (1, 2, 3)]
+                deps = {"99": {"state": "open", "body": ""}}
+                with self.counted_reads(listed, deps, fails=[failed]) as (runner, reads):
+                    self.assertIsNone(runner.discover())
+                # Read again after the failure, and only then reused.
+                self.assertEqual(reads.count(failed), 2)
+                errors = [l.split(" ", 1)[1] for l in self.lines() if l.split()[2] == "ERROR"]
+                self.assertEqual(errors, ["#1 ERROR could not read its dependencies: HTTP 502"])
+                self.assertEqual(self.waits(), {2: [99], 3: [99]})
+
+    def test_a_dependency_that_isnt_there_for_one_issue_is_read_again_for_the_next(self):
+        # Neither a 404 nor an empty answer is shared: the next issue asks again and gets what's there by then.
+        for name, missing in (("404", (1, "gh: Not Found (HTTP 404)")), ("null", (0, "null"))):
+            with self.subTest(missing=name):
+                (self.work / ".loop" / "loop.log").unlink(missing_ok=True)
+                listed = [dict(issue(n), body="Depends on #99") for n in (1, 2)]
+                with self.counted_reads(listed, {"99": {"state": "open", "body": ""}}) as (runner, reads):
+                    real, first = loop.GitHubTracker.issue, []
+
+                    def missing_once(this, n, repo=None):
+                        got = real(this, n, repo)
+                        if first:
+                            return got
+                        first.append(n)
+                        return missing
+
+                    with mock.patch.object(loop.GitHubTracker, "issue", missing_once):
+                        self.assertIsNone(runner.discover(dry_run=True))
+                self.assertEqual(reads.count(("issue", None, 99)), 2)
+                self.assertIn("#1 DISCOVER would block: not taken: #99 isn't an issue", "\n".join(self.lines()))
+                self.assertEqual(self.waits(), {2: [99]})
+
+    def test_two_issues_that_depend_on_each_other_each_report_their_own_cycle(self):
+        listed = [dict(issue(2), body="Depends on #3"), dict(issue(3), body="Depends on #2")]
+        with self.counted_reads(listed, {}) as (runner, reads):
+            self.assertIsNone(runner.discover(dry_run=True))
+        log = "\n".join(self.lines())
+        self.assertIn("#2 DISCOVER would block: not taken: #3 depends back on #2", log)
+        self.assertIn("#3 DISCOVER would block: not taken: #2 depends back on #3", log)
+
+    def test_a_dependency_reopened_after_discover_stops_the_issue_before_the_worktree(self):
+        # The same loop throughout, so a read kept past its pass would show.
+        deps = {"3": {"state": "closed", "state_reason": "completed", "body": ""}}
+        with self.counted_reads([dict(issue(2), body="Depends on #3")], deps) as (runner, reads), \
+                mock.patch.object(loop.Loop, "worktree") as made:
+            picked = runner.discover()
+            self.assertEqual(picked["number"], 2)
+            deps["3"] = {"state": "open", "body": ""}
+            runner.process(picked)
+        made.assert_not_called()
+        self.assertIn("#2 WAITING on #3", "\n".join(self.lines()))
+
+    def test_a_dependency_closed_between_two_discovers_frees_its_issue(self):
+        deps = {"3": {"state": "open", "body": ""}}
+        with self.counted_reads([dict(issue(2), body="Depends on #3")], deps) as (runner, reads):
+            self.assertIsNone(runner.discover())
+            self.assertEqual(self.waits(), {2: [3]})
+            deps["3"] = {"state": "closed", "state_reason": "completed", "body": ""}
+            (self.state / "deps.json").write_text(json.dumps(deps), encoding="utf-8")  # a merge closed it
+            self.assertEqual(runner.discover()["number"], 2)
+
     def test_dry_run_says_what_it_would_block_and_changes_nothing(self):
         self.with_dependencies([dict(issue(2), body="Depends on #3")])
         self.go(dry_run=True)
