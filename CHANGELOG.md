@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: One look through the queue reads a shared dependency once
+
+Each time the loop looked through its queue on GitHub, it read a ticket's dependencies, and what those depend on, again for every ticket. Ten tickets in a chain took 55 blocker-list reads and 45 issue reads. Now one look reads each issue's blocker list and details once and uses them for every ticket, so that chain takes 10 and 9. The same tickets wait and the same one is picked. A failed read, or an issue that wasn't there, is never reused. The next poll reads everything again, and so does the check just before work starts. Whether a closed dependency was merged is still looked up for each ticket, and Azure Boards reads as before.
+
+**Needs:** 2026-12-13: A Depends on line accepts a merged pull request and another repo's issue; 2026-12-12: The loop's forge is a tracker and a code host; 2026-11-28: The loop records when an issue was ready and held
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing.
+
 ## 2026-12-25: Orientation shows the setup check once
 
 Orientation's first step ran the setup check, then the quick check, which runs the setup check again, so every probe ran twice and each warning showed twice. It now makes one call, `python3 scripts/quick_check.py --show-setup`. The new flag prints everything the setup check says, passing items and fixes included, in the form [`scripts/check_setup.py`](scripts/check_setup.py) prints it. The link check and the tests still run when setup fails, and the call exits 1 when any part fails. Without the flag, the quick check prints what it did before.
