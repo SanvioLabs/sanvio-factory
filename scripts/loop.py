@@ -11883,6 +11883,13 @@ class Loop:
         # before any agent: the context reader and the planner discard what they edit (Pat, 2026-12-18).
         if not self.left_edits(number, tree, branch, prior):
             return
+        # No open pull request and nothing ahead of the base: notes already in folder are about work this branch
+        # doesn't have (#1041). Measured before the tester, whose commit in this run doesn't make them current.
+        # A git that fails proves nothing, so it isn't clean.
+        clean = False
+        if not pr:
+            acode, ahead = self.git("rev-list", "--count", "origin/{}..HEAD".format(self.cfg["base"]), cwd=tree)
+            clean = acode == 0 and ahead.strip() == "0"
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
         # Before the context reader and Shape, so a ticket that contradicts itself spends nothing on either (#1017).
@@ -11948,10 +11955,14 @@ class Loop:
                     return self.block(number, self.budget_reason(number))
             self.mark(number, step="BUILD", round=round_no)
 
-            # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
-            last_review = plain_text(folder / "review.md") or ""
-            last_tests = plain_text(folder / "test-output.txt") or ""
-            last_evaluation = plain_text(folder / "evaluation.md") or ""
+            # On a clean start, no round of this run has written these files yet in round 1, or in the round after a
+            # bug's replan, so they're an earlier run's: left on disk, and out of the build's prompt (#1041).
+            last_review = last_tests = last_evaluation = ""
+            if not (clean and (round_no == 1 or round_no == replanned)):
+                # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
+                last_review = plain_text(folder / "review.md") or ""
+                last_tests = plain_text(folder / "test-output.txt") or ""
+                last_evaluation = plain_text(folder / "evaluation.md") or ""
             # No earlier work: round 1, or the round after a replan, which threw away round 1's work, with no
             # open pull request, no tester's commit and nothing ahead of the base.
             # A git that fails proves nothing, so it isn't fresh.
