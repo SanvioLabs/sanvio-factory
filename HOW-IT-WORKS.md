@@ -569,11 +569,11 @@ issue runs on the settings above:
 
     "model_rules": [
       {"name": "loop", "paths": ["scripts/loop.py", ".claude/hooks/**"],
-       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
+       "agent": "claude:claude-opus-5-6", "review_agent": "claude:claude-opus-5-6"},
       {"name": "security", "labels": ["security"],
-       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
-      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-5"},
-      {"name": "small", "max_files": 2, "max_criteria": 3, "agent": "claude:claude-sonnet-5-5"}
+       "agent": "claude:claude-opus-5-6", "review_agent": "claude:claude-opus-5-6"},
+      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-6"},
+      {"name": "small", "max_files": 2, "max_criteria": 3, "agent": "claude:claude-sonnet-5-6"}
     ]
 
 A rule matches when every condition it carries holds:
@@ -793,10 +793,10 @@ model and move one up to the strongest when its tests fail or its review says
 FIX:
 
     "model_rules": [
-      {"name": "small", "labels": ["small"], "agent": "claude:claude-sonnet-5-5",
-       "on_fail": {"agent": "claude:claude-opus-5-5"}}
+      {"name": "small", "labels": ["small"], "agent": "claude:claude-sonnet-5-6",
+       "on_fail": {"agent": "claude:claude-opus-5-6"}}
     ],
-    "on_fail": {"agent": "claude:claude-opus-5-5"}
+    "on_fail": {"agent": "claude:claude-opus-5-6"}
 
 A `small` issue whose round 1 fails builds round 2 and every later round on
 the strongest model. The top-level `on_fail` does the same for an issue no

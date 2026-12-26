@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: Only a reviewer's own reply can pass a change
+
+The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
+
+**Controls:** prompt-injection
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** if `reader_agent` or `review_agent` in your `loop.json` is Codex or a command of your own, take this, then stop the loop and start it again. Look over the loop's open pull requests, and any it merged by itself, whose `.loop/issue-N/review.md` isn't a review.
+
 ## 2026-12-23: The gateway, shared with the skeleton
 
 [`scripts/gateway.py`](scripts/gateway.py) is one way in and out for every call that runs a job: a run id, no request run twice, the caller's own refusals, one open run of a job at a time, a call-log line for every call, and hooks at fixed points. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007 (this repo has its own SPEC-007). Nothing here calls it yet, and the README section its docstring names is in the skeleton. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
