@@ -557,6 +557,9 @@ def check_handoff(where, name, manifest, run, source):
         if missing:
             raise Refused("nothing handed off: {} doesn't declare restricted data {} holds: {}".format(
                 receiver, name, ", ".join(sorted(missing))))
+        if opens_issue(got) and Path(where).resolve() != (ROOT / "workflows").resolve():
+            raise Refused("nothing handed off: {} runs through the loop, which takes only the factory's own "
+                          "workflows/ folder".format(receiver))
         folder = within(Path(where) / receiver, got.get("inputs"), "{}'s inputs folder".format(receiver))
         if not folder.is_dir():
             raise Refused("nothing handed off: {}'s inputs folder isn't there: {}".format(receiver, folder))
@@ -565,6 +568,12 @@ def check_handoff(where, name, manifest, run, source):
             raise Refused("nothing handed off: {} is already there".format(target))
         planned.append((receiver, got, target))
     return planned
+
+
+def opens_issue(manifest):
+    """Whether a hand-off to this workflow opens an issue for the loop, which builds what an issue says."""
+    runs = workflows.runs_of(manifest)
+    return "loop" in runs and "chat" not in runs
 
 
 def shown(path):
@@ -641,7 +650,9 @@ def start_next(name, run, receiver, manifest, target):
 def issue_body(name, run, receiver, manifest, where):
     """The loop issue for a loop-only receiver: which workflow to run on which copy, by names and paths alone,
     never the file's content (PRIV-001), in the sections the loop reads."""
-    output = manifest.get("output") if isinstance(manifest.get("output"), str) else "its output folder"
+    output = manifest.get("output")
+    if not isinstance(output, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", output):
+        output = "its output folder"  # never other text from a manifest, since the loop builds what the issue says
     return "\n".join([
         "## Objective", "",
         "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop`, with "
