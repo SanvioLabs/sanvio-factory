@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from unittest import mock
 
 ROOT= Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflows.py"
+GATEWAY = ROOT / "scripts" / "gateway.py"  # a smaller factory's core may not have it
 SKILL = ROOT / "skills" / "run-workflow" / "SKILL.md"
 EXAMPLES = "examples/workflows"
 
@@ -1117,6 +1119,294 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(done.stdout.rstrip("\n").split("\t")[5:], ["inbox *.pdf (last fired never)"])
         self.assertEqual(snapshot(self.root), before)
         self.assertEqual(list((ROOT / "local-data" / "workflow-triggers").glob(name + "*")), [])
+
+
+class CopiedScripts(unittest.TestCase):
+    """workflows.py run from a temporary scripts/ of its own, so this repo's loop.json hooks, records and call log
+    never take part, with the call log in a temporary folder too."""
+
+    SCRIPTS = ("workflows.py", "check_workflow.py")
+    add, write_manifest, drop = DueTriggers.add, DueTriggers.write_manifest, DueTriggers.drop
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.dir = self.root / "workflows"
+        self.calls = self.root / "calls"
+        for folder in (self.dir, self.root / "scripts"):
+            folder.mkdir()
+        for name in self.SCRIPTS:
+            shutil.copyfile(str(ROOT / "scripts" / name), str(self.root / "scripts" / name))
+
+    def script(self, *args):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SANVIO_")}
+        env.update(SANVIO_GATEWAY_CALLS=str(self.calls), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run([sys.executable, str(self.root / "scripts" / "workflows.py")] + list(args),
+                              cwd=str(self.root), env=env, capture_output=True, text=True, timeout=60,
+                              encoding="utf-8")
+
+    def refused(self, done, *words, code=1, warned=0):
+        """The command failed with one line on stderr, after the gateway's own WARN lines for the hooks that
+        failed, and printed nothing else."""
+        lines = done.stderr.splitlines()
+        self.assertEqual((done.returncode, done.stdout, len(lines)), (code, "", warned + 1), done.stderr)
+        self.assertEqual([line.startswith("WARN ") for line in lines], [True] * warned + [False], done.stderr)
+        for word in words:
+            self.assertIn(word, lines[-1])
+
+
+@unittest.skipUnless(GATEWAY.is_file(), "scripts/gateway.py isn't in this factory's core, and these tests run it")
+class ThroughTheGateway(CopiedScripts):
+    """invoke, at and finish open a run of a workflow, run the hooks around its steps and close it."""
+
+    SCRIPTS = CopiedScripts.SCRIPTS + ("gateway.py", "hooks.py")
+    MODES = ["chat", "loop", "schedule"]
+    PARENT = "intake-20261225T090000000000"
+
+    def invoke(self, name, mode="chat", *extra):
+        return self.script("invoke", name, "--as", mode, "--dir", str(self.dir), *extra)
+
+    def opened(self, name, mode="chat", *extra):
+        """The id of a run invoke opened."""
+        done = self.invoke(name, mode, *extra)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertRegex(done.stdout, r"\Arun " + name + r"-\d{8}T\d{12}\n\Z")
+        return done.stdout.split()[1]
+
+    def closed(self, run, *extra):
+        done = self.script("finish", run, *extra)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def state(self, name):
+        return json.loads((self.calls / (name + ".json")).read_text(encoding="utf-8"))
+
+    def log(self, name):
+        path = self.calls / (name + ".jsonl")
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def hook(self, point, code=0, **settings):
+        """A hook that keeps what it was told in seen.jsonl, then exits with code."""
+        script = self.root / "hook-{}.py".format(code)
+        script.write_text("import sys\nwith open({!r}, 'a', encoding='utf-8') as out:\n"
+                          "    out.write(sys.stdin.read() + chr(10))\nsys.exit({})\n".format(
+                              str(self.root / "seen.jsonl"), code), encoding="utf-8")
+        return dict({"at": point, "run": '"{}" "{}"'.format(sys.executable, script)}, **settings)
+
+    def seen(self):
+        path = self.root / "seen.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    # invoke
+
+    def test_invoke_opens_a_run_from_each_door_and_finish_logs_it(self):
+        self.add("terms", runs=self.MODES)
+        for mode, extra in (("chat", ()), ("loop", ("--request", "acme/app#12:1")),
+                            ("schedule", ("--request", "terms:daily 07:00")),
+                            ("chat", ("--request", "intake:terms", "--parent", self.PARENT))):
+            with self.subTest(mode=mode, extra=extra):
+                run = self.opened("terms", mode, *extra)
+                entry = self.state("terms")["open"][run]
+                self.assertEqual((entry["steps"], entry["folder"], entry["hooks"]),
+                                 (["draft", "gate", "review", "approve"], str(self.dir / "terms"), []))
+                self.closed(run)
+                line = self.log("terms")[-1]
+                self.assertEqual((line["caller"], line["job"], line["door"], line["run"], line["outcome"]),
+                                 ("workflows", "terms", mode, run, "done"))
+                self.assertEqual(line["parent"], self.PARENT if "--parent" in extra else None)
+                if extra:
+                    self.assertEqual(line["request"], extra[1])
+        self.assertEqual(len(self.log("terms")), 4)
+
+    def test_the_manifests_hooks_run_at_every_point_and_are_told_the_workflows_folder(self):
+        steps = [when + ":" + step for step in ("draft", "gate", "review", "approve") for when in ("pre", "post")]
+        points = ["pre:handoff", "pre:request", "pre:invoke"] + steps + ["post:invoke", "post:request"]
+        self.add("terms", hooks=[self.hook(point) for point in points])
+        run = self.opened("terms", "chat", "--parent", self.PARENT)
+        for point in steps:
+            done = self.script("at", run, point)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), point)
+        self.closed(run)
+        self.assertEqual([event["at"] for event in self.seen()], points)
+        self.assertEqual({(event["run"], event["folder"]) for event in self.seen()}, {(run, str(self.dir / "terms"))})
+
+    def test_invoke_refuses_a_workflow_thats_missing_or_cant_be_read(self):
+        for name, text in (("not-json", "{ half a manifest"), ("a-list", "[1, 2]")):
+            (self.dir / name).mkdir()
+            (self.dir / name / "workflow.json").write_text(text, encoding="utf-8")
+        for name, why in (("no-such", "no workflow named no-such"), ("../terms", "isn't a workflow's name"),
+                          ("not-json", "can't be read"), ("a-list", "isn't a JSON object")):
+            with self.subTest(name=name):
+                self.refused(self.invoke(name), why)
+        self.assertFalse(self.calls.exists())  # there's no such job, so it gets no call log
+
+    def test_invoke_refuses_for_the_reason_show_gives(self):
+        self.add("old", status="retired", runs=self.MODES)
+        self.add("talk", runs=["chat"])
+        self.add("payroll", runs=self.MODES, restricted_data="personal")
+        for name, mode in (("old", "chat"), ("talk", "loop"), ("payroll", "schedule")):
+            with self.subTest(name=name):
+                shown = self.script("show", name, "--as", mode, "--dir", str(self.dir))
+                self.assertEqual(shown.returncode, 1)
+                self.refused(self.invoke(name, mode, "--request", "r1"), shown.stderr.strip().split(": ", 1)[1])
+                self.assertEqual([(line["outcome"], line["step"]) for line in self.log(name)], [("refused", "policy")])
+                self.assertEqual(self.state(name)["open"], {})
+
+    def test_invoke_refuses_a_name_the_gateway_doesnt_take(self):
+        self.add("Terms.v2")
+        self.refused(self.invoke("Terms.v2"), "lowercase letters, digits, - and _", "Terms.v2")
+
+    def test_invoke_refuses_a_loop_or_schedule_call_with_no_request(self):
+        self.add("terms", runs=self.MODES)
+        for mode in ("loop", "schedule"):
+            with self.subTest(mode=mode):
+                self.refused(self.invoke("terms", mode), "needs a request id")
+
+    def test_invoke_refuses_a_request_thats_open_or_finished(self):
+        self.add("terms", runs=self.MODES)
+        run = self.opened("terms", "loop", "--request", "acme/app#12:1")
+        self.refused(self.invoke("terms", "loop", "--request", "acme/app#12:1"), "duplicate request", run)
+        self.closed(run)
+        self.refused(self.invoke("terms", "loop", "--request", "acme/app#12:1"), "duplicate request", run)
+
+    def test_invoke_refuses_a_second_open_run_of_the_workflow_from_any_door(self):
+        self.add("terms", runs=self.MODES)
+        run = self.opened("terms")
+        self.refused(self.invoke("terms", "schedule", "--request", "r2"), "already open", run)
+        self.assertEqual(list(self.state("terms")["open"]), [run])
+        self.closed(run)
+        self.opened("terms", "schedule", "--request", "r2")
+
+    def test_invoke_refuses_when_a_pre_hook_blocks(self):
+        for name, point in (("one", "pre:request"), ("two", "pre:invoke"), ("three", "pre:handoff")):
+            with self.subTest(point=point):
+                self.add(name, hooks=[self.hook(point, 3, on_fail="block")])
+                self.refused(self.invoke(name, "chat", "--parent", self.PARENT),
+                             "the {} hook failed".format(point), warned=1)
+                self.assertEqual([(line["outcome"], line["step"]) for line in self.log(name)], [("refused", point)])
+                self.assertEqual(self.state(name)["open"], {})
+
+    def test_invoke_refuses_hooks_the_gateway_cant_use(self):
+        for name, hooks, why in (("one", "scan", "hooks aren't a list"),
+                                 ("two", [{"at": "pre:lunch", "run": "scan"}], "hooks entry 1")):
+            with self.subTest(name=name):
+                self.add(name, hooks=hooks)
+                self.refused(self.invoke(name), why)
+
+    # at
+
+    def test_at_stops_the_run_when_a_hook_blocks(self):
+        self.add("terms", hooks=[self.hook("pre:gate", 3, on_fail="block")])
+        run = self.opened("terms")
+        self.refused(self.script("at", run, "pre:gate"), run, "the pre:gate hook failed", warned=1)
+        self.assertEqual([(line["outcome"], line["step"]) for line in self.log("terms")], [("refused", "pre:gate")])
+        self.assertEqual(self.state("terms")["open"], {})
+        self.refused(self.script("finish", run), "no open run")
+
+    def test_at_only_warns_when_a_hook_that_may_not_block_fails(self):
+        self.add("terms", hooks=[self.hook("post:draft", 2)])
+        run = self.opened("terms")
+        done = self.script("at", run, "post:draft")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertRegex(done.stderr, r"\AWARN .*post:draft.*\n\Z")
+        self.closed(run)
+
+    def test_at_refuses_a_step_outside_the_four_and_leaves_the_run_open(self):
+        self.add("terms")
+        run = self.opened("terms")
+        for point in ("pre:lunch", "pre:request", "during:draft", "draft", ""):
+            with self.subTest(point=point):
+                self.refused(self.script("at", run, point), "draft, gate, review, approve")
+        self.assertEqual(list(self.state("terms")["open"]), [run])
+        self.assertEqual(self.log("terms"), [])
+
+    def test_at_and_finish_refuse_a_run_that_isnt_open(self):
+        self.add("terms")
+        run = self.opened("terms")
+        self.closed(run)
+        never = "terms-20261225T090000000000"
+        for command in (("at", "pre:draft"), ("finish",)):
+            with self.subTest(command=command[0]):
+                self.refused(self.script(command[0], run, *command[1:]), run, "already closed as done")
+                self.refused(self.script(command[0], never, *command[1:]), "no open run " + never)
+                self.refused(self.script(command[0], "../x-1", *command[1:]), "isn't a run this gateway made")
+        self.assertEqual(len(self.log("terms")), 1)
+
+    # finish
+
+    def test_finish_records_the_outcome_its_given(self):
+        self.add("terms")
+        for outcome in ("done", "failed"):
+            run = self.opened("terms")
+            self.closed(run, "--outcome", outcome)
+            self.assertEqual((self.log("terms")[-1]["run"], self.log("terms")[-1]["outcome"]), (run, outcome))
+
+    # Errors, and what must not change
+
+    def test_a_state_file_that_cant_be_read_is_one_line_and_exit_2(self):
+        self.add("terms")
+        run = self.opened("terms")
+        for text in ("{ half a state", "[1, 2]"):
+            (self.calls / "terms.json").write_text(text, encoding="utf-8")
+            for done in (self.invoke("terms"), self.script("at", run, "pre:draft"), self.script("finish", run)):
+                with self.subTest(args=done.args[2:4], text=text):
+                    self.refused(done, "gateway failed", "terms", code=2)
+            self.assertEqual((self.calls / "terms.json").read_text(encoding="utf-8"), text)
+
+    def test_a_missing_hook_runner_is_one_line_naming_it(self):
+        self.add("terms")
+        (self.root / "scripts" / "hooks.py").unlink()
+        self.refused(self.invoke("terms"), "scripts/hooks.py")
+
+    def test_one_workflows_run_leaves_anothers_open_run_and_log_alone(self):
+        self.add("terms", hooks=[self.hook("pre:gate", 3, on_fail="block")])
+        self.add("setup")
+        self.closed(self.opened("setup"))
+        kept = self.opened("setup")
+
+        def files():
+            return {path.name: path.read_bytes() for path in self.calls.glob("setup.*")}
+        before = files()
+        self.closed(self.opened("terms"))
+        self.refused(self.script("at", self.opened("terms"), "pre:gate"), "pre:gate", warned=1)
+        self.assertEqual(files(), before)
+        self.closed(kept)
+
+    def test_invoke_at_and_finish_change_nothing_in_the_workflows_folder(self):
+        self.add("terms", hooks=[self.hook("pre:draft")])
+        self.add("old", status="retired")
+        before = snapshot(self.dir)
+        run = self.opened("terms")
+        self.assertEqual(self.script("at", run, "pre:draft").returncode, 0)
+        self.closed(run)
+        self.refused(self.invoke("old"), "retired")
+        self.assertEqual(snapshot(self.dir), before)
+
+
+class WithoutTheGateway(CopiedScripts):
+    """A smaller factory whose core has no scripts/gateway.py: only the commands that need it are refused."""
+
+    def test_invoke_at_and_finish_say_the_core_needs_the_gateway(self):
+        self.add("terms")
+        run = "terms-20261225T090000000000"
+        for args in (("invoke", "terms", "--as", "chat", "--dir", str(self.dir)), ("at", run, "pre:draft"),
+                     ("finish", run)):
+            with self.subTest(command=args[0]):
+                self.refused(self.script(*args), "core needs the skeleton's scripts/gateway.py",
+                             "its release of 2026-12-21 or later")
+        self.assertFalse(self.calls.exists())
+
+    def test_list_show_chain_and_due_work_without_it(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        for args, said in ((("list",), "terms\tAna Ruiz, office lead\tlive\tchat,schedule\t\t"),
+                           (("show", "terms"), '"name": "terms"'),
+                           (("chain", "terms"), "terms\tAna Ruiz, office lead\tFinance lead\tchat,schedule"),
+                           (("due", "--dry-run"), "would start terms: inbox *.pdf")):
+            with self.subTest(command=args[0]):
+                done = self.script(*args, "--dir", str(self.dir))
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertIn(said, done.stdout)
 
 
 class TheSkill(unittest.TestCase):

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""List the workflows in workflows/, show one that may run in a given mode, and start the runs that are due.
+"""List the workflows in workflows/, show one that may run in a given mode, start the runs that are due, and open
+and close a run through the gateway.
 
     python3 scripts/workflows.py list [--dir D] [--facet NAME=VALUE ...]
     python3 scripts/workflows.py show <name> [--dir D] [--as chat|loop|schedule]
     python3 scripts/workflows.py chain <name> [--dir D]
     python3 scripts/workflows.py due [--dir D] [--dry-run]
+    python3 scripts/workflows.py invoke <name> --as chat|loop|schedule [--request ID] [--parent RUN] [--dir D]
+    python3 scripts/workflows.py at <run> pre:<step>|post:<step>
+    python3 scripts/workflows.py finish <run> [--outcome done|failed]
 
 `list` prints one tab-separated line per D/*/workflow.json: name, owner, status,
 runs and its facets, as name=value pairs joined by commas (empty when it has
@@ -55,9 +59,24 @@ can't read, with a line on stderr, and still exits 0. It exits 1 when an agent
 couldn't start, an inbox couldn't be listed, or a lock or state file couldn't be
 opened or written. `--dry-run` prints what it would start.
 
-Only `due` writes files: each workflow's lock and what its triggers last fired
-for, in local-data/workflow-triggers/. Standard library and
-scripts/check_workflow.py only, Python 3.9+.
+`invoke`, `at` and `finish` take one run through scripts/gateway.py, which gives
+it a run id, takes each request once, allows one open run of a workflow at a
+time and keeps the call log. `invoke` prints `run <id>`. It refuses for the
+reasons `show` gives for a mode, a loop or schedule call with no --request, a
+request that's open or finished, another open run, or a `pre:` hook that blocks.
+`at` runs the hooks before or after a step: draft, gate, review or approve.
+`finish` closes the run, `done` unless --outcome says `failed`, and writes its
+call-log line, which `workflow_runs.py record --run <id>` needs. The hooks are
+loop.json's for `workflows` or `workflows/<name>`, then the manifest's own
+`hooks` list. `at` and `finish` print nothing when they work. A refusal is one
+line on stderr and exit 1, and an error one line and exit 2, each after a WARN
+line for every hook that failed. Without scripts/gateway.py beside this file,
+these three say so and exit 1, and the other commands work.
+
+`due` writes each workflow's lock and what its triggers last fired for, in
+local-data/workflow-triggers/. `invoke`, `at` and `finish` write only what the
+gateway keeps, in .loop/calls/. The other commands write nothing. Standard
+library, scripts/check_workflow.py and scripts/gateway.py only, Python 3.9+.
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
@@ -76,6 +95,7 @@ TRIGGER_STATE = ROOT / "local-data" / "workflow-triggers"
 RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafting agent gets
 WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
+STEPS = ("draft", "gate", "review", "approve")  # a run's steps, which the gateway runs hooks around
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PATH_KEYS = ["inputs", "output", "standard", "skill", "gate", "reviewer", "template", "blueprint"]
 
@@ -629,9 +649,44 @@ def recorded(records, name):
         return set()
 
 
+def through_gateway(args):
+    """Run `invoke`, `at` or `finish` through scripts/gateway.py, and return the exit code: 1 when it's refused, 2
+    on an error, which is named by its kind and never by its text, as the gateway names its own."""
+    for name in ("gateway.py", "hooks.py"):  # the second is the gateway's own import
+        if not Path(__file__).resolve().with_name(name).is_file():
+            say("{} can't run: the factory's core needs the skeleton's scripts/{} (its release of 2026-12-21 or "
+                "later)".format(args.command, name), sys.stderr)
+            return 1
+    import gateway  # here, because a smaller factory's core may not have it, and the other commands don't need it
+    try:
+        if args.command == "invoke":
+            where = Path(args.dir).resolve()
+            manifest, problem = sibling(where, args.name)
+            if problem:
+                raise gateway.Refused(problem)
+            say("run " + gateway.invoke("workflows", args.name, args.mode, args.request, args.parent,
+                                        policy=lambda job, door: refusal(manifest, door), steps=STEPS,
+                                        job_hooks=manifest.get("hooks"), folder=str(where / args.name)))
+        elif args.command == "at":
+            gateway.at(args.run, args.point)
+        else:
+            gateway.finish(args.run, args.outcome)
+    except gateway.Refused as why:
+        say(str(why), sys.stderr)
+        return 1
+    except gateway.Failed as why:
+        say(str(why), sys.stderr)
+        return 2
+    except Exception as err:  # such as a state file that can't be read, which the gateway lets through
+        say("the gateway failed at {} for {}: {}".format(
+            args.command, args.name if args.command == "invoke" else args.run, type(err).__name__), sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(description="List the workflows, show one that may run in a given mode, or "
-                                                 "start the runs that are due.")
+    parser = argparse.ArgumentParser(description="List the workflows, show one that may run in a given mode, start "
+                                                 "the runs that are due, or open and close a run through the gateway.")
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="one line per workflow: name, owner, status, runs, facets, and any "
                                                 "triggers with when each last fired")
@@ -650,7 +705,21 @@ def main(argv):
                           help="the folder of workflows; the agent it starts always looks in workflows/, so use "
                                "another folder only with --dry-run")
     starting.add_argument("--dry-run", action="store_true", help="print what would start, and start and record nothing")
+    opening = commands.add_parser("invoke", help="open a run through the gateway and print its id, or refuse")
+    opening.add_argument("name")
+    opening.add_argument("--as", dest="mode", choices=MODES, required=True, help="how it was started")
+    opening.add_argument("--request", help="what asked for it, taken once; a loop or schedule run needs one")
+    opening.add_argument("--parent", help="the run that handed this one its input")
+    opening.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    stepping = commands.add_parser("at", help="run the hooks before or after one of an open run's steps")
+    stepping.add_argument("run")
+    stepping.add_argument("point", help="pre: or post: one of " + ", ".join(STEPS))
+    closing = commands.add_parser("finish", help="close an open run and write its call-log line")
+    closing.add_argument("run")
+    closing.add_argument("--outcome", choices=("done", "failed"), default="done")
     args = parser.parse_args(argv)
+    if args.command in ("invoke", "at", "finish"):
+        return through_gateway(args)
     where = Path(args.dir).resolve()
     if args.command == "due":
         return due(where, TRIGGER_STATE, [os.environ.get("SANVIO_WORKFLOW_AGENT", "claude")], datetime.now,
