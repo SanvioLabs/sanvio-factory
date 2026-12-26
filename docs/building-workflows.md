@@ -522,10 +522,12 @@ again, and its line is printed once, so keep the output: the plist above writes
 it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
 end of the line does the same.
 
-**When a run is refused.** The gateway can refuse a firing, most often because
-the workflow already has a run open. `due` prints one line,
-`refused <name>: <reason>`, starts no agent and records the firing as fired, so
-it isn't tried again. A refused `schedule` waits for its next time. A refused
+**When a run waits or is refused.** While the workflow has a run open, such as a
+chat run, `due` prints `waiting <name>: <reason>` and records nothing. The next
+`due` tries again, so no file or scheduled time is missed. The gateway can refuse
+a firing for another reason, such as a hook that blocks it. Then `due` prints
+`refused <name>: <reason>`, starts no agent and records the firing as fired, so it
+isn't tried again. A refused `schedule` waits for its next time. A refused
 `inbox` firing counts its files as taken, so no later `due` offers them: run the
 workflow on them by hand, or save them into the inbox again.
 

@@ -51,8 +51,10 @@ earlier run took that file, by name, size and modified time; one run takes every
 such file. Each run is first opened through the gateway, as `invoke` below does,
 by the door `schedule` with the request id `<name>:<trigger>@<firing time>`, so one
 firing is never run twice. A refusal prints `refused <name>: <reason>`, starts no
-agent, and the firing is recorded as fired, with its inbox files as taken. A run
-is the program in SANVIO_WORKFLOW_AGENT (default claude), given
+agent, and the firing is recorded as fired, with its inbox files as taken. When
+the refusal is that another run of the workflow is open, it prints
+`waiting <name>: <reason>` instead and records nothing, so the next `due` tries
+the firing again. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
 `-p "/run-workflow <name> --as schedule --run <id>"` from the harness root, stopped
 after 30 minutes, its output discarded. It counts as a run only if it leaves a
 record of that id in local-data/workflow-runs/, as run-workflow does: an agent
@@ -616,6 +618,8 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                                               state_folder.with_name("workflow-runs"))
                     ok = ok and worked
                     if not used:
+                        if line:
+                            say(line)
                         continue
             state["fired"][label] = now
             state["taken"] |= files
@@ -634,8 +638,9 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
 def fire(folder, manifest, label, when, agent, timeout, records):
     """Open one firing's run through the gateway, run the agent on it, and close it if the agent left it open.
     Returns (the line for stdout or None, whether the firing is used up, whether nothing went wrong). It isn't
-    used up when no run was opened and none was refused, so the next `due` tries it again. Once a run is open no
-    gateway error is raised from here, so the caller always gets to record the firing."""
+    used up when no run was opened and none was refused, or when another run of the workflow is open, so the next
+    `due` tries it again. Once a run is open no gateway error is raised from here, so the caller always gets to
+    record the firing."""
     name = folder.name
 
     def cant_start(why):
@@ -654,6 +659,8 @@ def fire(folder, manifest, label, when, agent, timeout, records):
     try:
         run = open_run(folder, manifest, "schedule", "{}:{}@{}".format(name, label, when.isoformat()))
     except gateway.Refused as why:
+        if str(why).startswith(name + " is already open: "):  # it ends, so the firing waits for it (Pat, 2026-12-26)
+            return "waiting {}: {}".format(name, why), False, True
         return "refused {}: {}".format(name, why), True, True
     except Exception as err:
         say(gateway_error("invoke", name, err), sys.stderr)

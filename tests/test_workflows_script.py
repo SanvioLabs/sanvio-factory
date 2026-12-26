@@ -1015,7 +1015,7 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(self.due("07:05"), (0, [], []))
         self.assertEqual(self.started(), [])
 
-    def test_due_is_refused_while_a_chat_has_the_workflow_open_and_leaves_that_run_open(self):
+    def test_due_waits_while_a_chat_has_the_workflow_open_then_takes_the_file(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.add("z-other", {"inbox": "*.pdf"})
         for name in ("terms", "z-other"):
@@ -1023,15 +1023,27 @@ class DueTriggers(unittest.TestCase):
         run = self.chat()
         code, out, err = self.due("07:00")
         self.assertEqual((code, len(out), err), (0, 2, []), out)
-        self.assertEqual(out[0], "refused terms: terms is already open: " + run)
+        self.assertEqual(out[0], "waiting terms: terms is already open: " + run)
         self.assertIn("started z-other", out[1])
         self.assertEqual((self.open_runs(), self.outcomes()), ([run], ["refused"]))
-        state = json.loads((self.state / "terms.json").read_text(encoding="utf-8"))
-        self.assertEqual(state["fired"], {"inbox *.pdf": "2026-12-21T07:00:00"})
-        self.assertEqual([entry[0] for entry in state["taken"]], ["a.pdf"])
+        self.assertFalse((self.state / "terms.json").exists())  # nothing fired and no file taken
         self.gateway.finish(run)
-        self.assertEqual(self.due("07:05"), (0, [], []))
-        self.assertEqual(self.names(), ["z-other"])
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertIn("started terms: inbox *.pdf", out[0])
+        self.assertEqual(self.names(), ["z-other", "terms"])
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_a_scheduled_time_that_comes_while_a_chat_run_is_open_starts_once_it_closes(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        run = self.chat()
+        for at in ("07:00", "07:05"):
+            self.assertEqual(self.due(at), (0, ["waiting terms: terms is already open: " + run], []))
+        self.gateway.finish(run)
+        self.assertEqual(len(self.due("07:10")[1]), 1)
+        self.assertEqual(self.names(), ["terms"])
+        self.assertEqual(self.due("07:15"), (0, [], []))
 
     def test_due_never_runs_one_firing_twice_when_its_record_is_lost(self):
         """As when the machine stops after the run and before the firing is recorded."""
