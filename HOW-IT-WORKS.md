@@ -892,6 +892,11 @@ To give a ticket a new dependency, add it yourself first:
   it's open. A repo the loop's token can't read blocks the ticket, with a
   comment naming the repo. Written `repo #N`, with a space, it's still this
   repo's `#N`. On Azure Boards, `owner/repo#N` isn't read.
+- On GitHub, each look through the queue reads an issue that several tickets
+  depend on once, and uses that answer for all of them. A read that failed, or
+  found no such issue, is tried again for the next ticket. Nothing is kept after
+  that: the next poll reads them all again, and so does the check just before
+  work starts, so a dependency reopened in between still holds its ticket.
 - If the ticket has already blocked, its old checkout and branch are reused as
   they are when it's relabelled, without your dependency. Remove both first,
   `git worktree remove <worktree_dir>/issue-N` then `git branch -D
