@@ -23856,6 +23856,44 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + second])
         self.assertEqual(self.agents_started(), 2)
 
+    def test_a_diff_that_cannot_be_read_is_an_incomplete_patch_whatever_the_last_head_was(self):
+        runner = loop.Loop(self.work, self.cfg)  # one process: it remembers the last head's flag
+
+        def poll():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                runner.review(once=True)
+
+        self.statuses("pending")  # held for a check, so the first head isn't merged
+        first = self.push(7, "thing.txt")
+        self.list_prs(self.pr(7, first))
+        poll()
+        row = self.status()["reviews"]["7"]
+        self.assertEqual((row["sha"], row["state"]), (first, "posted"))
+        self.assertIs(row["patch_complete"], True)
+        empty = git(self.work, "hash-object", "-t", "tree", "-w", "/dev/null").stdout.strip()
+        root = git(self.work, "commit-tree", empty, "-m", "Unrelated root").stdout.strip()
+        git(self.work, "push", "-q", "origin", root + ":refs/heads/other")
+        second = self.push(7, "thing.txt", "y")
+        # No history in common with its new base, so there's no merge base to diff from.
+        self.list_prs(dict(self.pr(7, second), baseRefName="other"))
+        poll()
+        row = self.status()["reviews"]["7"]
+        self.assertEqual((row["sha"], row["state"]), (second, "failed"))
+        self.assertIn("could not diff against other", row["note"])
+        self.assertIs(row["patch_complete"], False)
+        self.assertEqual(self.merge_lines()[-1], self.cut_line(second))
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.agents_started(), 1)
+
+    def test_a_merged_row_that_does_not_say_is_not_logged_as_an_incomplete_patch(self):
+        self.graded()
+        self.assertEqual(self.status()["reviews"]["7"]["merge"]["state"], "merged")
+        said = self.merge_lines()
+        self.set_flag(None)
+        self.go()  # GitHub's list can still name it on the next poll
+        self.assertEqual(self.merge_lines(), said)
+        self.assertEqual(len(self.merges()), 1)
+
     def test_a_regrade_keeps_the_incomplete_patch_flag_as_it_was(self):
         for flag in (True, False, None):
             for gone in (False, True):  # gone: its comment was deleted, so the row gets no grade, on a path of its own

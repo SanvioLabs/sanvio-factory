@@ -14519,7 +14519,8 @@ class Loop:
     def merge_held(self, pr, settings):
         """merge_when_ready, holding the lock. First, whatever min_grade is, whether the review's row says its prompt
         held the whole patch: one that was cut, or a row from before rows said so, holds it until a person merges
-        it by hand or a new head or base is reviewed (#1048). Then, cheapest first: the grade the row records, the
+        it by hand or a new head or base is reviewed (#1048). One already merged is left alone, with nothing logged.
+        Then, cheapest first: the grade the row records, the
         head and base it was graded on against the list's, bases, a merge already tried on that head and base, then the
         commit's check runs and statuses, then the pull request read again just before the merge, for a fork, a
         draft, its author, its head and its base, then the paths it changes against held_globs(), read from
@@ -14544,6 +14545,9 @@ class Loop:
 
         # Before every other hold, so none hides it. No row is no review to call cut: it has no grade, below.
         if row and row.get("patch_complete") is not True:
+            done = row.get("merge")
+            if isinstance(done, dict) and (done.get("sha"), done.get("base"), done.get("state")) == (sha, base, "merged"):
+                return  # merged before rows said so, and GitHub's list still names it: there's nothing to hold
             return hold("its review did not see the whole patch")
         if pr.get("isDraft"):
             return hold("it's a draft")

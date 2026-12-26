@@ -50,7 +50,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **Controls:** AC-5
 
-Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), `CHANGELOG.md`
 
 **Do:** if a `review` loop is running, stop it and start it again. With `auto_merge` on, look for open pull requests it had already reviewed: they're held until a new head or base is reviewed, so read each one and merge it by hand. Do the same for any later one the log says is held for this reason, starting with the part of the diff past 60,000 characters.
 
