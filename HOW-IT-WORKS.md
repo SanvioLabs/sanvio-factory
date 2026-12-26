@@ -1059,6 +1059,33 @@ that command in `test_command`, which the script runs itself. That includes
 end-to-end tests: `npm test && npx playwright test` runs them every round, and
 makes each round slower.
 
+**What a cut diff leaves out.** A review prompt holds 60,000 characters of the
+diff: its last ones in a build's review, its first ones in `loop.py review`'s.
+When the diff is longer, a line in the prompt says it was cut and which end is
+there. Above the diff, both prompts list every changed file under
+`CHANGED FILES`, from git's own comparison of the same two commits. Each line
+has the file's status, both names of a rename, and how much of its patch text
+the prompt holds: `full`, `partial` or `absent`. Each path is written as a JSON
+string, so a newline in a file's name can't start a line of the prompt.
+
+The list proves which paths changed and how much of each patch the reviewer was
+given. It doesn't prove the reviewer read any of it, and it changes nothing
+about the verdict or a merge. `full` on a binary file means only git's notice
+that it differs. A caller's or a `sandbox_strict` project's diff leaves
+submodules out, so the list does too. To see whether a diff was cut, check its
+length on the branch: `git diff origin/<base>...HEAD | wc -m` over about
+60,000. Then read the patches the prompt didn't hold whole yourself before you
+merge, deletions above all: the reviewer can open a changed file in the
+checkout, but a deleted one isn't there.
+
+When git can't give the list, it doesn't match the diff, or it's over 20,000
+characters, the prompt says this instead, and the review still runs: `The
+changed-file inventory is unavailable: it could not be computed or did not fit.
+Do not assume the diff below is complete.` It never holds part of a list. Git
+settings that change how a patch starts, such as an external diff program or
+`color.ui=always`, cause it, and so does a changed line that reads as the start
+of another file's patch.
+
 **Whether the app starts.** Three keys have the script start the project's
 app and check that it answers:
 
@@ -1700,7 +1727,9 @@ It lists the open, non-draft pull requests that match `review_query` or carry
 new head commit it checks the pull request out detached, outside your clone, in
 `~/.sanvio-loop/`, and has a fresh `reader_agent` follow
 [`skills/review-pr/`](skills/review-pr/) for the change between the base and the
-head. The agent ends its report with a verdict line, `VERDICT: ready`,
+head. Its prompt lists every changed file, and holds only the first 60,000
+characters of a longer diff: *What a cut diff leaves out* above says what the
+list proves and what's left for you to read. The agent ends its report with a verdict line, `VERDICT: ready`,
 `VERDICT: ready with nits` or `VERDICT: changes needed`. The script, not the
 agent, posts the report: one comment per pull request, marked, edited in place
 on the next commit (only its own: a marked comment with another header, such as
