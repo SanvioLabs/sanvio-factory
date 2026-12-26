@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Report what a pull request changes in a project's npm dependencies and its GitHub Actions workflows.
+"""Report what a pull request changes in a project's npm dependencies, GitHub Actions workflows and local actions.
 
 It reads package.json, .npmrc and the lockfile npm would use (npm-shrinkwrap.json,
 or else package-lock.json) from a base tree and a head tree, as data, and the
 JSON osv-scanner wrote for each lockfile. It also reads the workflows in
-.github/workflows/, for the actions they use and the permissions they ask for. It
+.github/workflows/, for the actions they use and the permissions they ask for, and
+each action.yml or action.yaml in any folder, for the outside actions it uses. It
 writes the findings as JSON, and a short markdown summary for the pull request.
 It never installs, builds or runs anything from either tree, and always exits 0:
 it reports, and a person decides.
@@ -149,7 +150,11 @@ NPMRC_SCOPED = re.compile(r"^@[a-z0-9._~-]+:registry\Z", re.I)
 NPMRC_HOST = re.compile(r"^//[a-z0-9.-]+(?::[0-9]{1,5})?/(?:[a-z0-9._~/-]*/)?:"
                         r"(?:_authToken|_auth|_password|username|email|always-auth|certfile|keyfile)\Z", re.I)
 WORKFLOWS = ".github/workflows"
+ACTION_FILES = ("action.yml", "action.yaml")  # what GitHub reads for a local action
+NOT_SEARCHED = (".git", "node_modules")  # the folders no local action is looked for in
 WORKFLOW_BYTES = 1000000  # far past any real workflow, so a huge one can't stall the job
+# In an action's runs written on one line, what could be its steps: the word, an escape or an alias that can spell it.
+FLOW_STEPS = re.compile(r"steps|[\\*]", re.I)
 COMMIT_SHA = re.compile(r"^[0-9a-f]{40}\Z", re.I)
 DOCKER = "docker://"
 LEVELS = ("none", "read", "write")  # a permission's levels, each granting more than the one before
@@ -1851,11 +1856,11 @@ def compare_manifest_and_lock(base, head, findings):
                          key[0], lock_was.get(key, "none"), locked)
 
 
-# The workflows, as data. This file is copied alone and has no YAML library to call on, so it reads the part of YAML
-# that workflows are written in and refuses the rest: a file it can't follow is reported, never guessed at.
+# The workflows and the local actions, as data. This file is copied alone and has no YAML library to call on, so it reads
+# the part of YAML that they're written in and refuses the rest: a file it can't follow is reported, never guessed at.
 
 class UnreadWorkflow(Exception):
-    """Why a workflow file couldn't be read."""
+    """Why a workflow file or a local action couldn't be read."""
 
 
 class Flow(str):
@@ -2127,9 +2132,8 @@ def permissions_of(mapping, where):
     return granted
 
 
-def read_workflow(there):
-    """(the workflow's permissions, {job: its own permissions}, [what each uses: says]) for one of workflow_files'
-    values. Raises UnreadWorkflow when any of it can't be followed."""
+def yaml_file(there):
+    """The keys and values in one of workflow_files' or action_files' values."""
     kind, data = there
     if kind != "file":
         raise UnreadWorkflow(data if kind == "error" else "it's a symlink" if kind == "link" else "it isn't a file")
@@ -2144,7 +2148,34 @@ def read_workflow(there):
         raise UnreadWorkflow("it has a control character, or a line break only some tools read as one")
     tree = WorkflowYaml(text).parse()
     if not isinstance(tree, dict):
-        raise UnreadWorkflow("it isn't a workflow's keys and values")
+        raise UnreadWorkflow("it isn't keys and their values")
+    return tree
+
+
+def steps_of(mapping, where):
+    steps = child(mapping, "steps", where)
+    if steps is not None and not (isinstance(steps, list) and all(isinstance(step, dict) for step in steps)):
+        raise UnreadWorkflow(where + " has steps it can't read")
+    return steps or []
+
+
+def uses_in(holders, where):
+    """What each uses: says, in these steps or jobs."""
+    found = []
+    for holder in holders:
+        said = child(holder, "uses", where)
+        if said is None:
+            continue
+        if not isinstance(said, str) or isinstance(said, Flow) or not said.strip():
+            raise UnreadWorkflow(where + " has a uses: that isn't one value on its line")
+        found.append(said)
+    return found
+
+
+def read_workflow(there):
+    """(the workflow's permissions, {job: its own permissions}, [what each uses: says]) for one of workflow_files'
+    values. Raises UnreadWorkflow when any of it can't be followed."""
+    tree = yaml_file(there)
     jobs, granted, uses = child(tree, "jobs", "the workflow"), {}, []
     if not isinstance(jobs, dict):
         raise UnreadWorkflow("it has no jobs it can read")
@@ -2153,22 +2184,52 @@ def read_workflow(there):
         if not isinstance(job, dict):
             raise UnreadWorkflow(where + " isn't one it can read")
         granted[name] = permissions_of(job, where)
-        steps = child(job, "steps", where)
-        if steps is not None and not (isinstance(steps, list) and all(isinstance(step, dict) for step in steps)):
-            raise UnreadWorkflow(where + " has steps it can't read")
-        for holder in [job] + (steps or []):
-            said = child(holder, "uses", where)
-            if said is None:
-                continue
-            if not isinstance(said, str) or isinstance(said, Flow) or not said.strip():
-                raise UnreadWorkflow(where + " has a uses: that isn't one value on its line")
-            uses.append(said)
+        uses += uses_in([job] + steps_of(job, where), where)
     return permissions_of(tree, "the workflow"), granted, uses
+
+
+def read_action(there):
+    """The same for a local action's action.yml, which has no permissions and no jobs. One without steps, such as a
+    JavaScript or a Docker action, uses nothing."""
+    runs = child(yaml_file(there), "runs", "the action")
+    if isinstance(runs, Flow) and runs[0] == "{" and not FLOW_STEPS.search(runs):
+        runs = None  # written on one line, with nothing in it that could be steps
+    if runs is not None and not isinstance(runs, dict):
+        raise UnreadWorkflow("it has runs it can't read")
+    return None, {}, uses_in(steps_of(runs or {}, "the action"), "the action")
+
+
+def read_by_path(path, there):
+    """What read_workflow or read_action makes of it. In the workflows folder, a file named like an action can be
+    either, so its keys say which."""
+    folder, _slash, name = path.rpartition("/")
+    if folder != WORKFLOWS:
+        return read_action(there)
+    if name in ACTION_FILES:
+        keys = {key.casefold() for key in yaml_file(there)}
+        if {"runs", "jobs"} <= keys:
+            raise UnreadWorkflow("it has both runs and jobs, so it could be an action or a workflow")
+        if "runs" in keys:
+            return read_action(there)
+    return read_workflow(there)
+
+
+def what_is_at(path):
+    """("link", where it points), ("file", its bytes), ("error", why it couldn't be opened) or ("other", None)."""
+    if os.path.islink(path):
+        return "link", os.readlink(path)
+    if not os.path.isfile(path):
+        return "other", None
+    try:
+        with open(path, "rb") as handle:
+            return "file", handle.read()
+    except OSError as error:
+        return "error", type(error).__name__
 
 
 def workflow_files(root):
     """(link, files). `link` is where .github or .github/workflows points when either is a symlink, and None
-    otherwise. `files` has, by name, what each workflow file is and holds. No symlink is followed."""
+    otherwise. `files` has, by path from the root, what each workflow file is and holds. No symlink is followed."""
     folder = root
     for part in WORKFLOWS.split("/"):
         folder = os.path.join(folder, part)
@@ -2176,21 +2237,26 @@ def workflow_files(root):
             return (part, os.readlink(folder)), {}
         if not os.path.isdir(folder):
             return None, {}
-    files = {}
-    for name in sorted(os.listdir(folder)):
-        path = os.path.join(folder, name)
-        if not name.endswith((".yml", ".yaml")):
-            continue
-        if os.path.islink(path):
-            files[name] = ("link", os.readlink(path))
-        elif not os.path.isfile(path):
-            files[name] = ("other", None)
-        else:
-            try:
-                with open(path, "rb") as handle:
-                    files[name] = ("file", handle.read())
-            except OSError as error:
-                files[name] = ("error", type(error).__name__)
+    return None, {WORKFLOWS + "/" + name: what_is_at(os.path.join(folder, name))
+                  for name in sorted(os.listdir(folder)) if name.endswith((".yml", ".yaml"))}
+
+
+def action_files(root):
+    """(None, files), as workflow_files gives them, for each action.yml and action.yaml in any other folder. Only a
+    symlink with one of those names is listed: any other is passed over."""
+    files, workflows = {}, os.path.join(root, *WORKFLOWS.split("/"))
+
+    def stop(error):
+        if error.filename != workflows:  # workflow_files reports that one
+            raise error
+    for folder, folders, names in os.walk(root, onerror=stop):
+        inside = os.path.relpath(folder, root).replace(os.sep, "/")
+        # A symlink to a folder is listed among the folders.
+        for name in set(ACTION_FILES).intersection(names + folders):
+            path = os.path.join(folder, name)
+            if inside != WORKFLOWS and (os.path.islink(path) or not os.path.isdir(path)):
+                files[name if inside == "." else inside + "/" + name] = what_is_at(path)
+        folders[:] = [name for name in folders if name not in NOT_SEARCHED]
     return None, files
 
 
@@ -2250,8 +2316,8 @@ def compare_actions(path, was, now, owners, findings):
                 findings.add("ACTIONS-UNPINNED", name, "{} uses it at {}, which isn't a full 40-character commit SHA",
                              path, shown([ref]))
         if after and owner not in owners:
-            findings.add("ACTIONS-NEW-OWNER", name, "{} uses it, and no workflow this check could read on the base "
-                         "uses anything from {}", path, owner)
+            findings.add("ACTIONS-NEW-OWNER", name, "{} uses it, and no workflow or local action this check could "
+                         "read on the base uses anything from {}", path, owner)
 
 
 def more_granted(was, now):
@@ -2293,40 +2359,47 @@ def compare_permissions(path, was, now, findings):
 
 
 def compare_workflows(base_dir, head_dir, findings):
-    """The workflow files that differ, each on its own, so one that can't be read costs no other its findings. Returns
-    whether they're all the same."""
-    sides = []
-    for side, root in (("base", base_dir), ("head", head_dir)):
-        try:
-            sides.append(workflow_files(root))
-        except OSError as error:
-            findings.add("ACTIONS-UNREADABLE", WORKFLOWS, "{} couldn't be listed ({}), so no workflow was compared",
-                         side + "/" + WORKFLOWS, type(error).__name__)
-            return False
-    (link_was, was), (link_now, now) = sides
-    if link_was != link_now:
-        findings.add("ACTIONS-UNREADABLE", WORKFLOWS, "{} is a symlink or inside one, which is never followed, so no "
-                     "workflow was compared", ("head/" if link_now else "base/") + WORKFLOWS)
-        return False
-    # Two files that couldn't be opened might differ, so they count as changed.
-    changed = [name for name in sorted(set(was) | set(now))
-               if was.get(name) != now.get(name) or was[name][0] == "error"]
+    """The workflow files and the local actions that differ, each on its own, so one that can't be read costs no other
+    its findings. Returns whether they're all the same."""
+    base, head, changed, same = {}, {}, [], True
+    for listing, where, lost in ((workflow_files, WORKFLOWS, "no workflow was compared"),
+                                 (action_files, "**/" + ACTION_FILES[0], "no local action was compared")):
+        sides = []
+        for side, root in (("base", base_dir), ("head", head_dir)):
+            try:
+                sides.append(listing(root))
+            except Exception as error:  # folders nested past Python's limit, say
+                findings.add("ACTIONS-UNREADABLE", where, "{} couldn't be listed ({}), so " + lost, side + "/" + where,
+                             type(error).__name__)
+                sides.append((None, None))
+        (link_was, was), (link_now, now) = sides
+        base.update(was or {})  # for its owners, even when nothing here is compared
+        head.update(now or {})
+        if was is None or now is None:
+            same = False
+        elif link_was != link_now:
+            findings.add("ACTIONS-UNREADABLE", where, "{} is a symlink or inside one, which is never followed, so "
+                         + lost, ("head/" if link_now else "base/") + where)
+            same = False
+        else:
+            # Two files that couldn't be opened might differ, so they count as changed.
+            changed += [path for path in sorted(set(was) | set(now))
+                        if was.get(path) != now.get(path) or was[path][0] == "error"]
     if not changed:
-        return True
+        return same
 
-    def read(there):
-        """(what read_workflow makes of it, None), or (None, why it couldn't)."""
+    def read(path, there):
+        """(what read_by_path makes of it, None), or (None, why it couldn't)."""
         try:
-            return (read_workflow(there) if there else (None, {}, [])), None
+            return (read_by_path(path, there) if there else (None, {}, [])), None
         except UnreadWorkflow as error:
             return None, str(error)
         except Exception as error:  # nested past Python's limit, say
             return None, type(error).__name__
-    before = {name: read(there) for name, there in was.items()}
+    before = {path: read(path, there) for path, there in base.items()}
     owners = {action[3] for found, _why in before.values() if found for action in map(action_of, found[2]) if action}
-    for name in changed:
-        path = WORKFLOWS + "/" + name
-        old, new = before.get(name) or read(None), read(now.get(name))
+    for path in changed:
+        old, new = before.get(path) or read(path, None), read(path, head.get(path))
         for side, (found, why) in (("head", new), ("base", old)):
             if found is None:
                 findings.add("ACTIONS-UNREADABLE", path, "{} couldn't be read, so what changed in it wasn't compared: "
@@ -2334,7 +2407,7 @@ def compare_workflows(base_dir, head_dir, findings):
                 break
         else:
             compare_actions(path, old[0][2], new[0][2], owners, findings)
-            if name in now:  # a deleted workflow asks for nothing
+            if new[0][1]:  # only a workflow has jobs: an action and a deleted file ask for nothing
                 compare_permissions(path, old[0], new[0], findings)
     return False
 
@@ -2376,11 +2449,12 @@ def summary(findings):
     items = findings.ordered()
     if not items and not findings.same:
         return ("### npm dependency changes\n\n"
-                "The npm files or the workflows changed, and nothing in them is what this check looks for. "
-                "Read their diff.\n")
+                "The npm files, the workflows or the local actions changed, and nothing in them is what this check looks "
+                "for. Read their diff.\n")
     if not items:
         return ("### npm dependency changes\n\n"
-                "No change to the npm packages, their sources, the registry settings or the workflows.\n")
+                "No change to the npm packages, their sources, the registry settings, the workflows or the local "
+                "actions.\n")
     counts, rows, groups = {}, [], {}
     for item, template, values, reasons in items:
         label = item["rule"] + (" unknown" if item.get("status") == "unknown" else "")
@@ -2474,8 +2548,8 @@ def run(base_dir, head_dir, osv_base, osv_head, out, summary_path, npmrc_name=NP
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Report what a pull request changes in its npm dependencies and its "
-                                                 "workflows.")
+    parser = argparse.ArgumentParser(description="Report what a pull request changes in its npm dependencies, its "
+                                                 "workflows and its local actions.")
     parser.add_argument("--base", required=True, help="the base branch's checkout")
     parser.add_argument("--head", required=True, help="the pull request's checkout")
     parser.add_argument("--osv-base", required=True, help="osv-scanner's JSON output for the base lockfile")

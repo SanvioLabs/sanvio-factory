@@ -2430,13 +2430,22 @@ def workflow(*uses, **parts):
             + parts.get("steps", ""))
 
 
+def action(*uses, **parts):
+    """A composite action's action.yml, with a step for each `uses`, and `steps` text after them."""
+    return ("name: x\ndescription: what it does\nruns:\n  using: composite\n  steps:\n    - run: echo it's here\n"
+            "      shell: bash\n" + "".join("    - uses: " + one + "\n" for one in uses) + parts.get("steps", ""))
+
+
 class WorkflowCase(Case):
     def found(self, base, head):
         """The findings, as (rule, package, detail), between two sides: ci.yml's text, or {file name: text}."""
+        return self.found_at(*({".github/workflows/" + name: text for name, text in side.items()}
+                               if isinstance(side, dict) else {CI: side} for side in (base, head)))
+
+    def found_at(self, base, head):
+        """The same, between two sides that are {path from the root: text}."""
         self.setUp()
-        sides = [{".github/workflows/" + name: text for name, text in side.items()} if isinstance(side, dict)
-                 else {CI: side} for side in (base, head)]
-        report, self.summary = self.compare(*sides)
+        report, self.summary = self.compare(base, head)
         return [(f["rule"], f["package"], f["detail"]) for f in report["findings"]]
 
 
@@ -2487,8 +2496,8 @@ class WorkflowActions(WorkflowCase):
         head = workflow(CHECKOUT, "someone/tool@" + SHA)
         added = ("ACTIONS-ADDED", "someone/tool", "added at " + SHA + " in " + CI)
         self.assertEqual(self.found(workflow(CHECKOUT), head), [
-            ("ACTIONS-NEW-OWNER", "someone/tool", CI + " uses it, and no workflow this check could read on the base "
-             "uses anything from someone"), added])
+            ("ACTIONS-NEW-OWNER", "someone/tool", CI + " uses it, and no workflow or local action this check could read "
+             "on the base uses anything from someone"), added])
         # Another workflow on the base used that owner, in another case.
         other = {"other.yml": workflow("SomeOne/else@" + SHA)}
         self.assertEqual(self.found(dict(other, **{"ci.yml": workflow(CHECKOUT)}), dict(other, **{"ci.yml": head})), [added])
@@ -2774,6 +2783,188 @@ jobs:
         self.assertEqual(self.linked(CI, ("base", "head")), [])
 
 
+TOOL = "tools/build/action.yml"
+IN_WORKFLOWS = ".github/workflows/action.yml"
+NODE = "name: x\ndescription: y\nruns:\n  using: node20\n  main: dist/index.js\n"
+
+
+class LocalActions(WorkflowCase):
+    """An action.yml or action.yaml anywhere in the repo, and the outside actions its steps use."""
+
+    def test_an_action_added_removed_or_moved(self):
+        cache = "actions/cache@" + SHA
+        for path in (TOOL, "action.yaml", ".github/actions/x/action.yml", ".github/workflows/sub/action.yml"):
+            with self.subTest(path=path):
+                one, two = {path: action(CHECKOUT)}, {path: action(CHECKOUT, cache)}
+                self.assertEqual(self.found_at(one, two), [("ACTIONS-ADDED", "actions/cache", "added at " + SHA + " in " + path)])
+                self.assertEqual(self.found_at(two, one),
+                                 [("ACTIONS-REMOVED", "actions/cache", "removed from " + path + ", was at " + SHA)])
+                self.assertEqual(self.found_at(one, {path: action("actions/checkout@" + OTHER_SHA)}),
+                                 [("ACTIONS-MOVED", "actions/checkout", SHA + " to " + OTHER_SHA + " in " + path)])
+
+    def test_a_new_file_and_a_deleted_one(self):
+        one = {CI: workflow(CHECKOUT)}
+        both = dict(one, **{TOOL: action("actions/cache@" + SHA)})
+        self.assertEqual(self.found_at(one, both), [("ACTIONS-ADDED", "actions/cache", "added at " + SHA + " in " + TOOL)])
+        self.assertEqual(self.found_at(both, one),
+                         [("ACTIONS-REMOVED", "actions/cache", "removed from " + TOOL + ", was at " + SHA)])
+
+    def test_a_reference_that_isnt_a_full_commit_sha(self):
+        self.assertEqual(self.found_at({TOOL: action(CHECKOUT)}, {TOOL: action("actions/checkout@v4")}), [
+            ("ACTIONS-UNPINNED", "actions/checkout", TOOL + " uses it at v4, which isn't a full 40-character commit SHA"),
+            ("ACTIONS-MOVED", "actions/checkout", SHA + " to v4 in " + TOOL)])
+
+    def test_an_owner_counts_wherever_the_base_used_it(self):
+        new, step = "someone/tool@" + SHA, "someone/else@" + SHA
+        for path, text in ((TOOL, action), (CI, workflow)):
+            with self.subTest(path=path):
+                base, head = {path: text(CHECKOUT)}, {path: text(CHECKOUT, new)}
+                added = ("ACTIONS-ADDED", "someone/tool", "added at " + SHA + " in " + path)
+                self.assertEqual(self.found_at(base, head), [
+                    ("ACTIONS-NEW-OWNER", "someone/tool", path + " uses it, and no workflow or local action this check "
+                     "could read on the base uses anything from someone"), added])
+                for other in ({"other/action.yml": action(step)}, {".github/workflows/other.yml": workflow(step)}):
+                    self.assertEqual(self.found_at(dict(base, **other), dict(head, **other)), [added])
+
+    def test_an_action_in_the_workflows_folder_is_told_by_its_keys(self):
+        base = {CI: workflow(CHECKOUT)}
+        self.assertEqual(self.found_at(base, dict(base, **{IN_WORKFLOWS: action("actions/cache@" + SHA)})),
+                         [("ACTIONS-ADDED", "actions/cache", "added at " + SHA + " in " + IN_WORKFLOWS)])
+        self.assertEqual(self.found_at(base, dict(base, **{IN_WORKFLOWS: NODE})), [])
+        # A workflow can have that name too, and its permissions still count.
+        self.assertEqual([rule for rule, _p, _d in self.found_at(
+            {IN_WORKFLOWS: workflow(CHECKOUT)}, {IN_WORKFLOWS: workflow(CHECKOUT, "actions/cache@v4", top=WRITE)})],
+            ["ACTIONS-PERMISSIONS", "ACTIONS-UNPINNED", "ACTIONS-ADDED"])
+        for text in (workflow(CHECKOUT) + "runs:\n  using: composite\n", workflow(CHECKOUT) + "Runs:\n  using: composite\n",
+                     action(CHECKOUT) + "JOBS:\n  x: y\n"):
+            found = self.found_at({IN_WORKFLOWS: workflow(CHECKOUT)}, {IN_WORKFLOWS: text})
+            self.assertEqual([one[:2] for one in found], [("ACTIONS-UNREADABLE", IN_WORKFLOWS)])
+            self.assertIn("both runs and jobs", found[0][2])
+
+    def test_a_workflow_that_becomes_an_action_and_the_reverse(self):
+        asks, uses = {IN_WORKFLOWS: workflow(CHECKOUT, top=WRITE)}, {IN_WORKFLOWS: action(CHECKOUT)}
+        self.assertEqual(self.found_at(asks, uses), [])  # an action has no permissions block to have lost
+        self.assertEqual(self.found_at(uses, asks), [(
+            "ACTIONS-PERMISSIONS", IN_WORKFLOWS,
+            "the workflow now asks for contents: write, and had no permissions block on the base")])
+
+    def test_what_isnt_reported(self):
+        old, bad = action("actions/checkout@v4"), {"bad/action.yml": "runs: &a\n  using: composite\n"}
+        docker = NODE.replace("node20", "docker").replace("main: dist/index.js", "image: docker://alpine:3.19")
+        for name, base, head in (
+                ("a JavaScript action", {}, {TOOL: NODE}),
+                ("a Docker action", {TOOL: NODE}, {TOOL: docker}),
+                ("runs on one line", {TOOL: NODE}, {TOOL: "name: x\nruns: {using: node20, main: index.js}\n"}),
+                ("a file with no runs", {}, {TOOL: "name: x\n"}),
+                ("steps that only run commands", {}, {TOOL: action()}),
+                ("a local action", {TOOL: old}, {TOOL: action("actions/checkout@v4", "./tools/other")}),
+                ("an unpinned reference in a file edited elsewhere", {TOOL: old}, {TOOL: old.replace("echo", "printf")}),
+                ("another file name", {}, {"tools/myaction.yml": action("a/b@v1"), "tools/action.yml.txt": action("a/b@v1")}),
+                ("git's own folder", {}, {"x/.git/action.yml": action("a/b@v1")}),
+                ("installed packages", {}, {"x/node_modules/y/action.yml": action("a/b@v1")})):
+            with self.subTest(name=name):  # beside one nobody changed, that can't be read
+                self.assertEqual(self.found_at(dict(base, **bad), dict(head, **bad)), [])
+
+    def test_the_summary_says_whether_a_local_action_changed(self):
+        self.found_at({TOOL: NODE}, {TOOL: NODE + "# edited\n"})
+        self.assertNotIn("No change", self.summary)
+        self.assertIn("local actions", self.summary)
+        self.found_at({TOOL: NODE}, {TOOL: NODE})
+        self.assertIn("No change", self.summary)
+
+    def test_what_the_reader_cant_follow_is_reported(self):
+        steps = "runs:\n  using: composite\n  steps: "
+        for name, text in (
+                ("an anchor", action("&a a/b@v1")), ("not UTF-8", action().encode("utf-8") + b"# \xff\n"),
+                ("steps in brackets", steps + "[{uses: a/b@v1}]\n"), ("steps with nothing in them", steps + "\n"),
+                ("steps that aren't a list", steps + "\n    uses: a/b@v1\n"),
+                ("a step in brackets", action(steps="    - {uses: a/b@v1}\n")),
+                ("a uses in another case", action(steps="    - Uses: a/b@v1\n")),
+                ("steps in another case", action().replace("steps", "Steps")),
+                ("runs in another case", action().replace("runs", "Runs")),
+                ("runs as a list", "runs:\n  - uses: a/b@v1\n"), ("runs as text", "runs: composite\n"),
+                ("runs in square brackets", "runs: [a]\n"), ("an empty file", ""),
+                ("one line with steps", "runs: {using: composite, steps: [{uses: a/b@v1}]}\n"),
+                ("one line with steps in another case", "runs: {using: composite, STEPS: [{uses: a/b@v1}]}\n"),
+                ("one line with an escape", 'runs: {using: composite, "st\\u0065ps": [{uses: a/b@v1}]}\n'),
+                ("one line with an alias", "x: [&k steps]\nruns: {using: composite, *k : [{uses: a/b@v1}]}\n")):
+            with self.subTest(name=name):
+                # Another changed action still gets its findings.
+                found = self.found_at({TOOL: action(CHECKOUT), "action.yml": action(CHECKOUT)},
+                                      {TOOL: text, "action.yml": action("actions/checkout@" + OTHER_SHA)})
+                self.assertEqual([one[:2] for one in found],
+                                 [("ACTIONS-UNREADABLE", TOOL), ("ACTIONS-MOVED", "actions/checkout")])
+                self.assertTrue(found[0][2].startswith("head/" + TOOL + " couldn't be read, so what changed in it wasn't "
+                                                       "compared: "), found)
+
+    def linked(self, place, target, base, head, sides=("head",)):
+        """The findings between two sides, with a symlink at `place` in each of `sides`: to a folder outside both that
+        has an action.yml, or to that file."""
+        self.setUp()
+        outside = self.dir / "outside"
+        outside.mkdir()
+        (outside / "action.yml").write_text(action("from-outside/tool@v1"))
+        for side, files in (("base", base), ("head", head)):
+            self.write_side(side, files, None)
+            if side in sides:
+                link = self.dir / side / place
+                link.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.symlink(str(outside / target), str(link), target_is_directory=not target)
+                except (OSError, NotImplementedError):
+                    self.skipTest("this system can't make a symlink")
+        result, report, summary = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("from-outside", json.dumps(report) + summary)
+        return [(f["rule"], f["package"], f["detail"]) for f in report["findings"]]
+
+    def test_a_symlink_is_never_followed(self):
+        for target in ("action.yml", ""):  # to a file, and to a folder
+            with self.subTest(target=target):
+                self.assertEqual(self.linked(TOOL, target, {TOOL: action(CHECKOUT)}, {}), [(
+                    "ACTIONS-UNREADABLE", TOOL,
+                    "head/" + TOOL + " couldn't be read, so what changed in it wasn't compared: it's a symlink")])
+                self.assertEqual(self.linked(TOOL, target, {}, {}, ("base", "head")), [])
+        self.assertEqual(self.linked("vendored", "", {}, {}), [])
+
+    def test_a_symlinked_workflows_folder_doesnt_stop_the_actions(self):
+        used, new = "someone/else@" + SHA, "someone/tool@" + SHA
+        found = self.linked(".github/workflows", "", {CI: workflow(used), TOOL: action(CHECKOUT)},
+                            {TOOL: action(CHECKOUT, new)})
+        # The base's workflows were read, so their owner isn't a new one.
+        self.assertEqual([one[:2] for one in found],
+                         [("ACTIONS-UNREADABLE", ".github/workflows"), ("ACTIONS-ADDED", "someone/tool")])
+
+    def unlisted(self, folder):
+        """The findings when this folder of the head can't be listed, by either of the calls that list one."""
+        def refusing(real):
+            def listing(path="."):
+                if str(path) == str(self.dir / "head" / folder):
+                    raise PermissionError(13, "refused", str(path))
+                return real(path)
+            return listing
+        with mock.patch.object(os, "listdir", refusing(os.listdir)), \
+                mock.patch.object(os, "scandir", refusing(os.scandir)):
+            return self.found_at({CI: workflow(CHECKOUT), TOOL: action(CHECKOUT)},
+                                 {CI: workflow("actions/checkout@" + OTHER_SHA), TOOL: action("actions/checkout@" + OTHER_SHA)})
+
+    def test_a_folder_that_cant_be_listed_costs_only_its_own_kind(self):
+        moved = "{} to {} in ".format(SHA, OTHER_SHA)
+        self.assertEqual(self.unlisted(".github/workflows"), [
+            ("ACTIONS-UNREADABLE", ".github/workflows",
+             "head/.github/workflows couldn't be listed (PermissionError), so no workflow was compared"),
+            ("ACTIONS-MOVED", "actions/checkout", moved + TOOL)])
+        no_action = "head/**/action.yml couldn't be listed ({}), so no local action was compared"
+        self.assertEqual(self.unlisted("tools"), [
+            ("ACTIONS-UNREADABLE", "**/action.yml", no_action.format("PermissionError")),
+            ("ACTIONS-MOVED", "actions/checkout", moved + CI)])
+        # Older Pythons walk folders by recursion, so ones nested deep enough stop the walk another way.
+        with mock.patch.object(os, "walk", side_effect=RecursionError):
+            found = self.found(workflow(CHECKOUT), workflow("actions/checkout@" + OTHER_SHA))
+        self.assertIn(("ACTIONS-UNREADABLE", "**/action.yml", no_action.format("RecursionError")), found)
+        self.assertIn(("ACTIONS-MOVED", "actions/checkout", moved + CI), found)
+
+
 class RunsNothingAndUnpacksNothing(unittest.TestCase):
     def test_the_script_imports_no_process_module_and_only_urllib_for_the_network(self):
         tree_ = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
@@ -2850,7 +3041,8 @@ class Workflow(unittest.TestCase):
         # A commit hook's GIT_DIR would point these commands at the repo being committed to.
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        files = {"package.json": "{}\n", "README.md": "one\n", ".github/workflows/ci.yml": "one\n"}
+        files = {"package.json": "{}\n", "README.md": "one\n", ".github/workflows/ci.yml": "one\n",
+                 "tools/action.yml": "one\n"}
         with tempfile.TemporaryDirectory() as tmp:
             base, head, out = Path(tmp) / "base", Path(tmp) / "head", Path(tmp) / "output"
 
@@ -2869,6 +3061,7 @@ class Workflow(unittest.TestCase):
                 if text is None:
                     (head / name).unlink()
                 else:
+                    (head / name).parent.mkdir(parents=True, exist_ok=True)
                     (head / name).write_text(text)
             commit()
             subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=dict(env, GITHUB_OUTPUT=str(out)), check=True,
@@ -2881,6 +3074,14 @@ class Workflow(unittest.TestCase):
         for edits, said in (({".github/workflows/ci.yml": "two\n"}, "true"), ({".github/workflows/new.yml": "new\n"}, "true"),
                             ({".github/workflows/ci.yml": None}, "true"), ({"package.json": "{ }\n"}, "true"),
                             ({"README.md": "two\n"}, "false")):
+            with self.subTest(edits=edits):
+                self.assertEqual(self.changed(edits), "changed=" + said + "\n")
+
+    @unittest.skipUnless(os.name == "posix" and all(map(shutil.which, ("git", "bash", "cmp"))), "needs git, bash and cmp")
+    def test_a_local_action_change_alone_runs_the_script(self):
+        for edits, said in (({"tools/action.yml": "two\n"}, "true"), ({"tools/action.yml": None}, "true"),
+                            ({"action.yml": "new\n"}, "true"), ({"a/b/action.yaml": "new\n"}, "true"),
+                            ({"tools/myaction.yml": "new\n"}, "false")):
             with self.subTest(edits=edits):
                 self.assertEqual(self.changed(edits), "changed=" + said + "\n")
 
