@@ -1045,6 +1045,18 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(self.names(), ["terms"])
         self.assertEqual(self.due("07:15"), (0, [], []))
 
+    def test_during_hooks_run_beside_the_agent_due_starts(self):
+        self.add("terms", {"inbox": "*.pdf"}, hooks=[
+            {"at": "during:" + around, "every": 60, "run": '"{}" -c "open(r\'{}\', \'a\').write(\'x\')"'.format(
+                sys.executable, self.root / around)} for around in ("request", "invoke")])
+        self.drop("terms", "a.pdf")
+        self.fake("import time, os\nend = time.time() + 20\nwhile time.time() < end and not all("
+                               "os.path.exists(p) for p in {!r}): time.sleep(0.05)\n".format(
+                                   [str(self.root / around) for around in ("request", "invoke")]))
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertTrue((self.root / "request").exists() and (self.root / "invoke").exists())
+
     def test_due_never_runs_one_firing_twice_when_its_record_is_lost(self):
         """As when the machine stops after the run and before the firing is recorded."""
         self.add("terms", {"schedule": "daily 07:00"})
@@ -1362,6 +1374,7 @@ class ThroughTheGateway(CopiedScripts):
 
     SCRIPTS = CopiedScripts.SCRIPTS + ("gateway.py", "hooks.py")
     MODES = ["chat", "loop", "schedule"]
+    after_link = None  # what linked() does to the main folder once the checkout is there
     PARENT = "intake-20261225T090000000000"
 
     def invoke(self, name, mode="chat", *extra):
@@ -1437,6 +1450,8 @@ class ThroughTheGateway(CopiedScripts):
                      ["worktree", "add", "-q", "-b", "loop/issue-1", str(self.root / "linked")]):
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test"] + args,
                            cwd=str(self.root), check=True, capture_output=True)
+        if self.after_link:
+            self.after_link()
         path = self.root / "linked" / "workflows" / "terms" / "workflow.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
         manifest["hooks"] = branch_hooks
@@ -1459,6 +1474,38 @@ class ThroughTheGateway(CopiedScripts):
         done = self.linked(hooks, hooks)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertEqual(len(self.seen()), 1)
+
+    def test_a_run_is_refused_when_the_main_folders_copy_cant_be_read(self):
+        self.addCleanup(setattr, self, "after_link", None)
+        self.after_link = lambda: (self.dir / "terms" / "workflow.json").write_text("<<<<<<< HEAD", encoding="utf-8")
+        done = self.linked([self.hook("pre:request", 3, on_fail="block")], [])
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertRegex(done.stderr, r"\Athe main folder's copy of terms: .*can't be read.*\n\Z")
+
+    def test_a_linked_checkout_with_an_older_gateway_is_refused(self):
+        path = self.root / "scripts" / "gateway.py"
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("\nMAIN = ", text)
+        path.write_text(text.replace("\nMAIN = ", "\nELSEWHERE = ").replace("MAIN or ROOT", "ROOT").replace(
+            "if MAIN is None", "if False"), encoding="utf-8")
+        done = self.linked(None, [self.hook("pre:request")])
+        self.assertEqual((done.returncode, done.stdout, len(done.stderr.splitlines())), (1, "", 1), done.stderr)
+        self.assertIn("newer scripts/gateway.py", done.stderr)
+        self.assertEqual(self.seen(), [])
+
+    def test_invoke_and_due_take_only_the_factorys_own_workflows(self):
+        """Only its manifests are reviewed, and a manifest's hooks are commands (SEC-001)."""
+        self.add("terms", {"inbox": "*.pdf"})
+        planted = self.dir / "terms" / "out" / "planted"
+        planted.mkdir(parents=True)
+        manifest = json.loads((self.dir / "terms" / "workflow.json").read_text(encoding="utf-8"))
+        manifest.update(name="planted", hooks=[self.hook("pre:request")])
+        (planted / "workflow.json").write_text(json.dumps(manifest), encoding="utf-8")
+        where = str(planted.parent)
+        self.refused(self.script("invoke", "planted", "--as", "chat", "--dir", where), "own workflows/ folder")
+        self.refused(self.script("due", "--dir", where), "own workflows/ folder")
+        self.assertEqual((self.seen(), self.calls.exists()), ([], False))
+        self.assertEqual(self.script("due", "--dry-run", "--dir", where).returncode, 0)
 
     def test_hooks_only_a_linked_checkout_has_dont_run(self):
         done = self.linked(None, [self.hook("pre:request")])

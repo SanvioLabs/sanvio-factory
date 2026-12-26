@@ -78,7 +78,8 @@ request that's open or finished, another open run, or a `pre:` hook that blocks.
 call-log line, which `workflow_runs.py record --run <id>` needs. The hooks are
 loop.json's for `workflows` or `workflows/<name>`, then the manifest's own
 `hooks` list. In a linked checkout, as the loop's are, both come from the main
-folder's copies. `at` and `finish` print nothing when they work. A refusal is one
+folder's copies. `invoke` and `due` start runs only from the factory's own
+workflows/ folder. `at` and `finish` print nothing when they work. A refusal is one
 line on stderr and exit 1, and an error one line and exit 2, each after a WARN
 line for every hook that failed. Without scripts/gateway.py beside this file,
 these three say so and exit 1, `due` refuses each run with that reason, and the
@@ -668,10 +669,14 @@ def fire(folder, manifest, label, when, agent, timeout, records):
         return None, False, False
     line, worked = None, True
     try:
-        line = "started {}: {}: {}".format(name, label, run_agent(
-            [os.path.abspath(program)] + agent[1:], name, run, timeout, records))
+        with gateway.during(run):  # its during: hooks, beside the agent
+            line = "started {}: {}: {}".format(name, label, run_agent(
+                [os.path.abspath(program)] + agent[1:], name, run, timeout, records))
     except OSError as err:
         cant_start(err)
+        worked = False
+    except Exception as err:  # from the hooks beside the agent
+        say(gateway_error("during", run, err), sys.stderr)
         worked = False
     try:
         gateway.finish(run, "failed")  # or it would hold the workflow until its timeout
@@ -742,11 +747,21 @@ def own_hooks(folder, manifest):
     """The workflow's own hooks. In a checkout linked to another folder, as the loop's are, they're the ones in that
     main folder's copy of the workflow, with a WARN line when this checkout's differ."""
     import gateway
-    here, main = manifest.get("hooks"), getattr(gateway, "MAIN", ROOT)  # an older gateway.py has no MAIN
+    here = manifest.get("hooks")
+    if not hasattr(gateway, "MAIN"):
+        if (ROOT / ".git").is_file():
+            raise gateway.Refused("a linked checkout needs the skeleton's newer scripts/gateway.py, which finds the "
+                                  "main folder's hooks")
+        return here
+    main = gateway.MAIN
     if main is None or main == ROOT or ROOT not in folder.parents:
         return here  # with no main folder to be found, the gateway refuses the run itself
-    reviewed, _ = sibling(main / folder.relative_to(ROOT).parent, folder.name)
-    hooks = (reviewed or {}).get("hooks")
+    where, reviewed = main / folder.relative_to(ROOT).parent, {}
+    if (where / folder.name / "workflow.json").exists():  # one that's new on this branch has no reviewed hooks
+        reviewed, problem = sibling(where, folder.name)
+        if problem:
+            raise gateway.Refused("the main folder's copy of {}: {}".format(folder.name, problem))
+    hooks = reviewed.get("hooks")
     if hooks != here:
         say("WARN {}: its hooks differ from the main folder's, so the main folder's are used".format(folder.name),
             sys.stderr)
@@ -763,6 +778,14 @@ def gateway_error(command, subject, err):
     return "the gateway failed at {} for {}: {}".format(command, subject, type(err).__name__)
 
 
+def not_ours(where):
+    """Why a run can't start from the folder of workflows where, or None when it's the factory's own. Its manifests
+    are the ones a person reviewed, and a manifest's hooks are commands."""
+    if where != (ROOT / "workflows").resolve():
+        return "a run starts only from the factory's own workflows/ folder, not {}".format(where)
+    return None
+
+
 def through_gateway(args):
     """Run `invoke`, `at` or `finish` through scripts/gateway.py, and return the exit code: 1 when it's refused, 2
     on an error."""
@@ -774,6 +797,8 @@ def through_gateway(args):
     try:
         if args.command == "invoke":
             where = Path(args.dir).resolve()
+            if not_ours(where):
+                raise gateway.Refused(not_ours(where))
             manifest, problem = sibling(where, args.name)
             if problem:
                 raise gateway.Refused(problem)
@@ -809,15 +834,15 @@ def main(argv):
     chaining.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
     starting = commands.add_parser("due", help="start every run a workflow's triggers make due, from cron or launchd")
     starting.add_argument("--dir", default=str(ROOT / "workflows"),
-                          help="the folder of workflows; the agent it starts always looks in workflows/, so use "
-                               "another folder only with --dry-run")
+                          help="the folder of workflows; another one than the factory's own only with --dry-run")
     starting.add_argument("--dry-run", action="store_true", help="print what would start, and start and record nothing")
     opening = commands.add_parser("invoke", help="open a run through the gateway and print its id, or refuse")
     opening.add_argument("name")
     opening.add_argument("--as", dest="mode", choices=MODES, required=True, help="how it was started")
     opening.add_argument("--request", help="what asked for it, taken once; a loop or schedule run needs one")
     opening.add_argument("--parent", help="the run that handed this one its input")
-    opening.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows")
+    opening.add_argument("--dir", default=str(ROOT / "workflows"), help="the folder of workflows, which has to be "
+                                                                        "the factory's own")
     stepping = commands.add_parser("at", help="run the hooks before or after one of an open run's steps")
     stepping.add_argument("run")
     stepping.add_argument("point", help="pre: or post: one of " + ", ".join(STEPS))
@@ -829,6 +854,9 @@ def main(argv):
         return through_gateway(args)
     where = Path(args.dir).resolve()
     if args.command == "due":
+        if not args.dry_run and not_ours(where):
+            say(not_ours(where), sys.stderr)
+            return 1
         return due(where, TRIGGER_STATE, [os.environ.get("SANVIO_WORKFLOW_AGENT", "claude")], datetime.now,
                    dry_run=args.dry_run)
     if args.command == "list":

@@ -67,7 +67,9 @@ def main_folder(root):
         common = (own / shared.read_text(encoding="utf-8").strip()).resolve()
     except (OSError, ValueError):
         return None
-    return common.parent if common.name == ".git" else root  # a bare repo's checkouts have no main folder
+    # A bare repo has no main folder, and a git folder kept elsewhere doesn't say where its main folder is.
+    main = common.parent
+    return main if common.name == ".git" and (main / "scripts" / "gateway.py").is_file() else None
 
 
 MAIN = main_folder(ROOT)  # where the hooks come from and run
@@ -232,7 +234,7 @@ def points(steps):
 def factory_hooks(caller, job):
     """loop.json's hooks entries for this caller or this job, each with its place in the list, or a reason."""
     if MAIN is None:
-        return None, "this checkout's main folder can't be found"
+        return None, "this checkout's main folder can't be found, so its hooks can't be read"
     try:
         hooks = json.loads(CONFIG.read_text(encoding="utf-8")).get("hooks") if CONFIG.exists() else None
     except (OSError, ValueError, AttributeError):
@@ -281,8 +283,15 @@ def event(entry, at, outcome=None, fields=None):
         "fields": fields or {}, "folder": entry.get("folder")})
 
 
+class Runner(hook_runner.Runner):
+    """hooks.py's, whose warning leaves the command out: a caller may show it where other people read (SEC-005)."""
+
+    def failed(self, hook, code, subject):
+        return super().failed(dict(hook, run="see its entry in the hooks list"), code, subject)
+
+
 def runner(entry):
-    return hook_runner.Runner(
+    return Runner(
         entry.get("hooks"), MAIN or ROOT, lambda at, subject, **told: event(subject, at, **told),
         lambda subject: CALLS / (subject["job"] + ".hooks.log"),
         lambda text, subject: print("WARN " + text, file=sys.stderr))
@@ -333,7 +342,7 @@ def invoke(caller, job, door, request=None, parent=None, policy=None, timeout=TI
             why = run_hooks(entry, point)
             if why:
                 with locked(job):
-                    refuse(read_state(job), entry, now, step, why)
+                    refuse(read_state(job), entry, now, step, "{} stopped: {}".format(run, why))
         with locked(job):
             state = read_state(job)
             step = "dedupe"

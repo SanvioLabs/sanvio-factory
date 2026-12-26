@@ -1,5 +1,6 @@
 """scripts/gateway.py: one way in and one way out for a caller's jobs (SPEC-007)."""
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -358,6 +359,22 @@ class Hooks(Gate):
         self.assertIn("post:draft", "".join(c.args[0] for c in err.write.call_args_list))
         self.assertIn(run, self.state()["open"])
 
+    def test_a_refusal_and_its_warning_name_the_point_and_the_run_and_never_the_command(self):
+        """SEC-005: a caller may show both where other people read."""
+        for number, (at, extra) in enumerate((("pre:handoff", {"parent": "a-1"}), ("pre:request", {}),
+                                              ("pre:invoke", {}))):
+            with self.subTest(at=at):
+                self.factory = []
+                self.add(dict(self.hook(at, "sys.exit(1)", on_fail="block"), **{"for": "workflows"}))
+                self.now += timedelta(seconds=1)
+                run = "report-" + self.now.strftime("%Y%m%dT%H%M%S%f")
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as said, \
+                        self.assertRaises(gateway.Refused) as caught:
+                    self.call(**extra)
+                self.assertEqual(str(caught.exception), "{} stopped: the {} hook failed (exit 1)".format(run, at))
+                self.assertIn("WARN the {} hook failed (exit 1)".format(at), said.getvalue())
+                self.assertNotIn(sys.executable, said.getvalue())
+
     def test_bad_entries_are_refused_by_their_place_and_recorded(self):
         good = {"at": "pre:draft", "run": "true", "for": "workflows"}
         for bad, where in ((dict(good, at="during:draft"), "hooks entry 2"),
@@ -461,11 +478,35 @@ class LinkedCheckout(unittest.TestCase):
         self.assertEqual(self.invoke(self.main).returncode, 0)
         self.assertEqual(self.ran(), ["main"])
 
+    def refused(self, checkout):
+        done = self.invoke(checkout)
+        self.assertEqual((done.returncode, done.stderr), (1, "this checkout's main folder can't be found, so its "
+                                                             "hooks can't be read\n"))
+        self.assertEqual(self.ran(), [])
+
     def test_a_checkout_whose_main_folder_cant_be_found_is_refused(self):
         (self.linked / ".git").write_text("not a link\n")
-        done = self.invoke(self.linked)
-        self.assertEqual((done.returncode, done.stderr), (1, "this checkout's main folder can't be found\n"))
-        self.assertEqual(self.ran(), [])
+        self.refused(self.linked)
+
+    def test_a_checkout_of_a_bare_repo_has_no_main_folder_so_its_refused(self):
+        for bare in (".git", "factory.git"):  # the first looks like a main folder's, and its parent isn't one
+            with self.subTest(bare=bare):
+                home = self.main.parent / ("home-" + bare)
+                self.git("clone", "-q", "--bare", str(self.main), str(home / bare))
+                self.git("-C", str(home / bare), "worktree", "add", "-q", "--detach", str(home / "work"))
+                (home / "work" / "loop.json").write_text((self.main / "loop.json").read_text())
+                self.refused(home / "work")
+
+    def test_a_checkout_of_a_repo_whose_git_folder_is_elsewhere_is_refused_and_its_main_folder_isnt(self):
+        other = self.main.parent / "other"
+        (self.main.parent / "kept").mkdir()
+        self.git("clone", "-q", "--separate-git-dir", str(self.main.parent / "kept" / ".git"), str(self.main),
+                 str(other))
+        self.git("-C", str(other), "worktree", "add", "-q", "--detach", str(self.main.parent / "beside"))
+        self.refused(self.main.parent / "beside")
+        (other / "loop.json").write_text((self.main / "loop.json").read_text())
+        self.assertEqual(self.invoke(other).returncode, 0)
+        self.assertEqual(self.ran(), ["main"])
 
 
 class Command(unittest.TestCase):

@@ -44,13 +44,13 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-12-26: A loop run of a workflow uses the main folder's hooks
 
-A run in a checkout linked with `git worktree`, as the loop's are, now gets the hooks in the main folder's `loop.json` and in its copy of the workflow, and they run from the main folder. When the checkout's own copy lists different ones, a `WARN` line says so. [`scripts/gateway.py`](scripts/gateway.py) is again the skeleton's current file. That also brings two fixes: `SANVIO_KEEP_DAYS` at 0 or below no longer lets a request run twice, and a run closed as abandoned while its hooks were still running stays closed.
+A run in a checkout linked with `git worktree`, as the loop's are, now gets the hooks in the main folder's `loop.json` and in its copy of the workflow, and they run from the main folder. When the checkout's own copy lists different ones, a `WARN` line says so. A checkout whose main folder can't be found, such as one of a bare repo, is refused. `invoke` and `due` now start runs only from the factory's own `workflows/` folder, whatever `--dir` says, though `due --dry-run` still takes any. `due` also runs a workflow's `during:` hooks beside the agent it starts, which it skipped before, and a hook's warning no longer shows its command. [`scripts/gateway.py`](scripts/gateway.py) is again the skeleton's current file. That also brings two fixes: `SANVIO_KEEP_DAYS` at 0 or below no longer lets a request run twice, and a run closed as abandoned while its hooks were still running stays closed.
 
 **Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-23: The gateway, shared with the skeleton
 
 Files: [`scripts/gateway.py`](scripts/gateway.py), [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_gateway.py`](tests/test_gateway.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
 
-**Do:** nothing.
+**Do:** nothing, unless you run `invoke` or `due` with a `--dir` of your own: move those workflows into `workflows/`.
 
 ## 2026-12-26: Every workflow run goes through the gateway
 
