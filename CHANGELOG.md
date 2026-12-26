@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: An edit a reader stages is thrown away too
+
+The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
 ## 2026-12-25: A fresh issue's first build gets no old feedback
 
 When an issue started again from a clean branch, its first build still got the `review.md`, `test-output.txt` and `evaluation.md` an earlier run left in `.loop/issue-N/`, under "An earlier round failed. Fix exactly what it says.", so it could fix things that no longer applied. Now, with no open pull request and nothing ahead of the base, the first build gets none of them, and nor does the build after a bug's diagnosis was discarded. The files stay on disk until a round replaces them. A blocked issue put back on a branch that still has its commits gets them as before, and so does an open pull request's round.
@@ -53,6 +61,14 @@ When an issue started again from a clean branch, its first build still got the `
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
 
 **Do:** if a loop is running, stop it and start it again.
+
+## 2026-12-25: A power cut can't leave a loop unable to start
+
+A loop writes its process number to `.loop/lock`, and a second loop in the same folder refuses to start while that number is running. A power cut left the file behind, and after the restart the number could belong to another program, so the loop took itself for already running and quit within a second. On a machine that runs several loops, one often got another's old number. Now the operating system also holds the lock, on `.loop/lock.guard`, and lets it go when the loop ends for any reason. `run-one` and the usage heartbeat look at it the same way. A loop from before this change is still respected.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop_windows.py`](tests/test_loop_windows.py)
+
+**Do:** stop the loop and start it again. If a loop from before this quits at once after a power cut, make sure no loop is running in that folder, delete its `lock` file and start it.
 
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
