@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: Auto-merge holds a pull request whose review didn't see the whole patch
+
+`loop.py review` gives its reviewer the first 60,000 characters of a pull request's diff. A longer one was still graded, and with `auto_merge` on it could merge with the rest unread. Now each review's row in `.loop/status.json` records `patch_complete`, and `auto_merge` merges only a row where it's true. Any other is held before every other check, whatever `min_grade` is, and the log says `its review did not see the whole patch`. The review and its grade are still posted. A review from before this change has no `patch_complete`, so it's held too.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-12-21: The loop answers outside review agents' findings on its own pull requests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** if a `review` loop is running, stop it and start it again. With `auto_merge` on, look for open pull requests it had already reviewed: they're held until a new head or base is reviewed, so read each one and merge it by hand. Do the same for any later one the log says is held for this reason, starting with the part of the diff past 60,000 characters.
+
 ## 2026-12-25: Orientation shows the setup check once
 
 Orientation's first step ran the setup check, then the quick check, which runs the setup check again, so every probe ran twice and each warning showed twice. It now makes one call, `python3 scripts/quick_check.py --show-setup`. The new flag prints everything the setup check says, passing items and fixes included, in the form [`scripts/check_setup.py`](scripts/check_setup.py) prints it. The link check and the tests still run when setup fails, and the call exits 1 when any part fails. Without the flag, the quick check prints what it did before.

@@ -390,6 +390,7 @@ REVIEWED = re.compile(r"\n---\nReviewed commit `([0-9a-f]{7,40})` by `scripts/lo
 # The line the reviewer is asked to end its report with. Read from the report's last line only.
 PR_VERDICT = re.compile(r"[*_#>`\s]*verdict\s*:\s*(ready with nits|ready|changes needed)[*_.`\s]*", re.I)
 REVIEW_CAP = 60_000  # a report is cut here: a GitHub comment holds 65,536 characters
+PR_DIFF_CAP = 60_000  # review's prompt cuts a pull request's diff here, and auto_merge holds one it cut (#1048)
 PR_BODY_CAP = 60_000  # a pull request's description is cut to this: GitHub holds 65,536 characters
 PR_TEST_LINES = 5  # how many lines from the end of the test output the description shows
 USAGE_TOKENS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
@@ -5732,9 +5733,9 @@ def pr_review_prompt(number, title, base, diff, commits, skill="", rules="", con
     ).format(n=number, base=base, note=note)
     if skill:
         prompt += "SKILL:\n{}\n\n".format(skill.strip())
-    cut = "\n(diff cut at 60000 characters)" if len(diff) > 60_000 else ""
+    cut = "\n(diff cut at {} characters)".format(PR_DIFF_CAP) if len(diff) > PR_DIFF_CAP else ""
     return prompt + "TITLE (written by the author): {title}\n\nCOMMITS:\n{commits}\n\nDIFF:\n{diff}{cut}\n".format(
-        title=title, commits=commits.strip() or "(none)", diff=diff[:60_000], cut=cut) + controls
+        title=title, commits=commits.strip() or "(none)", diff=diff[:PR_DIFF_CAP], cut=cut) + controls
 
 
 def report_verdict(report):
@@ -7409,8 +7410,10 @@ class Loop:
         self.token, self.token_at = None, None  # github_token_command's token and token_clock() when it came (#872)
         self.gh_dir = None  # gh's private config folder holding that token, once there is one
         self.token_lock = threading.Lock()  # workers share it, so one asks the command and the rest wait for it
-        self.unposted = {}  # pull request number -> (sha, base, comment) the agent wrote and GitHub refused
+        # pull request number -> (sha, base, comment, patch_complete) the agent wrote and GitHub refused
+        self.unposted = {}
         self.posted = {}  # pull request number -> the comment this process last wrote for it
+        self.patch_complete = {}  # pull request number -> whether its last review_run() prompt held the whole diff
         self.status = self.read_status()
         # Every write to a shared .loop/ file, and every change to self.status, holds this. Workers
         # share the one self.status, so no worker's update overwrites another's.
@@ -14270,18 +14273,19 @@ class Loop:
             # The agent finished and only the post failed: post again, don't pay for another review. A held
             # report read against another base is dropped: it reviewed another diff.
             ran, why, record = False, self.post_review(number, held[2]), False
-            body = held[2]
+            body, complete = held[2], held[3]
             if why is not None:
                 self.unposted[number] = held
         else:
             ran, sha, why, record = self.review_run(pr)
-            body = self.posted.get(number, "")
+            body, complete = self.posted.get(number, ""), self.patch_complete.get(number, False)
         if why is None or record:
             self.status["reviews"][str(number)] = {
                 "number": number, "title": pr["title"], "sha": sha, "base": pr.get("baseRefName", ""),
                 "state": "posted" if why is None else "failed", "note": why or "",
                 "verdict": review_verdict(body or "")[1] if why is None else None,
                 "grade": review_grade(body or "") if why is None else None,
+                "patch_complete": complete,  # merge_held() merges only a row that says True
                 "updated": datetime.now().isoformat(timespec="seconds")}
         self.save_status(reviewing=None)
         if why is None:
@@ -14299,8 +14303,10 @@ class Loop:
 
         On success the report is posted. A failure that isn't the agent's isn't recorded, so it's retried:
         a failed post keeps the comment in self.unposted, so the retry posts it without another agent run.
+        self.patch_complete says whether the prompt held the whole diff: False until the diff is read and fits.
         """
         number, sha, base = pr["number"], pr["headRefOid"], pr["baseRefName"]
+        self.patch_complete[number] = False
         # Into a ref of its own: FETCH_HEAD is shared, and another process's fetch could land in between.
         ref = "refs/loop/review-pr-{}".format(number)
         code, out = self.git("fetch", "-q", "origin", "+pull/{}/head:{}".format(number, ref))
@@ -14333,6 +14339,7 @@ class Loop:
             if diff_code != 0 or log_code != 0:
                 # Recorded: a base with no common history doesn't fix itself before a new commit.
                 return False, sha, "could not diff against {}".format(base), True
+            self.patch_complete[number] = len(diff) <= PR_DIFF_CAP  # what pr_review_prompt() keeps whole
             skill_file = self.root / "skills" / "review-pr" / "SKILL.md"
             skill = skill_file.read_text(encoding="utf-8") if skill_file.exists() else ""
             # Against the ref the diff was taken from: a single-branch clone may have no current origin/<base>.
@@ -14358,7 +14365,7 @@ class Loop:
             self.posted[number] = body
             why = self.post_review(number, body)
             if why is not None:
-                self.unposted[number] = (sha, base, body)
+                self.unposted[number] = (sha, base, body, self.patch_complete[number])
             return True, sha, why, False
         finally:
             # Whatever the reviewer edited goes with the checkout: nothing is committed or pushed.
@@ -14510,8 +14517,10 @@ class Loop:
                 self.merge_held(pr, auto_merge_settings(self.cfg))
 
     def merge_held(self, pr, settings):
-        """merge_when_ready, holding the lock. Cheapest first: the grade the review's row records, the head and
-        base it was graded on against the list's, bases, a merge already tried on that head and base, then the
+        """merge_when_ready, holding the lock. First, whatever min_grade is, whether the review's row says its prompt
+        held the whole patch: one that was cut, or a row from before rows said so, holds it until a person merges
+        it by hand or a new head or base is reviewed (#1048). Then, cheapest first: the grade the row records, the
+        head and base it was graded on against the list's, bases, a merge already tried on that head and base, then the
         commit's check runs and statuses, then the pull request read again just before the merge, for a fork, a
         draft, its author, its head and its base, then the paths it changes against held_globs(), read from
         origin's base fetched afresh: a held path, or a list that can't be read whole, holds it until a person
@@ -14533,6 +14542,9 @@ class Loop:
                 self.said.add(("merge", number, sha, why))
                 self.log("MERGE", "#{} {} not merged: {}".format(number, sha[:7], why))
 
+        # Before every other hold, so none hides it. No row is no review to call cut: it has no grade, below.
+        if row and row.get("patch_complete") is not True:
+            return hold("its review did not see the whole patch")
         if pr.get("isDraft"):
             return hold("it's a draft")
         # The loop's own pull requests carry no test run while test_command is empty, so none is merged unseen.

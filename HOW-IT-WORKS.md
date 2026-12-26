@@ -1818,6 +1818,15 @@ A key you leave out keeps its default: `min_grade` 10, `method` `squash`, and
 pull request's review the watcher merges it with
 `gh pr merge <N> --<method> --match-head-commit <sha>` when all of these hold:
 
+- Its review saw the whole patch. The review's prompt holds the first 60,000
+  characters of the diff, so a longer one is graded on part of it. That grade
+  is still posted, but nothing is merged on it, whatever `min_grade` is, and
+  the log says `its review did not see the whole patch`. This is checked before
+  anything else. A person reads the part the review didn't get and merges by
+  hand. A review from before the loop recorded this is held the same way.
+  Restarting the loop doesn't release it, and nor does `review --pr`, which
+  skips a head and base that already have a posted review. Only a review of a
+  new head or base that fits does.
 - Its review's posted grade is at least `min_grade`, on the head it graded. A
   grade still `pending`, or none, is never merged.
 - Its base is in `bases`. Empty `bases` merges nothing.
