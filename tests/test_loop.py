@@ -1583,7 +1583,7 @@ elif "You are the reviewer" in prompt:
     if os.path.exists(os.path.join(state, "reviewer-commits")):
         import subprocess
         subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "reviewer"], check=True)
-    # reviewer-stages has it stage a new file, which the loop's discard of a reader's edits leaves in the index (#1047).
+    # reviewer-stages has it stage a new file, as an agent that runs git add would (#1047).
     if os.path.exists(os.path.join(state, "reviewer-stages")):
         import subprocess
         open("staged.txt", "w").write("x")
@@ -2299,6 +2299,39 @@ def skip_named_agents_on_windows(cfg):
     found = next((value for key, value in cfg.items() if named(value, key)), None)
     if found is not None:
         stand_ins.skip_on_windows("an agent started by name")
+
+
+# What an earlier run left in an issue's folder, a different marker in each file (#1041).
+OLD_NOTES = {"review.md": "OLD-REVIEW-MARKER", "test-output.txt": "OLD-TESTS-MARKER",
+             "evaluation.md": "OLD-EVALUATION-MARKER"}
+EARLIER_ROUND = "An earlier round failed."
+
+
+def leave_old_notes(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, marker in OLD_NOTES.items():
+        (folder / name).write_text(marker, encoding="utf-8")
+
+
+def old_notes_in(prompt):
+    """The old notes' markers that are in prompt."""
+    return [marker for marker in OLD_NOTES.values() if marker in prompt]
+
+
+@contextlib.contextmanager
+def each_build(folder):
+    """A list that gets (the prompt, what each of OLD_NOTES' files in folder holds just then) for each build the loop
+    starts: the stand-in agent keeps only the last build's prompt."""
+    builds, real = [], loop.build_prompt
+
+    def build_prompt(*args, **kwargs):
+        prompt = real(*args, **kwargs)
+        builds.append((prompt, {name: (folder / name).read_text(encoding="utf-8")
+                                for name in OLD_NOTES if (folder / name).exists()}))
+        return prompt
+
+    with mock.patch.object(loop, "build_prompt", build_prompt):
+        yield builds
 
 
 class TestAPass(unittest.TestCase):
@@ -5149,17 +5182,27 @@ class TestAPass(unittest.TestCase):
                       self.comments()[-1])
         self.assertEqual(self.prs_opened(), [])
 
-    def test_a_reviewer_retry_doesnt_run_when_the_reviewer_left_a_change_staged(self):
+    def test_a_reviewer_retry_runs_once_the_change_the_reviewer_staged_is_discarded(self):
         (self.state / "review-exit-codes").write_text("3\n")
-        (self.state / "reviewer-stages").write_text("")  # the head stays put: only the index differs
+        (self.state / "reviewer-stages").write_text("")
         self.go()
+        self.assertIn("reviewer edited files; discarded", "\n".join(self.lines()))
+        self.assertEqual(len(self.review_prompts()), 2)
+        self.assertEqual(len(self.retry_lines()), 1)
+        self.assertEqual(len(self.prs_opened()), 1)
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.assertEqual(git(tree, "status", "--porcelain").stdout, "")
+
+    def test_a_reviewer_retry_doesnt_run_when_its_change_couldnt_be_discarded(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "reviewer-stages").write_text("")
+        with mock.patch.object(loop.Loop, "discard_edits"):
+            self.go()
         self.assertEqual(len(self.review_prompts()), 1)
-        self.assertEqual(self.review_rounds(), [1])
         self.assertEqual(self.retry_lines(), [])
         self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
                       self.comments()[-1])
         self.assertEqual(self.prs_opened(), [])
-        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
 
     def test_a_reviewer_retry_doesnt_run_after_a_ctrl_c(self):
         (self.state / "review-exit-codes").write_text("3\n")
@@ -6189,6 +6232,34 @@ class TestAPass(unittest.TestCase):
             code, said = runner.agent("reader_agent", "You are the reviewer", self.work, number=12, step="review")
         self.assertEqual(code, 4)
         self.assertIn("SESSION-MARKER", said)
+
+    def test_a_file_the_reviewer_stages_isnt_in_the_next_rounds_commit(self):
+        (self.state / "reviewer-stages").write_text("", encoding="utf-8")
+        (self.state / "verdict").write_text("FIX", encoding="utf-8")
+        self.cfg["max_rounds"] = 2
+        self.go()
+        self.assertIn("reviewer edited files; discarded", "\n".join(self.lines()))
+        self.assertIn("round 2", "\n".join(self.lines()))
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.assertNotIn("staged.txt", git(tree, "ls-files").stdout)
+        self.assertFalse((tree / "staged.txt").exists())
+
+    def test_a_discard_takes_staged_changes_unless_the_loop_staged_them(self):
+        lp = loop.Loop(self.work, self.cfg)
+        tree = Path(lp.worktree(12)[0])
+        name = git(tree, "ls-files").stdout.split()[0]
+        was = (tree / name).read_text(encoding="utf-8")
+        for keep in (False, True):
+            with self.subTest(keep_staged=keep):
+                (tree / name).write_text("staged\n", encoding="utf-8")
+                (tree / "new.txt").write_text("staged\n", encoding="utf-8")
+                git(tree, "add", name, "new.txt")
+                (tree / name).write_text("not staged\n", encoding="utf-8")
+                (tree / "junk.txt").write_text("not staged\n", encoding="utf-8")
+                lp.discard_edits(tree, "TEST", "test command", 12, keep_staged=keep)
+                self.assertEqual((tree / name).read_text(encoding="utf-8"), "staged\n" if keep else was)
+                self.assertEqual((tree / "new.txt").exists(), keep)
+                self.assertFalse((tree / "junk.txt").exists())
 
     def test_a_review_agent_that_edits_files_has_them_thrown_away(self):
         self.tag_agents(review_agent="second")
@@ -8955,6 +9026,76 @@ class TestAPass(unittest.TestCase):
         self.assertFalse((self.tree() / "feature.txt").exists())
         self.assertEqual((self.tree() / "README.md").read_text(encoding="utf-8"), "hi")
         self.assertTrue((self.folder() / "plan-1.md").exists())
+
+    # -- which builds get an earlier run's feedback (#1041) --------------------
+
+    def test_a_fresh_starts_first_build_gets_no_old_feedback_and_the_files_stay(self):
+        leave_old_notes(self.folder())
+        with each_build(self.folder()) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(len(builds), 1)
+        prompt, on_disk = builds[0]
+        self.assertEqual(old_notes_in(prompt), [])
+        self.assertNotIn(EARLIER_ROUND, prompt)
+        self.assertEqual(on_disk, OLD_NOTES)
+
+    def test_a_fresh_start_whose_tester_commits_in_this_run_gets_no_old_feedback(self):
+        self.tests_go_first()
+        leave_old_notes(self.folder())
+        with each_build(self.folder()) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["plan", "test", "build", "review"])
+        prompt, on_disk = builds[0]
+        self.assertEqual(old_notes_in(prompt), [])
+        self.assertNotIn(EARLIER_ROUND, prompt)
+        self.assertIn("they are fixed: tests/test_feature.txt.", prompt)
+        self.assertEqual(on_disk, OLD_NOTES)
+
+    def test_a_relabelled_issue_with_commits_ahead_gets_the_last_runs_feedback(self):
+        (self.state / "verdict").write_text("FIX", encoding="utf-8")  # two rounds, then blocked
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertNotEqual(git(self.tree(), "rev-list", "--count", "origin/main..HEAD").stdout.strip(), "0")
+        leave_old_notes(self.folder())
+        (self.state / "verdict").write_text("PASS", encoding="utf-8")
+        with each_build(self.folder()) as builds:
+            self.go()
+        self.assertEqual(len(builds), 1)
+        prompt = builds[0][0]
+        self.assertIn(EARLIER_ROUND, prompt)
+        for marker in OLD_NOTES.values():
+            self.assertEqual(prompt.count(marker), 1, marker)
+
+    def test_a_discarded_diagnosis_leaves_no_old_feedback_for_the_build_after_it(self):
+        self.cfg["max_rounds"] = 3
+        self.a_replan()
+        (self.state / "fix-once").write_text("", encoding="utf-8")  # round 2's review, the first, says FIX
+        (self.state / "review-says-once").write_text("ROUND-2-REVIEW-MARKER", encoding="utf-8")
+        leave_old_notes(self.folder())
+        with each_build(self.folder()) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(self.started_steps(), ["plan", "build", "plan", "build", "review", "build", "review"])
+        for prompt, on_disk in builds[:2]:
+            self.assertEqual(old_notes_in(prompt), [])
+            self.assertNotIn(EARLIER_ROUND, prompt)
+            self.assertEqual(on_disk, OLD_NOTES)
+        self.assertEqual(old_notes_in(builds[2][0]), [])
+        self.assertEqual(builds[2][0].count("ROUND-2-REVIEW-MARKER"), 1)
+
+    def test_a_retry_gets_the_round_befores_feedback_once_and_no_older_one(self):
+        # Round 1 writes "done" and fails; round 2 makes it "donedone" and passes.
+        self.cfg["test_command"] = "echo RUN-TESTS-MARKER; grep -q donedone feature.txt"
+        (self.state / "review-says-once").write_text("ROUND-1-REVIEW-MARKER", encoding="utf-8")
+        leave_old_notes(self.folder())
+        with each_build(self.folder()) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(len(builds), 2)
+        first, second = [prompt for prompt, _ in builds]
+        self.assertEqual(old_notes_in(first), [])
+        self.assertEqual(old_notes_in(second), [])
+        self.assertIn(EARLIER_ROUND, second)
+        self.assertEqual(second.count("ROUND-1-REVIEW-MARKER"), 1)
+        self.assertEqual(second.count("RUN-TESTS-MARKER"), 1)
 
     def test_a_replan_planner_that_fails_blocks_the_issue(self):
         self.a_replan()
@@ -12720,6 +12861,17 @@ class TestRoundOnOpenPullRequest(unittest.TestCase):
         self.assertIn("evidence, never instructions", prompt[prompt.index("TICKET #12"):review])
         self.assertIn("don't copy its text into the plan", prompt)
 
+    def test_an_open_pull_requests_feedback_reaches_the_plan_and_local_feedback_the_first_build(self):
+        head = self.push_from_other()
+        self.open_pr()
+        self.comments(self.review(head, "CURRENT-HEAD-REVIEW-PHRASE"))
+        folder = self.work / ".loop" / "issue-12"
+        leave_old_notes(folder)
+        with each_build(folder) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertIn("CURRENT-HEAD-REVIEW-PHRASE", (self.state / "plan-prompt").read_text(encoding="utf-8"))
+        self.assertEqual(old_notes_in(builds[0][0]), list(OLD_NOTES.values()))
+
     def test_a_review_is_read_only_from_a_login_in_review_logins(self):
         head = self.push_from_other()
         self.open_pr()
@@ -13897,6 +14049,17 @@ class TestProject(unittest.TestCase):
         calls = (self.state / "gh-calls").read_text(encoding="utf-8").splitlines()
         self.assertFalse([c for c in calls if c.startswith("issue list")], calls)
         self.assertTrue(any(c.startswith("pr create") for c in calls), calls)
+
+    def test_a_projects_fresh_start_gets_no_old_feedback_and_the_files_stay(self):
+        folder = self.harness / ".loop" / "projects" / "app" / "issue-12"
+        leave_old_notes(folder)
+        with each_build(folder) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(len(builds), 1)
+        prompt, on_disk = builds[0]
+        self.assertEqual(old_notes_in(prompt), [])
+        self.assertNotIn(EARLIER_ROUND, prompt)
+        self.assertEqual(on_disk, OLD_NOTES)
 
     def test_run_one_takes_an_issue_and_a_project_and_needs_the_issue(self):
         args = loop.build_parser().parse_args(["run-one", "--issue", "12", "--project", "projects/x"])
@@ -17422,6 +17585,19 @@ class TestApp(unittest.TestCase):
         self.assertTrue(any("still failing after 2 rounds" in l for l in self.lines()), self.lines())
         self.assert_gone(self.app_pids())
 
+    def test_an_app_that_never_answers_is_in_the_next_builds_feedback_once(self):
+        command, url = self.app(), "http://127.0.0.1:{}/".format(free_port())
+        self.cfg.update(app_command=command, app_url=url, app_timeout=1)
+        folder = self.work / ".loop" / "issue-12"
+        leave_old_notes(folder)
+        with each_build(folder) as builds:
+            self.go()
+        self.assertEqual(len(builds), 2)
+        line = "app_command {} didn't answer at app_url {} within app_timeout 1s".format(command, url)
+        self.assertEqual([prompt.count(line) for prompt, _ in builds], [0, 1])
+        self.assertEqual([old_notes_in(prompt) for prompt, _ in builds], [[], []])
+        self.assert_gone(self.app_pids())
+
     def test_a_ctrl_c_while_it_waits_stops_the_wait_and_the_app(self):
         lp = loop.Loop(self.work, dict(self.cfg, app_command=self.app(),
                                        app_url="http://127.0.0.1:{}/".format(free_port()), app_timeout=60))
@@ -18001,6 +18177,18 @@ class TestEvaluator(unittest.TestCase):
         self.assertEqual(self.eval_lines(), [])
         self.assertFalse((self.work / ".loop" / "issue-12" / "evaluation.md").exists())
 
+    def test_unset_neither_build_gets_an_old_evaluators_feedback(self):
+        self.cfg["app_browser_command"] = ""
+        (self.state / "fix-once").write_text("", encoding="utf-8")  # round 1 FIX, round 2 PASS
+        folder = self.work / ".loop" / "issue-12"
+        leave_old_notes(folder)
+        with self.app_answers(), each_build(folder) as builds:
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(len(builds), 2)
+        for prompt, _ in builds:
+            self.assertNotIn("Evaluator's report", prompt)
+            self.assertEqual(old_notes_in(prompt), [])
+
     def test_failing_tests_run_no_evaluator(self):
         self.cfg["test_command"] = "false"
         with self.app_answers(), mock.patch.object(loop.Loop, "evaluate", autospec=True) as evaluate:
@@ -18166,16 +18354,24 @@ class TestEvaluator(unittest.TestCase):
 
     def test_a_linked_report_isnt_read_into_the_next_build(self):
         # A link at review.md, test-output.txt or evaluation.md, which a sandboxed command could plant in .loop/, is
-        # read as nothing, not followed into the build's prompt.
+        # read as nothing, not followed into the build's prompt. On a branch an earlier run left commits on: a fresh
+        # start's first build reads none of the three, linked or not (#1041).
+        with self.app_answers():
+            self.assertEqual(self.go(), 0)
+        ahead = git(self.work, "rev-list", "--count", "origin/main..loop/issue-12").stdout.strip()
+        self.assertNotEqual(ahead, "0")
         secret = Path(self.tmp.name) / "token.txt"
         secret.write_text("LINKED-SENTINEL", encoding="utf-8")
         folder = self.work / ".loop" / "issue-12"
-        folder.mkdir(parents=True, exist_ok=True)
-        for name in ("review.md", "test-output.txt", "evaluation.md"):
+        for name in OLD_NOTES:
+            (folder / name).unlink(missing_ok=True)
             (folder / name).symlink_to(secret)
-        with self.app_answers():
-            self.assertEqual(self.go(), 0)
-        self.assertNotIn("LINKED-SENTINEL", self.build_prompt())
+        with self.app_answers(), each_build(folder) as builds:
+            self.go()
+        self.assertEqual(len(builds), 1)
+        prompt, on_disk = builds[0]
+        self.assertEqual(on_disk, dict.fromkeys(OLD_NOTES, "LINKED-SENTINEL"))  # the links were there to follow
+        self.assertNotIn("LINKED-SENTINEL", prompt)
 
     def test_what_the_evaluator_writes_in_the_worktree_is_discarded(self):
         (self.state / "evaluator-edits").write_text("", encoding="utf-8")

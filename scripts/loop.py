@@ -6574,7 +6574,7 @@ class FileLock:
             fcntl = None
             import msvcrt
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(self.path, "a", encoding="utf-8")
+        handle = open(self.path, "a+", encoding="utf-8")
         try:
             if fcntl is not None:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -6598,11 +6598,52 @@ class FileLock:
             self.handle.close()  # closing the file lets the lock go
             self.handle, self.msvcrt = None, None
 
+    def read(self):
+        """What the file says, while this process holds the lock."""
+        self.handle.seek(0)
+        return self.handle.read().strip()
+
+    def write(self, text):
+        self.handle.seek(0)
+        self.handle.truncate()
+        self.handle.write(text)
+        self.handle.flush()
+
     def __enter__(self):
         return self.acquire()
 
     def __exit__(self, *exc):
         self.release()
+
+
+def lock_pid(folder):
+    """The pid in a state folder's lock file, or None for no file or no pid in it."""
+    try:
+        return int((Path(folder) / "lock").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return None
+
+
+def loop_holding(folder):
+    """The pid of the loop running on a state folder, or None. A power cut leaves the lock file behind, and after a
+    restart its pid can be another process's. So a loop also holds lock.guard, which the OS lets go when it ends,
+    with its pid inside: a lock file with that pid and nobody holding the guard is a dead loop's. One with another
+    pid was written by a loop from before lock.guard, so whether that pid runs is all there is to go on."""
+    pid = lock_pid(folder)
+    if pid is None or not pid_alive(pid):
+        return None
+    guard = FileLock(Path(folder) / "lock.guard")
+    if not guard.path.exists():
+        return pid
+    try:
+        if not guard.acquire():
+            return pid
+    except (OSError, ImportError):  # not ours to open, or no file locks here, so the pid is all there is
+        return pid
+    try:
+        return None if guard.read() == str(pid) else pid
+    finally:
+        guard.release()
 
 
 class GitHubSide:
@@ -7349,6 +7390,7 @@ class Loop:
         self.cfg = cfg or (load_project_config(self.root, self.project) if self.project else load_config(self.repo))
         self.dir = state_dir(self.root, self.project.name if self.project else None)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.guard = None  # the FileLock on lock.guard, while this loop holds the state folder
         # The checkout a project's agents work in holds none of the harness's rules, so the prompts carry them.
         self.rules = rules_preamble(self.root) if self.project else ""
         self.me = None
@@ -11840,6 +11882,13 @@ class Loop:
         # before any agent: the context reader and the planner discard what they edit (Pat, 2026-12-18).
         if not self.left_edits(number, tree, branch, prior):
             return
+        # No open pull request and nothing ahead of the base: notes already in folder are about work this branch
+        # doesn't have (#1041). Measured before the tester, whose commit in this run doesn't make them current.
+        # A git that fails proves nothing, so it isn't clean.
+        clean = False
+        if not pr:
+            acode, ahead = self.git("rev-list", "--count", "origin/{}..HEAD".format(self.cfg["base"]), cwd=tree)
+            clean = acode == 0 and ahead.strip() == "0"
 
         generate = self.cfg.get("generate_command", "")  # .get: a cfg can be built without DEFAULTS
         # Before the context reader and Shape, so a ticket that contradicts itself spends nothing on either (#1017).
@@ -11905,10 +11954,14 @@ class Loop:
                     return self.block(number, self.budget_reason(number))
             self.mark(number, step="BUILD", round=round_no)
 
-            # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
-            last_review = plain_text(folder / "review.md") or ""
-            last_tests = plain_text(folder / "test-output.txt") or ""
-            last_evaluation = plain_text(folder / "evaluation.md") or ""
+            # On a clean start, no round of this run has written these files yet in round 1, or in the round after a
+            # bug's replan, so they're an earlier run's: left on disk, and out of the build's prompt (#1041).
+            last_review = last_tests = last_evaluation = ""
+            if not (clean and (round_no == 1 or round_no == replanned)):
+                # plain_text() reads none through a link, which a sandboxed command could plant in .loop/ (#757).
+                last_review = plain_text(folder / "review.md") or ""
+                last_tests = plain_text(folder / "test-output.txt") or ""
+                last_evaluation = plain_text(folder / "evaluation.md") or ""
             # No earlier work: round 1, or the round after a replan, which threw away round 1's work, with no
             # open pull request, no tester's commit and nothing ahead of the base.
             # A git that fails proves nothing, so it isn't fresh.
@@ -12342,10 +12395,10 @@ class Loop:
                           "Output is in tester-output.txt")
 
         # discard_edits looks at git status, which always lists the staged tests, so only when the
-        # command left something else: a second column says so. It keeps what's staged.
+        # command left something else: a second column says so.
         status = self.git("status", "--porcelain", cwd=tree)[1]
         if any(line[1:2] != " " for line in status.splitlines()):
-            self.discard_edits(tree, "TEST", "test command", number)
+            self.discard_edits(tree, "TEST", "test command", number, keep_staged=True)
         # Hooks off: the agent can write .githooks/ in the worktree, and git would run it.
         ccode = self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message, cwd=tree)[0]
         if ccode != 0:
@@ -12454,11 +12507,15 @@ class Loop:
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log("STOPPED", "discarded the edits this run left uncommitted", number)
 
-    def discard_edits(self, tree, step, who, number):
-        """Throw away whatever a reader changed in the worktree. It was told not to edit, and only
-        claude can be held to read tools; codex or another command could have written anyway."""
+    def discard_edits(self, tree, step, who, number, keep_staged=False):
+        """Throw away whatever a reader changed in the worktree, staged or not: the next round would commit it. It
+        was told not to edit, and only claude can be held to read tools; codex or another command could have written
+        anyway. keep_staged is for a caller that has staged files of its own to commit."""
         if self.git("status", "--porcelain", cwd=tree)[1].strip():
-            self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            if keep_staged:
+                self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            else:
+                self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log(step, "{} edited files; discarded".format(who), number)
 
@@ -13277,17 +13334,34 @@ class Loop:
         return self.dir / "review-pr-{}.{}".format(int(number), kind)
 
     def take_lock(self):
-        lock = self.dir / "lock"
-        if lock.exists():
-            try:
-                pid = int(lock.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                pid = None  # not a pid: stale
-            if pid is not None and pid_alive(pid):
-                return False  # another loop holds it, maybe another user's
-            lock.unlink()
-        lock.write_text(str(os.getpid()), encoding="utf-8")
+        """Take the state folder for this loop until release_lock(), or False while another has it: see loop_holding()."""
+        guard, mine = FileLock(self.dir / "lock.guard"), str(os.getpid())
+        try:
+            for tries in range(5):  # loop_holding() takes it for a moment, to look
+                if guard.acquire():
+                    break
+                time.sleep(0.1)
+            else:
+                return False
+        except ImportError:  # no file locks here, so the pid is all there is
+            guard = None
+        pid = lock_pid(self.dir)
+        if pid is not None and (guard is None or guard.read() != str(pid)) and pid_alive(pid):
+            if guard is not None:
+                guard.release()
+            return False  # a loop from before lock.guard holds it, maybe another user's
+        (self.dir / "lock").unlink(missing_ok=True)
+        if guard is not None:
+            guard.write(mine)  # first: a lock file whose pid the guard doesn't have is taken for an older loop's
+        (self.dir / "lock").write_text(mine, encoding="utf-8")
+        self.guard = guard
         return True
+
+    def release_lock(self):
+        (self.dir / "lock").unlink(missing_ok=True)
+        if self.guard is not None:
+            self.guard.release()
+            self.guard = None
 
     def locked(self, work, until=None):
         """Hold the lock and run work(), which returns an exit code or None. run and review share this.
@@ -13378,7 +13452,7 @@ class Loop:
         finally:
             self.save_status(running=False, pid=None, tmux=None, started=None, reviewing=None, ended=ended)
             (self.dir / "watch.command").unlink(missing_ok=True)
-            (self.dir / "lock").unlink(missing_ok=True)
+            self.release_lock()
         return code or 0
 
     def checked(self):
@@ -13533,14 +13607,10 @@ class Loop:
         the issue's row in status.json, and only when this run changed it, so an earlier run's row never counts.
         """
         number = int(number)
-        lock = self.dir / "lock"
-        try:
-            pid = int(lock.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            pid = None  # none, or not a pid: stale, and left as it is
-        if pid is not None and pid_alive(pid):
+        pid = loop_holding(self.dir)  # a dead loop's lock file is left as it is
+        if pid is not None:
             print("A loop is already running in this clone with pid {} (see {}), so run-one took nothing.".format(
-                pid, lock), file=sys.stderr)
+                pid, self.dir / "lock"), file=sys.stderr)
             return 1
 
         def refuse(why):

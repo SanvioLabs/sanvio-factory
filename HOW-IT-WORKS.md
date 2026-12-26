@@ -121,6 +121,15 @@ the issue: the tests and the review would only repeat. A pass needs the tests to
 **and** the review to say PASS: the script runs the tests, so the agent never
 grades its own work.
 
+**A fresh start's first build gets no earlier run's notes.** Each round's build
+gets the last review, test output and evaluator's report from `.loop/issue-N/`.
+When the issue has no open pull request and its branch has nothing ahead of the
+base, any already there are about work the branch doesn't have. The loop leaves
+them out of the first build, and out of the build after a bug's diagnosis was
+discarded. A blocked issue put back on a branch that still has its commits gets
+them, so it picks up where it left off. The old files stay in `.loop/issue-N/`
+until a round replaces them.
+
 The review says FIX only when the tests failed, a requirement in the plan has
 no test, a build with `test_first` on worked around the tests written first, or
 it finds something on the Blocks list in step 5 of
@@ -2022,7 +2031,9 @@ Next to `run`, it leaves out:
   open with `review_logins` empty, whose review it then can't read.
 - **The lock and tmux.** It never takes, writes or deletes `.loop/lock`, but it
   refuses to start while a live loop holds it in the same clone, and names that
-  loop's pid. A `review` watcher holds the same lock.
+  loop's pid. A `review` watcher holds the same lock. The operating system holds
+  a loop's lock too, on `.loop/lock.guard`, so a lock file a power cut left behind
+  never stops the next start.
 - **Hours and housekeeping.** Someone asked for this issue, so hours don't
   apply, and none of `run`'s clean-up between issues runs.
 
