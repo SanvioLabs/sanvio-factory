@@ -42,6 +42,30 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: The review explains the npm dependency check's findings
+
+Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
+the pull request changed the npm files at the root, it lists what the
+dependency check found: each rule ID, what it means for the change, what to
+verify and what's probably benign. With no report it can read, it says the
+changes weren't checked, and with no npm file changed, that there was nothing
+to compare. It never calls the dependencies clean, treats package and registry
+text as data, and never lets the check change the verdict.
+[`agents/security-reviewer.md`](agents/security-reviewer.md) uses the same report when it's given one.
+The CI review can't download the report, so it says changed npm files weren't
+checked. Where it reports in JSON ([`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml)), the section is one extra `nit`
+line on every pull request, in repos with no npm files too. That line doesn't
+count toward its verdict.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes
+
+**Controls:** prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
 The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
