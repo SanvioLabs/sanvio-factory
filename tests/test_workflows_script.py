@@ -1353,6 +1353,18 @@ class ThroughTheGateway(CopiedScripts):
                     self.refused(done, "gateway failed", "terms", code=2)
             self.assertEqual((self.calls / "terms.json").read_text(encoding="utf-8"), text)
 
+    def test_an_error_the_gateway_names_itself_is_its_own_line_and_exit_2(self):
+        self.add("terms")
+        run = self.opened("terms")
+        with open(str(self.calls / "terms.jsonl"), "a", encoding="utf-8") as log:
+            log.write("{ half a line\n")  # the state still reads, so the gateway gets to raise its own Failed
+        # The whole line, since the catch-all for errors the gateway lets through says "failed at" too.
+        for done, line in ((self.script("finish", run), r"the gateway failed at finish for " + run),
+                           (self.invoke("terms"), r"the gateway failed at hooks for terms-\d{8}T\d{12}")):
+            with self.subTest(command=done.args[2]):
+                self.refused(done, code=2)
+                self.assertRegex(done.stderr, r"\A" + line + r"\n\Z")
+
     def test_a_missing_hook_runner_is_one_line_naming_it(self):
         self.add("terms")
         (self.root / "scripts" / "hooks.py").unlink()

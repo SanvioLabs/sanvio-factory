@@ -50,7 +50,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
 
-**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's `scripts/gateway.py` and `scripts/hooks.py`, from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
+**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py), from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
 
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
