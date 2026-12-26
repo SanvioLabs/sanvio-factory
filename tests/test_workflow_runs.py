@@ -805,7 +805,8 @@ class PassOn(Runs):
         self.assertEqual(argv[argv.index("--label") + 1], loop.load_config(ROOT)["ready_label"])
         body = argv[argv.index("--body") + 1]
         run = self.runs()[0]["run"]
-        for words in ("/run-workflow B --as loop", "from-A-{}-review.md".format(run), "## Acceptance Criteria"):
+        for words in ("`/run-workflow B --as loop --parent {}`".format(run), "from-A-{}-review.md".format(run),
+                      "## Acceptance Criteria"):
             self.assertIn(words, body)
         self.assertIn("B", argv[argv.index("--title") + 1])
         self.assertNotIn("Acme", " ".join(argv))
@@ -851,6 +852,13 @@ class Retention(unittest.TestCase):
         self.assertEqual(len(rows), 1, rows)
         self.assertIn("90 days", rows[0])
         self.assertIn("scripts/workflow_runs.py", rows[0])
+
+    def test_retention_row_names_the_call_log_whose_name_it_holds_and_what_removes_it(self):
+        text = (ROOT / "steering" / "data-and-tools.md").read_text(encoding="utf-8")
+        rows = [line for line in text.splitlines() if line.startswith("|") and ".loop/calls/" in line]
+        self.assertEqual(len(rows), 1, rows)
+        for words in ("login name", "90 days", "SANVIO_KEEP_DAYS", "scripts/gateway.py"):
+            self.assertIn(words, rows[0])
 
 
 

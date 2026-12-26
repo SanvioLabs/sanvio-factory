@@ -283,8 +283,12 @@ next, as its `runs` allows:
 | Receiver's `runs` | What happens |
 |---|---|
 | Lists `chat` | `ask`, or `start` when its `on_handoff` is `start`. `run-workflow` asks the person first, or runs it at once, through its own approval either way |
-| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow and the copy, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand. If `gh` exits 0 with no issue link, it exits 1 too, and says to look for the issue first, since it may be there |
+| `loop`, not `chat` | `issue <link>`: `gh issue create` opens an issue naming the workflow, the copy and the approved run, with the loop's ready label. If `gh` fails, it says so in one line and exits 1, and the copy stays for a person to start the run by hand. If `gh` exits 0 with no issue link, it exits 1 too, and says to look for the issue first, since it may be there |
 | `schedule` only | `waits`: the schedule picks the copy up |
+
+A chat or loop receiver's run starts with `--parent <run>`, the approved run's
+id, so its line in the call log names the run that handed it the work. A
+receiver that waits for its schedule doesn't get one.
 
 A declined or waiting run hands nothing on. A loop run, approved by its
 merge through `settle`, hands nothing on yet: approve the next workflow's run
@@ -374,6 +378,32 @@ is refused for any workflow whose `restricted_data` isn't `none`.
 
 However it starts, it never sends, and a person approves.
 
+**Every run goes through the gateway**,
+[`scripts/gateway.py`](../scripts/gateway.py). `run-workflow`, or `due` for a run it
+starts, opens the run with `python3 scripts/workflows.py invoke`, which gives it
+an id. `at` runs the workflow's hooks before and after its draft, gate, review
+and approval, `finish` closes it, and the run's record carries the same id. So
+the gateway can hold every run to the same rules:
+
+- A request is taken once: a firing of `due`, or a loop run's issue number and
+  start time.
+- A workflow has one run open at a time. A second one is refused, whoever
+  starts it. A run open for more than 30 minutes, such as a chat waiting for
+  its approver, is closed as abandoned when someone starts another. Its
+  approver's answer can still be recorded.
+- Every run leaves a line in the call log, `.loop/calls/<name>.jsonl`, on your
+  machine.
+
+One run at a time holds within one copy of the repo. A loop run works in a
+checkout of its own, so it can overlap a scheduled or chat run of the same
+workflow. A person still approves each draft (Pat, 2026-12-25).
+
+A factory without [`scripts/gateway.py`](../scripts/gateway.py), such as a smaller one that
+turned workflows on as an extension, can't run a workflow until it has it. `invoke`
+and `due` say so in one line that names the missing file and the skeleton's
+release that has it, 2026-12-21 or later. `list`, `show`, `chain` and
+`due --dry-run` still work.
+
 ### Triggers
 
 A workflow says in `triggers` when it runs unattended, and one command,
@@ -461,25 +491,43 @@ and launchd look for programs in fewer places than your terminal does, so give
 older than 3.9. Taking the entry out stops every triggered run.
 
 **What an unattended run may do.** Nobody is there to answer a permission
-question, so each workflow's run needs these four rules under
+question, so each workflow's run needs these six rules under
 `permissions.allow` in `.claude/settings.local.json`:
 
 ```
 Bash(python3 scripts/workflows.py show:*)
+Bash(python3 scripts/workflows.py at:*)
+Bash(python3 scripts/workflows.py finish:*)
 Bash(python3 scripts/workflow_runs.py record:*)
 Bash(python3 workflows/<name>/<gate>:*)
 Edit(/workflows/<name>/<output>/**)
 ```
 
 `<gate>` and `<output>` are the paths the workflow's `workflow.json` gives,
-without the `/` at the end of `output`.
+without the `/` at the end of `output`. `due` opens the run itself. A run that
+cron, launchd or a CI job starts without `due` opens its own, so it needs two
+more:
+
+```
+Bash(python3 scripts/workflows.py invoke:*)
+Bash(date:*)
+```
 
 **When a run fails.** `due` prints a line for each run it started and how it
-ended. A run that leaves no record in `local-data/workflow-runs/` is reported
-as `FAILED`, even when the agent exited 0, which is what an agent refused a
-tool does. A failed run isn't tried again, and its line is printed once, so
-keep the output: the plist above writes it to a log, and in a crontab
-`>> /path/to/logs/workflows-due.log 2>&1` at the end of the line does the same.
+ended. A run with no record of its id in `local-data/workflow-runs/` is
+reported as `FAILED`, even when the agent exited 0, which is what an agent
+refused a tool does. If the agent left the run open, `due` closes it as
+`failed`, so the workflow's next run isn't held up. A failed run isn't tried
+again, and its line is printed once, so keep the output: the plist above writes
+it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
+end of the line does the same.
+
+**When a run is refused.** The gateway can refuse a firing, most often because
+the workflow already has a run open. `due` prints one line,
+`refused <name>: <reason>`, starts no agent and records the firing as fired, so
+it isn't tried again. A refused `schedule` waits for its next time. A refused
+`inbox` firing counts its files as taken, so no later `due` offers them: run the
+workflow on them by hand, or save them into the inbox again.
 
 **Seeing what's set.** `python3 scripts/workflows.py due --dry-run` prints what
 would start now, and starts nothing. `python3 scripts/workflows.py list` shows
