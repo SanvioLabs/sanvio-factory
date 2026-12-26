@@ -543,9 +543,9 @@ class TheSkeletonsCopy(unittest.TestCase):
     def test_the_gateway_is_the_skeletons_file_byte_for_byte(self):
         self.assertEqual(
             hashlib.sha256((ROOT / "scripts" / "gateway.py").read_bytes()).hexdigest(),
-            "8c317dddcd05836ec893791f9a5fe0bda6757e45c7fb5fa9e6967475f7a1a9b8",
+            "158758e086acf186a8aaea4a0daee7f43ab63e30b55c3145e96fe27767124a04",
             "scripts/gateway.py isn't the file Sanvio Factory Skeleton has at commit "
-            "95af83ff530f61692b21fabddb7322316f65d2f1. The two copies change together: make the change in both, "
+            "d5fd4e22ad31cf55bfc27d4e4079e5a3c78b5658. The two copies change together: make the change in both, "
             "then update this hash and commit.")
 
 
