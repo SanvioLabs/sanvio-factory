@@ -2786,6 +2786,7 @@ jobs:
 TOOL = "tools/build/action.yml"
 IN_WORKFLOWS = ".github/workflows/action.yml"
 NODE = "name: x\ndescription: y\nruns:\n  using: node20\n  main: dist/index.js\n"
+DOCKER = NODE.replace("node20", "docker").replace("main: dist/index.js", "image: docker://alpine:3.19")
 
 
 class LocalActions(WorkflowCase):
@@ -2793,7 +2794,8 @@ class LocalActions(WorkflowCase):
 
     def test_an_action_added_removed_or_moved(self):
         cache = "actions/cache@" + SHA
-        for path in (TOOL, "action.yaml", ".github/actions/x/action.yml", ".github/workflows/sub/action.yml"):
+        for path in (TOOL, "action.yaml", ".github/actions/x/action.yml", ".github/workflows/sub/action.yml",
+                     "action.yml/action.yaml"):  # the last is in a folder with an action's name
             with self.subTest(path=path):
                 one, two = {path: action(CHECKOUT)}, {path: action(CHECKOUT, cache)}
                 self.assertEqual(self.found_at(one, two), [("ACTIONS-ADDED", "actions/cache", "added at " + SHA + " in " + path)])
@@ -2830,7 +2832,8 @@ class LocalActions(WorkflowCase):
         base = {CI: workflow(CHECKOUT)}
         self.assertEqual(self.found_at(base, dict(base, **{IN_WORKFLOWS: action("actions/cache@" + SHA)})),
                          [("ACTIONS-ADDED", "actions/cache", "added at " + SHA + " in " + IN_WORKFLOWS)])
-        self.assertEqual(self.found_at(base, dict(base, **{IN_WORKFLOWS: NODE})), [])
+        for text in (NODE, DOCKER):
+            self.assertEqual(self.found_at(base, dict(base, **{IN_WORKFLOWS: text})), [])
         # A workflow can have that name too, and its permissions still count.
         self.assertEqual([rule for rule, _p, _d in self.found_at(
             {IN_WORKFLOWS: workflow(CHECKOUT)}, {IN_WORKFLOWS: workflow(CHECKOUT, "actions/cache@v4", top=WRITE)})],
@@ -2850,10 +2853,10 @@ class LocalActions(WorkflowCase):
 
     def test_what_isnt_reported(self):
         old, bad = action("actions/checkout@v4"), {"bad/action.yml": "runs: &a\n  using: composite\n"}
-        docker = NODE.replace("node20", "docker").replace("main: dist/index.js", "image: docker://alpine:3.19")
         for name, base, head in (
                 ("a JavaScript action", {}, {TOOL: NODE}),
-                ("a Docker action", {TOOL: NODE}, {TOOL: docker}),
+                ("a Docker action", {TOOL: NODE}, {TOOL: DOCKER}),
+                ("folders with an action's name", {}, {"action.yml/notes.txt": "x", "tools/action.yaml/notes.txt": "x"}),
                 ("runs on one line", {TOOL: NODE}, {TOOL: "name: x\nruns: {using: node20, main: index.js}\n"}),
                 ("a file with no runs", {}, {TOOL: "name: x\n"}),
                 ("steps that only run commands", {}, {TOOL: action()}),

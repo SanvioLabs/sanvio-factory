@@ -175,7 +175,7 @@ jobs:
               --out "$RUNNER_TEMP/npm-dep-diff.json" --summary "$RUNNER_TEMP/npm-dep-diff.md" \
               || echo "::warning::The comparison was stopped before it finished."
           else
-            printf '### npm dependency changes\n\nThis pull request leaves the npm files as they are.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
+            printf '### npm dependency changes\n\nThis pull request leaves the npm files, the workflows and the local actions as they are.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
           fi
           if [ ! -s "$RUNNER_TEMP/npm-dep-diff.md" ]; then
             printf '### npm dependency changes\n\nThe comparison wrote no report, so nothing was checked. The job log says why.\n' > "$RUNNER_TEMP/npm-dep-diff.md"
