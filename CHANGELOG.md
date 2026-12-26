@@ -52,6 +52,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** if `reader_agent` or `review_agent` in your `loop.json` is Codex or a command of your own, take this, then stop the loop and start it again. Look over the loop's open pull requests, and any it merged by itself, whose `.loop/issue-N/review.md` isn't a review.
 
+## 2026-12-23: The gateway, shared with the skeleton
+
+[`scripts/gateway.py`](scripts/gateway.py) is one way in and out for every call that runs a job: a run id, no request run twice, the caller's own refusals, one open run of a job at a time, a call-log line for every call, and hooks at fixed points. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007 (this repo has its own SPEC-007). Nothing here calls it yet, and the README section its docstring names is in the skeleton. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+**Needs:** 2026-12-21: One hook runner, shared with the skeleton
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tests/test_gateway.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-23: Monthly releases
 
 `main` now changes once a month, on the month's last Tuesday, with a version such as `2027.01` and notes on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases). An urgent fix still ships at once, as `2027.01.1`. Until a release, work collects on `staging`. [`docs/maintaining.md`](docs/maintaining.md) has the steps. The jobs that do this run in Sanvio Labs' own repo only, so a copy skips them.
