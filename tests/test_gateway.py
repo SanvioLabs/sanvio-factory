@@ -485,6 +485,7 @@ class LinkedCheckout(unittest.TestCase):
         self.assertEqual(self.ran(), [])
 
     def test_a_checkout_whose_main_folder_cant_be_found_is_refused(self):
+        (self.linked / ".git").unlink()  # Windows hides it, and won't open a hidden file to write over it
         (self.linked / ".git").write_text("not a link\n")
         self.refused(self.linked)
 
