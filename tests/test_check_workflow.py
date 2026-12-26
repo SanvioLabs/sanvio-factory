@@ -144,7 +144,7 @@ class CheckWorkflow(unittest.TestCase):
         self.assertLessEqual(imports(SCRIPT), {"json", "os", "re", "subprocess", "sys", "pathlib", "workflows"})
         self.assertLessEqual(imports(SCRIPT.with_name("workflows.py")),
                              {"argparse", "json", "os", "re", "sys", "pathlib",
-                              "check_workflow", "datetime", "fcntl", "fnmatch", "msvcrt", "subprocess"})  # for due
+                              "check_workflow", "datetime", "fcntl", "fnmatch", "gateway", "msvcrt", "subprocess"})  # for due
 
     # Required files and folders
 
