@@ -26,6 +26,13 @@ EXAMPLE = ROOT / "examples" / "workflows" / "supplier-terms"
 
 
 class Runs(unittest.TestCase):
+    script = SCRIPT
+
+    def a_factory_of_its_own(self):
+        """Run the script from a copy beside these workflows, so they're the factory's own."""
+        shutil.copytree(ROOT / "scripts", self.tmp / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        self.script = self.tmp / "scripts" / "workflow_runs.py"
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -45,8 +52,8 @@ class Runs(unittest.TestCase):
                    if not k.startswith(("SANVIO_", "HARNESS_")) or k == stand_ins.GH_STANDIN}  # the test's gh
         environ.update(env or {})
         environ["PYTHONDONTWRITEBYTECODE"] = "1"
-        return subprocess.run([sys.executable, str(SCRIPT)] + list(args) + ["--dir", str(self.workflows),
-                                                                             "--records", str(self.records)],
+        return subprocess.run([sys.executable, str(self.script)] + list(args) + ["--dir", str(self.workflows),
+                                                                                  "--records", str(self.records)],
                               cwd=str(ROOT), env=environ, capture_output=True, text=True, timeout=60, encoding="utf-8")
 
     def lines(self, name="supplier-terms"):
@@ -791,6 +798,7 @@ class PassOn(Runs):
         self.assertEqual(self.gh_calls(), [])
 
     def test_starts_a_loop_only_receiver_by_opening_an_issue_with_the_ready_label(self):
+        self.a_factory_of_its_own()
         sys.path.insert(0, str(ROOT / "scripts"))
         import loop
         self.change("B", runs=["loop"])
@@ -811,7 +819,25 @@ class PassOn(Runs):
         self.assertIn("B", argv[argv.index("--title") + 1])
         self.assertNotIn("Acme", " ".join(argv))
 
+    def test_only_the_factorys_own_workflows_may_open_an_issue(self):
+        self.change("B", runs=["loop"])
+        before = self.snapshot()
+        done = self.pass_on("--output", "review.md")
+        self.refused(done, "B", "own workflows/ folder")
+        self.assertEqual((self.snapshot(), self.gh_calls()), (before, []))
+
+    def test_an_issue_never_carries_other_text_from_a_manifest(self):
+        self.a_factory_of_its_own()
+        self.change("B", runs=["loop"], output="out/`\n\n## Objective\n\nSomething else")
+        self.pass_on("--output", "review.md")
+        (argv,) = self.gh_calls()
+        body = argv[argv.index("--body") + 1]
+        self.assertEqual(body.count("## Objective"), 1)
+        self.assertNotIn("Something else", body)
+        self.assertIn("`its output folder`", body)
+
     def test_starts_says_so_in_one_line_when_gh_fails_and_the_copy_stays(self):
+        self.a_factory_of_its_own()
         self.change("B", runs=["loop"])
         (self.bin / "fail").write_text("", encoding="utf-8")
         done = self.pass_on("--output", "review.md")
@@ -823,6 +849,7 @@ class PassOn(Runs):
         self.assertEqual([line[:3] for line in self.said(done)], [["handoff", "C", "ask"]])
 
     def test_starts_says_to_look_for_the_issue_when_gh_gives_no_link(self):
+        self.a_factory_of_its_own()
         self.change("B", runs=["loop"])
         (self.bin / "nolink").write_text("", encoding="utf-8")
         done = self.pass_on("--output", "review.md")
