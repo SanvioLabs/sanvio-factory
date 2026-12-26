@@ -7454,6 +7454,7 @@ class Loop:
         self.hours = None  # parse_hours() of the hours setting, once locked() has read it
         self.hours_from = "hours in loop.json"  # where that setting came from, for an error; main() may say --hours
         self.outside = False  # outside the hours and logged so, until they begin again
+        self.update_tested = False  # merge_changelog() ran test_command for the row update_prs() is on (#1043)
         self.started_with = None  # fingerprint() when work() or watch() began, so stale() can compare
         # The plugin ids `claude plugin list --json` gave at start (start_checks()), or None until then or when it
         # gave none: plugin_settings() turns off each one the factory doesn't enable (#743).
@@ -12886,19 +12887,40 @@ class Loop:
             row["block_todo"], row["block_done"] = todo, done
             self.save_status()
 
-    def update_prs(self):
+    def update_prs(self, continuous=False):
         """Merge the base into each open loop pull request whose only conflict with it is CHANGELOG.md.
 
         Runs beside tidy() on an idle poll, so no worker is using a worktree. Each commit of the base
         is tried once per issue, recorded as update_tried, so failing tests don't rerun every poll.
+
+        continuous is for a run that goes on polling: the pass ends after the first row that ran test_command,
+        however it went, and at a stop or the end of --for. Then it returns True, and work() looks for a stop and
+        a ready issue before another row's tests (#1043). A row passed over without tests doesn't end it.
         """
-        for row in list(self.status["issues"]):  # mark() reorders the rows
+        rows = list(self.status["issues"])  # mark() reorders the rows
+        for row in self.update_order(rows) if continuous else rows:
+            if continuous and (self.stopped() or self.expired()):
+                return True
             tree = self.worktrees() / "issue-{}".format(row["number"])
             if row.get("state") == "pr" and row.get("pr") and tree.exists():
+                self.update_tested = False
                 try:
-                    self.update_pr(row, tree)
+                    self.update_pr(row, tree, continuous)
                 except GitTampered as err:
                     self.tampered(row["number"], err)
+                if continuous and self.update_tested:
+                    return True
+        return continuous and (self.stopped() or self.expired())
+
+    @staticmethod
+    def update_order(rows):
+        """rows as a continuous pass visits them, so none waits for good behind the others while the base moves
+        (#1043): each never tried, as listed, then the tried ones, the one tried longest ago first. One tried before
+        update_tried_at was kept counts as the oldest, and a tie goes to the lower in the list, as mark() moves a
+        row it changes to the top."""
+        tried = [row for row in rows if row.get("update_tried")]
+        return ([row for row in rows if not row.get("update_tried")]
+                + sorted(reversed(tried), key=lambda row: row.get("update_tried_at") or 0))
 
     def answer_outside(self):
         """Triage the line comments outside review agents left on the loop's open pull requests (#1029).
@@ -13161,8 +13183,9 @@ class Loop:
     def update_error(self, number, why):
         self.log_once("ERROR", UPDATE_FAILED + why.strip()[:200], number)
 
-    def update_pr(self, row, tree):
-        """Look at one pull request, and merge only when every check says the merge is the loop's to make."""
+    def update_pr(self, row, tree, continuous=False):
+        """Look at one pull request, and merge only when every check says the merge is the loop's to make.
+        continuous is update_prs()'s, for merge_changelog()."""
         number, base = row["number"], self.cfg["base"]
         # By its full name: a tag or branch called origin/<base> would win the short name (#1022).
         branch, remote = "loop/issue-{}".format(number), "refs/remotes/origin/" + base
@@ -13228,15 +13251,16 @@ class Loop:
             return self.update_error(number, why)
         # The base may have a newer entry than the branch's: the merge's day keeps the log newest first.
         added, changes = changelog_redated(texts[2], added, datetime.now().strftime("%Y-%m-%d"))
-        self.merge_changelog(row, tree, target, changelog_with(texts[2], added), changes)
+        self.merge_changelog(row, tree, target, changelog_with(texts[2], added), changes, continuous)
 
     def merging(self, tree):
         return self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=tree)[0] == 0
 
-    def merge_changelog(self, row, tree, target, resolved, changes=()):
+    def merge_changelog(self, row, tree, target, resolved, changes=(), continuous=False):
         """Build the merge on a detached HEAD at the pushed commit, test it, and push it if they pass.
 
-        changes are changelog_redated()'s, each said in the comment that follows a push.
+        changes are changelog_redated()'s, each said in the comment that follows a push. With continuous, a stop or
+        the end of --for that came during the checks ends it before the tests, with nothing recorded.
 
         loop/issue-<N> stays where it is until the push succeeds, and whatever happens the worktree
         ends up back on it. A Ctrl-C carries on up to work() with no comment and no update_tried.
@@ -13269,10 +13293,13 @@ class Loop:
                 return self.update_error(number, out)
             merge = out.strip()
 
+            if continuous and (self.stopped() or self.expired()):
+                return  # the row stays untried, so the next run takes it (#1043)
+            self.update_tested = self.tested()  # set before it runs, so one that raises counts too
             # An empty test_command runs nothing here either: the merge is pushed untested, and both lines say so.
             code, out = self.own_command(self.cfg["test_command"], tree) if self.tested() else (0, NO_TESTS_OUTPUT)
             # From here each line can appear only once for this commit of the base, so plain log() will do.
-            self.mark(number, update_tried=target)
+            self.mark(number, update_tried=target, update_tried_at=time.time())
             folder = self.dir / "issue-{}".format(number)
             folder.mkdir(parents=True, exist_ok=True)
             write_unfollowed(folder / "update-output.txt", out[-OUTPUT_CAP:])
@@ -13959,7 +13986,10 @@ class Loop:
                     if not dry_run:
                         self.tidy()
                         self.clear_blocked()
-                        self.update_prs()
+                        if self.update_prs(continuous=not once and only is None):
+                            # Straight back to the checks above, with no sleep: a stop, the end of --for or an
+                            # issue that came in during the tests goes before the next pull request's (#1043).
+                            continue
                         self.answer_outside()
                     self.stale()
                     if once or dry_run or only is not None:
