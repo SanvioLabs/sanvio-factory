@@ -1583,7 +1583,7 @@ elif "You are the reviewer" in prompt:
     if os.path.exists(os.path.join(state, "reviewer-commits")):
         import subprocess
         subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "reviewer"], check=True)
-    # reviewer-stages has it stage a new file, which the loop's discard of a reader's edits leaves in the index (#1047).
+    # reviewer-stages has it stage a new file, as an agent that runs git add would (#1047).
     if os.path.exists(os.path.join(state, "reviewer-stages")):
         import subprocess
         open("staged.txt", "w").write("x")
@@ -5149,17 +5149,27 @@ class TestAPass(unittest.TestCase):
                       self.comments()[-1])
         self.assertEqual(self.prs_opened(), [])
 
-    def test_a_reviewer_retry_doesnt_run_when_the_reviewer_left_a_change_staged(self):
+    def test_a_reviewer_retry_runs_once_the_change_the_reviewer_staged_is_discarded(self):
         (self.state / "review-exit-codes").write_text("3\n")
-        (self.state / "reviewer-stages").write_text("")  # the head stays put: only the index differs
+        (self.state / "reviewer-stages").write_text("")
         self.go()
+        self.assertIn("reviewer edited files; discarded", "\n".join(self.lines()))
+        self.assertEqual(len(self.review_prompts()), 2)
+        self.assertEqual(len(self.retry_lines()), 1)
+        self.assertEqual(len(self.prs_opened()), 1)
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.assertEqual(git(tree, "status", "--porcelain").stdout, "")
+
+    def test_a_reviewer_retry_doesnt_run_when_its_change_couldnt_be_discarded(self):
+        (self.state / "review-exit-codes").write_text("3\n")
+        (self.state / "reviewer-stages").write_text("")
+        with mock.patch.object(loop.Loop, "discard_edits"):
+            self.go()
         self.assertEqual(len(self.review_prompts()), 1)
-        self.assertEqual(self.review_rounds(), [1])
         self.assertEqual(self.retry_lines(), [])
         self.assertIn("the reviewer failed in round 1, and loop/issue-12 changed under it, so it wasn't run again",
                       self.comments()[-1])
         self.assertEqual(self.prs_opened(), [])
-        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
 
     def test_a_reviewer_retry_doesnt_run_after_a_ctrl_c(self):
         (self.state / "review-exit-codes").write_text("3\n")
@@ -6189,6 +6199,34 @@ class TestAPass(unittest.TestCase):
             code, said = runner.agent("reader_agent", "You are the reviewer", self.work, number=12, step="review")
         self.assertEqual(code, 4)
         self.assertIn("SESSION-MARKER", said)
+
+    def test_a_file_the_reviewer_stages_isnt_in_the_next_rounds_commit(self):
+        (self.state / "reviewer-stages").write_text("", encoding="utf-8")
+        (self.state / "verdict").write_text("FIX", encoding="utf-8")
+        self.cfg["max_rounds"] = 2
+        self.go()
+        self.assertIn("reviewer edited files; discarded", "\n".join(self.lines()))
+        self.assertIn("round 2", "\n".join(self.lines()))
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.assertNotIn("staged.txt", git(tree, "ls-files").stdout)
+        self.assertFalse((tree / "staged.txt").exists())
+
+    def test_a_discard_takes_staged_changes_unless_the_loop_staged_them(self):
+        lp = loop.Loop(self.work, self.cfg)
+        tree = Path(lp.worktree(12)[0])
+        name = git(tree, "ls-files").stdout.split()[0]
+        was = (tree / name).read_text(encoding="utf-8")
+        for keep in (False, True):
+            with self.subTest(keep_staged=keep):
+                (tree / name).write_text("staged\n", encoding="utf-8")
+                (tree / "new.txt").write_text("staged\n", encoding="utf-8")
+                git(tree, "add", name, "new.txt")
+                (tree / name).write_text("not staged\n", encoding="utf-8")
+                (tree / "junk.txt").write_text("not staged\n", encoding="utf-8")
+                lp.discard_edits(tree, "TEST", "test command", 12, keep_staged=keep)
+                self.assertEqual((tree / name).read_text(encoding="utf-8"), "staged\n" if keep else was)
+                self.assertEqual((tree / "new.txt").exists(), keep)
+                self.assertFalse((tree / "junk.txt").exists())
 
     def test_a_review_agent_that_edits_files_has_them_thrown_away(self):
         self.tag_agents(review_agent="second")

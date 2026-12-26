@@ -12384,10 +12384,10 @@ class Loop:
                           "Output is in tester-output.txt")
 
         # discard_edits looks at git status, which always lists the staged tests, so only when the
-        # command left something else: a second column says so. It keeps what's staged.
+        # command left something else: a second column says so.
         status = self.git("status", "--porcelain", cwd=tree)[1]
         if any(line[1:2] != " " for line in status.splitlines()):
-            self.discard_edits(tree, "TEST", "test command", number)
+            self.discard_edits(tree, "TEST", "test command", number, keep_staged=True)
         # Hooks off: the agent can write .githooks/ in the worktree, and git would run it.
         ccode = self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message, cwd=tree)[0]
         if ccode != 0:
@@ -12496,11 +12496,15 @@ class Loop:
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log("STOPPED", "discarded the edits this run left uncommitted", number)
 
-    def discard_edits(self, tree, step, who, number):
-        """Throw away whatever a reader changed in the worktree. It was told not to edit, and only
-        claude can be held to read tools; codex or another command could have written anyway."""
+    def discard_edits(self, tree, step, who, number, keep_staged=False):
+        """Throw away whatever a reader changed in the worktree, staged or not: the next round would commit it. It
+        was told not to edit, and only claude can be held to read tools; codex or another command could have written
+        anyway. keep_staged is for a caller that has staged files of its own to commit."""
         if self.git("status", "--porcelain", cwd=tree)[1].strip():
-            self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            if keep_staged:
+                self.git(*NO_HOOKS, "checkout", "--", ".", cwd=tree)
+            else:
+                self.git(*NO_HOOKS, "reset", "-q", "--hard", cwd=tree)
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log(step, "{} edited files; discarded".format(who), number)
 
