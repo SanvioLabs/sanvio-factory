@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-25: The review explains the npm dependency check's findings
+## 2026-12-26: The review explains the npm dependency check's findings
 
 Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
 the pull request changed the npm files at the root, it lists what the
@@ -66,6 +66,104 @@ Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/securi
 
 **Do:** nothing.
 
+## 2026-12-26: Every workflow run goes through the gateway
+
+`run-workflow`, `python3 scripts/workflows.py due` and hand-offs now use the commands the entry below added, so each run has one id, one line in `.loop/calls/<name>.jsonl` and the workflow's hooks around its steps, and a workflow has one run open at a time. The skill opens its run with `invoke`, runs `at` around the draft, the gate, the review and the approval, then closes the run with `finish` before it records it with `--run`. `due` opens each firing's run itself and starts the agent with `/run-workflow <name> --as schedule --run <id>`. It judges the run by whether that id was recorded, and closes a run its agent left open. While another run of the workflow is open, such as a chat run, `due` prints `waiting <name>: <reason>` and the next `due` tries the firing again. A firing the gateway refuses for any other reason prints `refused <name>: <reason>`, starts no agent and isn't tried again, so a refused inbox firing's files wait for you to run them by hand. A run open for more than 30 minutes no longer holds the workflow: the next one closes it as abandoned, and its approver's answer can still be recorded. A chat or loop run started by a hand-off carries `--parent`, the run that handed it work. One run at a time holds within one copy of the repo, so a loop run can still overlap a scheduled or chat run.
+
+**Needs:** 2026-12-25: A workflow run can go through the gateway; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows
+
+**Controls:** SA-9
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), `CHANGELOG.md`.
+
+**Do:** if workflows run unattended here, add `Bash(python3 scripts/workflows.py at:*)` and `Bash(python3 scripts/workflows.py finish:*)` to `permissions.allow` in `.claude/settings.local.json`, or those runs stop partway with nobody to answer. A run that cron, launchd or a CI job starts without `due` also needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`. In a smaller factory that turns workflows on as an extension, first take the skeleton's release of 2026-12-21 or later, for [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py). Without them no workflow runs, and `due` refuses each firing and records it as fired.
+
+## 2026-12-25: A ready issue goes before the next changelog update
+
+When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.
+
+**Needs:** 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** stop the loop and start it again.
+
+## 2026-12-25: A workflow run can go through the gateway
+
+[`scripts/workflows.py`](scripts/workflows.py) has three new commands that take one run of a workflow through [`scripts/gateway.py`](scripts/gateway.py). `invoke <name> --as chat|loop|schedule` opens the run and prints its id. It refuses for the reasons `show --as` gives for a mode, a loop or schedule call with no `--request`, a request already open or finished, another open run of the workflow, or a `pre:` hook that blocks. `at <run> pre:<step>` and `post:<step>` run the hooks around `draft`, `gate`, `review` and `approve`. `finish <run>` closes the run and writes its line in `.loop/calls/<name>.jsonl`. A workflow can list its own hooks under `hooks` in `workflow.json`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `record` takes `--run <id>`, so a run's record and its call-log line carry the same id. It refuses an id `finish` hasn't logged yet, or one it already has a record for. The call log stays on your machine, in a folder git ignores, and a chat run's line holds your login name. Lines older than 90 days (`SANVIO_KEEP_DAYS`) go the next time that workflow runs through the gateway. `run-workflow` and `due` don't use these commands yet.
+
+**Needs:** 2026-12-23: The gateway, shared with the skeleton; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows; 2026-12-05: Each workflow run leaves a local record
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py), from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
+
+## 2026-12-25: One look through the queue reads a shared dependency once
+
+Each time the loop looked through its queue on GitHub, it read a ticket's dependencies, and what those depend on, again for every ticket. Ten tickets in a chain took 55 blocker-list reads and 45 issue reads. Now one look reads each issue's blocker list and details once and uses them for every ticket, so that chain takes 10 and 9. The same tickets wait and the same one is picked. A failed read, or an issue that wasn't there, is never reused. The next poll reads everything again, and so does the check just before work starts. Whether a closed dependency was merged is still looked up for each ticket, and Azure Boards reads as before.
+
+**Needs:** 2026-12-13: A Depends on line accepts a merged pull request and another repo's issue; 2026-12-12: The loop's forge is a tracker and a code host; 2026-11-28: The loop records when an issue was ready and held
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing.
+
+## 2026-12-25: Orientation shows the setup check once
+
+Orientation's first step ran the setup check, then the quick check, which runs the setup check again, so every probe ran twice and each warning showed twice. It now makes one call, `python3 scripts/quick_check.py --show-setup`. The new flag prints everything the setup check says, passing items and fixes included, in the form [`scripts/check_setup.py`](scripts/check_setup.py) prints it. The link check and the tests still run when setup fails, and the call exits 1 when any part fails. Without the flag, the quick check prints what it did before.
+
+**Needs:** 2026-11-19: A quick check for a copy's setup and updates; 2026-11-19: Orientation starts with a guided setup
+
+**Controls:** AT-2
+
+Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_quick_check.py`](tests/test_quick_check.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-25: Both loop reviews list every changed file
+
+A review prompt holds 60,000 characters of a diff, and nothing said which files the rest was in, so a deletion past the cut could go unseen. Now the build's reviewer and `loop.py review`'s both get a list of every changed file, from git's own comparison: its status, both names of a rename, and whether its patch text in the prompt is `full`, `partial` or `absent`. A cut diff says so on a line of its own, with which end was kept. When the list can't be made, doesn't match the diff or is over 20,000 characters, a fixed line says it's unavailable, and the review still runs. The verdicts, the reviewer's checks, its read-only tools and what merges are as they were. The list shows what the reviewer was given, not what it read, so a person still reads the patches a cut left out: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *What a cut diff leaves out*.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing. A loop that's running uses it once it's stopped and started again.
+
+## 2026-12-25: An edit a reader stages is thrown away too
+
+The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
+## 2026-12-25: A fresh issue's first build gets no old feedback
+
+When an issue started again from a clean branch, its first build still got the `review.md`, `test-output.txt` and `evaluation.md` an earlier run left in `.loop/issue-N/`, under "An earlier round failed. Fix exactly what it says.", so it could fix things that no longer applied. Now, with no open pull request and nothing ahead of the base, the first build gets none of them, and nor does the build after a bug's diagnosis was discarded. The files stay on disk until a round replaces them. A blocked issue put back on a branch that still has its commits gets them as before, and so does an open pull request's round.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** if a loop is running, stop it and start it again.
+
+## 2026-12-25: A power cut can't leave a loop unable to start
+
+A loop writes its process number to `.loop/lock`, and a second loop in the same folder refuses to start while that number is running. A power cut left the file behind, and after the restart the number could belong to another program, so the loop took itself for already running and quit within a second. On a machine that runs several loops, one often got another's old number. Now the operating system also holds the lock, on `.loop/lock.guard`, and lets it go when the loop ends for any reason. `run-one` and the usage heartbeat look at it the same way. A loop from before this change is still respected.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop_windows.py`](tests/test_loop_windows.py)
+
+**Do:** stop the loop and start it again. If a loop from before this quits at once after a power cut, make sure no loop is running in that folder, delete its `lock` file and start it.
+
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
 The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
@@ -75,6 +173,16 @@ The loop read what an agent printed on stderr as part of its reply. Codex prints
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
 
 **Do:** if `reader_agent` or `review_agent` in your `loop.json` is Codex or a command of your own, take this, then stop the loop and start it again. Look over the loop's open pull requests, and any it merged by itself, whose `.loop/issue-N/review.md` isn't a review.
+
+## 2026-12-23: The gateway, shared with the skeleton
+
+[`scripts/gateway.py`](scripts/gateway.py) is one way in and out for every call that runs a job: a run id, no request run twice, the caller's own refusals, one open run of a job at a time, a call-log line for every call, and hooks at fixed points. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007 (this repo has its own SPEC-007). Nothing here calls it yet, and the README section its docstring names is in the skeleton. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+**Needs:** 2026-12-21: One hook runner, shared with the skeleton
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tests/test_gateway.py), `CHANGELOG.md`.
+
+**Do:** nothing.
 
 ## 2026-12-23: Monthly releases
 

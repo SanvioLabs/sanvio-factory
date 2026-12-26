@@ -124,7 +124,10 @@ class Lock(Folder):
                 mock.patch.object(loop, "kernel32", return_value=k32), \
                 mock.patch.object(os, "kill") as kill:
             took = lp.take_lock()
-        return took, (lp.dir / "lock").read_text(encoding="utf-8"), kill
+        held = (lp.dir / "lock").read_text(encoding="utf-8")
+        if took:
+            lp.release_lock()
+        return took, held, kill
 
     def test_a_live_pid_on_windows_keeps_the_lock_and_never_calls_os_kill(self):
         k32 = Kernel32(exit_code=STILL_ACTIVE)
@@ -180,6 +183,68 @@ class Lock(Folder):
                 mock.patch.object(os, "kill", side_effect=ProcessLookupError()):
             self.assertTrue(lp.take_lock())
         self.assertEqual((lp.dir / "lock").read_text(encoding="utf-8"), str(os.getpid()))
+        lp.release_lock()
+
+    def killed(self):
+        """A folder another process took and was killed in, as in a power cut. Returns that process's pid."""
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import loop; from pathlib import Path\n"
+                "lp = loop.Loop(Path(sys.argv[2]), dict(loop.DEFAULTS)); print(lp.take_lock(), flush=True); time.sleep(60)")
+        proc = subprocess.Popen([sys.executable, "-c", code, str(Path(loop.__file__).parent), str(self.root)],
+                                stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), "True")
+            lp = self.loop()
+            self.assertEqual(loop.loop_holding(lp.dir), proc.pid)
+            self.assertFalse(lp.take_lock())  # it's running
+        finally:
+            proc.kill()
+            proc.communicate()
+        return proc.pid
+
+    def test_a_killed_loops_pid_that_another_process_has_now_doesnt_keep_the_lock(self):
+        pid = self.killed()
+        lp = self.loop()
+        self.assertEqual((lp.dir / "lock").read_text(encoding="utf-8"), str(pid))
+        with mock.patch.object(loop, "pid_alive", return_value=True):
+            self.assertIsNone(loop.loop_holding(lp.dir))
+            self.assertTrue(lp.take_lock())
+            self.assertEqual(loop.loop_holding(lp.dir), os.getpid())
+            self.assertFalse(self.loop().take_lock())
+        lp.release_lock()
+        self.assertFalse((lp.dir / "lock").exists())
+        self.assertTrue(self.loop_taken_and_released())
+
+    def loop_taken_and_released(self):
+        lp = self.loop()
+        took = lp.take_lock()
+        lp.release_lock()
+        return took
+
+    def test_a_loop_from_before_the_guard_still_keeps_the_lock(self):
+        self.killed()
+        lp = self.loop()
+        (lp.dir / "lock").write_text(str(os.getpid()), encoding="utf-8")  # an older version's, running now
+        self.assertEqual(loop.loop_holding(lp.dir), os.getpid())
+        self.assertFalse(lp.take_lock())
+        self.assertEqual((lp.dir / "lock").read_text(encoding="utf-8"), str(os.getpid()))
+
+    def test_with_no_file_locks_the_pid_alone_decides(self):
+        lp = self.loop()
+        with mock.patch.object(loop.FileLock, "acquire", side_effect=ImportError):
+            self.assertTrue(lp.take_lock())
+            self.assertFalse(self.loop().take_lock())
+            (lp.dir / "lock.guard").write_text("", encoding="utf-8")
+            self.assertEqual(loop.loop_holding(lp.dir), os.getpid())
+            lp.release_lock()
+            self.assertIsNone(loop.loop_holding(lp.dir))
+
+    def test_a_look_at_the_lock_never_turns_a_starting_loop_away(self):
+        lp = self.loop()
+        looking = loop.FileLock(lp.dir / "lock.guard")
+        self.assertTrue(looking.acquire())
+        with mock.patch.object(loop.time, "sleep", side_effect=lambda seconds: looking.release()):
+            self.assertTrue(lp.take_lock())
+        lp.release_lock()
 
 
 class AgentStart(Folder):

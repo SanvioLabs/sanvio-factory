@@ -247,11 +247,7 @@ def label_salt(root):
 
 def lock_alive(folder):
     import loop  # here, not at the top: only a heartbeat needs it, and it's the biggest import
-    try:
-        pid = int((folder / "lock").read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return False
-    return loop.pid_alive(pid)
+    return loop.loop_holding(folder) is not None
 
 
 def on_purpose(folder, status, alive):

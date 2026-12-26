@@ -1532,13 +1532,14 @@ class OrientationSetupStepTest(unittest.TestCase):
                       "names the desktop app at the Code tab", "unknown", "the read is refused"):
             self.assertIn(words, surface)
 
-    def test_step_1_runs_both_checks_and_passes_their_lines_through(self):
+    def test_step_1_runs_the_checks_in_one_call_and_passes_its_lines_through(self):
         checks = self.part("**Checks.**", "**GitHub login.**")
-        for words in ("Run both and pass their lines through as printed", "python3 scripts/check_setup.py",
-                      "python3 scripts/quick_check.py"):
-            self.assertIn(words, checks)
-        self.assertLess(checks.index("python3 scripts/check_setup.py"),
-                        checks.index("python3 scripts/quick_check.py"))
+        self.assertIn("Run it and pass its lines through as printed", checks)
+        self.assertEqual(checks.count("python3 scripts/quick_check.py --show-setup"), 1)
+        # The quick check runs the setup check itself, so a second call to either repeats every probe.
+        step = self.step_1()
+        self.assertEqual(step.count("python3 scripts/quick_check.py"), 1)
+        self.assertNotIn("python3 scripts/check_setup.py", step)
 
     def test_step_1_says_the_full_suite_runs_in_ci_on_every_pull_request(self):
         checks = self.part("**Checks.**", "**GitHub login.**")
