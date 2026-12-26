@@ -2022,7 +2022,9 @@ Next to `run`, it leaves out:
   open with `review_logins` empty, whose review it then can't read.
 - **The lock and tmux.** It never takes, writes or deletes `.loop/lock`, but it
   refuses to start while a live loop holds it in the same clone, and names that
-  loop's pid. A `review` watcher holds the same lock.
+  loop's pid. A `review` watcher holds the same lock. The operating system holds
+  a loop's lock too, on `.loop/lock.guard`, so a lock file a power cut left behind
+  never stops the next start.
 - **Hours and housekeeping.** Someone asked for this issue, so hours don't
   apply, and none of `run`'s clean-up between issues runs.
 

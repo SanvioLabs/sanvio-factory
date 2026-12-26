@@ -54,6 +54,22 @@ Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/
 
 **Do:** nothing.
 
+## 2026-12-25: An edit a reader stages is thrown away too
+
+The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
+## 2026-12-25: A power cut can't leave a loop unable to start
+
+A loop writes its process number to `.loop/lock`, and a second loop in the same folder refuses to start while that number is running. A power cut left the file behind, and after the restart the number could belong to another program, so the loop took itself for already running and quit within a second. On a machine that runs several loops, one often got another's old number. Now the operating system also holds the lock, on `.loop/lock.guard`, and lets it go when the loop ends for any reason. `run-one` and the usage heartbeat look at it the same way. A loop from before this change is still respected.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop_windows.py`](tests/test_loop_windows.py)
+
+**Do:** stop the loop and start it again. If a loop from before this quits at once after a power cut, make sure no loop is running in that folder, delete its `lock` file and start it.
+
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
 The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
