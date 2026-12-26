@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: A workflow run can go through the gateway
+
+[`scripts/workflows.py`](scripts/workflows.py) has three new commands that take one run of a workflow through [`scripts/gateway.py`](scripts/gateway.py). `invoke <name> --as chat|loop|schedule` opens the run and prints its id. It refuses for the reasons `show --as` gives for a mode, a loop or schedule call with no `--request`, a request already open or finished, another open run of the workflow, or a `pre:` hook that blocks. `at <run> pre:<step>` and `post:<step>` run the hooks around `draft`, `gate`, `review` and `approve`. `finish <run>` closes the run and writes its line in `.loop/calls/<name>.jsonl`. A workflow can list its own hooks under `hooks` in `workflow.json`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `record` takes `--run <id>`, so a run's record and its call-log line carry the same id. It refuses an id `finish` hasn't logged yet, or one it already has a record for. The call log stays on your machine, in a folder git ignores, and a chat run's line holds your login name. Lines older than 90 days (`SANVIO_KEEP_DAYS`) go the next time that workflow runs through the gateway. `run-workflow` and `due` don't use these commands yet.
+
+**Needs:** 2026-12-23: The gateway, shared with the skeleton; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows; 2026-12-05: Each workflow run leaves a local record
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py), from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
+
 ## 2026-12-25: One look through the queue reads a shared dependency once
 
 Each time the loop looked through its queue on GitHub, it read a ticket's dependencies, and what those depend on, again for every ticket. Ten tickets in a chain took 55 blocker-list reads and 45 issue reads. Now one look reads each issue's blocker list and details once and uses them for every ticket, so that chain takes 10 and 9. The same tickets wait and the same one is picked. A failed read, or an issue that wasn't there, is never reused. The next poll reads everything again, and so does the check just before work starts. Whether a closed dependency was merged is still looked up for each ticket, and Azure Boards reads as before.
