@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: Every workflow run goes through the gateway
+
+`run-workflow`, `python3 scripts/workflows.py due` and hand-offs now use the commands the entry below added, so each run has one id, one line in `.loop/calls/<name>.jsonl` and the workflow's hooks around its steps, and a workflow has one run open at a time. The skill opens its run with `invoke`, runs `at` around the draft, the gate, the review and the approval, then closes the run with `finish` before it records it with `--run`. `due` opens each firing's run itself and starts the agent with `/run-workflow <name> --as schedule --run <id>`. It judges the run by whether that id was recorded, and closes a run its agent left open. While another run of the workflow is open, such as a chat run, `due` prints `waiting <name>: <reason>` and the next `due` tries the firing again. A firing the gateway refuses for any other reason prints `refused <name>: <reason>`, starts no agent and isn't tried again, so a refused inbox firing's files wait for you to run them by hand. A run open for more than 30 minutes no longer holds the workflow: the next one closes it as abandoned, and its approver's answer can still be recorded. A chat or loop run started by a hand-off carries `--parent`, the run that handed it work. One run at a time holds within one copy of the repo, so a loop run can still overlap a scheduled or chat run.
+
+**Needs:** 2026-12-25: A workflow run can go through the gateway; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows
+
+**Controls:** SA-9
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), `CHANGELOG.md`.
+
+**Do:** if workflows run unattended here, add `Bash(python3 scripts/workflows.py at:*)` and `Bash(python3 scripts/workflows.py finish:*)` to `permissions.allow` in `.claude/settings.local.json`, or those runs stop partway with nobody to answer. A run that cron, launchd or a CI job starts without `due` also needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`. In a smaller factory that turns workflows on as an extension, first take the skeleton's release of 2026-12-21 or later, for [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py). Without them no workflow runs, and `due` refuses each firing and records it as fired.
+
 ## 2026-12-25: A ready issue goes before the next changelog update
 
 When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.

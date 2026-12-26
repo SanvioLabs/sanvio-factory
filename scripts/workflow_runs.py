@@ -663,8 +663,8 @@ def issue_body(name, run, receiver, manifest, where):
     output = manifest.get("output") if isinstance(manifest.get("output"), str) else "its output folder"
     return "\n".join([
         "## Objective", "",
-        "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop`, with "
-        "`{}` as its input.".format(receiver, name, run, receiver, where), "",
+        "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop --parent {}`, "
+        "with `{}` as its input.".format(receiver, name, run, receiver, run, where), "",
         "## Acceptance Criteria", "",
         "- [ ] A draft from `{}` is in `{}`'s `{}`, its gate passes and its reviewer has read it.".format(
             where, receiver, output),

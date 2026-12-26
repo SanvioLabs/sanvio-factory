@@ -20,6 +20,8 @@ from unittest import mock
 ROOT= Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflows.py"
 GATEWAY = ROOT / "scripts" / "gateway.py"  # a smaller factory's core may not have it
+# Why the tests that need it are skipped. tests/test_extensions_manifest.py looks for it, so none is skipped there.
+NO_GATEWAY = "scripts/gateway.py isn't in this factory's core, and these tests run it"
 SKILL = ROOT / "skills" / "run-workflow" / "SKILL.md"
 EXAMPLES = "examples/workflows"
 
@@ -544,17 +546,23 @@ class FromRoot(unittest.TestCase):
 
 
 MONDAY = "2026-12-21 "  # the day most of these tests happen on
-# The agent `due` starts here: it logs its arguments and folder, does what a test adds, and exits as told.
+# The agent `due` starts here: it logs its arguments and folder, does what a test adds, closes and records the run
+# its prompt names, and exits as told.
 FAKE_AGENT = """import json, os, sys
 from pathlib import Path
 note = None
+name, run = sys.argv[2].split()[1], sys.argv[2].split("--run ")[1]
 {body}
 with open({log!r}, "a", encoding="utf-8") as log:
     log.write(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), note=note)) + "\\n")
+if {finishes!r}:  # as run-workflow does, through workflows.py finish
+    sys.path.insert(0, {scripts!r})
+    import gateway
+    gateway.finish(run)
 if {records!r}:  # as run-workflow's last step does, through workflow_runs.py record
     os.makedirs({records!r}, exist_ok=True)
-    with open(os.path.join({records!r}, sys.argv[2].split()[1] + ".jsonl"), "a", encoding="utf-8") as runs:
-        runs.write(json.dumps(dict(run=str(os.getpid()), mode="schedule")) + "\\n")
+    with open(os.path.join({records!r}, name + ".jsonl"), "a", encoding="utf-8") as runs:
+        runs.write(json.dumps(dict(run=run, mode="schedule")) + "\\n")
 sys.exit({code})
 """
 # Run mid-run by the agent: whether the workflow's lock is held, and whether the firing is already recorded.
@@ -583,9 +591,11 @@ def at(text):
     return datetime.fromisoformat(text if "-" in text else MONDAY + text)
 
 
+@unittest.skipUnless(GATEWAY.is_file(), NO_GATEWAY)
 class DueTriggers(unittest.TestCase):
     """due starts one run for each trigger that's due, with the clock, the agent and the folders passed in, so
-    no real agent starts and no test waits for a time."""
+    no real agent starts and no test waits for a time. The gateway's call log is in a temporary folder and it
+    reads no loop.json, so this repo's own hooks never take part."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -594,15 +604,39 @@ class DueTriggers(unittest.TestCase):
         self.dir = self.root / "workflows"
         self.dir.mkdir()
         self.state = self.root / "state" / "workflow-triggers"
+        self.records = self.root / "state" / "workflow-runs"
         self.log = self.root / "agent.log"
+        self.calls = self.root / "calls"
+        import gateway  # here, because a smaller factory's core may not have it
+        self.gateway = gateway
+        for patch in (mock.patch.object(gateway, "CALLS", self.calls),
+                      mock.patch.object(gateway, "CONFIG", self.root / "loop.json"),
+                      mock.patch.dict(os.environ, SANVIO_GATEWAY_CALLS=str(self.calls))):  # the agent's own import
+            patch.start()
+            self.addCleanup(patch.stop)
         self.fake()
 
-    def fake(self, body="", code=0, records=True):
+    def fake(self, body="", code=0, finishes=True, records=True):
         script = self.root / "agent.py"
         script.write_text(FAKE_AGENT.format(
-            body=body, log=str(self.log), code=code,
-            records=str(self.state.with_name("workflow-runs")) if records else ""), encoding="utf-8")
+            body=body, log=str(self.log), code=code, finishes=finishes, scripts=str(ROOT / "scripts"),
+            records=str(self.records) if records else ""), encoding="utf-8")
         self.agent = [sys.executable, "-B", str(script)]
+
+    def call_log(self, name="terms"):
+        """The workflow's lines in the gateway's call log, oldest first."""
+        path = self.calls / (name + ".jsonl")
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def outcomes(self, name="terms"):
+        return [line["outcome"] for line in self.call_log(name)]
+
+    def open_runs(self, name="terms"):
+        return list(json.loads((self.calls / (name + ".json")).read_text(encoding="utf-8"))["open"])
+
+    def chat(self, name="terms"):
+        """The id of a chat run of the workflow, left open."""
+        return self.gateway.invoke("workflows", name, "chat")
 
     def add(self, name, *triggers, **fields):
         """A workflow whose manifest passes check_manifest, with these triggers."""
@@ -842,7 +876,9 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("exited 0", out[0])
         logged, = self.started()
-        self.assertEqual(logged["args"], ["-p", "/run-workflow terms --as schedule"])
+        call, = self.call_log()
+        self.assertRegex(call["run"], r"\Aterms-\d{8}T\d{12}\Z")
+        self.assertEqual(logged["args"], ["-p", "/run-workflow terms --as schedule --run " + call["run"]])
         self.assertEqual(Path(logged["cwd"]).resolve(), ROOT)
 
     def test_due_takes_the_agent_from_the_environment_and_claude_without_it(self):
@@ -861,12 +897,22 @@ class DueTriggers(unittest.TestCase):
     def test_due_says_how_a_failed_run_ended_and_doesnt_try_it_again(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
-        self.fake(code=3)
+        self.fake(code=3, finishes=False, records=False)
         code, out, err = self.due("07:00")
         self.assertEqual((code, len(out), err), (0, 1, []))
         self.assertIn("exited 3", out[0])
         self.assertIn("not tried again", out[0])
+        self.assertEqual((self.outcomes(), self.open_runs()), (["failed"], []))
         self.assertEqual(self.due("07:05"), (0, [], []))
+
+    def test_due_calls_a_run_failed_when_the_agent_recorded_it_and_then_exited_3(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.fake(code=3)
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("FAILED, the agent exited 3", out[0])
+        self.assertEqual(self.outcomes(), ["done"])  # as the agent closed it: it isn't closed again
 
     def test_due_says_a_run_that_left_no_record_failed_though_the_agent_exited_0(self):
         """An agent refused a tool, with nobody there to allow it, stops, says so and still exits 0."""
@@ -874,12 +920,30 @@ class DueTriggers(unittest.TestCase):
         self.drop("terms", "a.pdf")
         self.due("07:00")  # an earlier run's record is no proof of this one
         self.drop("terms", "b.pdf")
-        self.fake(records=False)
+        self.fake(finishes=False, records=False)
         code, out, err = self.due("07:05")
         self.assertEqual((code, len(out), err), (0, 1, []))
         self.assertIn("FAILED, the agent exited 0 but recorded no run", out[0])
-        self.assertIn('/run-workflow terms --as schedule', out[0])
+        self.assertIn('"/run-workflow terms --as schedule"', out[0])  # with no --run, since this one is closed
+        self.assertEqual((self.outcomes(), self.open_runs()), (["done", "failed"], []))
         self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_due_judges_a_run_by_its_own_id_and_no_other_line(self):
+        """A record of another run, one in another workflow's file, a hand-off's line and a line that isn't JSON
+        all land while the agent runs, and none is a record of its run."""
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        other = "\n".join((
+            "folder = Path({!r})".format(str(self.records)), "folder.mkdir(parents=True)",
+            "lines = [json.dumps(dict(run='terms-20261221T070000000000')), json.dumps(dict(run=run, kind='handoff')),",
+            "         '{ half a line', json.dumps([run]), json.dumps(run)]",
+            "(folder / 'terms.jsonl').write_text(chr(10).join(lines) + chr(10), encoding='utf-8')",
+            "(folder / 'other.jsonl').write_text(json.dumps(dict(run=run)) + chr(10), encoding='utf-8')"))
+        self.fake(other, records=False)
+        self.assertIn("recorded no run", self.due("07:00")[1][0])
+        self.fake()  # and its own record counts among the same lines
+        self.drop("terms", "b.pdf")
+        self.assertIn("exited 0 and recorded the run", self.due("07:05")[1][0])
 
     def test_due_stops_an_agent_that_runs_past_the_timeout_and_records_the_firing(self):
         self.add("terms", {"inbox": "*.pdf"})
@@ -889,7 +953,11 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual((code, len(out), err), (0, 1, []))
         self.assertIn("stopped after 0.2 seconds", out[0])
         self.assertEqual(self.started(), [])
+        self.assertEqual((self.outcomes(), self.open_runs()), (["failed"], []))
         self.assertEqual(self.due("07:05"), (0, [], []))
+        self.fake()
+        self.drop("terms", "b.pdf")
+        self.assertIn("recorded the run", self.due("07:10")[1][0])  # the stopped run doesn't hold the workflow
 
     def test_due_records_nothing_for_an_agent_that_cant_start_and_exits_1_after_the_rest(self):
         self.add("a-terms", {"inbox": "*.pdf"}, {"schedule": "daily 07:00"})
@@ -901,14 +969,144 @@ class DueTriggers(unittest.TestCase):
         self.assertIn("a-terms", err[0])
         self.assertIn("SANVIO_WORKFLOW_AGENT", err[0])
         self.assertIn("b-terms", err[1])
+        self.assertFalse(self.calls.exists())  # found missing before any run was opened
         self.assertEqual(self.due("07:35")[0], 0)
         self.assertEqual(self.names(), ["a-terms", "b-terms"])
 
-    def test_due_hands_a_retired_workflow_over_like_any_other(self):
+    def test_due_closes_the_run_and_records_the_firing_when_a_found_agent_cant_start(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        with mock.patch.object(workflows.subprocess, "run", side_effect=PermissionError("not for this machine")):
+            code, out, err = self.due("07:00")
+        self.assertEqual((code, out, len(err)), (1, [], 1), err)
+        self.assertIn("couldn't start terms: inbox *.pdf: not for this machine", err[0])
+        self.assertIn("SANVIO_WORKFLOW_AGENT", err[0])
+        self.assertEqual((self.outcomes(), self.open_runs()), (["failed"], []))
+        self.assertEqual(self.due("07:05"), (0, [], []))
+        self.assertEqual(self.started(), [])
+
+    def test_due_takes_a_relative_agent_from_the_factory_root(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        there = os.path.join("tools", "agent")
+        with mock.patch.object(workflows.shutil, "which", return_value=None) as which:
+            self.assertEqual(self.due("07:00", agent=[there])[0], 1)
+            self.assertEqual(self.due("07:00", agent=["claude"])[0], 1)
+        self.assertEqual([call[0] for call in which.call_args_list], [(str(ROOT / there),), ("claude",)])
+
+    # Through the gateway
+
+    def test_due_opens_each_run_by_the_schedule_door_with_the_firing_as_its_request(self):
+        self.add("terms", {"schedule": "daily 07:00"}, {"inbox": "*.pdf"})
+        self.due("2026-12-20 12:00")
+        self.drop("terms", "a.pdf")
+        self.assertEqual(len(self.due("07:05:30")[1]), 2)
+        self.assertEqual([(line["caller"], line["door"], line["outcome"], line["request"]) for line in self.call_log()],
+                         [("workflows", "schedule", "done", "terms:schedule daily 07:00@2026-12-21T07:00:00"),
+                          ("workflows", "schedule", "done", "terms:inbox *.pdf@2026-12-21T07:05:30")])
+
+    def test_due_refuses_a_retired_workflow_once_and_starts_no_agent(self):
         self.add("terms", {"inbox": "*.pdf"}, status="retired")
         self.drop("terms", "a.pdf")
-        self.due("07:00")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertRegex(out[0], r"\Arefused terms: .*retired\Z")
+        self.assertEqual(self.outcomes(), ["refused"])
+        self.assertEqual(self.due("07:05"), (0, [], []))
+        self.assertEqual(self.started(), [])
+
+    def test_due_waits_while_a_chat_has_the_workflow_open_then_takes_the_file(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.add("z-other", {"inbox": "*.pdf"})
+        for name in ("terms", "z-other"):
+            self.drop(name, "a.pdf")
+        run = self.chat()
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 2, []), out)
+        self.assertEqual(out[0], "waiting terms: terms is already open: " + run)
+        self.assertIn("started z-other", out[1])
+        self.assertEqual((self.open_runs(), self.outcomes()), ([run], ["refused"]))
+        self.assertFalse((self.state / "terms.json").exists())  # nothing fired and no file taken
+        self.gateway.finish(run)
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertIn("started terms: inbox *.pdf", out[0])
+        self.assertEqual(self.names(), ["z-other", "terms"])
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_a_scheduled_time_that_comes_while_a_chat_run_is_open_starts_once_it_closes(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        run = self.chat()
+        for at in ("07:00", "07:05"):
+            self.assertEqual(self.due(at), (0, ["waiting terms: terms is already open: " + run], []))
+        self.gateway.finish(run)
+        self.assertEqual(len(self.due("07:10")[1]), 1)
         self.assertEqual(self.names(), ["terms"])
+        self.assertEqual(self.due("07:15"), (0, [], []))
+
+    def test_due_never_runs_one_firing_twice_when_its_record_is_lost(self):
+        """As when the machine stops after the run and before the firing is recorded."""
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        path = self.state / "terms.json"
+        before = path.read_bytes()
+        self.assertEqual(len(self.due("07:00")[1]), 1)
+        path.write_bytes(before)
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("refused terms: duplicate request", out[0])
+        self.assertEqual(self.names(), ["terms"])
+        self.assertEqual(self.due("07:10"), (0, [], []))
+        self.assertEqual(len(self.due("2026-12-22 07:00")[1]), 1)
+
+    def test_due_tries_a_firing_again_when_the_gateway_failed_before_the_run_was_open(self):
+        self.add("a-terms", {"inbox": "*.pdf"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        for name in ("a-terms", "b-terms"):
+            self.drop(name, "a.pdf")
+        self.calls.mkdir()
+        (self.calls / "a-terms.json").write_text("{ half a state", encoding="utf-8")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (1, 1, 1), out + err)
+        self.assertIn("started b-terms", out[0])
+        self.assertIn("gateway failed at invoke for a-terms", err[0])
+        self.assertFalse((self.state / "a-terms.json").exists())
+        (self.calls / "a-terms.json").unlink()
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.assertEqual(self.names(), ["b-terms", "a-terms"])
+
+    def test_due_records_the_firing_when_the_gateway_cant_close_the_run(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        for number, (error, said) in enumerate((
+                (self.gateway.Failed("the gateway failed at finish for x"), "the gateway failed at finish for x"),
+                (ValueError("half a state"), "ValueError"))):
+            with self.subTest(said=said):
+                self.drop("terms", "{}.pdf".format(number))
+                # Only `due`'s own finish fails: the agent closes the run in a process of its own.
+                with mock.patch.object(self.gateway, "finish", side_effect=error):
+                    code, out, err = self.due("07:0{}".format(number))
+                self.assertEqual((code, len(out), len(err)), (1, 1, 1), out + err)
+                self.assertIn("recorded the run", out[0])
+                self.assertIn(said, err[0])
+                self.assertNotIn("half a state", err[0])
+                self.assertEqual(self.due("07:30"), (0, [], []))
+
+    def test_due_leaves_another_workflows_open_run_log_and_firing_as_they_were(self):
+        self.add("a-terms", {"inbox": "*.pdf"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        self.drop("b-terms", "a.pdf")
+        self.due("07:00")
+        self.chat("b-terms")
+        paths = [self.calls / "b-terms.json", self.calls / "b-terms.jsonl", self.state / "b-terms.json",
+                 self.records / "b-terms.jsonl"]
+        before = [path.read_bytes() for path in paths]
+        self.drop("a-terms", "a.pdf")
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.fake(finishes=False, records=False)
+        self.drop("a-terms", "b.pdf")
+        self.assertIn("FAILED", self.due("07:10")[1][0])
+        self.assertEqual([path.read_bytes() for path in paths], before)
 
     # What it leaves alone
 
@@ -944,7 +1142,7 @@ class DueTriggers(unittest.TestCase):
             with self.subTest(text=text):
                 path.write_text(text, encoding="utf-8")
                 self.drop("b-terms", "b-{}.pdf".format(number))
-                code, out, err = self.due("07:00")
+                code, out, err = self.due("07:0{}".format(number))  # each at its own time, so its own request
                 self.assertEqual((code, len(out), len(err)), (0, 1, 1), err)
                 self.assertIn("skipped a-terms: ", err[0])
                 self.assertEqual(path.read_text(encoding="utf-8"), text)
@@ -1001,6 +1199,7 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual((code, out, err), (0, ["would start a-terms: schedule daily 07:00",
                                                "would start a-terms: inbox *.pdf"], []))
         self.assertEqual(snapshot(self.root), before)
+        self.assertFalse(self.calls.exists())  # nothing was asked of the gateway
         self.assertEqual(len(self.due("07:00")[1]), 2)
 
     def test_due_dry_run_from_the_command_line_makes_no_folder(self):
@@ -1139,9 +1338,10 @@ class CopiedScripts(unittest.TestCase):
         for name in self.SCRIPTS:
             shutil.copyfile(str(ROOT / "scripts" / name), str(self.root / "scripts" / name))
 
-    def script(self, *args):
+    def script(self, *args, **more):
+        """One command, with only these SANVIO_ variables of its own besides the call log's folder."""
         env = {key: value for key, value in os.environ.items() if not key.startswith("SANVIO_")}
-        env.update(SANVIO_GATEWAY_CALLS=str(self.calls), PYTHONDONTWRITEBYTECODE="1")
+        env.update(more, SANVIO_GATEWAY_CALLS=str(self.calls), PYTHONDONTWRITEBYTECODE="1")
         return subprocess.run([sys.executable, str(self.root / "scripts" / "workflows.py")] + list(args),
                               cwd=str(self.root), env=env, capture_output=True, text=True, timeout=60,
                               encoding="utf-8")
@@ -1156,7 +1356,7 @@ class CopiedScripts(unittest.TestCase):
             self.assertIn(word, lines[-1])
 
 
-@unittest.skipUnless(GATEWAY.is_file(), "scripts/gateway.py isn't in this factory's core, and these tests run it")
+@unittest.skipUnless(GATEWAY.is_file(), NO_GATEWAY)
 class ThroughTheGateway(CopiedScripts):
     """invoke, at and finish open a run of a workflow, run the hooks around its steps and close it."""
 
@@ -1408,7 +1608,25 @@ class WithoutTheGateway(CopiedScripts):
                              "its release of 2026-12-21 or later")
         self.assertFalse(self.calls.exists())
 
-    def test_list_show_chain_and_due_work_without_it(self):
+    def test_due_refuses_each_firing_once_and_starts_no_agent(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        started = self.root / "started"
+        # Named by its path, and it would leave a file behind if it ran. The prompt it's given goes unread.
+        agent = self.root / ("agent.bat" if os.name == "nt" else "agent")
+        agent.write_text("@echo > \"{}\"\n".format(started) if os.name == "nt" else
+                         "#!/bin/sh\n: > '{}'\n".format(started), encoding="utf-8")
+        agent.chmod(0o755)
+        due = ("due", "--dir", str(self.dir))
+        done = self.script(*due, SANVIO_WORKFLOW_AGENT=str(agent))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (
+            0, "refused terms: the factory's core needs the skeleton's scripts/gateway.py "
+               "(its release of 2026-12-21 or later)\n", ""))
+        done = self.script(*due, SANVIO_WORKFLOW_AGENT=str(agent))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.assertFalse(started.exists() or self.calls.exists())
+
+    def test_list_show_chain_and_a_dry_run_of_due_work_without_it(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
         for args, said in ((("list",), "terms\tAna Ruiz, office lead\tlive\tchat,schedule\t\t"),
@@ -1425,6 +1643,30 @@ class TheSkill(unittest.TestCase):
     def test_it_runs_the_script_first_and_never_sends(self):
         text = " ".join(SKILL.read_text(encoding="utf-8").split())
         for words in ("scripts/workflows.py show", "never sends", "never changes an input", "never fills in"):
+            self.assertIn(words, text)
+
+    def test_it_takes_a_run_and_a_parent(self):
+        text = SKILL.read_text(encoding="utf-8")
+        flags = "/run-workflow <name> [--as chat|loop|schedule] [--run <id>] [--parent <run>]"
+        description = [line for line in text.splitlines() if line.startswith("description: ")][0]
+        usage = text[text.index("## What it takes"):text.index("## Steps")]
+        self.assertIn(flags, description)
+        self.assertIn(flags, usage)
+
+    def test_it_opens_the_run_after_show_and_closes_it_before_the_record(self):
+        text = SKILL.read_text(encoding="utf-8")
+        places = [text.index("python3 scripts/" + command) for command in (
+            "workflows.py show <name> --as <mode>", "workflows.py invoke <name> --as <mode>",
+            "workflows.py finish <run>", "workflow_runs.py record <name> --mode <mode> --run <run>")]
+        self.assertEqual(places, sorted(places))
+
+    def test_it_names_each_step_point_and_what_an_abandoned_run_still_does(self):
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
+        for step in workflows.STEPS:
+            for when in ("pre", "post"):
+                self.assertIn("`{}:{}`".format(when, step), text)
+        for words in ("was already closed as abandoned", "issue-<N>-<time>", "schedule-<time>",
+                      "neither `finish` nor `record`", "/run-workflow <receiver> --parent <run>"):
             self.assertIn(words, text)
 
 

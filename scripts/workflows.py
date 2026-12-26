@@ -48,16 +48,25 @@ workflow's `triggers` that's due, one at a time, and prints a line for each. A
 after it last fired; the first `due` to see one records now and starts nothing.
 An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
 earlier run took that file, by name, size and modified time; one run takes every
-such file. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
-`-p "/run-workflow <name> --as schedule"` from the harness root, stopped after
-30 minutes, its output discarded. It counts as a run only if it leaves a new
-record in local-data/workflow-runs/, as run-workflow's last step does: an agent
-that was refused a tool exits 0 too. A run that fails isn't tried again. While one
-is in progress for a workflow, `due` starts no other for it and says so. It
-skips a workflow whose manifest check_workflow.py refuses, or whose state it
-can't read, with a line on stderr, and still exits 0. It exits 1 when an agent
-couldn't start, an inbox couldn't be listed, or a lock or state file couldn't be
-opened or written. `--dry-run` prints what it would start.
+such file. Each run is first opened through the gateway, as `invoke` below does,
+by the door `schedule` with the request id `<name>:<trigger>@<firing time>`, so one
+firing is never run twice. A refusal prints `refused <name>: <reason>`, starts no
+agent, and the firing is recorded as fired, with its inbox files as taken. When
+the refusal is that another run of the workflow is open, it prints
+`waiting <name>: <reason>` instead and records nothing, so the next `due` tries
+the firing again. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
+`-p "/run-workflow <name> --as schedule --run <id>"` from the harness root, stopped
+after 30 minutes, its output discarded. It counts as a run only if it leaves a
+record of that id in local-data/workflow-runs/, as run-workflow does: an agent
+that was refused a tool exits 0 too. A run its agent left open is finished as
+`failed`. A run that fails isn't tried again. While one is in progress for a
+workflow, `due` starts no other for it and says so. It skips a workflow whose
+manifest check_workflow.py refuses, or whose state it can't read, with a line on
+stderr, and still exits 0. It exits 1 when an agent couldn't start, the gateway
+failed, an inbox couldn't be listed, or a lock or state file couldn't be opened
+or written. When the agent can't be found, or the gateway fails before the run is
+open, the firing isn't recorded and the next `due` tries it again. `--dry-run`
+prints what it would start, and calls nothing in the gateway.
 
 `invoke`, `at` and `finish` take one run through scripts/gateway.py, which gives
 it a run id, takes each request once, allows one open run of a workflow at a
@@ -71,10 +80,11 @@ loop.json's for `workflows` or `workflows/<name>`, then the manifest's own
 `hooks` list. `at` and `finish` print nothing when they work. A refusal is one
 line on stderr and exit 1, and an error one line and exit 2, each after a WARN
 line for every hook that failed. Without scripts/gateway.py beside this file,
-these three say so and exit 1, and the other commands work.
+these three say so and exit 1, `due` refuses each run with that reason, and the
+other commands work.
 
 `due` writes each workflow's lock and what its triggers last fired for, in
-local-data/workflow-triggers/. `invoke`, `at` and `finish` write only what the
+local-data/workflow-triggers/. It, `invoke`, `at` and `finish` write what the
 gateway keeps, in .loop/calls/. The other commands write nothing. Standard
 library, scripts/check_workflow.py and scripts/gateway.py only, Python 3.9+.
 
@@ -85,6 +95,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, time, timedelta
@@ -572,8 +583,8 @@ def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
 
 
 def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
-    """due for one workflow, holding its lock throughout: False when an agent couldn't be started. The state is
-    read only under the lock, so what another `due` has just fired isn't fired again."""
+    """due for one workflow, holding its lock throughout: False when an agent couldn't be started or the gateway
+    failed. The state is read only under the lock, so what another `due` has just fired isn't fired again."""
     name = folder.name
     lock, state_path = state_folder / (name + ".lock"), state_folder / (name + ".json")
     if not dry_run:
@@ -588,7 +599,7 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
         for trigger in manifest["triggers"]:
             (kind, value), = trigger.items()
             label = "{} {}".format(kind, value)
-            files, how = set(), None
+            files, line = set(), None
             if kind == "inbox":
                 # Listed before the run starts, so a file that lands during it is still new to the next one.
                 files = new_files(folder / manifest["inputs"], value, state["taken"])
@@ -600,12 +611,15 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                 if dry_run:
                     say("would start {}: {}".format(name, label))
                 else:
-                    try:
-                        how = run_agent(agent, name, timeout, state_folder.with_name("workflow-runs"))
-                    except OSError as err:
-                        say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
-                            name, label, err), sys.stderr)
-                        ok = False
+                    # A schedule's own slot, so a crash before the firing is recorded can't repeat it. An inbox has
+                    # no slot, and a file's time could be one an earlier run used, which would refuse a new file.
+                    when = now if kind == "inbox" else latest_time(value, now)
+                    line, used, worked = fire(folder, manifest, label, when, agent, timeout,
+                                              state_folder.with_name("workflow-runs"))
+                    ok = ok and worked
+                    if not used:
+                        if line:
+                            say(line)
                         continue
             state["fired"][label] = now
             state["taken"] |= files
@@ -613,50 +627,133 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                 if not dry_run:
                     save_state(state_path, state)
             finally:
-                if how:
-                    say("started {}: {}: {}".format(name, label, how))
+                if line:
+                    say(line)
         return ok
     finally:
         if handle is not None:
             handle.close()
 
 
-def run_agent(agent, name, timeout, records):
-    """Run the workflow as run-workflow does on a schedule, and return how it ended: a run that left no new line
-    in its records failed, whatever the agent's exit code. OSError when the agent can't be started. What it
-    prints is discarded: it could put an input's text in cron's log."""
-    before = recorded(records, name)
+def fire(folder, manifest, label, when, agent, timeout, records):
+    """Open one firing's run through the gateway, run the agent on it, and close it if the agent left it open.
+    Returns (the line for stdout or None, whether the firing is used up, whether nothing went wrong). It isn't
+    used up when no run was opened and none was refused, or when another run of the workflow is open, so the next
+    `due` tries it again. Once a run is open no gateway error is raised from here, so the caller always gets to
+    record the firing."""
+    name = folder.name
+
+    def cant_start(why):
+        say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
+            name, label, why), sys.stderr)
+
+    # The agent runs from ROOT, so a relative path to it is taken from there.
+    program = shutil.which(str(ROOT / agent[0]) if os.path.dirname(agent[0]) else agent[0])
+    if program is None:
+        cant_start("there's no program {}".format(agent[0]))
+        return None, False, False
+    missing = no_gateway()
+    if missing:
+        return "refused {}: {}".format(name, missing), True, True
+    import gateway  # here, as in through_gateway
     try:
-        done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule".format(name)], cwd=str(ROOT),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=timeout)
+        run = open_run(folder, manifest, "schedule", "{}:{}@{}".format(name, label, when.isoformat()))
+    except gateway.Refused as why:
+        if str(why).startswith(name + " is already open: "):  # it ends, so the firing waits for it (Pat, 2026-12-26)
+            return "waiting {}: {}".format(name, why), False, True
+        return "refused {}: {}".format(name, why), True, True
+    except Exception as err:
+        say(gateway_error("invoke", name, err), sys.stderr)
+        return None, False, False
+    line, worked = None, True
+    try:
+        line = "started {}: {}: {}".format(name, label, run_agent(
+            [os.path.abspath(program)] + agent[1:], name, run, timeout, records))
+    except OSError as err:
+        cant_start(err)
+        worked = False
+    try:
+        gateway.finish(run, "failed")  # or it would hold the workflow until its timeout
+    except gateway.Refused:
+        pass  # already closed, as run-workflow does before it records a run
+    except Exception as err:
+        say(gateway_error("finish", run, err), sys.stderr)
+        worked = False
+    return line, True, worked
+
+
+def run_agent(agent, name, run, timeout, records):
+    """Run the workflow as run-workflow does on a schedule, on the run `due` opened, and return how it ended: a run
+    whose id isn't in its records failed, whatever the agent's exit code. OSError when the agent can't be
+    started. What it prints is discarded: it could put an input's text in cron's log."""
+    try:
+        done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule --run {}".format(name, run)],
+                              cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
     if done.returncode:
         return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
-    if not recorded(records, name) - before:
+    if not recorded(records, name, run):
+        # The command to run by hand has no --run: this one is closed by the time anyone reads it.
         return ("FAILED, the agent exited 0 but recorded no run, most often because it was refused a tool it needs, "
                 "and this run is not tried again. To see why, run it by hand: "
                 "claude -p \"/run-workflow {} --as schedule\"".format(name))
     return "the agent exited 0 and recorded the run"
 
 
-def recorded(records, name):
-    """The lines workflow_runs.py has recorded for the workflow, as a set of bytes, empty when there's no file."""
+def recorded(records, name, run):
+    """Whether workflow_runs.py has recorded this run of the workflow. As its read_records, which can't be used
+    here because it imports this file: a line that isn't JSON is left out, and so is a hand-off's, which names a
+    run and isn't one's record. False when the file isn't there or can't be read."""
     try:
-        return set((records / (name + ".jsonl")).read_bytes().splitlines())
-    except FileNotFoundError:
-        return set()
+        lines = (records / (name + ".jsonl")).read_bytes().splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("run") == run and entry.get("kind") != "handoff":
+            return True
+    return False
+
+
+def no_gateway():
+    """Why this factory can't take a run through the gateway, or None when its files are beside this one."""
+    for name in ("gateway.py", "hooks.py"):  # the second is the gateway's own import
+        if not Path(__file__).resolve().with_name(name).is_file():
+            return "the factory's core needs the skeleton's scripts/{} (its release of 2026-12-21 or later)".format(name)
+    return None
+
+
+def open_run(folder, manifest, mode, request, parent=None):
+    """Open a run of the workflow in folder through the gateway and return its id, or raise what the gateway does.
+    Called only when no_gateway() is None."""
+    import gateway
+    return gateway.invoke("workflows", folder.name, mode, request, parent,
+                          policy=lambda job, door: refusal(manifest, door), steps=STEPS,
+                          job_hooks=manifest.get("hooks"), folder=str(folder))
+
+
+def gateway_error(command, subject, err):
+    """The line for an error from the gateway: its own line when it named the step, else the error's kind and never
+    its text, as the gateway names its own."""
+    import gateway
+    if isinstance(err, gateway.Failed):
+        return str(err)
+    # Such as a state file that can't be read, which the gateway lets through.
+    return "the gateway failed at {} for {}: {}".format(command, subject, type(err).__name__)
 
 
 def through_gateway(args):
     """Run `invoke`, `at` or `finish` through scripts/gateway.py, and return the exit code: 1 when it's refused, 2
-    on an error, which is named by its kind and never by its text, as the gateway names its own."""
-    for name in ("gateway.py", "hooks.py"):  # the second is the gateway's own import
-        if not Path(__file__).resolve().with_name(name).is_file():
-            say("{} can't run: the factory's core needs the skeleton's scripts/{} (its release of 2026-12-21 or "
-                "later)".format(args.command, name), sys.stderr)
-            return 1
+    on an error."""
+    missing = no_gateway()
+    if missing:
+        say("{} can't run: {}".format(args.command, missing), sys.stderr)
+        return 1
     import gateway  # here, because a smaller factory's core may not have it, and the other commands don't need it
     try:
         if args.command == "invoke":
@@ -664,9 +761,7 @@ def through_gateway(args):
             manifest, problem = sibling(where, args.name)
             if problem:
                 raise gateway.Refused(problem)
-            say("run " + gateway.invoke("workflows", args.name, args.mode, args.request, args.parent,
-                                        policy=lambda job, door: refusal(manifest, door), steps=STEPS,
-                                        job_hooks=manifest.get("hooks"), folder=str(where / args.name)))
+            say("run " + open_run(where / args.name, manifest, args.mode, args.request, args.parent))
         elif args.command == "at":
             gateway.at(args.run, args.point)
         else:
@@ -674,12 +769,8 @@ def through_gateway(args):
     except gateway.Refused as why:
         say(str(why), sys.stderr)
         return 1
-    except gateway.Failed as why:
-        say(str(why), sys.stderr)
-        return 2
-    except Exception as err:  # such as a state file that can't be read, which the gateway lets through
-        say("the gateway failed at {} for {}: {}".format(
-            args.command, args.name if args.command == "invoke" else args.run, type(err).__name__), sys.stderr)
+    except Exception as err:
+        say(gateway_error(args.command, args.name if args.command == "invoke" else args.run, err), sys.stderr)
         return 2
     return 0
 
