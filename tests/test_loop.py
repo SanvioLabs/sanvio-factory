@@ -17835,7 +17835,7 @@ class TestOutsideReview(unittest.TestCase):
                                   "authors": []}
         run = self.run
         run.status["reviews"]["5"] = {"state": "posted", "grade": 10, "sha": self.SHA, "base": "main",
-                                      "updated": "2026-12-16T10:00:00"}
+                                      "patch_complete": True, "updated": "2026-12-16T10:00:00"}
         run.commit_checks = lambda sha: "passing"
         run.merge_base_ref = lambda number, base: "refs/loop/merge-base-5"
         run.held_globs = lambda ref, settings: ([], "")
@@ -24457,6 +24457,213 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.files_calls(), [])
         self.assertNotEqual(merge_base(), "")
         self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    # A review whose prompt cut the diff, or whose row doesn't say, is never merged, whatever its grade (#1048).
+
+    def patch_of(self, number, length, name="thing.txt"):
+        """Push a head that makes pull request number's diff exactly length characters, headers and all."""
+        def size():
+            return len(git(self.work, "diff", "main...pr-{}".format(number)).stdout)
+        self.push(number, name, "x")
+        sha = self.push(number, name, "x" * (length - size() + 1))
+        self.assertEqual(size(), length)
+        return sha
+
+    def reviewed_patch(self, length):
+        """Pull request #7 with a diff of length characters, after one pass of the watcher. Returns its head."""
+        sha = self.patch_of(7, length)
+        self.list_prs(self.pr(7, sha))
+        self.view(7, sha)
+        self.go()
+        return sha
+
+    def cut_line(self, sha):
+        return "MERGE #7 {} not merged: its review did not see the whole patch".format(sha[:7])
+
+    def set_flag(self, flag):
+        """Write #7's patch_complete in status.json. None takes the key out, as in a row from before rows had it."""
+        status = self.status()
+        row = status["reviews"]["7"]
+        row.pop("patch_complete", None)
+        if flag is not None:
+            row["patch_complete"] = flag
+        (self.work / ".loop" / "status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    def test_an_incomplete_patch_is_one_over_60000_characters_and_is_held(self):
+        for i, (length, whole) in enumerate(((59_999, True), (60_000, True), (60_001, False))):
+            if i:
+                self.fresh()
+            with self.subTest(length=length):
+                with mock.patch.object(loop, "pr_review_prompt", wraps=loop.pr_review_prompt) as prompt:
+                    sha = self.reviewed_patch(length)
+                self.assertEqual([len(call[0][3]) for call in prompt.call_args_list], [length])
+                self.assertEqual("(diff cut: only its first 60,000 characters are above)" in self.prompts()[0], not whole)
+                row = self.status()["reviews"]["7"]
+                self.assertEqual(row["grade"], 10)
+                self.assertIs(row["patch_complete"], whole)
+                if whole:
+                    self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+                else:
+                    self.assertEqual(self.merges(), [])
+                    self.assertEqual(self.merge_lines(), [self.cut_line(sha)])
+
+    def test_an_incomplete_patch_is_the_reason_logged_whatever_the_grade_and_min_grade(self):
+        cases = [  # (verdict, check run, min_grade, the grade it gets, a whole patch's reason or None when it merges)
+            ("ready", ("completed", "success"), 0, 10, None),
+            ("ready with nits", ("completed", "success"), 10, 8, "graded 8/10, under min_grade 10"),
+            ("ready", ("in_progress", ""), 10, "pending", "its grade is pending"),
+        ]
+        for verdict, check, least, grade, said in cases:
+            for length in (60_000, 60_001):
+                with self.subTest(verdict=verdict, min_grade=least, grade=grade, length=length):
+                    self.fresh()
+                    self.cfg["auto_merge"] = dict(self.ON, min_grade=least)
+                    self.checks(check)
+                    (self.state / "review-tail").write_text("VERDICT: " + verdict, encoding="utf-8")
+                    sha = self.reviewed_patch(length)
+                    self.assertEqual(self.status()["reviews"]["7"]["grade"], grade)
+                    if length > 60_000:
+                        self.assertEqual(self.merges(), [])
+                        self.assertEqual(self.merge_lines(), [self.cut_line(sha)])
+                    elif said:
+                        self.assertEqual(self.merges(), [])
+                        self.assertEqual(self.merge_lines(), ["MERGE #7 {} not merged: {}".format(sha[:7], said)])
+                    else:
+                        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+        # Nor do the holds that need no grade hide it: a draft, and an empty test_command.
+        self.fresh()
+        sha = self.reviewed_patch(60_001)
+        self.cfg["test_command"] = ""
+        self.list_prs(self.pr(7, sha, draft=True))
+        self.go()
+        self.assertEqual(self.merge_lines(), [self.cut_line(sha)] * 2)
+
+    def test_a_row_that_does_not_say_is_held_as_an_incomplete_patch_with_no_new_review(self):
+        self.statuses("pending")  # graded 10, and held for a check, so there's a row and no merge yet
+        sha = self.graded()
+        self.assertEqual(self.status()["reviews"]["7"]["grade"], 10)
+        self.set_flag(None)
+        self.statuses("success")
+        self.go()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines()[-1], self.cut_line(sha))
+        self.assertEqual(self.agents_started(), 1)
+        self.set_flag(True)  # the missing key was all that held it
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+        self.assertEqual(self.agents_started(), 1)
+
+    def test_a_failed_post_keeps_its_incomplete_patch_flag_while_another_is_reviewed(self):
+        for i, (length, other) in enumerate(((60_001, 60_000), (60_000, 60_001))):
+            if i:
+                self.fresh()
+            with self.subTest(length=length, other=other):
+                seven, eight = self.patch_of(7, length), self.patch_of(8, other, "eight.txt")
+                self.view(7, seven)
+                self.view(8, eight)
+                runner = loop.Loop(self.work, self.cfg)  # one process: it remembers what the agent wrote
+                (self.state / "gh-fails").write_text("", encoding="utf-8")
+                for number, sha in ((7, seven), (8, eight), (7, seven)):
+                    self.list_prs(self.pr(number, sha))
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        runner.review(once=True)
+                    if (self.state / "gh-fails").exists():
+                        self.assertNotIn("7", self.status()["reviews"])  # the post failed, so nothing is recorded
+                        (self.state / "gh-fails").unlink()
+                rows = self.status()["reviews"]
+                self.assertEqual((rows["7"]["state"], rows["8"]["state"]), ("posted", "posted"))
+                self.assertIs(rows["7"]["patch_complete"], length <= 60_000)
+                self.assertIs(rows["8"]["patch_complete"], other <= 60_000)
+                self.assertEqual([len([p for p in self.prompts() if "pull request #{},".format(n) in p])
+                                  for n in (7, 8)], [1, 1])
+                whole = (7, seven) if length <= 60_000 else (8, eight)
+                self.assertEqual(self.merges(), ["pr merge {} --squash --match-head-commit {}".format(*whole)])
+
+    def test_an_incomplete_patch_is_released_by_a_new_head_that_fits(self):
+        first = self.reviewed_patch(60_001)
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), [self.cut_line(first)])
+        second = self.reviewed_patch(59_999)
+        self.assertIs(self.status()["reviews"]["7"]["patch_complete"], True)
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + second])
+        self.assertEqual(self.agents_started(), 2)
+
+    def test_a_diff_that_cannot_be_read_is_an_incomplete_patch_whatever_the_last_head_was(self):
+        runner = loop.Loop(self.work, self.cfg)  # one process: it remembers the last head's flag
+
+        def poll():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                runner.review(once=True)
+
+        self.statuses("pending")  # held for a check, so the first head isn't merged
+        first = self.push(7, "thing.txt")
+        self.list_prs(self.pr(7, first))
+        poll()
+        row = self.status()["reviews"]["7"]
+        self.assertEqual((row["sha"], row["state"]), (first, "posted"))
+        self.assertIs(row["patch_complete"], True)
+        empty = git(self.work, "hash-object", "-t", "tree", "-w", "/dev/null").stdout.strip()
+        root = git(self.work, "commit-tree", empty, "-m", "Unrelated root").stdout.strip()
+        git(self.work, "push", "-q", "origin", root + ":refs/heads/other")
+        second = self.push(7, "thing.txt", "y")
+        # No history in common with its new base, so there's no merge base to diff from.
+        self.list_prs(dict(self.pr(7, second), baseRefName="other"))
+        poll()
+        row = self.status()["reviews"]["7"]
+        self.assertEqual((row["sha"], row["state"]), (second, "failed"))
+        self.assertIn("could not diff against other", row["note"])
+        self.assertIs(row["patch_complete"], False)
+        self.assertEqual(self.merge_lines()[-1], self.cut_line(second))
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.agents_started(), 1)
+
+    def test_a_merged_row_that_does_not_say_is_not_logged_as_an_incomplete_patch(self):
+        self.graded()
+        self.assertEqual(self.status()["reviews"]["7"]["merge"]["state"], "merged")
+        said = self.merge_lines()
+        self.set_flag(None)
+        self.go()  # GitHub's list can still name it on the next poll
+        self.assertEqual(self.merge_lines(), said)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_regrade_keeps_the_incomplete_patch_flag_as_it_was(self):
+        for flag in (True, False, None):
+            for gone in (False, True):  # gone: its comment was deleted, so the row gets no grade, on a path of its own
+                with self.subTest(flag=flag, gone=gone):
+                    self.fresh()
+                    self.checks(("in_progress", ""))
+                    self.graded()
+                    self.assertEqual(self.status()["reviews"]["7"]["grade"], "pending")
+                    self.set_flag(flag)
+                    if gone:
+                        (self.state / "comments.json").write_text("[]", encoding="utf-8")
+                    self.checks(("completed", "success"))
+                    self.go()
+                    row = self.status()["reviews"]["7"]
+                    self.assertEqual(row["grade"], None if gone else 10)
+                    self.assertEqual("patch_complete" in row, flag is not None)
+                    self.assertIs(row.get("patch_complete"), flag)
+                    self.assertEqual(len(self.merges()), 1 if flag and not gone else 0)
+                    self.assertEqual(self.agents_started(), 1)
+
+    def test_review_pr_saves_the_incomplete_patch_flag_and_prints_the_keys_it_always_did(self):
+        for i, (length, whole) in enumerate(((60_000, True), (60_001, False))):
+            if i:
+                self.fresh()
+            with self.subTest(length=length):
+                sha = self.patch_of(7, length)
+                self.view(7, sha)
+                found = self.alone(7)
+                self.assertEqual(set(found), set(loop.REVIEW_RESULT))
+                self.assertEqual(found["state"], "posted")
+                row = json.loads((self.work / ".loop" / "review-pr-7.json").read_text(encoding="utf-8"))
+                self.assertIs(row["patch_complete"], whole)
+                self.assertEqual(self.merges(), [])  # --pr never merges
+                self.list_prs(self.pr(7, sha))
+                self.go()  # the watcher goes by that file's row
+                self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha] if whole else [])
+                self.assertEqual(self.merge_lines()[-1] == self.cut_line(sha), not whole)
+                self.assertEqual(self.agents_started(), 1)
 
     def test_merge_checks_needs_one_check_and_every_one_passed(self):
         passed = [("completed", "success")]

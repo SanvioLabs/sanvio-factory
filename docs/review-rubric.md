@@ -157,6 +157,11 @@ never merges it, whatever that grade is. A person reads it and merges it by
 hand. [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md)'s *Merging, when you turn it on* says which paths
 are held.
 
+A pull request whose review didn't see the whole patch, because its diff is
+over 60,000 characters, keeps its grade too, and no `min_grade` merges it. A
+person reads the rest and merges it by hand. The same section says what
+releases it.
+
 ## Read only from the factory's root
 
 The loop, `loop.py grade` and the CI review read the rubric from the factory's
