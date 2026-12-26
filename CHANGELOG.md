@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-25: Orientation shows the setup check once
+
+Orientation's first step ran the setup check, then the quick check, which runs the setup check again, so every probe ran twice and each warning showed twice. It now makes one call, `python3 scripts/quick_check.py --show-setup`. The new flag prints everything the setup check says, passing items and fixes included, in the form [`scripts/check_setup.py`](scripts/check_setup.py) prints it. The link check and the tests still run when setup fails, and the call exits 1 when any part fails. Without the flag, the quick check prints what it did before.
+
+**Needs:** 2026-11-19: A quick check for a copy's setup and updates; 2026-11-19: Orientation starts with a guided setup
+
+**Controls:** AT-2
+
+Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_quick_check.py`](tests/test_quick_check.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-25: An edit a reader stages is thrown away too
 
 The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
