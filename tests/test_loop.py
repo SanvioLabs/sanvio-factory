@@ -2398,7 +2398,10 @@ def main_runs(test):
     patcher.start()
     test.addCleanup(patcher.stop)
     (test.work / ".git" / "info").mkdir(exist_ok=True)
-    (test.work / ".git" / "info" / "exclude").write_text(".loop/\nlocal-data/\n", encoding="utf-8")
+    (test.work / ".git" / "info" / "exclude").write_text(".loop/\nlocal-data/\nworkflows/\n", encoding="utf-8")
+    for name, runs in ((WORKFLOW, ["chat", "loop"]), ("chat-only", ["chat"])):  # the workflows it has
+        (test.work / "workflows" / name).mkdir(parents=True, exist_ok=True)
+        (test.work / "workflows" / name / "workflow.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
     return test.work / RUN_RECORDS.format(WORKFLOW), calls / (WORKFLOW + ".jsonl")
 
 
@@ -7761,6 +7764,7 @@ class TestAPass(unittest.TestCase):
                 ("a gate that isn't one", run_record(1, gate="PLANTED")),
                 ("a finding that isn't a kind", run_record(1, findings={"PLANTED text": 1})),
                 ("a finding that isn't a count", run_record(1, findings={"nit": "PLANTED"})),
+                ("a finding counted past belief", run_record(1, findings={"nit": 1001}, **planted)),
                 ("not an object", ["PLANTED"])):
             self.refused("record: " + name, {RUN_RECORDS.format(WORKFLOW): json_lines(line)})
         for name, line in (
@@ -7773,6 +7777,8 @@ class TestAPass(unittest.TestCase):
                 ("a time that never expires", run_call(1, time="9999-12-31T00:00:00", request="PLANTED")),
                 ("an outcome that isn't one", run_call(1, outcome="PLANTED")),
                 ("a request holding a draft", run_call(1, request="PLANTED " * 100)),
+                ("another caller's", run_call(1, caller="PLANTED")),
+                ("minutes below none", run_call(1, minutes=-5, request="PLANTED")),
                 ("minutes that aren't a number", run_call(1, minutes=float("nan"), request="PLANTED"))):
             self.refused("call: " + name, {RUN_CALLS.format(WORKFLOW): json_lines(line)})
         for name, data in (("bad JSON", b'{"run": "PLANTED'), ("bad UTF-8", b'"PLANTED \xff"\n'),
@@ -7793,6 +7799,17 @@ class TestAPass(unittest.TestCase):
         self.assertEqual(self.save_from({RUN_RECORDS.format(WORKFLOW): text + " " * (1_000_000 - len(text))}),
                          (True, []))
         self.assertEqual(len(rows_of(records)), 1)  # 1 MB exactly is read
+
+    def test_only_a_workflow_the_main_folder_has_is_saved_and_a_record_only_where_the_loop_may_run_it(self):
+        # settle marks a saved record approved when the issue's pull request merges, so an agent's made-up one stays out.
+        for name in ("not-there", WORKFLOW.title()):  # the second would be the same file on a Mac's disk
+            self.refused("record of " + name, {RUN_RECORDS.format(name): json_lines(run_record(1, name))})
+        self.refused("call of not-there", {RUN_CALLS.format("not-there"): json_lines(run_call(1, "not-there"))})
+        self.refused("record of chat-only", {RUN_RECORDS.format("chat-only"): json_lines(run_record(1, "chat-only"))})
+        records, calls = main_runs(self)
+        line = run_call(1, "chat-only", outcome="refused", step="policy")  # the gateway logs its no as well
+        self.assertEqual(self.save_from({RUN_CALLS.format("chat-only"): json_lines(line)}), (True, []))
+        self.assertEqual([row["outcome"] for row in rows_of(calls.with_name("chat-only.jsonl"))], ["refused"])
 
     @unittest.skipIf(os.name == "nt", "links need a privilege on Windows, which has no FIFO")
     def test_a_link_or_a_pipe_in_the_checkout_is_never_read(self):
@@ -7918,6 +7935,16 @@ class TestAPass(unittest.TestCase):
 
         with mock.patch.object(loop, "open", lambda where, mode, **_: Full(str(where), mode), create=True):
             with self.assertRaises(OSError):
+                loop.add_runs(path, {run_id(2): run_call(2)})
+        self.assertEqual(path.read_bytes(), before)
+
+        class Stopped(io.FileIO):
+            def write(self, data):
+                super().write(bytes(data)[:20])
+                raise KeyboardInterrupt
+
+        with mock.patch.object(loop, "open", lambda where, mode, **_: Stopped(str(where), mode), create=True):
+            with self.assertRaises(KeyboardInterrupt):
                 loop.add_runs(path, {run_id(2): run_call(2)})
         self.assertEqual(path.read_bytes(), before)
 

@@ -3443,7 +3443,7 @@ def loop_record(entry, name, url):
             or entry.get("confirmed") not in (None, False) or not (tag is None or isinstance(tag, str))
             or entry.get("gate") not in workflow_runs.GATES or type(changed) is not bool
             or not written_by_now(entry.get("date"), day=True) or not isinstance(findings, dict)
-            or not all(workflow_runs.KIND.fullmatch(kind) and type(count) is int and count > 0
+            or not all(workflow_runs.KIND.fullmatch(kind) and type(count) is int and 0 < count <= 1000
                        for kind, count in findings.items())):
         return None
     return {"v": workflow_runs.VERSION, "run": entry["run"], "date": entry["date"], "mode": "loop",
@@ -3457,9 +3457,9 @@ def loop_call(entry, name):
     import gateway
     words = {key: entry.get(key) for key in ("caller", "request", "parent", "asked_by", "step")}
     minutes = entry.get("minutes")
-    if ("kind" in entry or entry.get("door") != "loop" or entry.get("job") != name
+    if ("kind" in entry or entry.get("door") != "loop" or entry.get("job") != name or words["caller"] != "workflows"
             or entry.get("outcome") not in ("done", "failed", "refused", "abandoned")
-            or not written_by_now(entry.get("time")) or type(minutes) not in (int, float) or not abs(minutes) < 1e9
+            or not written_by_now(entry.get("time")) or type(minutes) not in (int, float) or not 0 <= minutes < 1e9
             or not all(word is None or (isinstance(word, str) and len(word) <= 200 and word.isprintable())
                        for word in words.values())):
         return None
@@ -3484,7 +3484,7 @@ def add_runs(path, lines):
         try:
             if out.write(data) != len(data):
                 raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-        except OSError:
+        except BaseException:  # Ctrl-C too
             out.truncate(len(there))
             raise
 
@@ -12903,10 +12903,24 @@ class Loop:
                           "stays until they are".format(failed), number)
         return failed is None
 
+    def has_workflow(self, name, mode=None):
+        """Whether the main folder has a workflow of exactly this name, whose `runs` lists mode where one is given.
+        settle marks a saved record approved once the issue's pull request merges, so an agent can't make one up for a
+        workflow that isn't there or that the loop doesn't run."""
+        folder = self.root / "workflows"
+        # listdir gives the names as they are, where a Mac or Windows would open Terms/ for terms.
+        if not folder.is_dir() or name not in os.listdir(str(folder)):
+            return False
+        import workflows
+        manifest, _ = workflows.read_manifest(folder / name / "workflow.json")
+        return manifest is not None and (mode is None or mode in workflows.runs_of(manifest))
+
     def save_run_file(self, path, calls, url):
         """save_runs() for one of the checkout's files, a call log's with calls. Returns how many of its lines were
         skipped, or 1 for a file that was, and raises where it can't be read or its lines can't be saved."""
         name = path.name[:-len(".jsonl")]
+        if not self.has_workflow(name, None if calls else "loop"):
+            return 1
         if calls:
             import gateway as writer
         else:

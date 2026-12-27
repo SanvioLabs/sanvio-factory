@@ -575,7 +575,9 @@ person says yes twice, and a person merges.
    the pull request it opened, when it opens or updates that pull request and
    again just before it removes the checkout. If it can't, it keeps the
    checkout and a `WARN` line in `.loop/loop.log` says so. A line that isn't
-   what a loop run writes is skipped, with a `WARN` line too. Once the pull
+   what a loop run writes is skipped, with a `WARN` line too, and so is a run
+   of a workflow the main folder doesn't have yet or that doesn't list `loop`
+   in `runs`. Once the pull
    request is merged or closed, settle the run from the main folder with
    `python3 scripts/workflow_runs.py settle <name>`.
 2. **The daily run looks for a pattern.** `factory-trends`' daily run reads
