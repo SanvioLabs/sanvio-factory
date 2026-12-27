@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-27: A loop run's workflow record outlives its checkout
+
+A workflow run through the loop wrote its record and its call-log line in the issue's checkout, so both went when the loop removed the checkout after the merge, and `settle` never saw the run. Now the loop copies them to the main folder's `local-data/workflow-runs/<name>.jsonl` and `.loop/calls/<name>.jsonl` when it opens or updates the pull request, and again just before it removes the checkout. The saved record's `pr` is the pull request the loop opened. A run the main file already has isn't added again. The checkout's files are read as data an agent could have written: a link, a file over 1 MB, a run of a workflow the main folder doesn't have or doesn't run through the loop, or a line a loop run wouldn't have written is skipped, with one `WARN` line that counts them and quotes nothing. When a line can't be saved, a `WARN` line says so and the checkout stays until it is. It applies to the factory's own issues, not to a project under [`projects/`](projects/).
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** if a loop is running, stop it and start it again. After a loop run's pull request merges, run `python3 scripts/workflow_runs.py settle <name>` in the main folder. One merge settles every waiting run its issue made of that workflow. Runs whose checkout is already gone can't be brought back.
+
 ## 2026-12-26: The dependency check reports the outside actions a local action uses
 
 A pull request could add an unpinned action, or one from an owner the repo had never used, inside a local action, and the npm dependency check said nothing: it read workflows only. Now it also compares every `action.yml` and `action.yaml` in the repo, outside `.git` and `node_modules`, and lists each outside action their steps add, remove or move, with the rule IDs workflows already use. A pull request that changes only one of those files now runs the check and gets its comment. An owner the base used only in a local action no longer counts as new. An action with no steps, such as a JavaScript or Docker one, has nothing to list, and a changed file the check can't read is `ACTIONS-UNREADABLE`. A symlink is never followed. What an outside action uses itself still isn't read, and neither is the image a Docker action builds or names. The review's supply-chain section and the security reviewer count these files among the check's.
