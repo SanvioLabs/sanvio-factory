@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: The dependency check reports the outside actions a local action uses
+
+A pull request could add an unpinned action, or one from an owner the repo had never used, inside a local action, and the npm dependency check said nothing: it read workflows only. Now it also compares every `action.yml` and `action.yaml` in the repo, outside `.git` and `node_modules`, and lists each outside action their steps add, remove or move, with the rule IDs workflows already use. A pull request that changes only one of those files now runs the check and gets its comment. An owner the base used only in a local action no longer counts as new. An action with no steps, such as a JavaScript or Docker one, has nothing to list, and a changed file the check can't read is `ACTIONS-UNREADABLE`. A symlink is never followed. What an outside action uses itself still isn't read, and neither is the image a Docker action builds or names. The review's supply-chain section and the security reviewer count these files among the check's.
+
+**Needs:** 2026-12-22: The dependency check reports workflow action and permission changes; 2026-12-26: The review explains the npm dependency check's findings
+
+**Controls:** prompt-injection
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** in each project that uses the check, copy [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) to `.github/scripts/npm_dep_diff.py` and [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) to `.github/workflows/npm-dep-diff.yml` again.
+
 ## 2026-12-26: The review explains the npm dependency check's findings
 
 Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When

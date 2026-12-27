@@ -7,7 +7,9 @@ dependency that brought in each indirect one. It also lists the advisories the
 pull request introduced, the packages that don't come from where their name
 says, the install scripts a package gained or changed, and any registry setting
 it changed. When the pull request changes a GitHub Actions workflow, the check
-lists the actions it added, removed or moved and the permissions it widened. It
+lists the actions it added, removed or moved and the permissions it widened. When
+it changes a local action, a file named `action.yml` or `action.yaml` in any
+folder, the check lists the outside actions its steps added, removed or moved. It
 posts that list as one comment on the pull request, writes it to the job summary,
 and keeps the full report as a JSON artifact. No finding fails the build: a
 person reads them and decides.
@@ -61,14 +63,16 @@ which goes to the job summary and to one comment on the pull request.*
 - It reports a changed `.npmrc` or other registry setting.
 - It reports a `package.json` dependency change with no matching lockfile
   change, and the reverse, and a dependency the lockfile lists no copy of.
-- On a pull request that changes a file under [`.github/workflows/`](../.github/workflows/), it lists
-  each action added, removed or moved to a different reference. It reports an
-  external action referenced by anything other than a full 40-character commit
-  SHA, an action from an owner no workflow on the base already used, and a
-  `permissions:` block that grants more than the base's did, on the workflow or
-  on a job, a removed block included. A local action (`./...`) and an unchanged
-  reference aren't reported. A changed workflow file it can't read is reported
-  as one it couldn't read.
+- On a pull request that changes a file under [`.github/workflows/`](../.github/workflows/), or an
+  `action.yml` or `action.yaml` in any folder, it lists each action that file
+  added, removed or moved to a different reference. It reports an external action
+  referenced by anything other than a full 40-character commit SHA, and an action
+  from an owner no workflow or local action on the base already used. On a
+  workflow, it also reports a `permissions:` block that grants more than the
+  base's did, on the workflow or on a job, a removed block included. A step's
+  own reference to a local action (`./...`) and an unchanged reference aren't
+  reported. A changed file it can't read is reported as one it couldn't read. An
+  action with no steps, such as a JavaScript or Docker one, has nothing to list.
 - URLs are canonicalised before comparison, and an approved registry mirror
   set in the project's config isn't reported as a change.
 - Output is JSON with a version and a fixed rule ID per finding, plus a short
@@ -97,10 +101,10 @@ finding is about.
 | `NPM-INPUT-ERROR` | Something that couldn't be read as npm would read it: invalid JSON, a symlink (never followed), a missing osv-scanner output because the scan failed, a key written twice, or a lockfile too large to check in full. What needed it is skipped or can't be trusted, and the finding says which file it was |
 | `NPM-LOCK-UNSUPPORTED` | A lockfile that isn't `lockfileVersion` 2 or 3. Its packages aren't compared rather than guessed at. `npm install --lockfile-version 3` rewrites one, unless it's version 4, which npm 12 needs for a project with patches or package extensions |
 | `NPM-SOURCE-UNEXPECTED` | A new or changed lockfile entry whose URL isn't the tarball of the package and version it's listed as, is on a registry nobody approved, or is spelled so that tools can read it differently (a backslash, a `..`, a character that isn't ASCII). Also an entry npm wouldn't have written: a key it doesn't use (`_resolved`, `Version`), a version that isn't one, a path or a name that isn't a package's, or an entry where npm wouldn't put it: in a folder the lockfile doesn't list or link to, or out of npm's order, since both change where npm looks for a copy. Also a package still on the same version whose list of what it needs changed: a published version's never does, so check why |
-| `ACTIONS-UNREADABLE` | A changed workflow file the check couldn't read, on the side the finding names, and why. Nothing in that file was compared, so read its diff. [What it reads](#what-it-reads) has the forms it refuses |
+| `ACTIONS-UNREADABLE` | A changed workflow file or local action the check couldn't read, on the side the finding names, and why. Nothing in that file was compared, so read its diff. [What it reads](#what-it-reads) has the forms it refuses. One on [`.github/workflows`](../.github/workflows) or `**/action.yml` means no workflow, or no local action, was compared at all |
 | `ACTIONS-PERMISSIONS` | A workflow or a job whose `permissions:` grant more than on the base, scope by scope: `write` is more than `read`, `read` is more than `none`, and a scope the block doesn't name is `none`. A job without a block is held to the workflow's. A block removed with nothing in its place is one too, since the repository's default then applies. Where the base had no block, only a `write` is reported |
 | `ACTIONS-UNPINNED` | An external action at a reference this pull request brings to the file, which isn't a full 40-character commit SHA: a tag, a branch, a short SHA or nothing. Every `docker://` image is one, a digest included |
-| `ACTIONS-NEW-OWNER` | An action from an owner that no workflow the check could read on the base uses, that file or any other. An image's owner is its registry and namespace |
+| `ACTIONS-NEW-OWNER` | An action from an owner that no workflow or local action the check could read on the base uses, that file or any other. An image's owner is its registry and namespace |
 | `NPM-GIT-OR-URL` | A package the pull request takes from git, a tarball URL or a local file, in the lockfile or in `package.json`, that the base didn't. It usually gets two lines: what `package.json` asks for, and where the lockfile says the copy came from. Check they're the same place, since this check never decides that for you. Also a workspace or an installed package that now asks for a dependency from one of these |
 | `NPM-SOURCE-CHANGED` | A package on the same version whose resolved URL changed or went away, or one moved to another version and to another registry. A copy that never said where it came from, and now names the public registry or an approved mirror, isn't one |
 | `NPM-INTEGRITY-CHANGED` | A package whose version didn't change and whose integrity hash did, or went away. An old lockfile's SHA-1 hashes becoming SHA-512 is one too |
@@ -112,9 +116,9 @@ finding is about.
 | `NPM-LOCK-INCOMPLETE` | Something the project or a package needs that the lockfile now has no copy of, or only a copy that doesn't fit. A range that isn't well formed fits nothing here, since npm reads some of those in ways of its own. `npm ci` stops on some of these, and `npm install` fetches a package the lockfile never listed. A project that installs with `legacy-peer-deps` or `overrides` gets some that are expected |
 | `NPM-MANIFEST-WITHOUT-LOCK` | A dependency's spec changed in `package.json`, and the lockfile's root entry doesn't match it or there's no lockfile to read. Also `overrides` or `allowScripts` changed there: the lockfile doesn't record either, and npm acts on both, `npm ci` included |
 | `NPM-LOCK-WITHOUT-MANIFEST` | A dependency's spec changed in the lockfile's root entry (`packages[""]`) and not in `package.json`. A bump inside the range `package.json` allows is `NPM-VERSION`, not this |
-| `ACTIONS-ADDED` | An action a workflow file now uses and didn't before, or now uses in more places |
-| `ACTIONS-REMOVED` | An action a workflow file no longer uses, or uses in fewer places. A deleted workflow file lists each of its actions |
-| `ACTIONS-MOVED` | An action a workflow file now uses at a different reference |
+| `ACTIONS-ADDED` | An action a workflow file or a local action now uses and didn't before, or now uses in more places |
+| `ACTIONS-REMOVED` | An action a workflow file or a local action no longer uses, or uses in fewer places. A deleted file lists each of its actions |
+| `ACTIONS-MOVED` | An action a workflow file or a local action now uses at a different reference |
 | `NPM-ADDED` | A package name the head lockfile has and the base doesn't, with its versions |
 | `NPM-REMOVED` | A package name the base lockfile has and the head doesn't |
 | `NPM-VERSION` | A package whose set of installed versions changed |
@@ -131,13 +135,13 @@ password in them. An approved mirror's prefix becomes
 `https://registry.npmjs.org`. A URL that tools can read differently is left as
 it is and reported.
 
-For the `ACTIONS-` rules, `package` is the action, or the workflow file for
+For the `ACTIONS-` rules, `package` is the action, or the file for
 `ACTIONS-PERMISSIONS` and `ACTIONS-UNREADABLE`. Actions are compared one
-workflow file at a time, and an owner's or a repository's upper and lower case
-don't count.
+workflow file or local action at a time, and an owner's or a repository's upper
+and lower case don't count.
 
 **A pinned SHA is not a statement that the action is safe.** It makes a build
-repeatable: the same commit runs until someone changes the workflow. This check
+repeatable: the same commit runs until someone changes the reference. This check
 never reads what that commit does, or whether it's a release, a fork's commit
 or one with a known problem. The comment beside it (`# v4.4.0`) is only text
 someone wrote, and the check doesn't compare the two.
@@ -197,8 +201,8 @@ branch, so it counts once the pull request that adds it has merged.
 It needs Python 3.9 or later on the runner, which `ubuntu-latest` has, and a
 runner that can reach the registries you list. It runs on every pull request,
 since GitHub can miss files when a large one is matched against a `paths`
-filter. One that leaves the npm files and the workflows alone isn't scanned and
-gets no comment. It asks for `contents: read` and `pull-requests: write`, the
+filter. One that leaves the npm files, the workflows and every `action.yml` and
+`action.yaml` alone isn't scanned and gets no comment. It asks for `contents: read` and `pull-requests: write`, the
 second only to post and edit its own comment. On a fork's pull request the token
 can't comment, and the step fails without failing the job. The job summary and
 the artifact still hold the report.
@@ -284,18 +288,28 @@ accepts only this:
 
 Also every `.yml` and `.yaml` file in each tree's workflows folder: the
 workflow's and each job's `permissions:`, each job's `uses:` and each step's.
-A pull request that changes only a workflow gets the npm comparison and the
-lockfile scan too.
+
+And every file named `action.yml` or `action.yaml` in any folder of each tree,
+except inside a folder named `.git` or `node_modules`: the `uses:` of each step
+under its `runs:`. In the workflows folder, a file with one of those names can be
+a workflow or an action, so the check goes by its keys: `jobs` or `runs`. A
+pull request that changes only a workflow or a local action gets the npm
+comparison and the lockfile scan too.
 
 The script is one file with no YAML library, so it reads the part of YAML that
 workflows are usually written in and refuses the rest rather than guess. Some
-workflows that GitHub runs are refused, and come out as `ACTIONS-UNREADABLE`
-when a pull request changes them:
+workflows and actions that GitHub runs are refused, and come out as
+`ACTIONS-UNREADABLE` when a pull request changes them. A JavaScript or Docker
+action written in one of these forms is refused too, since the check can't tell
+it has no steps. What it refuses:
 
 - anchors, aliases, tags, `<<`, `? ` keys, a second document, and a tab in the
   indentation
 - a `[list]`, a `{mapping}` or a quoted value that goes on past its line, and
   `jobs`, `steps` or a step written in brackets
+- an action's `runs: {...}` on one line, if it has the word `steps`, a `\` or a
+  `*` in it
+- a file in the workflows folder with both `runs` and `jobs`
 - a `uses:` whose value isn't on the same line, and an escape (`"\u0061"`) in a
   key or in a value it needs
 - the same key twice, a permission level other than `read`, `write` or `none`,
@@ -355,20 +369,25 @@ block or approve on it alone.
   report. Both say so.
 - **A token in a URL's path or after its `#`** can't be told from the rest of
   the URL, so it's shown.
-- **What a local action uses** isn't read. An action under `./` can use others
-  of its own, and those aren't listed. Neither are the images in a job's
-  `container:` and `services:`.
+- **What an outside action uses itself** isn't read, and nor is the image a
+  Docker action builds or names, or the images in a job's `container:` and
+  `services:`. What a local action's steps use is read, but not when the action
+  is behind a symlink to its folder or inside a `node_modules` folder. Nothing
+  says one was passed over there.
 - **What the repository's default permissions are** isn't something either tree
   says. A new workflow with no `permissions:` block isn't reported, and nor is
   a new or renamed job without one in a workflow that has none, or a new block
   that asks for `read-all`, even where the default grants less.
-- **A renamed workflow file** is a removed one and a new one, so its actions
-  are listed twice and its unpinned references are reported again.
-- **An owner used only in a workflow the check can't read** on the base counts
-  as a new one.
+- **A renamed workflow file, or a local action whose folder was renamed,** is a
+  removed one and a new one, so its actions are listed twice and its unpinned
+  references are reported again.
+- **An owner used only in a workflow or a local action the check can't read** on
+  the base counts as a new one.
 - **An old problem in the lockfile** comes back on a pull request that changes
-  only a workflow: `NPM-LOCK-UNSUPPORTED` for a version 1 lockfile, and
-  `NPM-INPUT-ERROR` when the scan failed.
+  only a workflow or a local action: `NPM-LOCK-UNSUPPORTED` for a version 1
+  lockfile, and `NPM-INPUT-ERROR` when the scan failed.
+- **A file named `action.yml` that isn't a GitHub action**, such as a template,
+  is read as one, and is `ACTIONS-UNREADABLE` when the check can't follow it.
 
 ## In the review
 
@@ -379,8 +398,8 @@ It says one of three things:
   this change, what to verify, and which are probably benign.
 - **None of the check's files changed.** They're `package.json`,
   `npm-shrinkwrap.json`, `package-lock.json`, `.npmrc` and
-  `.npm-dep-diff.json` at the root, and the workflows. There was nothing to
-  compare.
+  `.npm-dep-diff.json` at the root, the workflows, and every `action.yml` and
+  `action.yaml`. There was nothing to compare.
 - **One of them changed, and there's no report the review can read.** The
   change wasn't checked, and the section says why.
 
@@ -434,8 +453,8 @@ that's all that differs.
 ## Replay against recent pull requests
 
 Before anyone acts on these findings, run the check against the project's
-recent pull requests that changed the lockfile or a workflow. For each, check
-out the base and the merge into `base/` and `head/`, run osv-scanner and the
+recent pull requests that changed the lockfile, a workflow or a local action. For
+each, check out the base and the merge into `base/` and `head/`, run osv-scanner and the
 script as the workflow does, and read each finding. Record what you found here,
 with the date and the pull requests you used. A false positive is a finding
 that, on reading, wasn't a change anyone needed to look at.
