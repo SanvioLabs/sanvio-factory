@@ -439,16 +439,19 @@ class FileLocks(unittest.TestCase):
 BINARY_MODE = re.compile(r"^[rwxat+]*b[rwxat+]*$")
 
 
+OS_OPEN = ast.dump(ast.parse("os.open").body[0].value)
+
+
 def missing_encoding(source):
     """The line of each open, read_text or write_text call in source that doesn't pass encoding="utf-8".
-    An open in a binary mode can't take one, so it's left out."""
+    An open in a binary mode can't take one, so it's left out, and so is os.open, which gives a descriptor."""
     found = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-        if name not in ("open", "read_text", "write_text"):
+        if name not in ("open", "read_text", "write_text") or ast.dump(func) == OS_OPEN:
             continue
         if name == "open":
             given = node.args[1:] if isinstance(func, ast.Name) else node.args
@@ -475,6 +478,7 @@ class Encodings(unittest.TestCase):
         self.assertEqual(missing_encoding('open(p, "rb")\nopen(p, mode="wb")\n'), [])
         self.assertEqual(missing_encoding('open(p, "a", encoding="utf-8")\np.read_text(encoding="utf-8")\n'), [])
         self.assertEqual(missing_encoding('p.read_text(encoding="latin-1")\n'), [1])
+        self.assertEqual(missing_encoding('open(os.open(p, flags), "rb")\nopen(os.open(p, flags))\n'), [2])
 
 
 def pipes_without_encoding(source):
