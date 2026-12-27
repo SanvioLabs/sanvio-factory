@@ -2021,8 +2021,10 @@ class ThroughTheGateway(CopiedScripts):
     def test_an_error_the_gateway_names_itself_is_its_own_line_and_exit_2(self):
         self.add("terms")
         run = self.opened("terms")
-        with open(str(self.calls / "terms.jsonl"), "a", encoding="utf-8") as log:
-            log.write("{ half a line\n")  # the state still reads, so the gateway gets to raise its own Failed
+        path = self.calls / "terms.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["done"]["damaged"] = {}  # the state still reads, so the gateway gets to raise its own Failed
+        path.write_text(json.dumps(state), encoding="utf-8")
         # The whole line, since the catch-all for errors the gateway lets through says "failed at" too.
         for done, line in ((self.script("finish", run), r"the gateway failed at finish for " + run),
                            (self.invoke("terms"), r"the gateway failed at hooks for terms-\d{8}T\d{12}")):

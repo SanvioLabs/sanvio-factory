@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-27: A power cut can't stop a workflow through its call log
+
+A power cut could leave half a line at the end of a workflow's `.loop/calls/<name>.jsonl`. After that, every new run of the workflow failed until a person mended the file. Now the gateway moves a line it can't read to `<name>.jsonl.bad`, with one `WARN` line, and the workflow carries on. That file is deleted once nothing has been added to it for 90 days, or `SANVIO_KEEP_DAYS`. A `finish` or a blocked step that fails partway can be run again, and its run still gets one line in the log. [`scripts/gateway.py`](scripts/gateway.py) is Sanvio Factory Skeleton's file, copied exactly.
+
+**Needs:** 2026-12-26: A loop run of a workflow uses the main folder's hooks
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tests/test_gateway.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing. If you see that `WARN` line, look in the `.bad` file: a half line is usually a run that was closing when the power went.
+
 ## 2026-12-27: A scheduled workflow run survives `due` being stopped partway
 
 When a restart, a power cut or a kill stopped `python3 scripts/workflows.py due` partway, the next `due` could run the same inbox files again, or mark a scheduled time as fired though no agent ever ran. Now `due` saves the firing it's working on in `local-data/workflow-triggers/<name>.json`, before it opens the run and again just before it starts the agent, and the next `due` settles it first. A firing whose agent never started is fired again. One whose run was recorded prints `finished <name>: ...`. One whose agent may still be working prints `waiting <name>: ...`, and that workflow starts nothing until the agent has had its 30 minutes. Any other prints `unfinished <name>: ...`, with the run and its files, and isn't tried again. `due --dry-run` says what it would do about one. State files from before this are read as they are.
