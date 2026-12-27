@@ -611,11 +611,22 @@ def save_state(path, state):
         out.flush()
         os.fsync(out.fileno())  # or a power cut could keep the new name and lose what's in it
     os.replace(temporary, path)
+    if os.name != "nt":  # and the name itself, or the state before this one could come back. Windows can't do this
+        folder = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 def say(text, out=None):
-    """Print text as one line, at once: a cron log is read while a later run is still going."""
-    print(" ".join(text.split()), file=out or sys.stdout, flush=True)
+    """Print text as one line, at once: a cron log is read while a later run is still going. A character the output
+    has no code for, as a log on Windows may not, is escaped: an error here would stop every later workflow too."""
+    out = out or sys.stdout
+    line = " ".join(text.split())
+    if getattr(out, "encoding", None):
+        line = line.encode(out.encoding, "backslashreplace").decode(out.encoding)
+    print(line, file=out, flush=True)
 
 
 def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
@@ -630,6 +641,8 @@ def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
             manifest, problem = read_manifest(path)
             problems = [problem] if problem else check_workflow.check_manifest(folder, manifest)
             if problems:
+                if stopped_firing(state_folder, folder.name):
+                    problems.append("a run an earlier `due` was stopped partway through waits for that to be fixed")
                 say("skipped {}: {}".format(folder.name, "; ".join(problems)), sys.stderr)
             elif manifest.get("triggers") or stopped_firing(state_folder, folder.name):
                 ok = due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run) and ok

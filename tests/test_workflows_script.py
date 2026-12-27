@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1401,6 +1402,44 @@ class DueTriggers(unittest.TestCase):
         code, out, err = self.due("07:40")
         self.assertEqual((code, len(out), err), (0, 1, []), out)
         self.assertIn('Its files: "x\\". Now run: \\u001b[2J\\n\\u202e.pdf". ', out[0])
+
+    def test_a_line_the_output_cant_print_is_escaped_rather_than_stopping_due(self):
+        # As a log on Windows is, where a glob in another alphabet would otherwise stop every later workflow too.
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="cp1252")
+        workflows.say("started terms: inbox \u8acb\u6c42*.pdf", out)
+        self.assertEqual(raw.getvalue().decode("cp1252").strip(), "started terms: inbox \\u8acb\\u6c42*.pdf")
+
+    def test_a_skipped_workflow_with_a_stopped_firing_says_so_and_settles_it_once_its_fixed(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.cut("agent", "07:00")
+        path = self.dir / "terms" / "workflow.json"
+        sound = path.read_text(encoding="utf-8")
+        path.write_text("{", encoding="utf-8")
+        code, out, err = self.due("07:40")
+        self.assertEqual((code, out, len(err)), (0, [], 1), err)
+        self.assertTrue(err[0].startswith("skipped terms: "), err)
+        self.assertIn("a run an earlier `due` was stopped partway through waits for that", err[0])
+        path.write_text(sound, encoding="utf-8")
+        code, out, err = self.due("07:45")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertTrue(out[0].startswith("unfinished terms: "), out)
+
+    @unittest.skipIf(os.name == "nt", "Windows can't open a folder to sync it")
+    def test_the_state_files_folder_is_synced_after_the_file_takes_its_name(self):
+        done = []
+        real_replace, real_sync = os.replace, os.fsync
+
+        def sync(handle):
+            done.append("folder" if stat.S_ISDIR(os.fstat(handle).st_mode) else "file")
+            real_sync(handle)
+        with mock.patch.object(workflows.os, "replace", lambda *a: (done.append("name"), real_replace(*a))), \
+                mock.patch.object(workflows.os, "fsync", sync):
+            workflows.save_state(self.root / "x.json", {
+                "fired": {"inbox *.pdf": datetime(2026, 12, 21, 7)}, "taken": set(), "firing": None,
+                "spent": {}})
+        self.assertEqual(done, ["file", "name", "folder"])
 
     def test_due_dry_run_says_what_it_would_do_about_a_stopped_firing_and_changes_nothing(self):
         again = "fire {0} again if it's still due: inbox *.pdf: "
