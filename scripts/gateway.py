@@ -21,7 +21,9 @@ passes and which only add. They run at pre:handoff (a call with a parent), pre:r
 each step the caller names (`at` runs those), post:invoke and post:request (`finish`), and during:request and
 during:invoke beside a process the caller starts (`during`). A failing hook warns; one marked "on_fail": "block" at a
 pre: point stops the call there, recorded as refused at that point. Each gets one JSON event on stdin and never a
-caller's input. The hooks are read once, when the call opens.
+caller's input. The hooks are read once, when the call opens. In a checkout linked to another folder with `git
+worktree`, as the loop's are, loop.json is that main folder's and every hook runs from there. The call log stays the
+checkout's own.
 
 Every request that gets past the name checks leaves exactly one line in the call log, .loop/calls/<job>.jsonl:
 done, failed, refused (naming the step) or abandoned. Open requests and finished request ids are kept beside it in
@@ -48,7 +50,30 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import hooks as hook_runner  # noqa: E402 (beside this file, however this one was loaded)
 
-CONFIG = ROOT / "loop.json"
+
+def main_folder(root):
+    """The folder a linked checkout belongs to, root itself when it isn't one, or None when that can't be read."""
+    link = root / ".git"
+    try:
+        if not link.is_file():
+            return root
+        text = link.read_text(encoding="utf-8")
+        if not text.startswith("gitdir: "):
+            return None
+        own = root / text[len("gitdir: "):].strip()
+        shared = own / "commondir"
+        if not shared.exists():  # a submodule, or a git folder kept elsewhere: a main folder all the same
+            return root if own.is_dir() else None
+        common = (own / shared.read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, ValueError):
+        return None
+    # A bare repo has no main folder, and a git folder kept elsewhere doesn't say where its main folder is.
+    main = common.parent
+    return main if common.name == ".git" and (main / "scripts" / "gateway.py").is_file() else None
+
+
+MAIN = main_folder(ROOT)  # where the hooks come from and run
+CONFIG = (MAIN or ROOT) / "loop.json"
 CALLS = Path(os.environ.get("SANVIO_GATEWAY_CALLS") or ROOT / ".loop" / "calls")
 DOORS = ("chat", "loop", "schedule")
 TIMEOUT = 1800  # seconds a request may stay open before the next invoke of its job closes it as abandoned
@@ -75,10 +100,13 @@ def clock():
 
 
 def keep_days():
+    """SANVIO_KEEP_DAYS as a whole number of days above 0, else KEEP_DAYS. A hundred years is the most: a date
+    can't go back further than its calendar does."""
     try:
-        return int(os.environ.get("SANVIO_KEEP_DAYS") or KEEP_DAYS)
+        days = int(os.environ.get("SANVIO_KEEP_DAYS") or KEEP_DAYS)
     except ValueError:
         return KEEP_DAYS
+    return min(days, 36500) if days > 0 else KEEP_DAYS
 
 
 def held():
@@ -205,6 +233,8 @@ def points(steps):
 
 def factory_hooks(caller, job):
     """loop.json's hooks entries for this caller or this job, each with its place in the list, or a reason."""
+    if MAIN is None:
+        return None, "this checkout's main folder can't be found, so its hooks can't be read"
     try:
         hooks = json.loads(CONFIG.read_text(encoding="utf-8")).get("hooks") if CONFIG.exists() else None
     except (OSError, ValueError, AttributeError):
@@ -253,9 +283,16 @@ def event(entry, at, outcome=None, fields=None):
         "fields": fields or {}, "folder": entry.get("folder")})
 
 
+class Runner(hook_runner.Runner):
+    """hooks.py's, whose warning leaves the command out: a caller may show it where other people read (SEC-005)."""
+
+    def failed(self, hook, code, subject):
+        return super().failed(dict(hook, run="see its entry in the hooks list"), code, subject)
+
+
 def runner(entry):
-    return hook_runner.Runner(
-        entry.get("hooks"), ROOT, lambda at, subject, **told: event(subject, at, **told),
+    return Runner(
+        entry.get("hooks"), MAIN or ROOT, lambda at, subject, **told: event(subject, at, **told),
         lambda subject: CALLS / (subject["job"] + ".hooks.log"),
         lambda text, subject: print("WARN " + text, file=sys.stderr))
 
@@ -305,7 +342,7 @@ def invoke(caller, job, door, request=None, parent=None, policy=None, timeout=TI
             why = run_hooks(entry, point)
             if why:
                 with locked(job):
-                    refuse(read_state(job), entry, now, step, why)
+                    refuse(read_state(job), entry, now, step, "{} stopped: {}".format(run, why))
         with locked(job):
             state = read_state(job)
             step = "dedupe"
@@ -321,14 +358,15 @@ def invoke(caller, job, door, request=None, parent=None, policy=None, timeout=TI
             write_state(job, state)
         step = "pre:invoke"
         why = run_hooks(entry, step)
-        if why:
-            stop(entry, step, why)
+        check_hook_result(entry, step, why)
         return run
     except (Refused, Failed):
         raise
     except Exception:
         with locked(job):
             state = read_state(job)
+            if step == "pre:invoke":
+                require_open(state, entry, step)
             if state["open"].pop(run, None) is not None:
                 write_state(job, state)
             record(entry, "failed", now, step)
@@ -355,12 +393,21 @@ def refuse(state, entry, now, step, why):
     raise Refused(why)
 
 
-def stop(entry, step, why):
-    """A hook that may block failed at step: the open request is closed as refused there, and Refused raised."""
+def require_open(state, entry, step):
+    """Another caller may have closed this request while the hooks ran outside the job lock."""
+    current = state["open"].get(entry["run"])
+    if current is None or current["request"] != entry["request"]:
+        raise Refused("{} was closed while its {} hooks ran".format(entry["run"], step)) from None
+
+
+def check_hook_result(entry, step, why):
+    """Only a still-open request can start or be closed as refused by a hook."""
     with locked(entry["job"]):
         state = read_state(entry["job"])
-        state["open"].pop(entry["run"], None)
-        refuse(state, entry, clock(), step, "{} stopped: {}".format(entry["run"], why))
+        require_open(state, entry, step)
+        if why:
+            del state["open"][entry["run"]]
+            refuse(state, entry, clock(), step, "{} stopped: {}".format(entry["run"], why))
 
 
 def open_entry(run):
@@ -386,7 +433,7 @@ def at(run, point, fields=None):
             point, run, ", ".join(entry.get("steps", [])) or "none"))
     why = run_hooks(entry, point, fields=fields)
     if why:
-        stop(entry, point, why)
+        check_hook_result(entry, point, why)
 
 
 @contextmanager

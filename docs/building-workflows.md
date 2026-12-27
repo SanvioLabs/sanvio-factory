@@ -396,7 +396,9 @@ the gateway can hold every run to the same rules:
 
 One run at a time holds within one copy of the repo. A loop run works in a
 checkout of its own, so it can overlap a scheduled or chat run of the same
-workflow. A person still approves each draft (Pat, 2026-12-25).
+workflow. A person still approves each draft (Pat, 2026-12-25). Its hooks are the
+main folder's: that folder's `loop.json`, and its copy of the workflow's own
+`hooks`. When the checkout's own `hooks` differ, a `WARN` line says so.
 
 A factory without [`scripts/gateway.py`](../scripts/gateway.py), such as a smaller one that
 turned workflows on as an extension, can't run a workflow until it has it. `invoke`
