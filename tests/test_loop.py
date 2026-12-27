@@ -25,8 +25,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import loop  # noqa: E402 (needs scripts/ on the path first)
+import gateway  # noqa: E402 (needs scripts/ on the path first)
+import loop  # noqa: E402 (same reason)
 import names  # noqa: E402 (same reason)
+import workflow_runs  # noqa: E402 (same reason)
 
 sys.path.append(str(Path(__file__).resolve().parent))  # last, so nothing here shadows a module in scripts/
 from test_changelog import problems  # noqa: E402 (the rule whats-new reads CHANGELOG.md by)
@@ -1902,7 +1904,9 @@ elif args[:2] == ["issue", "view"]:
     path = os.path.join(state, "issue-state")
     print(open(path).read().strip() if os.path.exists(path) else "OPEN")
 elif args[:2] == ["pr", "create"]:
-    print("https://example.test/pull/1")
+    # pr-url is the link it opens at, for a test that hands it to something that takes only a github.com one (#1142).
+    path = os.path.join(state, "pr-url")
+    print(open(path).read().strip() if os.path.exists(path) else "https://example.test/pull/1")
 elif args[:2] == ["pr", "edit"] and os.path.exists(os.path.join(state, "pr-edit-fails")):
     print("could not add label: 'needs-review' not found")  # on stdout, as gh prints its errors
     sys.exit(1)
@@ -2351,6 +2355,65 @@ def each_build(folder):
 
     with mock.patch.object(loop, "build_prompt", build_prompt):
         yield builds
+
+
+# A workflow's run in an issue's checkout (#1142): its record as workflow_runs.py writes it and its call-log line as
+# gateway.py does, dated today so nothing prunes them, and where each file is below the checkout.
+WORKFLOW = "supplier-terms"
+RUN_RECORDS = "local-data/workflow-runs/{}.jsonl"
+RUN_CALLS = ".loop/calls/{}.jsonl"
+RUN_PR = "https://github.com/example/factory/pull/1"  # settle asks gh only about a github.com link
+
+
+def run_id(n, name=WORKFLOW):
+    return "{}-{}T{:012d}".format(name, datetime.now().strftime("%Y%m%d"), n)
+
+
+def run_record(n, name=WORKFLOW, **changes):
+    return dict({"v": 1, "run": run_id(n, name), "date": datetime.now().date().isoformat(), "mode": "loop",
+                 "gate": "pass", "findings": {"nit": 2}, "approved": "waiting", "changed": False, "summary": None,
+                 "tag": None, "confirmed": False, "pr": None}, **changes)
+
+
+def run_call(n, name=WORKFLOW, **changes):
+    request = "issue-12-20261227T101112"
+    return dict({"v": 1, "time": datetime.now().isoformat(), "caller": "workflows", "job": name, "door": "loop",
+                 "run": run_id(n, name), "request": request, "parent": None, "asked_by": request, "outcome": "done",
+                 "step": None, "minutes": 1.5, "fields": {}}, **changes)
+
+
+def json_lines(*entries):
+    return "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries)
+
+
+def rows_of(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def main_runs(test):
+    """The main folder's record and call-log files of WORKFLOW, the call log's in a folder of the test's own. Its
+    clone's git ignores both folders in every checkout, as the factory's .gitignore does."""
+    calls = Path(test.tmp.name) / "main-calls"
+    patcher = mock.patch.object(gateway, "CALLS", calls)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    (test.work / ".git" / "info").mkdir(exist_ok=True)
+    (test.work / ".git" / "info" / "exclude").write_text(".loop/\nlocal-data/\nworkflows/\n", encoding="utf-8")
+    for name, runs in ((WORKFLOW, ["chat", "loop"]), ("chat-only", ["chat"])):  # the workflows it has
+        (test.work / "workflows" / name).mkdir(parents=True, exist_ok=True)
+        (test.work / "workflows" / name / "workflow.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
+    return test.work / RUN_RECORDS.format(WORKFLOW), calls / (WORKFLOW + ".jsonl")
+
+
+def build_leaves(test, records, calls):
+    """The build agent's run of WORKFLOW leaves these lines in its checkout, over any there."""
+    (test.state / "build-files").write_text(json.dumps({
+        RUN_RECORDS.format(WORKFLOW): json_lines(*records), RUN_CALLS.format(WORKFLOW): json_lines(*calls),
+        ".loop/calls/{}.json".format(WORKFLOW): '{"open": {}, "done": {}}'}), encoding="utf-8")
+
+
+def run_warns(test):
+    return [l for l in test.lines() if l.split()[2] == "WARN" and "workflow run" in l]
 
 
 class TestAPass(unittest.TestCase):
@@ -7590,6 +7653,300 @@ class TestAPass(unittest.TestCase):
         self.assertFalse(tree.exists())
         self.assertEqual(len(polls), 2)
         self.assertEqual([l.split()[2] for l in self.lines()].count("IDLE"), 1)  # still once, over two polls
+
+    # -- a workflow run's record and call-log line, saved from the checkout (#1142) --
+
+    def test_a_loop_runs_record_is_saved_at_opening_and_again_at_tidy_and_settles_once_merged(self):
+        records, calls = main_runs(self)
+        (self.state / "pr-url").write_text(RUN_PR, encoding="utf-8")
+        # The agent finished before the link existed, so whatever it wrote there isn't the pull request.
+        first, second = run_record(1, pr="https://github.com/example/other/pull/9"), run_record(2, gate="fail")
+        build_leaves(self, [first], [run_call(1)])
+        tree = self.open_then_idle("OPEN")
+        self.assertEqual(rows_of(records), [dict(first, pr=RUN_PR)])
+        self.assertEqual([row["run"] for row in rows_of(calls)], [run_id(1)])
+        self.go()  # an idle poll with the pull request still open
+        self.assertEqual(len(rows_of(records)), 1)
+        # Written since: only the copy made before the checkout goes has these.
+        for path, line in ((RUN_RECORDS, second), (RUN_CALLS, run_call(2, outcome="failed"))):
+            with open(tree / path.format(WORKFLOW), "a", encoding="utf-8") as out:
+                out.write(json_lines(line))
+        (self.state / "pr-state").write_text("MERGED", encoding="utf-8")
+        self.go()
+        self.assertFalse(tree.exists())
+        self.assertEqual(rows_of(records), [dict(first, pr=RUN_PR), dict(second, pr=RUN_PR)])
+        self.assertEqual([(row["run"], row["outcome"]) for row in rows_of(calls)],
+                         [(run_id(1), "done"), (run_id(2), "failed")])
+        # The gateway's list of open and finished requests stays with the checkout it was opened in.
+        self.assertFalse(calls.with_suffix(".json").exists())
+        self.assertEqual(run_warns(self), [])
+        (self.state / "pr-head").unlink()  # so the stand-in answers settle's question with the state alone
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(workflow_runs.main([
+                "settle", WORKFLOW, "--dir", str(Path(loop.__file__).parent.parent / "examples" / "workflows"),
+                "--records", str(records.parent)]), 0)
+        self.assertEqual([row["approved"] for row in rows_of(records)], ["yes", "yes"])
+
+    def test_an_issue_that_ran_no_workflow_saves_nothing_and_says_nothing(self):
+        records, calls = main_runs(self)
+        tree = self.open_then_idle("MERGED")
+        self.go()
+        self.assertFalse(tree.exists())
+        self.assertFalse(records.parent.exists())
+        self.assertFalse(calls.parent.exists())
+        self.assertEqual(run_warns(self), [])
+
+    def test_a_lock_that_fails_leaves_the_pull_request_open_and_keeps_the_checkout_until_its_saved(self):
+        records, calls = main_runs(self)
+        lock = records.with_name(records.name + ".lock")
+        lock.mkdir(parents=True)  # a folder where the records' lock file goes: opening it fails
+        build_leaves(self, [run_record(1)], [run_call(1)])
+        tree = self.open_then_idle("MERGED")
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["pr"]), ("pr", "https://example.test/pull/1"))
+        self.assertEqual(len(run_warns(self)), 1, self.lines())
+        self.assertEqual(rows_of(records), [])
+        self.assertEqual(len(rows_of(calls)), 1)  # one file's failure doesn't hold up the other's
+        self.go()
+        self.assertTrue(tree.exists())
+        self.assertTrue(self.branch_exists())
+        self.assertEqual(len(run_warns(self)), 2)  # one per run of the loop
+        self.assertNotIn("CLEANUP", [l.split()[2] for l in self.lines()])
+        lock.rmdir()
+        self.go()
+        self.assertFalse(tree.exists())
+        self.assertEqual([r["run"] for r in rows_of(records)], [run_id(1)])
+        self.assertEqual(len(rows_of(calls)), 1)
+        self.assertEqual(len(run_warns(self)), 2)
+
+    def save_from(self, files, project=None, make=None):
+        """save_runs() on a checkout of its own holding files, {path: text or bytes}, after make(checkout). Returns
+        its answer and each line it logged, (step, text), with the main folder's files left for the test to read."""
+        tree = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        for path, text in files.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        if make:
+            make(tree)
+        runner = loop.Loop(self.work, self.cfg)
+        runner.project = project
+        with mock.patch.object(runner, "log") as log:
+            saved = [runner.save_runs(12, tree, RUN_PR), runner.save_runs(12, tree, RUN_PR)]
+        self.assertEqual(saved[0], saved[1])  # the second time adds nothing, and says nothing new
+        return saved[0], [call.args[:2] for call in log.call_args_list]
+
+    def refused(self, name, files, make=None):
+        """Nothing is saved from files, and one WARN line says so without a word of what was in them."""
+        records, calls = main_runs(self)
+        with self.subTest(name):
+            saved, said = self.save_from(files, make=make)
+            self.assertTrue(saved)  # skipped, not failed: a line nobody will ever take can't keep the checkout
+            self.assertEqual([step for step, _ in said], ["WARN"], said)
+            self.assertNotIn("PLANTED", said[0][1])
+            self.assertFalse(records.parent.exists())
+            self.assertFalse(calls.parent.exists())
+
+    def test_a_line_a_loop_run_wouldnt_have_written_is_skipped_with_one_warn_that_never_quotes_it(self):
+        planted = {"summary": "PLANTED"}
+        for name, line in (
+                ("a chat run", run_record(1, mode="chat", **planted)),
+                ("a schedule run", run_record(1, mode="schedule", **planted)),
+                ("an approved run", run_record(1, approved="yes", **planted)),
+                ("a confirmed correction", run_record(1, changed=True, confirmed=True, tag="PLANTED")),
+                ("a hand-off", run_record(1, kind="handoff", **planted)),
+                ("another workflow's run", run_record(1, run=run_id(1, "PLANTED"))),
+                ("a run id with more after it", run_record(1, run=run_id(1) + "\nPLANTED")),
+                ("a run id that isn't a string", run_record(1, run=["PLANTED"])),
+                ("no date", {k: v for k, v in run_record(1, **planted).items() if k != "date"}),
+                ("a date that isn't one", run_record(1, date="PLANTED")),
+                ("a date that never expires", run_record(1, date="9999-12-31", **planted)),
+                ("a tag that isn't a string", run_record(1, tag=["PLANTED"])),
+                ("a gate that isn't one", run_record(1, gate="PLANTED")),
+                ("a finding that isn't a kind", run_record(1, findings={"PLANTED text": 1})),
+                ("a finding that isn't a count", run_record(1, findings={"nit": "PLANTED"})),
+                ("a finding counted past belief", run_record(1, findings={"nit": 1001}, **planted)),
+                ("not an object", ["PLANTED"])):
+            self.refused("record: " + name, {RUN_RECORDS.format(WORKFLOW): json_lines(line)})
+        for name, line in (
+                ("a chat run", run_call(1, door="chat", request="PLANTED")),
+                ("a hand-off", run_call(1, kind="PLANTED")),
+                ("another workflow's run", run_call(1, run=run_id(1, "other"), request="PLANTED")),
+                ("another workflow's job", run_call(1, job="PLANTED")),
+                ("a time that isn't one", run_call(1, time="PLANTED")),
+                ("a time that isn't a string", run_call(1, time=20261227, request="PLANTED")),
+                ("a time that never expires", run_call(1, time="9999-12-31T00:00:00", request="PLANTED")),
+                ("an outcome that isn't one", run_call(1, outcome="PLANTED")),
+                ("a request holding a draft", run_call(1, request="PLANTED " * 100)),
+                ("another caller's", run_call(1, caller="PLANTED")),
+                ("minutes below none", run_call(1, minutes=-5, request="PLANTED")),
+                ("minutes that aren't a number", run_call(1, minutes=float("nan"), request="PLANTED"))):
+            self.refused("call: " + name, {RUN_CALLS.format(WORKFLOW): json_lines(line)})
+        for name, data in (("bad JSON", b'{"run": "PLANTED'), ("bad UTF-8", b'"PLANTED \xff"\n'),
+                           ("JSON nested past reading", b"[" * 200_000)):
+            self.refused("record: " + name, {RUN_RECORDS.format(WORKFLOW): data})
+            self.refused("call: " + name, {RUN_CALLS.format(WORKFLOW): data})
+
+    def test_a_file_that_isnt_a_workflows_own_or_is_over_1_mb_is_skipped(self):
+        for path, name in ((RUN_RECORDS, "_held"), (RUN_RECORDS, "_PLANTED"), (RUN_RECORDS, "PLANTED name"),
+                           (RUN_CALLS, "_held"), (RUN_CALLS, "PLANTED")):  # a call log's name has no capitals
+            made = run_record if path == RUN_RECORDS else run_call
+            self.refused(path.format(name), {path.format(name): json_lines(made(1, name))})
+        for path, line in ((RUN_RECORDS, run_record(1)), (RUN_CALLS, run_call(1))):
+            text = json_lines(line)
+            self.refused("over 1 MB: " + path, {path.format(WORKFLOW): text + " " * (1_000_001 - len(text))})
+        records, _ = main_runs(self)
+        text = json_lines(run_record(1))
+        self.assertEqual(self.save_from({RUN_RECORDS.format(WORKFLOW): text + " " * (1_000_000 - len(text))}),
+                         (True, []))
+        self.assertEqual(len(rows_of(records)), 1)  # 1 MB exactly is read
+
+    def test_only_a_workflow_the_main_folder_has_is_saved_and_a_record_only_where_the_loop_may_run_it(self):
+        # settle marks a saved record approved when the issue's pull request merges, so an agent's made-up one stays out.
+        for name in ("not-there", WORKFLOW.title()):  # the second would be the same file on a Mac's disk
+            self.refused("record of " + name, {RUN_RECORDS.format(name): json_lines(run_record(1, name))})
+        self.refused("call of not-there", {RUN_CALLS.format("not-there"): json_lines(run_call(1, "not-there"))})
+        self.refused("record of chat-only", {RUN_RECORDS.format("chat-only"): json_lines(run_record(1, "chat-only"))})
+        records, calls = main_runs(self)
+        line = run_call(1, "chat-only", outcome="refused", step="policy")  # the gateway logs its no as well
+        self.assertEqual(self.save_from({RUN_CALLS.format("chat-only"): json_lines(line)}), (True, []))
+        self.assertEqual([row["outcome"] for row in rows_of(calls.with_name("chat-only.jsonl"))], ["refused"])
+
+    @unittest.skipIf(os.name == "nt", "links need a privilege on Windows, which has no FIFO")
+    def test_a_link_or_a_pipe_in_the_checkout_is_never_read(self):
+        outside = Path(self.tmp.name) / "PLANTED"
+        for path, line in ((RUN_RECORDS, run_record(1)), (RUN_CALLS, run_call(1))):
+            path = Path(path.format(WORKFLOW))
+            (outside / path).parent.mkdir(parents=True)
+            (outside / path).write_text(json_lines(line), encoding="utf-8")
+
+            def linked(tree, where):
+                (tree / where).parent.mkdir(parents=True, exist_ok=True)
+                (tree / where).symlink_to(outside / where)
+
+            def pipe(tree):
+                (tree / path).parent.mkdir(parents=True)
+                os.mkfifo(str(tree / path))
+
+            self.refused("a linked file: {}".format(path), {}, lambda tree: linked(tree, path))
+            self.refused("a linked folder: {}".format(path), {}, lambda tree: linked(tree, path.parent))
+            self.refused("a linked folder above: {}".format(path), {}, lambda tree: linked(tree, path.parts[0]))
+            self.refused("a pipe: {}".format(path), {}, pipe)
+
+    def test_only_what_the_writers_write_is_kept_of_a_line(self):
+        # The records and the call log never hold a draft's text, so a place an agent could put some isn't copied.
+        records, calls = main_runs(self)
+        saved, said = self.save_from({
+            RUN_RECORDS.format(WORKFLOW): json_lines(run_record(1, changed=True, summary="A DRAFT", tag="a draft",
+                                                                extra="A DRAFT")),
+            RUN_CALLS.format(WORKFLOW): json_lines(run_call(1, fields={"x": "A DRAFT"}, extra="A DRAFT"))})
+        self.assertEqual((saved, said), (True, []))
+        self.assertEqual(rows_of(records), [run_record(1, changed=True, pr=RUN_PR)])
+        found = rows_of(calls)
+        self.assertEqual(found, [run_call(1, time=found[0]["time"])])
+
+    def test_the_lines_the_gateway_and_the_record_script_write_for_a_loop_run_are_taken(self):
+        records, calls = main_runs(self)
+        inner = Path(self.tmp.name) / "inner"  # the checkout they write in
+        ours = inner / ".loop" / "calls"
+        with mock.patch.object(gateway, "CALLS", ours), mock.patch.object(workflow_runs, "CALLS", ours), \
+                mock.patch.object(gateway, "MAIN", inner), mock.patch.object(gateway, "CONFIG", inner / "loop.json"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            run = gateway.invoke("workflows", WORKFLOW, "loop", "issue-12-20261227T101112",
+                                 parent=run_id(7, "supplier-setup"))
+            with self.assertRaises(gateway.Refused):  # a refused request leaves a line too, naming its step
+                gateway.invoke("workflows", WORKFLOW, "loop", "issue-12-20261227T101113")
+            gateway.finish(run)
+            self.assertEqual(workflow_runs.main([
+                "record", WORKFLOW, "--mode", "loop", "--gate", "pass", "--approved", "waiting", "--run", run,
+                "--finding", "nit", "--finding", "blocks", "--changed", "--pr", "none yet",
+                "--dir", str(Path(loop.__file__).parent.parent / "examples" / "workflows"),
+                "--records", str(inner / "local-data" / "workflow-runs")]), 0)
+        runner = loop.Loop(self.work, self.cfg)
+        with mock.patch.object(runner, "log") as log:
+            self.assertTrue(runner.save_runs(12, inner, RUN_PR))
+        log.assert_not_called()
+        self.assertEqual(rows_of(calls), rows_of(ours / (WORKFLOW + ".jsonl")))
+        self.assertEqual([row["outcome"] for row in rows_of(calls)], ["refused", "done"])
+        (written,) = rows_of(inner / RUN_RECORDS.format(WORKFLOW))
+        self.assertEqual(rows_of(records), [dict(written, pr=RUN_PR)])
+
+    def test_the_main_folders_own_lines_and_other_workflows_files_are_left_as_they_are(self):
+        records, calls = main_runs(self)
+        # A run already settled, a line that can't be read, and no newline at the end.
+        there = (json_lines(run_record(1, approved="yes", pr=RUN_PR)) + '{"run": ["x"]}\nnot json\n'
+                 + json_lines(run_record(2, mode="chat", approved="no")).rstrip("\n"))
+        logged = json_lines(run_call(1, door="chat", asked_by="pat"))
+        other = json_lines(run_record(1, "other"))
+        for path, text in ((records, there), (calls, logged), (records.with_name("other.jsonl"), other)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode("utf-8"))
+        good, bad = run_record(3), run_record(4, mode="chat")
+        saved, said = self.save_from({
+            RUN_RECORDS.format(WORKFLOW): json_lines(run_record(1), bad, good, dict(good, gate="fail")),
+            RUN_CALLS.format(WORKFLOW): json_lines(run_call(1), run_call(3)),
+            ".loop/calls/{}.json".format(WORKFLOW): '{"open": {}}', ".loop/calls/{}.lock".format(WORKFLOW): "",
+            ".loop/calls/{}.hooks.log".format(WORKFLOW): "a hook's output\n"})
+        self.assertTrue(saved)
+        self.assertEqual(len(said), 1, said)  # the one bad line; a run that's there already isn't one
+        self.assertIn(" 1 ", said[0][1])
+        self.assertEqual(records.read_bytes().decode("utf-8"), there + "\n" + json_lines(dict(good, pr=RUN_PR)))
+        self.assertTrue(calls.read_bytes().decode("utf-8").startswith(logged))
+        self.assertEqual([row["run"] for row in rows_of(calls)], [run_id(1), run_id(3)])
+        self.assertEqual(records.with_name("other.jsonl").read_bytes().decode("utf-8"), other)
+        self.assertEqual(sorted(path.name for path in calls.parent.iterdir()), [calls.name])
+
+    def test_a_projects_checkout_saves_nothing(self):
+        records, calls = main_runs(self)
+        self.assertEqual(self.save_from({RUN_RECORDS.format(WORKFLOW): json_lines(run_record(1), ["bad"]),
+                                         RUN_CALLS.format(WORKFLOW): json_lines(run_call(1))},
+                                        project=self.work / "projects" / "app"), (True, []))
+        self.assertFalse(records.parent.exists())
+        self.assertFalse(calls.parent.exists())
+
+    def test_a_file_that_cant_be_read_or_a_gateway_lock_that_cant_be_taken_is_one_warn_and_a_failure(self):
+        records, calls = main_runs(self)
+        files = {RUN_RECORDS.format(WORKFLOW): json_lines(run_record(1)),
+                 RUN_CALLS.format(WORKFLOW): json_lines(run_call(1))}
+        with mock.patch.object(loop, "run_file", side_effect=PermissionError("PLANTED")):
+            saved, said = self.save_from(files)
+        self.assertFalse(saved)
+        self.assertEqual([step for step, _ in said], ["WARN"])
+        self.assertNotIn("PLANTED", said[0][1])
+        calls.parent.mkdir()
+        lock = calls.with_suffix(".lock")
+        lock.write_text("", encoding="utf-8")  # another writer's, taken a moment ago
+        with mock.patch.object(gateway, "LOCK_WAIT", 0):
+            saved, said = self.save_from(files)
+        self.assertFalse(saved)
+        self.assertEqual([step for step, _ in said], ["WARN"])
+        self.assertTrue(lock.exists())
+        self.assertFalse(calls.exists())
+        self.assertEqual(len(rows_of(records)), 1)
+
+    def test_a_write_cut_short_leaves_the_main_file_as_it_was(self):
+        # Half a line in a call log would fail the gateway's next prune, and so every later run of that workflow.
+        path = Path(self.tmp.name) / "calls.jsonl"
+        path.write_bytes(json_lines(run_call(1)).encode("utf-8"))
+        before = path.read_bytes()
+
+        class Full(io.FileIO):
+            def write(self, data):
+                return super().write(bytes(data)[:20])
+
+        with mock.patch.object(loop, "open", lambda where, mode, **_: Full(str(where), mode), create=True):
+            with self.assertRaises(OSError):
+                loop.add_runs(path, {run_id(2): run_call(2)})
+        self.assertEqual(path.read_bytes(), before)
+
+        class Stopped(io.FileIO):
+            def write(self, data):
+                super().write(bytes(data)[:20])
+                raise KeyboardInterrupt
+
+        with mock.patch.object(loop, "open", lambda where, mode, **_: Stopped(str(where), mode), create=True):
+            with self.assertRaises(KeyboardInterrupt):
+                loop.add_runs(path, {run_id(2): run_call(2)})
+        self.assertEqual(path.read_bytes(), before)
 
     def run_polling(self, copy, sleep):
         """A run with no --once, its loop.py at copy and its sleeps taken by sleep. Returns the exit code."""
@@ -13258,6 +13615,20 @@ class TestRoundOnOpenPullRequest(unittest.TestCase):
         self.assertTrue(self.contains(pushed, self.origin_head()), "the round didn't build on the other commit")
         self.assertEqual(len(self.pr_creates()), 1, "a second pull request was opened")
         self.assertIn("PR updated " + self.URL, self.lines()[-1])
+
+    def test_a_workflow_run_in_a_later_round_is_saved_when_the_pull_request_is_updated(self):
+        records, calls = main_runs(self)
+        build_leaves(self, [run_record(1)], [run_call(1)])
+        self.assertEqual(self.go(), 0)
+        self.push_from_other(start="origin/loop/issue-12")
+        self.open_pr()
+        build_leaves(self, [run_record(1), run_record(2)], [run_call(1), run_call(2)])
+        self.assertEqual(self.go(), 0)
+        self.assertIn("PR updated " + self.URL, "\n".join(self.lines()))
+        self.assertEqual([(row["run"], row["pr"]) for row in rows_of(records)],
+                         [(run_id(1), "https://example.test/pull/1"), (run_id(2), self.URL)])
+        self.assertEqual([row["run"] for row in rows_of(calls)], [run_id(1), run_id(2)])
+        self.assertEqual(run_warns(self), [])
 
     def test_a_round_puts_its_context_lookup_on_the_pull_request(self):
         # SPEC-008 REQ-010: the description is the first round's, so a later round's lookup goes on as a comment.
