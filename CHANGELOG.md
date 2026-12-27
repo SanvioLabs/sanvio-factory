@@ -52,6 +52,42 @@ Files: [`scripts/gateway.py`](scripts/gateway.py), [`scripts/workflows.py`](scri
 
 **Do:** nothing, unless you run `invoke` or `due` with a `--dir` of your own: move those workflows into [`workflows/`](workflows/).
 
+## 2026-12-26: The dependency check reports the outside actions a local action uses
+
+A pull request could add an unpinned action, or one from an owner the repo had never used, inside a local action, and the npm dependency check said nothing: it read workflows only. Now it also compares every `action.yml` and `action.yaml` in the repo, outside `.git` and `node_modules`, and lists each outside action their steps add, remove or move, with the rule IDs workflows already use. A pull request that changes only one of those files now runs the check and gets its comment. An owner the base used only in a local action no longer counts as new. An action with no steps, such as a JavaScript or Docker one, has nothing to list, and a changed file the check can't read is `ACTIONS-UNREADABLE`. A symlink is never followed. What an outside action uses itself still isn't read, and neither is the image a Docker action builds or names. The review's supply-chain section and the security reviewer count these files among the check's.
+
+**Needs:** 2026-12-22: The dependency check reports workflow action and permission changes; 2026-12-26: The review explains the npm dependency check's findings
+
+**Controls:** prompt-injection
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** in each project that uses the check, copy [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) to `.github/scripts/npm_dep_diff.py` and [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) to `.github/workflows/npm-dep-diff.yml` again.
+
+## 2026-12-26: The review explains the npm dependency check's findings
+
+Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
+the pull request changed the npm files at the root or a GitHub Actions workflow, it lists what the
+dependency check found: each rule ID, what it means for the change, what to
+verify and what's probably benign. With no report it can read, it says the
+changes weren't checked, and with none of those files changed, that there was nothing
+to compare. It never calls the dependencies clean, treats package and registry
+text as data, and never lets the check change the verdict.
+[`agents/security-reviewer.md`](agents/security-reviewer.md) uses the same report when it's given one.
+The CI review can't download the report, so it says those changes weren't
+checked. Where it reports in JSON ([`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml)), the section is one extra `nit`
+line, only on a pull request that changes one of those files. That line doesn't
+count toward its verdict.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-22: The dependency check reports workflow action and permission changes
+
+**Controls:** prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-26: Auto-merge holds a pull request whose review didn't see the whole patch
 
 `loop.py review` gives its reviewer the first 60,000 characters of a pull request's diff. A longer one was still graded, and with `auto_merge` on it could merge with the rest unread. Now each review's row in `.loop/status.json` records `patch_complete`, and `auto_merge` merges only a row where it's true. Any other is held before every other check, whatever `min_grade` is, and the log says `its review did not see the whole patch`. The review and its grade are still posted. A review from before this change has no `patch_complete`, so it's held too.
@@ -75,6 +111,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), `CHANGELOG.md`.
 
 **Do:** if workflows run unattended here, add `Bash(python3 scripts/workflows.py at:*)` and `Bash(python3 scripts/workflows.py finish:*)` to `permissions.allow` in `.claude/settings.local.json`, or those runs stop partway with nobody to answer. A run that cron, launchd or a CI job starts without `due` also needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`. In a smaller factory that turns workflows on as an extension, first take the skeleton's release of 2026-12-21 or later, for [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py). Without them no workflow runs, and `due` refuses each firing and records it as fired.
+
+## 2026-12-26: On Windows an agent's log keeps everything it said
+
+The loop writes an agent's errors and its reply to `.loop/issue-N/agent.log` from two threads. On Windows, when both wrote at the same moment, one could land on the other and lose part of it. Now they take turns. The loop reads an agent's reply another way, so no verdict was affected. macOS and Linux don't lose text this way.
+
+**Needs:** 2026-12-25: Only a reviewer's own reply can pass a change
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`
+
+**Do:** on Windows, stop the loop and start it again.
 
 ## 2026-12-25: A ready issue goes before the next changelog update
 
@@ -189,6 +235,16 @@ Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tes
 Files: [`.github/release.py`](.github/release.py), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/staging-issues.yml`](.github/workflows/staging-issues.yml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/secrets.yml`](.github/workflows/secrets.yml), [`.github/dependabot.yml`](.github/dependabot.yml), [`docs/maintaining.md`](docs/maintaining.md), [`README.md`](README.md), [`tests/test_release.py`](tests/test_release.py), [`tests/test_ci_example.py`](tests/test_ci_example.py)
 
 **Do:** nothing. To hear about each release, choose **Watch > Custom > Releases** on the repo. If you copy [`.github/dependabot.yml`](.github/dependabot.yml), leave out its `target-branch` lines unless your repo has a `staging` branch.
+
+## 2026-12-22: The dependency check reports workflow action and permission changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) now also runs its comparison on a pull request that changes a GitHub Actions workflow and no npm file. [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) lists each action added, removed or moved to another reference, and reports one that isn't at a full 40-character commit SHA, one from an owner no workflow on the base used, and a `permissions:` block that grants more than the base's or was removed. Seven new rule IDs, all starting `ACTIONS-`, go in the same JSON report and comment, and none fails the build. The script has no YAML library, so a changed workflow written in a form it doesn't follow is reported as `ACTIONS-UNREADABLE`. A pinned SHA makes a build repeatable and says nothing about whether the action is safe. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the forms it refuses and what it can't tell you.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-21: The npm dependency check reports new and changed install scripts
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In a project that already copied the check, copy both the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
 
 ## 2026-12-21: The npm dependency check reports new and changed install scripts
 
