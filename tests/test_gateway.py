@@ -708,7 +708,7 @@ class TheSkeletonsCopy(unittest.TestCase):
             hashlib.sha256((ROOT / "scripts" / "gateway.py").read_bytes()).hexdigest(),
             "f07176b901b04c4ea2210cadfd49e249e9d2408b47311ff462bee8fdbdebc7b4",
             "scripts/gateway.py isn't the file Sanvio Factory Skeleton has at commit "
-            "d5fd4e22ad31cf55bfc27d4e4079e5a3c78b5658. The two copies change together: make the change in both, "
+            "8746356360201bafa4bf63ddaf5714bd54e07eab. The two copies change together: make the change in both, "
             "then update this hash and commit.")
 
 
