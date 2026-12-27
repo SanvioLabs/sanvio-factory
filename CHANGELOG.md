@@ -112,6 +112,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_l
 
 **Do:** on Windows, stop the loop and start it again.
 
+## 2026-12-26: Only the factory's own workflows hand off to the loop
+
+`python3 scripts/workflow_runs.py record` and `approve` open an issue for the loop when an approved run's `next` workflow runs only through the loop. They now do that only for workflows in the factory's own [`workflows/`](workflows/) folder, whatever `--dir` says, and the issue takes no free text from a workflow's manifest.
+
+**Needs:** 2026-12-20: An approved run hands its output to the next workflows
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** take this if workflows run unattended here.
+
 ## 2026-12-25: A ready issue goes before the next changelog update
 
 When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.
