@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-26: Only the factory's own workflows hand off to the loop
+
+`python3 scripts/workflow_runs.py record` and `approve` open an issue for the loop when an approved run's `next` workflow runs only through the loop. They now do that only for workflows in the factory's own [`workflows/`](workflows/) folder, whatever `--dir` says, and the issue takes no free text from a workflow's manifest.
+
+**Needs:** 2026-12-20: An approved run hands its output to the next workflows
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** take this if workflows run unattended here.
+
 ## 2026-12-25: Only a reviewer's own reply can pass a change
 
 The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
