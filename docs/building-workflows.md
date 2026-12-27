@@ -533,8 +533,28 @@ isn't tried again. A refused `schedule` waits for its next time. A refused
 `inbox` firing counts its files as taken, so no later `due` offers them: run the
 workflow on them by hand, or save them into the inbox again.
 
+**When `due` is stopped partway.** A restart, a power cut or a kill can end `due`
+in the middle of a run. It keeps a note of the firing it's working on in
+`local-data/workflow-triggers/<name>.json`, and the next `due` reads it before it
+starts anything else for that workflow. It never starts an agent twice for one
+firing:
+
+| What the next `due` finds | What it does |
+|---|---|
+| The agent hadn't started | Closes the run as `failed` if one was opened, and fires the trigger again |
+| The run was recorded | Prints `finished <name>: ...` and counts the firing as done |
+| The run is open, and its agent started less than 30 minutes ago | Prints `waiting <name>: ...`, starts nothing for that workflow and looks again next time, since the agent may still be working |
+| Anything else | Closes the run as `failed` if it's open, prints `unfinished <name>: ...` and counts the firing and its files as used |
+
+An `unfinished` line is yours to act on, because no later `due` offers that firing
+again. It names the run and its files. Look in the workflow's output for a draft
+first, since the agent may have got that far, then run the workflow by hand with
+the command the line gives. `due` can't tell an agent that was cut off from one that
+was about to start, so either one gets this line.
+
 **Seeing what's set.** `python3 scripts/workflows.py due --dry-run` prints what
-would start now, and starts nothing. `python3 scripts/workflows.py list` shows
+would start now, and what it would do about a firing that was stopped partway. It
+starts and changes nothing. `python3 scripts/workflows.py list` shows
 each workflow's triggers in a sixth tab-separated field, after the facets, with
 when each last fired:
 

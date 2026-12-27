@@ -565,7 +565,8 @@ if {records!r}:  # as run-workflow's last step does, through workflow_runs.py re
         runs.write(json.dumps(dict(run=run, mode="schedule")) + "\\n")
 sys.exit({code})
 """
-# Run mid-run by the agent: whether the workflow's lock is held, and whether the firing is already recorded.
+# Run mid-run by the agent: whether the workflow's lock is held, what's recorded as fired, and whether the firing in
+# progress is this run's.
 LOOK = """sys.path.insert(0, {scripts!r})
 import workflows
 try:
@@ -573,7 +574,8 @@ try:
     note = ["free"]
 except workflows.InProgress:
     note = ["held"]
-note.append(Path({state!r}).exists())
+state = json.loads(Path({state!r}).read_text(encoding="utf-8"))
+note += [state["fired"], state["firing"]["run"] == run]
 """
 # A separate process that takes a lock and keeps it until it's killed.
 HOLDER = """import sys
@@ -584,6 +586,10 @@ handle = workflows.lock_file(Path(sys.argv[2]))
 print("held", flush=True)
 sys.stdin.read()
 """
+
+
+class Stopped(BaseException):
+    """Stands in for a kill or a power cut: like them, nothing in `due` catches it."""
 
 
 def at(text):
@@ -668,9 +674,38 @@ class DueTriggers(unittest.TestCase):
         options.setdefault("timeout", 60)
         clock = now if callable(now) else lambda: at(now)
         out, err = io.StringIO(), io.StringIO()
+        self.printed = out  # for a `due` that's stopped, which returns nothing
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = workflows.due(self.dir, self.state, options.pop("agent", self.agent), clock, **options)
         return code, out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def cut(self, point, now, **options):
+        """One `due` at this time, stopped dead at this point: just after its first, second or third save ("save 1"),
+        just after the run is open ("opened"), as the agent starts ("agent"), or once it has ended ("ended")."""
+        save, opening, running, saves = workflows.save_state, workflows.open_run, workflows.run_agent, []
+
+        def stop(here):
+            if here == point:
+                raise Stopped()
+
+        def save_state(path, state):
+            save(path, state)
+            saves.append(path)
+            stop("save {}".format(len(saves)))
+
+        def open_run(*args, **more):
+            run = opening(*args, **more)
+            stop("opened")
+            return run
+
+        def run_agent(*args):
+            stop("agent")
+            line = running(*args)
+            stop("ended")
+            return line
+        with mock.patch.multiple(workflows, save_state=save_state, open_run=open_run, run_agent=run_agent):
+            with self.assertRaises(Stopped):
+                self.due(now, **options)
 
     def started(self):
         """What the agent logged for each run so far, oldest first."""
@@ -862,8 +897,8 @@ class DueTriggers(unittest.TestCase):
         lock, state = self.state / "terms.lock", self.state / "terms.json"
         self.fake(LOOK.format(scripts=str(ROOT / "scripts"), lock=str(lock), state=str(state)))
         self.assertEqual(self.due("07:00")[0], 0)
-        self.assertEqual([entry["note"] for entry in self.started()], [["held", False]])
-        self.assertTrue(state.exists())
+        self.assertEqual([entry["note"] for entry in self.started()], [["held", {}, True]])
+        self.assertEqual(self.saved()["fired"], {"inbox *.pdf": "2026-12-21T07:00:00"})
         workflows.lock_file(lock).close()  # free again, or this raises InProgress
         self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["terms.json", "terms.lock"])
 
@@ -1120,6 +1155,251 @@ class DueTriggers(unittest.TestCase):
         self.assertIn("FAILED", self.due("07:10")[1][0])
         self.assertEqual([path.read_bytes() for path in paths], before)
 
+    # Stopped partway
+
+    def test_due_stopped_just_after_an_inbox_run_never_runs_the_same_files_again(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.cut("ended", "07:00")
+        code, out, err = self.due("07:05")
+        self.assertEqual(self.names(), ["terms"])
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertRegex(out[0], r"\Afinished terms: inbox \*\.pdf: ")
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_due_stopped_between_opening_a_scheduled_run_and_its_agent_runs_it_next_time(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        self.cut("opened", "07:00")
+        self.assertEqual(self.names(), [])
+        code, out, err = self.due("07:05")
+        self.assertEqual(self.names(), ["terms"])
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertIn("started terms: schedule daily 07:00", out[0])
+        self.assertEqual((self.outcomes(), self.open_runs()), (["failed", "done"], []))
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def saved(self, name="terms"):
+        return json.loads((self.state / (name + ".json")).read_text(encoding="utf-8"))
+
+    def test_due_settles_a_firing_wherever_an_earlier_due_was_stopped(self):
+        """At 07:00, at each point, for each kind of trigger: never two agents for one firing, and always a line."""
+        for kind, value in (("inbox", "*.pdf"), ("schedule", "daily 07:00")):
+            for point, before, later, said, after, fired, outcomes in (
+                    ("save 1", 0, "07:05", "started", 1, "07:05", ["done"]),
+                    ("opened", 0, "07:05", "started", 1, "07:05", ["failed", "done"]),
+                    ("save 2", 0, "07:30", "unfinished", 0, "07:00", ["failed"]),
+                    ("agent", 0, "07:30", "unfinished", 0, "07:00", ["failed"]),
+                    ("ended", 1, "07:05", "finished", 1, "07:00", ["done"]),
+                    ("save 3", 1, "07:05", None, 1, "07:00", ["done"])):
+                with self.subTest(kind=kind, point=point):
+                    name = "{}-{}".format(kind, point.replace(" ", "-"))
+                    label = "{} {}".format(kind, value)
+                    self.add(name, {kind: value})
+                    self.due("2026-12-20 12:00")
+                    if kind == "inbox":
+                        self.drop(name, "a.pdf")
+                    inputs = snapshot(self.dir)
+                    self.cut(point, "07:00")
+                    self.assertEqual(self.names().count(name), before)
+                    if point == "save 3":  # printed before that save, or nobody would ever see it
+                        self.assertIn("started {}: {}: ".format(name, label), self.printed.getvalue())
+                    code, out, err = self.due(later)
+                    self.assertEqual((code, len(out), err), (0, 1 if said else 0, []), out)
+                    if said:
+                        self.assertEqual(out[0].split(": ")[:2], ["{} {}".format(said, name), label])
+                    self.assertEqual(self.names().count(name), after)
+                    self.assertEqual((self.outcomes(name), self.open_runs(name)), (outcomes, []))
+                    state = self.saved(name)
+                    self.assertEqual(sorted(state), ["fired", "taken"])  # nothing in progress, no id spent
+                    self.assertEqual(state["fired"], {label: "2026-12-21T{}:00".format(fired)})
+                    self.assertEqual([entry[0] for entry in state["taken"]], ["a.pdf"] if kind == "inbox" else [])
+                    self.assertEqual(self.due("07:45"), (0, [], []))
+                    self.assertEqual(self.names().count(name), after)
+                    self.assertEqual(snapshot(self.dir), inputs)
+                    (self.dir / name / "workflow.json").unlink()
+
+    def test_due_gives_each_retry_of_a_stopped_firing_a_request_id_of_its_own(self):
+        """Stopped twice in a row, and tried again at the very same time."""
+        for kind, value in (("inbox", "*.pdf"), ("schedule", "daily 07:00")):
+            with self.subTest(kind=kind):
+                self.add(kind, {kind: value})
+                self.due("2026-12-20 12:00")
+                if kind == "inbox":
+                    self.drop(kind, "a.pdf")
+                self.cut("opened", "07:00")
+                self.cut("opened", "07:00")
+                code, out, err = self.due("07:00")
+                self.assertEqual((code, len(out), err), (0, 1, []), out)
+                self.assertEqual(self.names().count(kind), 1)
+                plain = "{0}:{0} {1}@2026-12-21T07:00:00".format(kind, value)
+                self.assertEqual([(line["request"], line["outcome"]) for line in self.call_log(kind)],
+                                 [(plain, "failed"), (plain + "#2", "failed"), (plain + "#3", "done")])
+                self.assertEqual(self.due("07:05"), (0, [], []))
+                (self.dir / kind / "workflow.json").unlink()
+
+    def test_a_retry_that_waits_for_a_chat_run_starts_once_it_closes(self):
+        """Its first request id is closed by then, so a retry that forgot that would be refused as a duplicate."""
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        self.cut("opened", "07:00")
+        self.gateway.finish(self.open_runs()[0], "failed")
+        chat = self.chat()
+        for now in ("07:05", "07:10"):
+            self.assertEqual(self.due(now), (0, ["waiting terms: terms is already open: " + chat], []))
+            self.assertEqual(sorted(self.saved()), ["fired", "spent", "taken"])
+            self.assertEqual(self.open_runs(), [chat])
+        self.gateway.finish(chat)
+        self.assertIn("started terms", self.due("07:15")[1][0])
+        self.assertEqual(self.names(), ["terms"])
+        self.assertEqual(sorted(self.saved()), ["fired", "taken"])
+        self.assertEqual(self.due("07:20"), (0, [], []))
+
+    def test_due_waits_for_a_stopped_dues_agent_until_its_time_is_up(self):
+        self.add("terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
+        self.drop("terms", "a.pdf")
+        self.cut("agent", "07:00")
+        self.drop("terms", "b.txt")
+        run, = self.open_runs()
+        before = (self.state / "terms.json").read_bytes()
+        code, out, err = self.due("07:29:59")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertTrue(out[0].startswith("waiting terms: inbox *.pdf: run {} ".format(run)), out)
+        self.assertEqual(((self.state / "terms.json").read_bytes(), self.open_runs(), self.started()),
+                         (before, [run], []))
+        code, out, err = self.due("07:30")
+        self.assertEqual((code, len(out), err), (0, 2, []), out)
+        self.assertTrue(out[0].startswith("unfinished terms: inbox *.pdf: "), out)
+        self.assertTrue(out[1].startswith("started terms: inbox *.txt: "), out)
+        self.assertEqual((self.names(), self.outcomes()), (["terms"], ["failed", "done"]))
+
+    def test_due_names_an_unfinished_runs_files_and_still_takes_one_that_landed_after_the_stop(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "b.pdf")
+        self.drop("terms", "a.pdf")
+        self.cut("agent", "07:00")
+        self.drop("terms", "late.pdf")
+        run, = self.open_runs()
+        code, out, err = self.due("07:30")
+        self.assertEqual((code, len(out), err), (0, 2, []), out)
+        self.assertIn(run, out[0])
+        self.assertIn("Its files: a.pdf, b.pdf. ", out[0])
+        self.assertTrue(out[0].endswith('claude -p "/run-workflow terms --as schedule"'), out)
+        self.assertTrue(out[1].startswith("started terms: "), out)
+        self.assertEqual([entry[0] for entry in self.saved()["taken"]], ["a.pdf", "b.pdf", "late.pdf"])
+        self.assertEqual(self.due("07:35"), (0, [], []))
+
+    def test_a_scheduled_time_that_passed_since_the_stop_still_fires(self):
+        self.add("terms", {"schedule": "hourly :00"})
+        self.due("06:30")
+        self.cut("agent", "07:00")
+        code, out, err = self.due("08:10")
+        self.assertEqual((code, len(out), err), (0, 2, []), out)
+        self.assertTrue(out[0].startswith("unfinished terms: schedule hourly :00: "), out)
+        self.assertNotIn("Its files", out[0])
+        self.assertTrue(out[1].startswith("started terms: schedule hourly :00: "), out)
+        self.assertEqual(self.names(), ["terms"])
+
+    def test_due_settling_a_firing_leaves_other_runs_and_other_workflows_as_they_were(self):
+        self.add("a-terms", {"inbox": "*.pdf"})
+        self.add("b-terms", {"inbox": "*.pdf"})
+        self.drop("b-terms", "a.pdf")
+        self.due("07:00")
+        self.chat("b-terms")
+        paths = [self.calls / "b-terms.json", self.calls / "b-terms.jsonl", self.state / "b-terms.json",
+                 self.records / "b-terms.jsonl"]
+        before = [path.read_bytes() for path in paths]
+        self.drop("a-terms", "a.pdf")
+        self.cut("opened", "07:05")
+        self.assertEqual(len(self.due("07:10")[1]), 1)
+        self.drop("a-terms", "b.pdf")
+        self.cut("agent", "07:15")
+        self.gateway.finish(self.open_runs("a-terms")[0], "failed")
+        chat = self.chat("a-terms")  # a person's own run of the same workflow, opened since
+        self.assertTrue(self.due("07:20")[1][0].startswith("unfinished a-terms: "))
+        self.assertEqual(self.open_runs("a-terms"), [chat])
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_a_refused_or_waiting_firing_leaves_nothing_in_progress(self):
+        self.add("a-refused", {"inbox": "*.pdf"}, status="retired")
+        self.add("b-waiting", {"inbox": "*.pdf"})
+        self.drop("b-waiting", "a.pdf")
+        self.due("07:00")
+        before = (self.state / "b-waiting.json").read_bytes()
+        for name in ("a-refused", "b-waiting"):
+            self.drop(name, "b.pdf")
+        self.chat("b-waiting")
+        out = self.due("07:05")[1]
+        self.assertEqual([line.split(":")[0] for line in out], ["refused a-refused", "waiting b-waiting"])
+        self.assertEqual(sorted(self.saved("a-refused")), ["fired", "taken"])
+        self.assertEqual((self.state / "b-waiting.json").read_bytes(), before)
+
+    def test_due_keeps_a_stopped_firing_while_the_gateway_cant_settle_it(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.cut("opened", "07:00")
+        kept, calls = self.state / "terms.json", self.calls / "terms.json"
+        before, gateways = kept.read_bytes(), calls.read_bytes()
+        calls.write_text("{ half a state", encoding="utf-8")
+        tries = [self.due("07:05")]
+        calls.write_bytes(gateways)
+        with mock.patch.object(workflows, "no_gateway", return_value="there's no gateway"):
+            tries.append(self.due("07:05"))
+        failed = self.gateway.Failed("the gateway failed at finish for x")
+        with mock.patch.object(self.gateway, "finish", side_effect=failed):
+            tries.append(self.due("07:05"))
+        for (code, out, err), said in zip(tries, ("the gateway failed at reading the open runs for terms: ",
+                                                  "couldn't settle terms: inbox *.pdf: there's no gateway",
+                                                  "the gateway failed at finish for x")):
+            self.assertEqual((code, out, len(err)), (1, [], 1), err)
+            self.assertTrue(err[0].startswith(said), err)
+        self.assertEqual((kept.read_bytes(), self.started()), (before, []))
+        self.assertEqual(len(self.due("07:10")[1]), 1)
+        self.assertEqual((self.names(), self.outcomes()), (["terms"], ["failed", "done"]))
+
+    def test_due_needs_no_gateway_to_settle_a_run_that_was_recorded(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.cut("ended", "07:00")
+        with mock.patch.object(workflows, "no_gateway", return_value="there's no gateway"):
+            code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertTrue(out[0].startswith("finished terms: "), out)
+
+    def test_due_says_so_when_a_stopped_firings_trigger_is_gone(self):
+        self.add("terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
+        self.drop("terms", "a.pdf")
+        self.cut("save 1", "07:00")
+        manifest = json.loads((self.dir / "terms" / "workflow.json").read_text(encoding="utf-8"))
+        del manifest["triggers"][0]
+        self.write_manifest("terms", manifest)
+        code, out, err = self.due("07:05")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertTrue(out[0].startswith("dropped terms: inbox *.pdf: "), out)
+        self.assertEqual((self.due("07:10"), self.started()), ((0, [], []), []))
+
+    def test_due_dry_run_says_what_it_would_do_about_a_stopped_firing_and_changes_nothing(self):
+        again = "fire {0} again if it's still due: inbox *.pdf: "
+        for number, (point, now, said) in enumerate((
+                ("save 1", "07:05", ["would " + again, "would start {0}: inbox *.pdf"]),
+                ("opened", "07:05", ["would close run {1} and " + again, "would start {0}: inbox *.pdf"]),
+                ("agent", "07:29:59", ["waiting {0}: inbox *.pdf: run {1} "]),
+                ("agent", "07:30", ["would close its run, mark the firing used and print: unfinished {0}: "]),
+                ("ended", "07:05", ["would mark the firing used and print: finished {0}: "]))):
+            with self.subTest(point=point, now=now):
+                name = "dry-{}".format(number)
+                self.add(name, {"inbox": "*.pdf"})
+                self.drop(name, "a.pdf")
+                self.cut(point, "07:00")
+                left = self.open_runs(name) if point != "save 1" else []
+                before = snapshot(self.root)
+                code, out, err = self.due(now, dry_run=True)
+                self.assertEqual((code, len(out), err), (0, len(said), []), out)
+                for line, start in zip(out, said):
+                    self.assertTrue(line.startswith(start.format(name, *left)), out)
+                self.assertEqual(snapshot(self.root), before)
+                (self.dir / name / "workflow.json").unlink()
+
     # What it leaves alone
 
     def test_due_skips_a_workflow_that_fails_the_check_with_one_line_and_runs_the_rest(self):
@@ -1144,17 +1424,31 @@ class DueTriggers(unittest.TestCase):
         self.drop("a-terms", "a.pdf")
         self.state.mkdir(parents=True)
         path = self.state / "a-terms.json"
+        firing = {"trigger": "inbox *", "request": "a-terms:inbox *@2026-12-21T07:00:00",
+                  "files": [["a.pdf", 9, 1]], "at": "2026-12-21T07:00:00"}
+        run = {"run": "a-terms-20261221T070000000000", "started": "2026-12-21T07:00:00"}
+        firings = [None, [], {}, {key: firing[key] for key in ("request", "files", "at")}] + [
+            dict(firing, **changes) for changes in (
+                {"trigger": 7}, {"request": ""}, {"files": {}}, {"files": [["a.pdf", 9]]}, {"at": "soon"},
+                {"at": "2026-12-21T07:00:00+00:00"}, {"run": run["run"]}, {"started": run["started"]},
+                dict(run, run=7), dict(run, started=None), dict(run, started="2026-12-21T07:00:00+00:00"))]
+        spent = [None, [], {"inbox *": firing["request"]}, {"inbox *": [7]}]
+        path.write_text(json.dumps({"fired": {}, "taken": [], "firing": dict(firing, **run),
+                                    "spent": {"inbox *": [firing["request"]]}}), encoding="utf-8")
+        self.assertIsNone(workflows.read_state(path)[1])  # so each of those is refused for what it changes
         for number, state in enumerate(("half", [], {}, {"fired": {}, "taken": {}},
                                         {"fired": {"inbox *": "soon"}, "taken": []},
                                         {"fired": {"inbox *": "2026-12-21T07:00:00+00:00"}, "taken": []},
                                         {"fired": {"inbox *": 7}, "taken": []},
                                         {"fired": {}, "taken": [["a.pdf", 9]]},
-                                        {"fired": {}, "taken": [["a.pdf", "9", 1]]})):
+                                        {"fired": {}, "taken": [["a.pdf", "9", 1]]},
+                                        *({"fired": {}, "taken": [], "firing": bad} for bad in firings),
+                                        *({"fired": {}, "taken": [], "spent": bad} for bad in spent))):
             text = "{ half a file" if state == "half" else json.dumps(state)
             with self.subTest(text=text):
                 path.write_text(text, encoding="utf-8")
                 self.drop("b-terms", "b-{}.pdf".format(number))
-                code, out, err = self.due("07:0{}".format(number))  # each at its own time, so its own request
+                code, out, err = self.due("07:{:02d}".format(number))  # each at its own time, so its own request
                 self.assertEqual((code, len(out), len(err)), (0, 1, 1), err)
                 self.assertIn("skipped a-terms: ", err[0])
                 self.assertEqual(path.read_text(encoding="utf-8"), text)
@@ -1180,7 +1474,7 @@ class DueTriggers(unittest.TestCase):
         save = workflows.save_state
 
         def full_disk(path, state):
-            if path.name == "a-terms.json":
+            if path.name == "a-terms.json" and not state["firing"]:
                 raise OSError("No space left on device")
             save(path, state)
         with mock.patch.object(workflows, "save_state", full_disk):
@@ -1188,6 +1482,31 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual((code, len(out), len(err)), (1, 2, 1), out + err)
         self.assertIn("No space left", err[0])
         self.assertEqual(self.names(), ["a-terms", "b-terms"])
+        out = self.due("07:05")[1]  # it still knows the first firing ran, and takes the next one
+        self.assertEqual([line.split(": ")[:2] for line in out],
+                         [["finished a-terms", "inbox *.pdf"], ["started a-terms", "inbox *.txt"]])
+        self.assertEqual(self.names(), ["a-terms", "b-terms", "a-terms"])
+
+    def test_due_starts_no_agent_when_the_firing_cant_be_saved_first(self):
+        """Before the run is opened, then before the agent starts: the next `due` fires it, once."""
+        save = workflows.save_state
+        for name, opened, outcomes in (("a-first", False, []), ("b-second", True, ["failed"])):
+            with self.subTest(name=name):
+                self.add(name, {"inbox": "*.pdf"})
+                self.drop(name, "a.pdf")
+
+                def full_disk(path, state):
+                    if state["firing"] and bool(state["firing"]["run"]) == opened:
+                        raise OSError("No space left on device")
+                    save(path, state)
+                with mock.patch.object(workflows, "save_state", full_disk):
+                    code, out, err = self.due("07:00")
+                self.assertEqual((code, out, len(err)), (1, [], 1), err)
+                self.assertIn("No space left", err[0])
+                self.assertEqual((self.names().count(name), self.outcomes(name)), (0, outcomes))
+                self.assertEqual(len(self.due("07:05")[1]), 1)
+                self.assertEqual((self.names().count(name), self.open_runs(name)), (1, []))
+                self.assertEqual(self.due("07:10"), (0, [], []))
 
     def test_due_starts_nothing_for_a_workflow_with_no_triggers(self):
         self.add("none")

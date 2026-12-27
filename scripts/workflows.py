@@ -50,7 +50,8 @@ An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
 earlier run took that file, by name, size and modified time; one run takes every
 such file. Each run is first opened through the gateway, as `invoke` below does,
 by the door `schedule` with the request id `<name>:<trigger>@<firing time>`, so one
-firing is never run twice. A refusal prints `refused <name>: <reason>`, starts no
+firing is never run twice. A firing whose earlier run never started its agent
+gets `#2`, `#3` and so on after that id. A refusal prints `refused <name>: <reason>`, starts no
 agent, and the firing is recorded as fired, with its inbox files as taken. When
 the refusal is that another run of the workflow is open, it prints
 `waiting <name>: <reason>` instead and records nothing, so the next `due` tries
@@ -66,7 +67,19 @@ stderr, and still exits 0. It exits 1 when an agent couldn't start, the gateway
 failed, an inbox couldn't be listed, or a lock or state file couldn't be opened
 or written. When the agent can't be found, or the gateway fails before the run is
 open, the firing isn't recorded and the next `due` tries it again. `--dry-run`
-prints what it would start, and calls nothing in the gateway.
+prints what it would start, and changes nothing here or in the gateway.
+
+`due` saves a firing in progress before it opens the run, and again, with the run's
+id, just before it starts the agent. When a kill or a power cut stops it, the next
+`due` settles that firing first. If no run id was saved, the agent never started:
+it closes the run that was opened, if any, and fires the trigger again. Otherwise
+it never starts that firing again. It prints `finished <name>: ...` when the run
+was recorded. While the run is open and its agent started less than 30 minutes ago,
+it prints `waiting <name>: ...`, starts nothing for that workflow and looks again
+next time. Otherwise it closes the run as `failed` if it's open and prints
+`unfinished <name>: ...`, naming the run and its files, for a person to run by hand.
+When the gateway is missing or fails at this, it says so on stderr, starts nothing
+for that workflow and exits 1, and the next `due` tries again.
 
 `invoke`, `at` and `finish` take one run through scripts/gateway.py, which gives
 it a run id, takes each request once, allows one open run of a workflow at a
@@ -85,8 +98,8 @@ line for every hook that failed. Without scripts/gateway.py beside this file,
 these three say so and exit 1, `due` refuses each run with that reason, and the
 other commands work.
 
-`due` writes each workflow's lock and what its triggers last fired for, in
-local-data/workflow-triggers/. It, `invoke`, `at` and `finish` write what the
+`due` writes each workflow's lock, what its triggers last fired for and any firing
+in progress, in local-data/workflow-triggers/. It, `invoke`, `at` and `finish` write what the
 gateway keeps, in .loop/calls/. The other commands write nothing. Standard
 library, scripts/check_workflow.py and scripts/gateway.py only, Python 3.9+.
 
@@ -524,35 +537,79 @@ def new_files(inputs, glob, taken):
     return found - taken
 
 
+def checked(value, kind):
+    """value when it's a kind, and a string isn't empty, else ValueError."""
+    if not isinstance(value, kind) or value == "":
+        raise ValueError(kind.__name__)
+    return value
+
+
+def local_time(value):
+    """The local time a state file holds as text, with no time zone, else TypeError or ValueError."""
+    when = datetime.fromisoformat(value)
+    if when.tzinfo is not None:
+        raise ValueError("a time zone")
+    return when
+
+
+def file_set(value):
+    """The set of (name, size, modified time) a state file holds as a list, else TypeError or ValueError."""
+    return {(checked(name, str), checked(size, int), checked(modified, int))
+            for name, size, modified in checked(value, list)}
+
+
+def firing_from(data):
+    """The firing in progress a state file holds, else KeyError, TypeError or ValueError. Its run and the time its
+    agent was about to start are saved together, so one without the other is malformed."""
+    firing = {"trigger": checked(data["trigger"], str), "request": checked(data["request"], str),
+              "files": file_set(data["files"]), "at": local_time(data["at"]), "run": None, "started": None}
+    if "run" in data or "started" in data:
+        firing.update(run=checked(data["run"], str), started=local_time(data["started"]))
+    return firing
+
+
 def read_state(path):
     """(state, None), or (None, why it can't be used). state is {"fired": {trigger: when it last fired}, "taken":
-    {(name, size, modified time)}}, empty only when there's no file: reading a bad one as empty would run every
-    old input again."""
+    {(name, size, modified time)}, "firing": the firing in progress or None, as firing_from gives it, "spent":
+    {trigger: [the request ids of its firings that never started an agent]}}, empty only when there's no file:
+    reading a bad one as empty would run every old input again."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"fired": {}, "taken": set()}, None
+        return {"fired": {}, "taken": set(), "firing": None, "spent": {}}, None
     except (OSError, ValueError) as err:
         return None, "{} can't be read: {}".format(path, err)
     try:
-        fired = {trigger: datetime.fromisoformat(when) for trigger, when in data["fired"].items()}
-        taken = {(name, size, modified) for name, size, modified in data["taken"]}
-        sound = (isinstance(data["taken"], list) and all(when.tzinfo is None for when in fired.values())
-                 and all(isinstance(name, str) and isinstance(size, int) and isinstance(modified, int)
-                         for name, size, modified in taken))
+        return {"fired": {trigger: local_time(when) for trigger, when in data["fired"].items()},
+                "taken": file_set(data["taken"]),
+                "firing": firing_from(data["firing"]) if "firing" in data else None,
+                "spent": {trigger: [checked(request, str) for request in checked(requests, list)]
+                          for trigger, requests in data.get("spent", {}).items()}}, None
     except (AttributeError, KeyError, TypeError, ValueError):
-        sound = False
-    if not sound:
         return None, "{} isn't a record of what its triggers last fired for".format(path)
-    return {"fired": fired, "taken": taken}, None
 
 
 def save_state(path, state):
-    """Replace the workflow's state in one step, so a reader never sees half a file. Only under its lock."""
+    """Replace the workflow's state in one step, so a reader never sees half a file, or remove the file when there's
+    nothing to keep. Only under its lock."""
+    if not any(state.values()):
+        path.unlink(missing_ok=True)
+        return
     data = {"fired": {trigger: when.isoformat() for trigger, when in state["fired"].items()},
             "taken": sorted(state["taken"])}
+    firing = state["firing"]
+    if firing:
+        data["firing"] = {"trigger": firing["trigger"], "request": firing["request"],
+                          "files": sorted(firing["files"]), "at": firing["at"].isoformat()}
+        if firing["run"]:
+            data["firing"].update(run=firing["run"], started=firing["started"].isoformat())
+    if state["spent"]:
+        data["spent"] = state["spent"]
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with open(temporary, "w", encoding="utf-8") as out:
+        out.write(json.dumps(data, indent=2) + "\n")
+        out.flush()
+        os.fsync(out.fileno())  # or a power cut could keep the new name and lose what's in it
     os.replace(temporary, path)
 
 
@@ -598,10 +655,22 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             say("skipped {}: {}".format(name, problem), sys.stderr)
             return True
         now, ok = clock(), True  # recorded as the firing's time, so a time that passes during a run still fires
+        records = state_folder.with_name("workflow-runs")
+
+        def save(firing=None):
+            """Save the state with this firing in progress, or with none."""
+            state["firing"] = firing
+            if not dry_run:
+                save_state(state_path, state)
+
+        if state["firing"]:
+            settled, ok = settle(name, manifest, state, save, records, now, dry_run)
+            if not settled:
+                return ok
         for trigger in manifest["triggers"]:
             (kind, value), = trigger.items()
             label = "{} {}".format(kind, value)
-            files, line = set(), None
+            files = set()
             if kind == "inbox":
                 # Listed before the run starts, so a file that lands during it is still new to the next one.
                 files = new_files(folder / manifest["inputs"], value, state["taken"])
@@ -613,37 +682,120 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                 if dry_run:
                     say("would start {}: {}".format(name, label))
                 else:
-                    # A schedule's own slot, so a crash before the firing is recorded can't repeat it. An inbox has
+                    # A schedule's own slot, so the gateway refuses a repeat even if this state is lost. An inbox has
                     # no slot, and a file's time could be one an earlier run used, which would refuse a new file.
                     when = now if kind == "inbox" else latest_time(value, now)
-                    line, used, worked = fire(folder, manifest, label, when, agent, timeout,
-                                              state_folder.with_name("workflow-runs"))
+                    request = request_id(name, label, when, state["spent"].get(label, []))
+                    line, used, worked = fire(folder, manifest, {
+                        "trigger": label, "request": request, "files": files, "at": now, "run": None,
+                        "started": None}, save, agent, clock, timeout, records)
                     ok = ok and worked
+                    if line:
+                        say(line)  # before the save that uses the firing up, so a stop between them can't hide it
                     if not used:
-                        if line:
-                            say(line)
+                        if state["firing"]:
+                            save()
                         continue
-            state["fired"][label] = now
-            state["taken"] |= files
-            try:
-                if not dry_run:
-                    save_state(state_path, state)
-            finally:
-                if line:
-                    say(line)
+            use_up(state, label, now, files)
+            save()
         return ok
     finally:
         if handle is not None:
             handle.close()
 
 
-def fire(folder, manifest, label, when, agent, timeout, records):
+def use_up(state, label, when, files):
+    """Count the trigger as fired at this time, and these files as taken."""
+    state["fired"][label] = when
+    state["taken"] |= files
+    state["spent"].pop(label, None)
+
+
+def request_id(name, label, when, spent):
+    """The request id of the trigger's firing at this time: a numbered one while the plain one is spent, since the
+    gateway takes each id once."""
+    plain = request = "{}:{}@{}".format(name, label, when.isoformat())
+    number = 1
+    while request in spent:
+        number += 1
+        request = "{}#{}".format(plain, number)
+    return request
+
+
+def settle(name, manifest, state, save, records, now, dry_run):
+    """Deal with the firing an earlier `due` was stopped partway through, before anything else is fired. Returns
+    (whether that's done, whether nothing went wrong). With no run saved its agent never started, so the trigger may
+    fire again. With one it's never fired again: the agent finished it, may still be on it, which leaves it for the
+    next `due`, or was lost, which a person is told. A dry run changes only the state it's given, and closes no run."""
+    firing = state["firing"]
+    label, run = firing["trigger"], firing["run"]
+    left = None
+    if run and recorded(records, name, run):  # so this needs no gateway
+        line = "finished {}: {}: run {} was recorded, though the `due` that started it was stopped".format(
+            name, label, run)
+    else:
+        missing = no_gateway()
+        if missing:
+            say("couldn't settle {}: {}: {}".format(name, label, missing), sys.stderr)
+            return False, False
+        import gateway  # here, as in through_gateway
+        try:
+            # Read without its lock, which would make a file on a dry run: the gateway replaces its state in one step.
+            left = next((other for other, entry in gateway.read_state(name)["open"].items()
+                         if (other == run if run else entry["request"] == firing["request"])), None)
+        except Exception as err:
+            say(gateway_error("reading the open runs", name, err), sys.stderr)
+            return False, False
+        if run and left and now - firing["started"] < timedelta(seconds=RUN_TIMEOUT):
+            say("waiting {}: {}: run {} was started at {} by a `due` that was stopped, and its agent may still be "
+                "working".format(name, label, run, firing["started"].isoformat(" ", "minutes")))
+            return False, True
+        if left and not dry_run and not close_run(left):
+            return False, False
+        line = None
+        if run:
+            files = ", ".join(sorted(entry[0] for entry in firing["files"]))
+            line = ("unfinished {}: {}: `due` was stopped once run {} was ready for its agent, and the run was never "
+                    "recorded, so it is not tried again.{} Look in the workflow's output for a draft, then run it by "
+                    "hand: claude -p \"/run-workflow {} --as schedule\"".format(
+                        name, label, run, " Its files: {}.".format(files) if files else "", name))
+    if run:
+        would = "would {}mark the firing used and print: ".format("close its run, " if left else "")
+        say((would if dry_run else "") + line)  # before the save that uses the firing up, as in due_for
+        use_up(state, label, firing["at"], firing["files"])
+    else:
+        state["spent"].setdefault(label, []).append(firing["request"])
+        if label not in ["{} {}".format(*item) for trigger in manifest["triggers"] for item in trigger.items()]:
+            say("{} {}: {}: `due` was stopped before its agent started, and the workflow no longer has that "
+                "trigger".format("would drop" if dry_run else "dropped", name, label))
+        elif dry_run:
+            say("would {}fire {} again if it's still due: {}: `due` was stopped before its agent started".format(
+                "close run {} and ".format(left) if left else "", name, label))
+    save()
+    return True, True
+
+
+def close_run(run):
+    """Finish the run as failed if it's still open. False when the gateway couldn't, which is said on stderr."""
+    import gateway
+    try:
+        gateway.finish(run, "failed")
+    except gateway.Refused:
+        pass  # already closed, as run-workflow does before it records a run
+    except Exception as err:
+        say(gateway_error("finish", run, err), sys.stderr)
+        return False
+    return True
+
+
+def fire(folder, manifest, firing, save, agent, clock, timeout, records):
     """Open one firing's run through the gateway, run the agent on it, and close it if the agent left it open.
     Returns (the line for stdout or None, whether the firing is used up, whether nothing went wrong). It isn't
     used up when no run was opened and none was refused, or when another run of the workflow is open, so the next
-    `due` tries it again. Once a run is open no gateway error is raised from here, so the caller always gets to
-    record the firing."""
-    name = folder.name
+    `due` tries it again. save(firing) records the firing in progress, before the run is opened and again just
+    before the agent starts, for settle to read after a stop. An OSError from either is raised with no agent
+    started. After that no gateway error is raised from here, so the caller always gets to record the firing."""
+    name, label = folder.name, firing["trigger"]
 
     def cant_start(why):
         say("couldn't start {}: {}: {}. Set SANVIO_WORKFLOW_AGENT to the agent's full path".format(
@@ -658,8 +810,9 @@ def fire(folder, manifest, label, when, agent, timeout, records):
     if missing:
         return "refused {}: {}".format(name, missing), True, True
     import gateway  # here, as in through_gateway
+    save(firing)
     try:
-        run = open_run(folder, manifest, "schedule", "{}:{}@{}".format(name, label, when.isoformat()))
+        run = open_run(folder, manifest, "schedule", firing["request"])
     except gateway.Refused as why:
         if str(why).startswith(name + " is already open: "):  # it ends, so the firing waits for it (Pat, 2026-12-26)
             return "waiting {}: {}".format(name, why), False, True
@@ -667,6 +820,11 @@ def fire(folder, manifest, label, when, agent, timeout, records):
     except Exception as err:
         say(gateway_error("invoke", name, err), sys.stderr)
         return None, False, False
+    try:
+        save(dict(firing, run=run, started=clock()))
+    except OSError:
+        close_run(run)  # no agent starts, and the state still says so, so the next `due` fires this again
+        raise
     line, worked = None, True
     try:
         with gateway.during(run):  # its during: hooks, beside the agent
@@ -678,14 +836,8 @@ def fire(folder, manifest, label, when, agent, timeout, records):
     except Exception as err:  # from the hooks beside the agent
         say(gateway_error("during", run, err), sys.stderr)
         worked = False
-    try:
-        gateway.finish(run, "failed")  # or it would hold the workflow until its timeout
-    except gateway.Refused:
-        pass  # already closed, as run-workflow does before it records a run
-    except Exception as err:
-        say(gateway_error("finish", run, err), sys.stderr)
-        worked = False
-    return line, True, worked
+    closed = close_run(run)  # or it would hold the workflow until its timeout
+    return line, True, worked and closed
 
 
 def run_agent(agent, name, run, timeout, records):

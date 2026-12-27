@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-27: A scheduled workflow run survives `due` being stopped partway
+
+When a restart, a power cut or a kill stopped `python3 scripts/workflows.py due` partway, the next `due` could run the same inbox files again, or mark a scheduled time as fired though no agent ever ran. Now `due` saves the firing it's working on in `local-data/workflow-triggers/<name>.json`, before it opens the run and again just before it starts the agent, and the next `due` settles it first. A firing whose agent never started is fired again. One whose run was recorded prints `finished <name>: ...`. One whose agent may still be working prints `waiting <name>: ...`, and that workflow starts nothing until the agent has had its 30 minutes. Any other prints `unfinished <name>: ...`, with the run and its files, and isn't tried again. `due --dry-run` says what it would do about one. State files from before this are read as they are.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-21: The workflow list shows triggers and when each last fired; 2026-12-21: One command starts every due workflow run
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** if you schedule `due`, watch its log for lines that start with `unfinished`. Each one is a run to look at and do by hand, since no later `due` tries it again.
+
 ## 2026-12-26: The dependency check reports the outside actions a local action uses
 
 A pull request could add an unpinned action, or one from an owner the repo had never used, inside a local action, and the npm dependency check said nothing: it read workflows only. Now it also compares every `action.yml` and `action.yaml` in the repo, outside `.git` and `node_modules`, and lists each outside action their steps add, remove or move, with the rule IDs workflows already use. A pull request that changes only one of those files now runs the check and gets its comment. An owner the base used only in a local action no longer counts as new. An action with no steps, such as a JavaScript or Docker one, has nothing to list, and a changed file the check can't read is `ACTIONS-UNREADABLE`. A symlink is never followed. What an outside action uses itself still isn't read, and neither is the image a Docker action builds or names. The review's supply-chain section and the security reviewer count these files among the check's.
