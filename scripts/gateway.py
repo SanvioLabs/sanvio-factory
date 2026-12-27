@@ -28,8 +28,9 @@ checkout's own.
 Every request that gets past the name checks leaves exactly one line in the call log, .loop/calls/<job>.jsonl:
 done, failed, refused (naming the step) or abandoned. Open requests and finished request ids are kept beside it in
 <job>.json, each job's files read and written only under <job>.lock. Lines and finished ids older than
-SANVIO_KEEP_DAYS (90 by default) are pruned, and nothing is pruned while SANVIO_HOLD is on. SANVIO_GATEWAY_CALLS
-moves the folder, for tests. A refusal is one line on stderr and exit 1; an unexpected error is one line naming the
+SANVIO_KEEP_DAYS (90 by default) are pruned, and nothing is pruned while SANVIO_HOLD is on. A line that can't be
+read, as a power cut can leave, is moved to <job>.jsonl.bad with a warning. SANVIO_GATEWAY_CALLS moves the folder,
+for tests. A refusal is one line on stderr and exit 1; an unexpected error is one line naming the
 step and the run, never a caller's input, and exit 2, and the call log still gets its line.
 
 Standard library only, Python 3.9+. README.md, *The gateway*, has how a caller uses it.
@@ -82,6 +83,7 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 LOCK_WAIT = 60  # seconds invoke or finish waits for a job's lock
 LOCK_STALE = 30  # seconds after which a lock nobody released is taken: it's only held for a read and a write
 VERSION = 1
+OUTCOMES = ("done", "failed", "refused", "abandoned")
 OWN_POINTS = ["pre:handoff", "pre:request", "during:request", "post:request", "pre:invoke", "during:invoke",
               "post:invoke"]
 OWN_BLOCKS = ["pre:handoff", "pre:request", "pre:invoke"]
@@ -172,32 +174,81 @@ def replace(source, target):
             time.sleep(0.05)
 
 
+def write_synced(path, data, mode="wb"):
+    """Write data and wait until it's on the disk, before a file takes another's name or lines leave the one they were
+    in: a power cut could otherwise keep the second step and lose the first."""
+    with open(str(path), mode) as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def write_state(job, state):
     path = CALLS / (job + ".json")
     spare = path.with_suffix(".json.new")
-    spare.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    write_synced(spare, (json.dumps(state, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     replace(spare, path)
 
 
 def append_line(job, line):
-    with open(str(CALLS / (job + ".jsonl")), "a", encoding="utf-8") as out:
-        out.write(json.dumps(line, sort_keys=True) + "\n")
+    """Add one line to the job's call log, on a line of its own even where a power cut left half of one."""
+    with open(str(CALLS / (job + ".jsonl")), "ab+") as out:
+        if out.seek(0, os.SEEK_END):
+            out.seek(-1, os.SEEK_END)
+            if out.read(1) != b"\n":
+                out.write(b"\n")
+        out.write((json.dumps(line, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def read_lines(job):
+    """([(raw, entry)] for the call log's lines, [raw] for those the gateway didn't write whole)."""
+    path, good, bad = CALLS / (job + ".jsonl"), [], []
+    for raw in path.read_bytes().split(b"\n") if path.exists() else []:
+        if not raw.strip():
+            continue
+        try:
+            entry = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):  # the second for one nested past reading
+            entry = None
+        if isinstance(entry, dict) and isinstance(entry.get("time"), str):
+            good.append((raw, entry))
+        else:
+            bad.append(raw)
+    return good, bad
+
+
+def logged(entry):
+    """The outcome the call log already has for this request's run, or None. A duplicate refused in the clock tick the
+    run opened in has the same run and request, and isn't the run's own line."""
+    for _, line in read_lines(entry["job"])[0]:
+        ours = (line.get("run"), line.get("request")) == (entry["run"], entry["request"])
+        if ours and line.get("outcome") in OUTCOMES and line.get("step") != "dedupe":
+            return line["outcome"]
+    return None
 
 
 def prune(job, state, now):
-    """Drop finished ids and call-log lines older than the keep days, unless a hold is on."""
+    """Drop finished ids and call-log lines older than the keep days, unless a hold is on. A line the gateway didn't
+    write whole, as a power cut leaves, has no date to go by, so it's moved to <job>.jsonl.bad with a warning, and
+    that file goes once nothing has been added to it for the keep days."""
     if held():
         return
-    cutoff = (now - timedelta(days=keep_days())).isoformat()
+    oldest = now - timedelta(days=keep_days())
+    cutoff = oldest.isoformat()
     state["done"] = {request: done for request, done in state["done"].items() if done["closed"] >= cutoff}
-    path = CALLS / (job + ".jsonl")
-    if path.exists():
-        lines = path.read_text(encoding="utf-8").splitlines()
-        kept = [text for text in lines if text.strip() and json.loads(text).get("time", "") >= cutoff]
-        if len(kept) != len(lines):
-            spare = path.with_suffix(".jsonl.new")
-            spare.write_text("".join(text + "\n" for text in kept), encoding="utf-8")
-            replace(spare, path)
+    path, aside = CALLS / (job + ".jsonl"), CALLS / (job + ".jsonl.bad")
+    if aside.exists() and datetime.fromtimestamp(aside.stat().st_mtime) < oldest:
+        aside.unlink()
+    good, bad = read_lines(job)
+    if bad:
+        write_synced(aside, b"".join(raw + b"\n" for raw in bad), "ab")
+        print("WARN {} of {}'s call-log lines can't be read, as a power cut can leave one: moved to {}".format(
+            len(bad), job, aside), file=sys.stderr)
+    kept = [raw for raw, entry in good if entry["time"] >= cutoff]
+    if bad or len(kept) != len(good):
+        spare = path.with_suffix(".jsonl.new")
+        write_synced(spare, b"".join(raw + b"\n" for raw in kept))
+        replace(spare, path)
 
 
 def record(entry, outcome, now, step=None, fields=None):
@@ -211,9 +262,15 @@ def record(entry, outcome, now, step=None, fields=None):
 
 
 def close(state, entry, outcome, now, step=None, fields=None):
-    record(entry, outcome, now, step, fields)
+    """Take the request off the open ones, and return its outcome: the one in the call log where an earlier close got
+    that far and no further, so a request never has two lines."""
+    earlier = logged(entry)
+    if earlier is None:
+        record(entry, outcome, now, step, fields)
+    outcome = earlier or outcome
     state["open"].pop(entry["run"], None)
     state["done"][entry["request"]] = {"run": entry["run"], "closed": now.isoformat(), "outcome": outcome}
+    return outcome
 
 
 def holder(state, request):
@@ -369,7 +426,8 @@ def invoke(caller, job, door, request=None, parent=None, policy=None, timeout=TI
                 require_open(state, entry, step)
             if state["open"].pop(run, None) is not None:
                 write_state(job, state)
-            record(entry, "failed", now, step)
+            if logged(entry) is None:
+                record(entry, "failed", now, step)
         raise Failed("the gateway failed at {} for {}".format(step, run))
 
 
@@ -407,7 +465,10 @@ def check_hook_result(entry, step, why):
         require_open(state, entry, step)
         if why:
             del state["open"][entry["run"]]
-            refuse(state, entry, clock(), step, "{} stopped: {}".format(entry["run"], why))
+            if logged(entry) is None:
+                refuse(state, entry, clock(), step, "{} stopped: {}".format(entry["run"], why))
+            write_state(entry["job"], state)  # an earlier try got as far as its line
+            raise Refused("{} stopped: {}".format(entry["run"], why))
 
 
 def open_entry(run):
@@ -465,11 +526,13 @@ def finish(run, outcome="done", fields=None):
         if entry is None:
             raise Refused("{} was closed while its post:invoke hooks ran".format(run))
         try:
-            close(state, entry, outcome, now, fields=fields)
+            asked, outcome = outcome, close(state, entry, outcome, now, fields=fields)
             prune(job, state, now)
             write_state(job, state)
         except Exception:
             raise Failed("the gateway failed at finish for {}".format(run))
+    if outcome != asked:
+        print("WARN {0} was already logged as {1}, so it stays {1}".format(run, outcome), file=sys.stderr)
     run_hooks(entry, "post:request", outcome=outcome, fields=fields)
 
 
