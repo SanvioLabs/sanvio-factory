@@ -631,7 +631,7 @@ def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
             problems = [problem] if problem else check_workflow.check_manifest(folder, manifest)
             if problems:
                 say("skipped {}: {}".format(folder.name, "; ".join(problems)), sys.stderr)
-            elif manifest.get("triggers"):
+            elif manifest.get("triggers") or stopped_firing(state_folder, folder.name):
                 ok = due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run) and ok
         except InProgress:
             say("{}: a run is in progress, so nothing was started".format(folder.name))
@@ -639,6 +639,13 @@ def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
             say("stopped at {}: {}".format(folder.name, err), sys.stderr)
             ok = False
     return 0 if ok else 1
+
+
+def stopped_firing(state_folder, name):
+    """Whether a `due` was stopped partway through a firing of the workflow. It's still settled, and so said, once the
+    workflow has no triggers left."""
+    state, _ = read_state(state_folder / (name + ".json"))
+    return bool(state and state["firing"])
 
 
 def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
@@ -667,7 +674,7 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             settled, ok = settle(name, manifest, state, save, records, now, dry_run)
             if not settled:
                 return ok
-        for trigger in manifest["triggers"]:
+        for trigger in manifest.get("triggers") or []:
             (kind, value), = trigger.items()
             label = "{} {}".format(kind, value)
             files = set()
@@ -754,7 +761,8 @@ def settle(name, manifest, state, save, records, now, dry_run):
             return False, False
         line = None
         if run:
-            files = ", ".join(sorted(entry[0] for entry in firing["files"]))
+            # Quoted, since whoever put a file in the inbox chose its name, and this line names a command to run.
+            files = ", ".join(json.dumps(entry[0]) for entry in sorted(firing["files"]))
             line = ("unfinished {}: {}: `due` was stopped once run {} was ready for its agent, and the run was never "
                     "recorded, so it is not tried again.{} Look in the workflow's output for a draft, then run it by "
                     "hand: claude -p \"/run-workflow {} --as schedule\"".format(
@@ -765,7 +773,8 @@ def settle(name, manifest, state, save, records, now, dry_run):
         use_up(state, label, firing["at"], firing["files"])
     else:
         state["spent"].setdefault(label, []).append(firing["request"])
-        if label not in ["{} {}".format(*item) for trigger in manifest["triggers"] for item in trigger.items()]:
+        if label not in ["{} {}".format(*item) for trigger in manifest.get("triggers") or []
+                         for item in trigger.items()]:
             say("{} {}: {}: `due` was stopped before its agent started, and the workflow no longer has that "
                 "trigger".format("would drop" if dry_run else "dropped", name, label))
         elif dry_run:

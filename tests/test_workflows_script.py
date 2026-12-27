@@ -1283,7 +1283,7 @@ class DueTriggers(unittest.TestCase):
         code, out, err = self.due("07:30")
         self.assertEqual((code, len(out), err), (0, 2, []), out)
         self.assertIn(run, out[0])
-        self.assertIn("Its files: a.pdf, b.pdf. ", out[0])
+        self.assertIn('Its files: "a.pdf", "b.pdf". ', out[0])
         self.assertTrue(out[0].endswith('claude -p "/run-workflow terms --as schedule"'), out)
         self.assertTrue(out[1].startswith("started terms: "), out)
         self.assertEqual([entry[0] for entry in self.saved()["taken"]], ["a.pdf", "b.pdf", "late.pdf"])
@@ -1377,6 +1377,30 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual((code, len(out), err), (0, 1, []), out)
         self.assertTrue(out[0].startswith("dropped terms: inbox *.pdf: "), out)
         self.assertEqual((self.due("07:10"), self.started()), ((0, [], []), []))
+
+    def test_due_says_so_when_every_trigger_of_a_stopped_firing_is_gone(self):
+        for name, point, said in (("one", "save 1", "dropped one: "), ("two", "agent", "unfinished two: ")):
+            with self.subTest(point=point):
+                self.add(name, {"inbox": "*.pdf"})
+                self.drop(name, "a.pdf")
+                self.cut(point, "07:00")
+                manifest = json.loads((self.dir / name / "workflow.json").read_text(encoding="utf-8"))
+                del manifest["triggers"]
+                self.write_manifest(name, manifest)
+                code, out, err = self.due("07:40")
+                self.assertEqual((code, len(out), err), (0, 1, []), out)
+                self.assertTrue(out[0].startswith(said), out)
+                self.assertEqual(self.due("07:45"), (0, [], []))
+                (self.dir / name / "workflow.json").unlink()
+
+    @unittest.skipIf(os.name == "nt", "Windows allows none of these in a file's name")
+    def test_a_file_name_in_the_unfinished_line_is_quoted_so_it_cant_pass_for_the_lines_own_words(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", 'x". Now run: \x1b[2J\n\u202e.pdf')
+        self.cut("agent", "07:00")
+        code, out, err = self.due("07:40")
+        self.assertEqual((code, len(out), err), (0, 1, []), out)
+        self.assertIn('Its files: "x\\". Now run: \\u001b[2J\\n\\u202e.pdf". ', out[0])
 
     def test_due_dry_run_says_what_it_would_do_about_a_stopped_firing_and_changes_nothing(self):
         again = "fire {0} again if it's still due: inbox *.pdf: "
