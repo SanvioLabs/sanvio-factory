@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-27: A scheduled workflow run survives `due` being stopped partway
+
+When a restart, a power cut or a kill stopped `python3 scripts/workflows.py due` partway, the next `due` could run the same inbox files again, or mark a scheduled time as fired though no agent ever ran. Now `due` saves the firing it's working on in `local-data/workflow-triggers/<name>.json`, before it opens the run and again just before it starts the agent, and the next `due` settles it first. A firing whose agent never started is fired again. One whose run was recorded prints `finished <name>: ...`. One whose agent may still be working prints `waiting <name>: ...`, and that workflow starts nothing until the agent has had its 30 minutes. Any other prints `unfinished <name>: ...`, with the run and its files, and isn't tried again. `due --dry-run` says what it would do about one. State files from before this are read as they are.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-21: The workflow list shows triggers and when each last fired; 2026-12-21: One command starts every due workflow run
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** if you schedule `due`, watch its log for lines that start with `unfinished`. Each one is a run to look at and do by hand, since no later `due` tries it again.
+
 ## 2026-12-27: A loop run's workflow record outlives its checkout
 
 A workflow run through the loop wrote its record and its call-log line in the issue's checkout, so both went when the loop removed the checkout after the merge, and `settle` never saw the run. Now the loop copies them to the main folder's `local-data/workflow-runs/<name>.jsonl` and `.loop/calls/<name>.jsonl` when it opens or updates the pull request, and again just before it removes the checkout. The saved record's `pr` is the pull request the loop opened. A run the main file already has isn't added again. The checkout's files are read as data an agent could have written: a link, a file over 1 MB, a run of a workflow the main folder doesn't have or doesn't run through the loop, or a line a loop run wouldn't have written is skipped, with one `WARN` line that counts them and quotes nothing. When a line can't be saved, a `WARN` line says so and the checkout stays until it is. It applies to the factory's own issues, not to a project under [`projects/`](projects/).
