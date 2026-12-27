@@ -392,7 +392,9 @@ the gateway can hold every run to the same rules:
   its approver, is closed as abandoned when someone starts another. Its
   approver's answer can still be recorded.
 - Every run leaves a line in the call log, `.loop/calls/<name>.jsonl`, on your
-  machine.
+  machine. A loop run leaves it in its own checkout, and the loop copies it to
+  the main folder's file of the same name, as it does the run's record (*How a
+  workflow learns*, below).
 
 One run at a time holds within one copy of the repo. A loop run works in a
 checkout of its own, so it can overlap a scheduled or chat run of the same
@@ -567,6 +569,15 @@ person says yes twice, and a person merges.
    tag naming the kind of correction, both confirmed by that person. It never
    holds the draft's or an input's text. For a workflow with restricted data,
    it keeps the tag only. Records are kept 90 days.
+
+   A loop run is recorded in its own checkout. The loop copies the record to
+   the main folder's `local-data/workflow-runs/<name>.jsonl`, with the link of
+   the pull request it opened, when it opens or updates that pull request and
+   again just before it removes the checkout. If it can't, it keeps the
+   checkout and a `WARN` line in `.loop/loop.log` says so. A line that isn't
+   what a loop run writes is skipped, with a `WARN` line too. Once the pull
+   request is merged or closed, settle the run from the main folder with
+   `python3 scripts/workflow_runs.py settle <name>`.
 2. **The daily run looks for a pattern.** `factory-trends`' daily run reads
    each workflow that isn't retired. A tag confirmed in 3 runs is a pattern.
    Tags match exactly, so the person's choice of tag decides what counts as the

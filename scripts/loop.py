@@ -3375,6 +3375,120 @@ def listed(folder):
     return [Path(folder) / name for name in names if is_folder(Path(folder) / name)]
 
 
+# Where a workflow's run leaves its record and its call-log line, below the main folder and below a checkout (#1142).
+RUN_RECORDS = ("local-data", "workflow-runs")
+RUN_CALLS = (".loop", "calls")
+RUN_FILE_CAP = 1_000_000  # bytes: a checkout's file of either over this isn't read
+
+
+def run_files(tree, *parts):
+    """Each .jsonl path in the folder at parts below tree, none where it isn't there, or None where one of parts is a
+    link or isn't a folder, since an agent could have put it there. Raises OSError where it can't be looked at."""
+    folder = Path(tree)
+    for part in parts:
+        folder = folder / part
+        try:
+            found = os.lstat(str(folder))
+        except FileNotFoundError:
+            return []
+        # A junction is Windows' link to a folder, which lstat calls a folder.
+        junction = getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+        if junction or not stat.S_ISDIR(found.st_mode):
+            return None
+    return [folder / name for name in sorted(os.listdir(str(folder))) if name.endswith(".jsonl")]
+
+
+def run_file(path):
+    """path's bytes, or None where it isn't a regular file of at most RUN_FILE_CAP bytes. A link isn't followed and a
+    pipe isn't waited on, even one put there after the first look. Raises OSError where it can't be read."""
+    if not stat.S_ISREG(os.lstat(str(path)).st_mode):
+        return None
+    flags = os.O_RDONLY
+    for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):  # Windows has only the last
+        flags |= getattr(os, flag, 0)
+    with open(os.open(str(path), flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        data = handle.read(RUN_FILE_CAP + 1)
+    return data if len(data) <= RUN_FILE_CAP else None
+
+
+def json_object(raw):
+    """The JSON object in a line of bytes, or None where it isn't one."""
+    try:
+        found = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # the second for one nested past reading
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def written_by_now(value, day=False):
+    """Whether value is a time, or with day a date, as isoformat() writes one, and no later than today: the scripts
+    that prune by it compare it as text, so another shape breaks them and a later one is never pruned."""
+    try:
+        at = datetime.fromisoformat(value)
+        return (at.date() if day else at).isoformat() == value and at.date() <= datetime.now().date()
+    except (TypeError, ValueError):
+        return False
+
+
+def loop_record(entry, name, url):
+    """The line to save for entry, from a checkout's records of workflow name, or None where `workflow_runs.py record`
+    wouldn't have written it for a loop run. It's made from what that script writes and nothing else in entry, so it
+    has no summary or tag: only a person confirms a correction, and an unconfirmed one has neither. pr is url, the
+    pull request the loop opened, which the agent finished before."""
+    import workflow_runs
+    findings, tag, changed = entry.get("findings", {}), entry.get("tag"), entry.get("changed", False)
+    if ("kind" in entry or entry.get("mode") != "loop" or entry.get("approved") != "waiting"
+            or entry.get("confirmed") not in (None, False) or not (tag is None or isinstance(tag, str))
+            or entry.get("gate") not in workflow_runs.GATES or type(changed) is not bool
+            or not written_by_now(entry.get("date"), day=True) or not isinstance(findings, dict)
+            or not all(workflow_runs.KIND.fullmatch(kind) and type(count) is int and count > 0
+                       for kind, count in findings.items())):
+        return None
+    return {"v": workflow_runs.VERSION, "run": entry["run"], "date": entry["date"], "mode": "loop",
+            "gate": entry["gate"], "findings": findings, "approved": "waiting", "changed": changed, "summary": None,
+            "tag": None, "confirmed": False, "pr": url}
+
+
+def loop_call(entry, name):
+    """The line to save for entry, from a checkout's call log of workflow name, or None where the gateway wouldn't have
+    written it for a loop run. fields is left empty: a workflow's run has none, and an agent could put any text there."""
+    import gateway
+    words = {key: entry.get(key) for key in ("caller", "request", "parent", "asked_by", "step")}
+    minutes = entry.get("minutes")
+    if ("kind" in entry or entry.get("door") != "loop" or entry.get("job") != name
+            or entry.get("outcome") not in ("done", "failed", "refused", "abandoned")
+            or not written_by_now(entry.get("time")) or type(minutes) not in (int, float) or not abs(minutes) < 1e9
+            or not all(word is None or (isinstance(word, str) and len(word) <= 200 and word.isprintable())
+                       for word in words.values())):
+        return None
+    return dict(words, v=gateway.VERSION, time=entry["time"], job=name, door="loop", run=entry["run"],
+                outcome=entry["outcome"], minutes=minutes, fields={})
+
+
+def add_runs(path, lines):
+    """Append to path each of lines, {run id: entry}, whose run it has no line for. Only under the file's lock. The
+    lines there stay byte for byte, and a write cut short is taken back: half a line in a call log would fail every
+    later run of its workflow."""
+    try:
+        there = path.read_bytes()
+    except FileNotFoundError:
+        there = b""
+    have = [entry.get("run") for entry in map(json_object, there.split(b"\n")) if entry and "kind" not in entry]
+    text = "".join(json.dumps(entry, sort_keys=True) + "\n" for run, entry in lines.items() if run not in have)
+    if not text:
+        return
+    data = (b"\n" if there and not there.endswith(b"\n") else b"") + text.encode("utf-8")
+    with open(path, "ab", buffering=0) as out:
+        try:
+            if out.write(data) != len(data):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        except OSError:
+            out.truncate(len(there))
+            raise
+
+
 def worktree_git_dir(tree, clone):
     """git's own folder for tree in clone's .git: linked_git_dir(), else .git/worktrees/<tree's name>, where git
     puts a new one."""
@@ -12719,6 +12833,7 @@ class Loop:
                     self.log("CONTEXT", "couldn't comment this round's lookup on " + reopened["url"], number)
             self.label_pr(reopened["url"], number)
             self.mark(number, state="pr", pr=reopened["url"])
+            self.save_runs(number, self.worktrees() / "issue-{}".format(number), reopened["url"])
             self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade(),
                                             tested=self.tested()))
             if problems:
@@ -12751,9 +12866,77 @@ class Loop:
         self.log("SCALE", "PR opened " + url, number)
         self.label_pr(url, number)
         self.mark(number, state="pr", pr=url, pr_opened_at=now_stamp())
+        self.save_runs(number, self.worktrees() / "issue-{}".format(number), url)
         self.comment(number, pr_comment(url, rounds, merges=self.merge_grade(), tested=self.tested()))
         if problems:
             self.lesson(number, rounds, problems, passed=True)
+
+    def save_runs(self, number, tree, url):
+        """Copy the record and the call-log line of each workflow run in tree, an issue's checkout, into the main
+        folder's files, where settling and learning read them: git worktree remove takes the checkout's own (#1142).
+        A run the main file already has is left as it is there, so saving twice adds nothing.
+
+        An agent could have written anything in tree, so a file or a line a loop run wouldn't have left is skipped,
+        with one WARN line that counts them and never quotes one. False only when something couldn't be read or saved,
+        which is one WARN line too: tidy() then keeps the checkout and tries again. Only for the factory's own repo.
+        """
+        if self.project:
+            return True
+        skipped, failed = 0, None
+        for parts in (RUN_RECORDS, RUN_CALLS):
+            try:
+                files = run_files(tree, *parts)
+            except OSError as err:
+                files, failed = [], failed or type(err).__name__
+            if files is None:
+                skipped += 1
+            for path in files or []:
+                try:
+                    skipped += self.save_run_file(path, parts == RUN_CALLS, url)
+                except Exception as err:  # an import too: a smaller factory may have no gateway
+                    failed = failed or type(err).__name__
+        if skipped:
+            self.log_once("WARN", "skipped {} of the checkout's workflow run lines and files: not what a loop run "
+                          "leaves there".format(skipped), number)
+        if failed:
+            self.log_once("WARN", "couldn't save the checkout's workflow runs to the main folder ({}), so the checkout "
+                          "stays until they are".format(failed), number)
+        return failed is None
+
+    def save_run_file(self, path, calls, url):
+        """save_runs() for one of the checkout's files, a call log's with calls. Returns how many of its lines were
+        skipped, or 1 for a file that was, and raises where it can't be read or its lines can't be saved."""
+        name = path.name[:-len(".jsonl")]
+        if calls:
+            import gateway as writer
+        else:
+            import workflow_runs as writer
+        data = run_file(path) if writer.NAME.fullmatch(name) else None
+        if data is None:
+            return 1
+        lines, skipped = {}, 0
+        for raw in data.split(b"\n"):
+            if not raw.strip():
+                continue
+            entry = json_object(raw)
+            line = None
+            if entry and re.fullmatch(re.escape(name) + r"-[0-9]{8}T[0-9]{12}", str(entry.get("run"))):
+                line = loop_call(entry, name) if calls else loop_record(entry, name, url)
+            if line:
+                lines.setdefault(line["run"], line)
+            else:
+                skipped += 1
+        if lines and calls:
+            with writer.locked(name):
+                add_runs(writer.CALLS / path.name, lines)
+        elif lines:
+            # Not workflow_runs.append_line(): it takes this lock itself, and the look for a run already there has to
+            # be under the same hold as the write.
+            import log_chain
+            target = self.root.joinpath(*RUN_RECORDS) / path.name
+            with log_chain.locked(target):
+                add_runs(target, lines)
+        return skipped
 
     def take_ready_off(self, number):
         """Take the ready label off once the pull request is open. On Azure DevOps a refusal is an ERROR line naming
@@ -12826,6 +13009,7 @@ class Loop:
         tidied. A worktree it keeps, or can't check, is logged once per run, not every poll.
         If a person rebased or amended the pull request, its head no longer holds the branch, so
         the branch also goes when its tip is still the commit the loop pushed.
+        A workflow run's record in the worktree is saved first, and one that can't be keeps it.
         """
         for row in list(self.status["issues"]):
             number = row["number"]
@@ -12892,6 +13076,8 @@ class Loop:
             if code != 0:
                 self.log_once("KEPT", "{} has commits the pull request doesn't".format(branch), number)
                 continue
+            if not self.save_runs(number, path, row["pr"]):
+                continue  # it said so; the next poll tries again
             # git refuses to remove a worktree with a submodule in it before its own status could look inside one,
             # and with none there that status has nothing to look inside (#822).
             code, out = self.git("worktree", "remove", str(path))
