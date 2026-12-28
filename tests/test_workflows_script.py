@@ -9,12 +9,14 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -995,6 +997,196 @@ class DueTriggers(unittest.TestCase):
         self.drop("terms", "b.pdf")
         self.assertIn("recorded the run", self.due("07:10")[1][0])  # the stopped run doesn't hold the workflow
 
+    def test_due_stops_what_the_agent_started_too(self):
+        child = "import sys, time; time.sleep(4); open(sys.argv[1], 'w').close()"
+        self.fake("import subprocess, time\nsubprocess.Popen([sys.executable, '-c', {!r}, {!r}])\ntime.sleep(60)".format(
+            child, str(self.root / "outlived")))
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.assertIn("was stopped after 2 seconds", self.due("07:00", timeout=2)[1][0])
+        time.sleep(4)
+        self.assertFalse((self.root / "outlived").exists())
+
+    def test_due_starts_an_agent_the_scripts_know_nobody_watches(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.fake("open({!r}, 'w').write(os.environ[{!r}])".format(str(self.root / "mark"), workflows.RUN_MARK))
+        self.due("07:00")
+        self.assertEqual((self.root / "mark").read_text(), self.call_log()[0]["run"])
+
+    def test_an_unattended_run_starts_no_other_and_closes_only_its_own(self):
+        with mock.patch.dict(os.environ, {workflows.RUN_MARK: "terms-1"}):
+            for args in (["due"], ["due", "--dry-run"], ["invoke", "terms", "--as", "chat"],
+                         ["at", "terms-2", "pre:draft"], ["finish", "terms-2"]):
+                with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(workflows.main(args), 1)
+                    self.assertIn("is refused: an unattended run can", err.getvalue())
+            with mock.patch.object(workflows, "through_gateway", return_value=0) as through:
+                self.assertEqual((workflows.main(["at", "terms-1", "pre:draft"]), workflows.main(["finish", "terms-1"])),
+                                 (0, 0))
+            self.assertEqual(through.call_count, 2)
+
+    def test_show_names_the_new_files_to_the_run_they_started_and_no_other(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.due("07:00")
+        self.drop("terms", 'b "new".pdf' if os.name != "nt" else "b new.pdf")
+        shown = {}
+
+        def run_agent(agent, name, run, *rest):
+            for mark in (run, "terms-other", None):
+                with mock.patch.dict(os.environ, {workflows.RUN_MARK: mark or ""}), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(workflows.show(self.dir, "terms", "schedule"), 0)
+                shown[mark == run, bool(mark)] = json.loads(out.getvalue()).get("new_inputs")
+            return "ran"
+        with mock.patch.object(workflows, "TRIGGER_STATE", self.state), \
+                mock.patch.object(workflows, "run_agent", run_agent):
+            self.due("07:05")
+        (named,), others = shown.pop((True, True)), list(shown.values())
+        self.assertTrue(named.endswith('/inbox/b "new".pdf' if os.name != "nt" else "/inbox/b new.pdf"), named)
+        self.assertEqual(others, [None, None])
+
+    def test_due_waits_for_a_file_to_sit_still(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        for age, started in ((0, 0), (59, 0), (60, 1)):
+            self.drop("terms", "a.pdf", modified=int(at("07:00").timestamp()) - age)
+            self.assertEqual(len(self.due("07:00")[1]), started, age)
+        self.drop("terms", "b.pdf", modified=int(at("07:05").timestamp()) + 5)  # a file share's clock, a little ahead
+        self.assertEqual(self.due("07:05")[1], [])
+        self.drop("terms", "b.pdf", modified=int(at("09:00").timestamp()))  # dated well ahead: not held back
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+
+    def test_due_starts_at_most_a_days_worth_of_inbox_runs_for_a_workflow(self):
+        self.add("terms", {"inbox": "*.pdf"}, {"schedule": "daily 07:30"})
+        self.due("07:00")
+        with mock.patch.object(workflows, "INBOX_RUNS", 2):
+            for minute in ("07:01", "07:02"):
+                self.drop("terms", "a.pdf", text=minute, modified=int(minute[-1]))
+                self.assertIn("started terms: inbox", self.due(minute)[1][0])
+            self.drop("terms", "a.pdf", text="a third", modified=3)
+            code, out, err = self.due("07:31")
+            self.assertEqual((code, len(out), err), (0, 2, []), out)
+            self.assertIn("waiting terms: inbox *.pdf: 2 inbox runs started in the last day", out[0])
+            self.assertIn("wait until 2026-12-22 07:01", out[0])
+            self.assertIn("started terms: schedule daily 07:30", out[1])  # a schedule is never held back
+            self.assertIn("waiting", self.due("2026-12-22T07:00")[1][0])
+            self.assertIn("started terms: inbox", self.due("2026-12-22T07:01")[1][0])  # and the file wasn't lost
+
+    def test_the_limit_and_the_wait_go_by_the_time_each_run_starts(self):
+        """Two inbox triggers and a clock that moves ten minutes with each run, as a real one does."""
+        self.add("terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
+        clock, running = [at("07:00")], workflows.run_agent
+
+        def run_agent(*args):
+            clock[0] += timedelta(minutes=10)
+            if not (self.dir / "terms" / "inbox" / "b.txt").exists():
+                self.drop("terms", "b.txt", modified=int(clock[0].timestamp()) - 1)  # saved as the run ends
+            return running(*args)
+        self.drop("terms", "a.pdf")
+        with mock.patch.object(workflows, "run_agent", run_agent), mock.patch.object(workflows, "INBOX_RUNS", 3):
+            self.assertEqual(len(self.due(lambda: clock[0])[1]), 1)  # b.txt hasn't sat still
+            clock[0] += timedelta(minutes=5)
+            for number in range(3):
+                self.drop("terms", "a.pdf", text="a" * (number + 2), modified=number + 2)
+                self.drop("terms", "b.txt", text="b" * (number + 2), modified=number + 2)
+                self.due(lambda: clock[0])
+        self.assertEqual(len(self.started()), 3)
+        self.assertEqual(len(self.saved()["inbox_runs"]), 3)
+
+    def test_a_link_put_there_during_one_triggers_run_stops_the_next(self):
+        self.add("terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
+        (self.root / "secret.txt").write_text("Not for the agent.\n", encoding="utf-8")
+        link = self.dir / "terms" / "inbox" / "b.txt"
+        try:
+            link.symlink_to(self.root / "secret.txt")
+        except OSError:
+            self.skipTest("this account can't make a link")
+        link.unlink()
+        self.fake("os.symlink({!r}, {!r})".format(str(self.root / "secret.txt"), str(link)))
+        self.drop("terms", "a.pdf")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (1, 1, 1), out + err)
+        self.assertIn('its inputs hold a link, "b.txt"', err[0])
+        self.assertEqual(len(self.started()), 1)
+
+    def test_show_prints_a_file_name_the_output_has_no_code_for(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        for encoding, plain in (("cp1252", False), ("utf-8", True)):
+            out = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+            with mock.patch.object(workflows, "files_of_run", return_value=["\u898b\u7a4d.pdf"]), \
+                    mock.patch.object(sys, "stdout", out):
+                self.assertEqual(workflows.show(self.dir, "terms", "schedule"), 0)
+            out.flush()
+            text = out.buffer.getvalue().decode(encoding)
+            self.assertTrue(json.loads(text)["new_inputs"][0].endswith("/\u898b\u7a4d.pdf"))
+            self.assertEqual("\u898b" in text, plain)
+
+    @unittest.skipIf(os.name == "nt", "Windows ends a process with no signal to catch")
+    def test_a_signal_that_ends_due_ends_its_agent_too(self):
+        for name in ("SIGTERM", "SIGHUP"):
+            with self.subTest(signal=name):
+                mark = self.root / name
+                self.fake("import time\nopen({!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)".format(str(mark)))
+                driver = ("import sys, datetime; from pathlib import Path; sys.path.insert(0, {!r}); import workflows; "
+                          "workflows.run_agent({!r}, 'terms', 'terms-1', 60, Path({!r}))").format(
+                              str(ROOT / "scripts"), self.agent, str(self.records))
+                proc = subprocess.Popen([sys.executable, "-B", "-c", driver], stderr=subprocess.DEVNULL)
+                self.addCleanup(proc.wait)
+                self.addCleanup(proc.kill)
+                until = time.monotonic() + 20
+                while not (mark.exists() and mark.read_text()) and time.monotonic() < until:
+                    time.sleep(0.05)
+                proc.send_signal(getattr(signal, name))
+                self.assertEqual(proc.wait(timeout=20), 128 + getattr(signal, name))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(mark.read_text()), 0)
+
+    def test_due_starts_nothing_while_the_inputs_hold_a_link(self):
+        secret = self.root / "secret.pdf"
+        secret.write_text("Not for the agent.\n", encoding="utf-8")
+        for place in ("a.pdf", "notes.txt", os.path.join("older", "a.pdf")):
+            with self.subTest(place=place):
+                name = "terms-{}".format(len(place))
+                self.add(name, {"inbox": "*.pdf"}, {"schedule": "daily 06:00"})
+                self.drop(name, "real.pdf")
+                link = self.dir / name / "inbox" / place
+                link.parent.mkdir(exist_ok=True)
+                try:
+                    link.symlink_to(secret)
+                except OSError:
+                    self.skipTest("this account can't make a link")
+                for dry_run in (True, False):
+                    code, out, err = self.due("07:00", dry_run=dry_run)
+                    self.assertEqual((code, out, len(err)), (1, [], 1))
+                    self.assertIn("skipped {}: its inputs hold a link, {}".format(name, json.dumps(place)), err[0])
+                link.unlink()
+                self.assertIn("started " + name, self.due("07:05")[1][0])
+
+    def test_the_inputs_folder_itself_may_be_a_link(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        inbox = self.dir / "terms" / "inbox"
+        inbox.rename(self.root / "shared")
+        try:
+            inbox.symlink_to(self.root / "shared", target_is_directory=True)
+        except OSError:
+            self.skipTest("this account can't make a link")
+        self.assertIn("started terms", self.due("07:00")[1][0])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows looks in the current folder")
+    def test_the_agent_never_comes_from_the_current_folder_on_windows(self):
+        (self.root / "claude-test.cmd").write_text("@exit 0\n", encoding="utf-8")
+        (self.root / "bin").mkdir()
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(str(self.root))
+        with mock.patch.dict(os.environ, PATH=str(self.root / "bin")):
+            self.assertIsNone(workflows.on_path("claude-test"))
+            (self.root / "bin" / "claude-test.cmd").write_text("@exit 0\n", encoding="utf-8")
+            self.assertEqual(Path(workflows.on_path("claude-test")), self.root / "bin" / "claude-test.cmd")
+        os.chdir(before)
+
     def test_due_records_nothing_for_an_agent_that_cant_start_and_exits_1_after_the_rest(self):
         self.add("a-terms", {"inbox": "*.pdf"}, {"schedule": "daily 07:00"})
         self.add("b-terms", {"inbox": "*.pdf"})
@@ -1012,7 +1204,7 @@ class DueTriggers(unittest.TestCase):
     def test_due_closes_the_run_and_records_the_firing_when_a_found_agent_cant_start(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
-        with mock.patch.object(workflows.subprocess, "run", side_effect=PermissionError("not for this machine")):
+        with mock.patch.object(workflows.subprocess, "Popen", side_effect=PermissionError("not for this machine")):
             code, out, err = self.due("07:00")
         self.assertEqual((code, out, len(err)), (1, [], 1), err)
         self.assertIn("couldn't start terms: inbox *.pdf: not for this machine", err[0])
@@ -1025,10 +1217,12 @@ class DueTriggers(unittest.TestCase):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
         there = os.path.join("tools", "agent")
-        with mock.patch.object(workflows.shutil, "which", return_value=None) as which:
+        with mock.patch.object(workflows.shutil, "which", return_value=None) as which, \
+                mock.patch.object(workflows, "on_path", return_value=None) as on_path:
             self.assertEqual(self.due("07:00", agent=[there])[0], 1)
             self.assertEqual(self.due("07:00", agent=["claude"])[0], 1)
-        self.assertEqual([call[0] for call in which.call_args_list], [(str(ROOT / there),), ("claude",)])
+        self.assertEqual([call[0] for call in which.call_args_list], [(str(ROOT / there),)])
+        self.assertEqual([call[0] for call in on_path.call_args_list], [("claude",)])
 
     # Through the gateway
 
@@ -1212,6 +1406,7 @@ class DueTriggers(unittest.TestCase):
                     self.assertEqual(self.names().count(name), after)
                     self.assertEqual((self.outcomes(name), self.open_runs(name)), (outcomes, []))
                     state = self.saved(name)
+                    state.pop("inbox_runs", None)
                     self.assertEqual(sorted(state), ["fired", "taken"])  # nothing in progress, no id spent
                     self.assertEqual(state["fired"], {label: "2026-12-21T{}:00".format(fired)})
                     self.assertEqual([entry[0] for entry in state["taken"]], ["a.pdf"] if kind == "inbox" else [])
@@ -1438,7 +1633,7 @@ class DueTriggers(unittest.TestCase):
                 mock.patch.object(workflows.os, "fsync", sync):
             workflows.save_state(self.root / "x.json", {
                 "fired": {"inbox *.pdf": datetime(2026, 12, 21, 7)}, "taken": set(), "firing": None,
-                "spent": {}})
+                "spent": {}, "inbox_runs": []})
         self.assertEqual(done, ["file", "name", "folder"])
 
     def test_due_dry_run_says_what_it_would_do_about_a_stopped_firing_and_changes_nothing(self):

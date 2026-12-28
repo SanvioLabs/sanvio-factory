@@ -282,15 +282,43 @@ def run_prune(args):
     return 0
 
 
-def finished_run(records, name, run):
-    """run, the id the gateway gave a run of name, or Refused: before `finish` it has no call-log line, and each
-    run is recorded once."""
-    if not any(entry is not None and entry.get("run") == run for _, entry in read_lines(CALLS, name)):
+def finished_run(records, name, run, mode):
+    """run, the id the gateway gave a run of name, or Refused: before `finish` it has no call-log line, its mode is
+    the door the gateway opened it by, and each run is recorded once."""
+    line = next((entry for _, entry in read_lines(CALLS, name) if entry is not None and entry.get("run") == run), None)
+    if line is None:
         raise Refused("{0} has no call-log line for run {1} yet: run `workflows.py finish {1}` first".format(
             name, plain(run)))
+    door = line.get("door")
+    if door not in (None, mode):  # None: a line from something else that logs its calls here
+        raise Refused("run {} was opened as {}, so it's recorded with --mode {}, not {}".format(run, door, door, mode))
     if any(entry.get("run") == run for entry in read_records(records, name)):
         raise Refused("{} already has a record of run {}".format(name, run))
     return run
+
+
+def nobody_watching(args):
+    """Why this command is refused in a session nobody is watching, or None. A person's answer can only come from a
+    person, so an unattended session records none: SANVIO_UNATTENDED=1 is what the loop sets, and a cron job that
+    starts an agent itself should. The agent `workflows.py due` starts has workflows.RUN_MARK too, and may only
+    record its own run, as waiting."""
+    run = os.environ.get(workflows.RUN_MARK)
+    if not run and os.environ.get("SANVIO_UNATTENDED") != "1":
+        return None
+    if args.command == "approve" or (args.command == "record" and args.approved != "waiting"):
+        return "nobody is watching this session, so it can't record a person's answer"
+    folders = build_parser().parse_args(["prune"])
+    if args.command != "waiting" and (args.dir, args.records) != (folders.dir, folders.records):
+        return "a session nobody is watching takes no --dir or --records"
+    if not run:
+        return None
+    if args.command != "record":
+        return "an unattended run can only record itself, not {}".format(args.command)
+    if args.run != run or args.mode != "schedule":
+        return "an unattended run records only itself: --mode schedule --run {}".format(plain(run))
+    if args.output is not None or args.changed or args.pr is not None:
+        return "an unattended run takes no --output, --changed or --pr: those follow a person's answer"
+    return None
 
 
 def run_record(args):
@@ -316,7 +344,7 @@ def run_record(args):
     if args.run is None:
         run = "{}-{}".format(args.name, datetime.now().strftime("%Y%m%dT%H%M%S%f"))
     else:
-        run = finished_run(args.records, args.name, args.run)
+        run = finished_run(args.records, args.name, args.run, args.mode)
     entry = {"v": VERSION, "run": run, "date": date.today().isoformat(),
              "mode": args.mode, "gate": args.gate, "findings": findings, "approved": args.approved,
              "changed": changed, "summary": summary, "tag": tag, "confirmed": confirmed, "pr": args.pr}
@@ -1384,6 +1412,9 @@ def build_parser():
 def main(argv):
     args = build_parser().parse_args(argv)
     try:
+        why = nobody_watching(args)
+        if why:
+            raise Refused(why)
         return {"record": run_record, "approve": run_approve, "prune": run_prune, "waiting": run_waiting,
                 "patterns": run_patterns, "due": run_due, "draft": run_draft, "hold": run_hold, "held": run_held,
                 "note": run_note, "branch": run_branch, "propose": run_propose, "vote": run_vote,

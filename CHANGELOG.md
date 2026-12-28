@@ -70,6 +70,23 @@ Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.
 
 **Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
 
+## 2026-12-28: Scheduled workflow runs are held to tighter limits
+
+This is for workflows with `triggers`, which `workflows.py due` starts with nobody watching.
+
+- **Only a person can approve.** A session nobody is watching can't record a yes or a no. The agent `due` starts can record only its own run, as waiting, and can't start another.
+- **A new file is drafted on its own.** The run is told which files are new, so it leaves the ones already drafted alone.
+- **An inbox can't run up a bill.** At most 24 inbox runs start for a workflow in any 24 hours, and a file has to sit still for a minute first.
+- **No links in an inbox.** `due` starts nothing for a workflow whose `inputs` holds one, and says so.
+- **A run stopped after 30 minutes takes what its agent started with it.**
+- `check-workflow` now fails a workflow with `triggers` whose name no run can be opened for.
+
+**Needs:** 2026-12-27: A scheduled workflow run survives `due` being stopped partway
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`scripts/check_workflow.py`](scripts/check_workflow.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`docs/specs/018-declared-triggers/SPEC.md`](docs/specs/018-declared-triggers/SPEC.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py)
+
+**Do:** if you use `triggers`, run `python3 scripts/workflows.py due --dry-run` once and fix what it names. If a cron or launchd entry of your own starts an agent for a workflow, set `SANVIO_UNATTENDED=1` in it.
+
 ## 2026-12-27: A power cut can't stop a workflow through its call log
 
 A power cut could leave half a line at the end of a workflow's `.loop/calls/<name>.jsonl`. After that, every new run of the workflow failed until a person mended the file. Now the gateway moves a line it can't read to `<name>.jsonl.bad`, with one `WARN` line, and the workflow carries on. That file is deleted once nothing has been added to it for 90 days, or `SANVIO_KEEP_DAYS`. A `finish` or a blocked step that fails partway can be run again, and its run still gets one line in the log. [`scripts/gateway.py`](scripts/gateway.py) is Sanvio Factory Skeleton's file, copied exactly.

@@ -144,8 +144,8 @@ class CheckWorkflow(unittest.TestCase):
         self.assertLessEqual(imports(SCRIPT), {"json", "os", "re", "subprocess", "sys", "pathlib", "workflows"})
         self.assertLessEqual(imports(SCRIPT.with_name("workflows.py")),
                              {"argparse", "json", "os", "re", "sys", "pathlib",
-                              "check_workflow", "datetime", "fcntl", "fnmatch", "gateway", "msvcrt", "shutil",
-                              "subprocess"})  # for due
+                              "check_workflow", "contextlib", "datetime", "fcntl", "fnmatch", "gateway", "hooks",
+                              "msvcrt", "shutil", "signal", "stat", "subprocess"})  # for due
 
     # Required files and folders
 
@@ -915,6 +915,11 @@ class CheckWorkflow(unittest.TestCase):
                 code, lines = self.check()
                 self.assertEqual(code, 1)
                 self.assertIn(says, lines)
+
+    def test_triggers_with_a_name_no_run_can_be_opened_for_fails(self):
+        for name in ("Supplier-Terms", "supplier terms", "supplier.terms", "-terms", "t" * 65):
+            with self.subTest(name=name):
+                self.assertNames(self.trigger_lines([{"inbox": "*.pdf"}], name=name), "triggers needs a name of lowercase")
 
     def test_a_workflow_without_triggers_gets_no_trigger_line(self):
         self.assertNotIn("triggers", self.manifest())
