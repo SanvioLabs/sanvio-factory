@@ -598,8 +598,9 @@ the command the line gives. `due` can't tell an agent that was cut off from one 
 was about to start, so either one gets this line.
 
 **Seeing what's set.** `python3 scripts/workflows.py due --dry-run` prints what
-would start now, and what it would do about a firing that was stopped partway. It
-starts and changes nothing. `python3 scripts/workflows.py list` shows
+would start now, what would wait for a run that's already open or be refused, and
+what it would do about a firing that was stopped partway. It starts and changes
+nothing, and doesn't run your hooks, so it can't say when one would block a run. `python3 scripts/workflows.py list` shows
 each workflow's triggers in a sixth tab-separated field, after the facets, with
 when each last fired:
 
@@ -610,8 +611,9 @@ schedule daily 07:00 (last fired 2026-12-21 07:00); inbox *.pdf (last fired neve
 A workflow without triggers has five fields. The times are the ones `due`
 recorded in `local-data/workflow-triggers/<name>.json`:
 
-- `due` records a schedule's first sighting as its last firing, so a schedule
-  that hasn't started a run yet shows when `due` first saw it.
+- `not fired since` is a schedule `due` has seen and not started yet, with when it
+  first saw it. The schedule counts from then.
+- `last refused` is a firing the gateway refused, so no run started.
 - `never` means nothing is recorded for that trigger. `unknown` means the file
   can't be read, and a line on stderr says why.
 - `list --dir` on another folder, such as [`examples/workflows/`](../examples/workflows/), shows the
