@@ -1217,10 +1217,12 @@ class DueTriggers(unittest.TestCase):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
         there = os.path.join("tools", "agent")
-        with mock.patch.object(workflows.shutil, "which", return_value=None) as which:
+        with mock.patch.object(workflows.shutil, "which", return_value=None) as which, \
+                mock.patch.object(workflows, "on_path", return_value=None) as on_path:
             self.assertEqual(self.due("07:00", agent=[there])[0], 1)
             self.assertEqual(self.due("07:00", agent=["claude"])[0], 1)
-        self.assertEqual([call[0] for call in which.call_args_list], [(str(ROOT / there),), ("claude",)])
+        self.assertEqual([call[0] for call in which.call_args_list], [(str(ROOT / there),)])
+        self.assertEqual([call[0] for call in on_path.call_args_list], [("claude",)])
 
     # Through the gateway
 
