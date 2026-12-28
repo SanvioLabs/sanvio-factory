@@ -42,13 +42,247 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-23: The last tag comes off an Azure DevOps work item
+## 2026-12-28: The last tag comes off an Azure DevOps work item
 
 A work item whose only tag was the ready label kept it after the loop opened its pull request. Azure DevOps answers yes to an empty list of tags and leaves the old ones on. The loop now removes the last tag in the way Azure DevOps acts on.
 
 **Needs:** 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description; 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
 
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py)
+
+## 2026-12-28: On Windows, the factory takes programs from PATH only
+
+Windows looks for a program in the current folder first. The loop now starts your agent, `git`, `gh` and Python from `PATH`, and never from the folder it's working on. `test_command`, your other commands in `loop.json` and hooks run as before, so a script in the repo still runs by its bare name. [`scripts/hooks.py`](scripts/hooks.py) is Sanvio Factory Skeleton's file, copied exactly.
+
+Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_hooks.py`](tests/test_hooks.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
+
+## 2026-12-27: A power cut can't stop a workflow through its call log
+
+A power cut could leave half a line at the end of a workflow's `.loop/calls/<name>.jsonl`. After that, every new run of the workflow failed until a person mended the file. Now the gateway moves a line it can't read to `<name>.jsonl.bad`, with one `WARN` line, and the workflow carries on. That file is deleted once nothing has been added to it for 90 days, or `SANVIO_KEEP_DAYS`. A `finish` or a blocked step that fails partway can be run again, and its run still gets one line in the log. [`scripts/gateway.py`](scripts/gateway.py) is Sanvio Factory Skeleton's file, copied exactly.
+
+**Needs:** 2026-12-26: A loop run of a workflow uses the main folder's hooks
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tests/test_gateway.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing. If you see that `WARN` line, look in the `.bad` file: a half line is usually a run that was closing when the power went.
+
+## 2026-12-27: A scheduled workflow run survives `due` being stopped partway
+
+When a restart, a power cut or a kill stopped `python3 scripts/workflows.py due` partway, the next `due` could run the same inbox files again, or mark a scheduled time as fired though no agent ever ran. Now `due` saves the firing it's working on in `local-data/workflow-triggers/<name>.json`, before it opens the run and again just before it starts the agent, and the next `due` settles it first. A firing whose agent never started is fired again. One whose run was recorded prints `finished <name>: ...`. One whose agent may still be working prints `waiting <name>: ...`, and that workflow starts nothing until the agent has had its 30 minutes. Any other prints `unfinished <name>: ...`, with the run and its files, and isn't tried again. `due --dry-run` says what it would do about one. State files from before this are read as they are.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-21: The workflow list shows triggers and when each last fired; 2026-12-21: One command starts every due workflow run
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** if you schedule `due`, watch its log for lines that start with `unfinished`. Each one is a run to look at and do by hand, since no later `due` tries it again.
+
+## 2026-12-27: A loop run's workflow record outlives its checkout
+
+A workflow run through the loop wrote its record and its call-log line in the issue's checkout, so both went when the loop removed the checkout after the merge, and `settle` never saw the run. Now the loop copies them to the main folder's `local-data/workflow-runs/<name>.jsonl` and `.loop/calls/<name>.jsonl` when it opens or updates the pull request, and again just before it removes the checkout. The saved record's `pr` is the pull request the loop opened. A run the main file already has isn't added again. The checkout's files are read as data an agent could have written: a link, a file over 1 MB, a run of a workflow the main folder doesn't have or doesn't run through the loop, or a line a loop run wouldn't have written is skipped, with one `WARN` line that counts them and quotes nothing. When a line can't be saved, a `WARN` line says so and the checkout stays until it is. It applies to the factory's own issues, not to a project under [`projects/`](projects/).
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** if a loop is running, stop it and start it again. After a loop run's pull request merges, run `python3 scripts/workflow_runs.py settle <name>` in the main folder. One merge settles every waiting run its issue made of that workflow. Runs whose checkout is already gone can't be brought back.
+
+## 2026-12-26: The dependency check reports the outside actions a local action uses
+
+A pull request could add an unpinned action, or one from an owner the repo had never used, inside a local action, and the npm dependency check said nothing: it read workflows only. Now it also compares every `action.yml` and `action.yaml` in the repo, outside `.git` and `node_modules`, and lists each outside action their steps add, remove or move, with the rule IDs workflows already use. A pull request that changes only one of those files now runs the check and gets its comment. An owner the base used only in a local action no longer counts as new. An action with no steps, such as a JavaScript or Docker one, has nothing to list, and a changed file the check can't read is `ACTIONS-UNREADABLE`. A symlink is never followed. What an outside action uses itself still isn't read, and neither is the image a Docker action builds or names. The review's supply-chain section and the security reviewer count these files among the check's.
+
+**Needs:** 2026-12-22: The dependency check reports workflow action and permission changes; 2026-12-26: The review explains the npm dependency check's findings
+
+**Controls:** prompt-injection
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** in each project that uses the check, copy [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) to `.github/scripts/npm_dep_diff.py` and [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) to `.github/workflows/npm-dep-diff.yml` again.
+
+## 2026-12-26: The review explains the npm dependency check's findings
+
+Every review by [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md) now has a supply-chain section. When
+the pull request changed the npm files at the root or a GitHub Actions workflow, it lists what the
+dependency check found: each rule ID, what it means for the change, what to
+verify and what's probably benign. With no report it can read, it says the
+changes weren't checked, and with none of those files changed, that there was nothing
+to compare. It never calls the dependencies clean, treats package and registry
+text as data, and never lets the check change the verdict.
+[`agents/security-reviewer.md`](agents/security-reviewer.md) uses the same report when it's given one.
+The CI review can't download the report, so it says those changes weren't
+checked. Where it reports in JSON ([`.github/workflows/review-pr.yml`](.github/workflows/review-pr.yml) and
+[`.github/workflows/review-pr-bedrock.yml`](.github/workflows/review-pr-bedrock.yml)), the section is one extra `nit`
+line, only on a pull request that changes one of those files. That line doesn't
+count toward its verdict.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-22: The dependency check reports workflow action and permission changes
+
+**Controls:** prompt-injection
+
+Files: [`skills/review-pr/SKILL.md`](skills/review-pr/SKILL.md), [`agents/security-reviewer.md`](agents/security-reviewer.md), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_review.py`](tests/test_npm_dep_review.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-26: Auto-merge holds a pull request whose review didn't see the whole patch
+
+`loop.py review` gives its reviewer the first 60,000 characters of a pull request's diff. A longer one was still graded, and with `auto_merge` on it could merge with the rest unread. Now each review's row in `.loop/status.json` records `patch_complete`, and `auto_merge` merges only a row where it's true. Any other is held before every other check, whatever `min_grade` is, and the log says `its review did not see the whole patch`. The review and its grade are still posted. A review from before this change has no `patch_complete`, so it's held too.
+
+**Needs:** 2026-11-12: Auto-merge for graded pull requests; 2026-12-21: The loop answers outside review agents' findings on its own pull requests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/review-rubric.md`](docs/review-rubric.md), `CHANGELOG.md`
+
+**Do:** if a `review` loop is running, stop it and start it again. With `auto_merge` on, look for open pull requests it had already reviewed: they're held until a new head or base is reviewed, so read each one and merge it by hand. Do the same for any later one the log says is held for this reason, starting with the part of the diff past 60,000 characters.
+
+## 2026-12-26: A loop run of a workflow uses the main folder's hooks
+
+A run in a checkout linked with `git worktree`, as the loop's are, now gets the hooks in the main folder's `loop.json` and in its copy of the workflow, and they run from the main folder. When the checkout's own copy lists different ones, a `WARN` line says so. A checkout whose main folder can't be found, such as one of a bare repo, is refused. `invoke` and `due` now start runs only from the factory's own [`workflows/`](workflows/) folder, whatever `--dir` says, though `due --dry-run` still takes any. `due` also runs a workflow's `during:` hooks beside the agent it starts, which it skipped before, and a hook's warning no longer shows its command. [`scripts/gateway.py`](scripts/gateway.py) is again the skeleton's current file. That also brings two fixes: `SANVIO_KEEP_DAYS` at 0 or below no longer lets a request run twice, and a run closed as abandoned while its hooks were still running stays closed.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-25: A workflow run can go through the gateway; 2026-12-23: The gateway, shared with the skeleton
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_gateway.py`](tests/test_gateway.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless you run `invoke` or `due` with a `--dir` of your own: move those workflows into [`workflows/`](workflows/).
+
+## 2026-12-26: Every workflow run goes through the gateway
+
+`run-workflow`, `python3 scripts/workflows.py due` and hand-offs now use the commands the entry below added, so each run has one id, one line in `.loop/calls/<name>.jsonl` and the workflow's hooks around its steps, and a workflow has one run open at a time. The skill opens its run with `invoke`, runs `at` around the draft, the gate, the review and the approval, then closes the run with `finish` before it records it with `--run`. `due` opens each firing's run itself and starts the agent with `/run-workflow <name> --as schedule --run <id>`. It judges the run by whether that id was recorded, and closes a run its agent left open. While another run of the workflow is open, such as a chat run, `due` prints `waiting <name>: <reason>` and the next `due` tries the firing again. A firing the gateway refuses for any other reason prints `refused <name>: <reason>`, starts no agent and isn't tried again, so a refused inbox firing's files wait for you to run them by hand. A run open for more than 30 minutes no longer holds the workflow: the next one closes it as abandoned, and its approver's answer can still be recorded. A chat or loop run started by a hand-off carries `--parent`, the run that handed it work. One run at a time holds within one copy of the repo, so a loop run can still overlap a scheduled or chat run.
+
+**Needs:** 2026-12-25: A workflow run can go through the gateway; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows
+
+**Controls:** SA-9
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_extensions_manifest.py`](tests/test_extensions_manifest.py), `CHANGELOG.md`.
+
+**Do:** if workflows run unattended here, add `Bash(python3 scripts/workflows.py at:*)` and `Bash(python3 scripts/workflows.py finish:*)` to `permissions.allow` in `.claude/settings.local.json`, or those runs stop partway with nobody to answer. A run that cron, launchd or a CI job starts without `due` also needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`. In a smaller factory that turns workflows on as an extension, first take the skeleton's release of 2026-12-21 or later, for [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py). Without them no workflow runs, and `due` refuses each firing and records it as fired.
+
+## 2026-12-26: On Windows an agent's log keeps everything it said
+
+The loop writes an agent's errors and its reply to `.loop/issue-N/agent.log` from two threads. On Windows, when both wrote at the same moment, one could land on the other and lose part of it. Now they take turns. The loop reads an agent's reply another way, so no verdict was affected. macOS and Linux don't lose text this way.
+
+**Needs:** 2026-12-25: Only a reviewer's own reply can pass a change
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`
+
+**Do:** on Windows, stop the loop and start it again.
+
+## 2026-12-26: Only the factory's own workflows hand off to the loop
+
+`python3 scripts/workflow_runs.py record` and `approve` open an issue for the loop when an approved run's `next` workflow runs only through the loop. They now do that only for workflows in the factory's own [`workflows/`](workflows/) folder, whatever `--dir` says, and the issue takes no free text from a workflow's manifest.
+
+**Needs:** 2026-12-20: An approved run hands its output to the next workflows
+
+Files: [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), `CHANGELOG.md`.
+
+**Do:** take this if workflows run unattended here.
+
+## 2026-12-25: A ready issue goes before the next changelog update
+
+When the loop is idle, it merges the base into each of its open pull requests that conflicts only in `CHANGELOG.md`, and runs `test_command` for each. It used to do them all in one go, so an issue that became ready during the first one's tests waited for every other pull request's, and so did a stop or the end of `--for`. Now a loop that keeps polling looks for all three after each pull request's tests, and for a stop or the end of `--for` again right before the next one's. Pull requests it hasn't tried yet go first, then the one tried longest ago, so each gets its turn even when the base keeps moving. A run with `--once` or `--issue` still does them all in one pass.
+
+**Needs:** 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`.
+
+**Do:** stop the loop and start it again.
+
+## 2026-12-25: A workflow run can go through the gateway
+
+[`scripts/workflows.py`](scripts/workflows.py) has three new commands that take one run of a workflow through [`scripts/gateway.py`](scripts/gateway.py). `invoke <name> --as chat|loop|schedule` opens the run and prints its id. It refuses for the reasons `show --as` gives for a mode, a loop or schedule call with no `--request`, a request already open or finished, another open run of the workflow, or a `pre:` hook that blocks. `at <run> pre:<step>` and `post:<step>` run the hooks around `draft`, `gate`, `review` and `approve`. `finish <run>` closes the run and writes its line in `.loop/calls/<name>.jsonl`. A workflow can list its own hooks under `hooks` in `workflow.json`. [`scripts/workflow_runs.py`](scripts/workflow_runs.py) `record` takes `--run <id>`, so a run's record and its call-log line carry the same id. It refuses an id `finish` hasn't logged yet, or one it already has a record for. The call log stays on your machine, in a folder git ignores, and a chat run's line holds your login name. Lines older than 90 days (`SANVIO_KEEP_DAYS`) go the next time that workflow runs through the gateway. `run-workflow` and `due` don't use these commands yet.
+
+**Needs:** 2026-12-23: The gateway, shared with the skeleton; 2026-12-21: One command starts every due workflow run; 2026-12-20: An approved run hands its output to the next workflows; 2026-12-05: Each workflow run leaves a local record
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py), `CHANGELOG.md`.
+
+**Do:** nothing here. In a smaller factory that turns workflows on as an extension, `invoke`, `at` and `finish` need the skeleton's [`scripts/gateway.py`](scripts/gateway.py) and [`scripts/hooks.py`](scripts/hooks.py), from its release of 2026-12-21 or later. Until it has them, those three refuse with one line that says so, and the other commands work as before.
+
+## 2026-12-25: One look through the queue reads a shared dependency once
+
+Each time the loop looked through its queue on GitHub, it read a ticket's dependencies, and what those depend on, again for every ticket. Ten tickets in a chain took 55 blocker-list reads and 45 issue reads. Now one look reads each issue's blocker list and details once and uses them for every ticket, so that chain takes 10 and 9. The same tickets wait and the same one is picked. A failed read, or an issue that wasn't there, is never reused. The next poll reads everything again, and so does the check just before work starts. Whether a closed dependency was merged is still looked up for each ticket, and Azure Boards reads as before.
+
+**Needs:** 2026-12-13: A Depends on line accepts a merged pull request and another repo's issue; 2026-12-12: The loop's forge is a tracker and a code host; 2026-11-28: The loop records when an issue was ready and held
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing.
+
+## 2026-12-25: Orientation shows the setup check once
+
+Orientation's first step ran the setup check, then the quick check, which runs the setup check again, so every probe ran twice and each warning showed twice. It now makes one call, `python3 scripts/quick_check.py --show-setup`. The new flag prints everything the setup check says, passing items and fixes included, in the form [`scripts/check_setup.py`](scripts/check_setup.py) prints it. The link check and the tests still run when setup fails, and the call exits 1 when any part fails. Without the flag, the quick check prints what it did before.
+
+**Needs:** 2026-11-19: A quick check for a copy's setup and updates; 2026-11-19: Orientation starts with a guided setup
+
+**Controls:** AT-2
+
+Files: [`scripts/quick_check.py`](scripts/quick_check.py), [`skills/orientation/SKILL.md`](skills/orientation/SKILL.md), [`tests/test_quick_check.py`](tests/test_quick_check.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-25: Both loop reviews list every changed file
+
+A review prompt holds 60,000 characters of a diff, and nothing said which files the rest was in, so a deletion past the cut could go unseen. Now the build's reviewer and `loop.py review`'s both get a list of every changed file, from git's own comparison: its status, both names of a rename, and whether its patch text in the prompt is `full`, `partial` or `absent`. A cut diff says so on a line of its own, with which end was kept. When the list can't be made, doesn't match the diff or is over 20,000 characters, a fixed line says it's unavailable, and the review still runs. The verdicts, the reviewer's checks, its read-only tools and what merges are as they were. The list shows what the reviewer was given, not what it read, so a person still reads the patches a cut left out: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *What a cut diff leaves out*.
+
+**Needs:** 2026-12-05: A context connector looks business terms up, definitions only; 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild; 2026-12-17: An empty test_command skips the loop's tests
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** nothing. A loop that's running uses it once it's stopped and started again.
+
+## 2026-12-25: An edit a reader stages is thrown away too
+
+The planner, the reviewer and the loop's other readers are told not to edit, and the loop throws away anything they change. One that ran `git add` kept its change: it stayed staged, and the next round committed it with the build's work. Now staged changes go too. A reviewer that fails after staging something gets its one retry, once the change is gone, as it already did for a change it hadn't staged. Ori Neidich found this.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** nothing.
+
+## 2026-12-25: A fresh issue's first build gets no old feedback
+
+When an issue started again from a clean branch, its first build still got the `review.md`, `test-output.txt` and `evaluation.md` an earlier run left in `.loop/issue-N/`, under "An earlier round failed. Fix exactly what it says.", so it could fix things that no longer applied. Now, with no open pull request and nothing ahead of the base, the first build gets none of them, and nor does the build after a bug's diagnosis was discarded. The files stay on disk until a round replaces them. A blocked issue put back on a branch that still has its commits gets them as before, and so does an open pull request's round.
+
+**Needs:** 2026-11-27: An evaluator checks the issue in the running app
+
+**Controls:** AC-5, prompt-injection
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), `CHANGELOG.md`
+
+**Do:** if a loop is running, stop it and start it again.
+
+## 2026-12-25: A power cut can't leave a loop unable to start
+
+A loop writes its process number to `.loop/lock`, and a second loop in the same folder refuses to start while that number is running. A power cut left the file behind, and after the restart the number could belong to another program, so the loop took itself for already running and quit within a second. On a machine that runs several loops, one often got another's old number. Now the operating system also holds the lock, on `.loop/lock.guard`, and lets it go when the loop ends for any reason. `run-one` and the usage heartbeat look at it the same way. A loop from before this change is still respected.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/send_usage.py`](scripts/send_usage.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop_windows.py`](tests/test_loop_windows.py)
+
+**Do:** stop the loop and start it again. If a loop from before this quits at once after a power cut, make sure no loop is running in that folder, delete its `lock` file and start it.
+
+## 2026-12-25: Only a reviewer's own reply can pass a change
+
+The loop read what an agent printed on stderr as part of its reply. Codex prints its whole session there, so when a Codex reviewer ended with a blank reply, a line reading only `VERDICT: PASS` in the plan, the test output or the code could count as its approval, and the loop opened a pull request nobody had reviewed. With `auto_merge` on, that could go on to merge. Now an agent that worked said only what it printed on stdout: a blank review is a `FIX`, and a blank plan blocks the issue. Its stderr still goes to `.loop/issue-N/agent.log`, and a failed agent's still says why. Claude, OpenCode, Copilot and Goose send their replies as events, so a blank one was never read this way unless no reply event came at all. Found in Sanvio Factory Skeleton and fixed there by Ori (`0ri` on GitHub).
+
+**Controls:** prompt-injection
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py)
+
+**Do:** if `reader_agent` or `review_agent` in your `loop.json` is Codex or a command of your own, take this, then stop the loop and start it again. Look over the loop's open pull requests, and any it merged by itself, whose `.loop/issue-N/review.md` isn't a review.
+
+## 2026-12-23: The gateway, shared with the skeleton
+
+[`scripts/gateway.py`](scripts/gateway.py) is one way in and out for every call that runs a job: a run id, no request run twice, the caller's own refusals, one open run of a job at a time, a call-log line for every call, and hooks at fixed points. It's an exact copy of Sanvio Factory Skeleton's file, built there under the skeleton's SPEC-007 (this repo has its own SPEC-007). Nothing here calls it yet, and the README section its docstring names is in the skeleton. A test pins the file's SHA-256, so a change to this copy alone fails: the two copies change together.
+
+**Needs:** 2026-12-21: One hook runner, shared with the skeleton
+
+Files: [`scripts/gateway.py`](scripts/gateway.py), [`tests/test_gateway.py`](tests/test_gateway.py), `CHANGELOG.md`.
 
 **Do:** nothing.
 
@@ -59,6 +293,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`tests/fake_azure_devops.py`](test
 Files: [`.github/release.py`](.github/release.py), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/staging-issues.yml`](.github/workflows/staging-issues.yml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/secrets.yml`](.github/workflows/secrets.yml), [`.github/dependabot.yml`](.github/dependabot.yml), [`docs/maintaining.md`](docs/maintaining.md), [`README.md`](README.md), [`tests/test_release.py`](tests/test_release.py), [`tests/test_ci_example.py`](tests/test_ci_example.py)
 
 **Do:** nothing. To hear about each release, choose **Watch > Custom > Releases** on the repo. If you copy [`.github/dependabot.yml`](.github/dependabot.yml), leave out its `target-branch` lines unless your repo has a `staging` branch.
+
+## 2026-12-22: The dependency check reports workflow action and permission changes
+
+[`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml) now also runs its comparison on a pull request that changes a GitHub Actions workflow and no npm file. [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py) lists each action added, removed or moved to another reference, and reports one that isn't at a full 40-character commit SHA, one from an owner no workflow on the base used, and a `permissions:` block that grants more than the base's or was removed. Seven new rule IDs, all starting `ACTIONS-`, go in the same JSON report and comment, and none fails the build. The script has no YAML library, so a changed workflow written in a form it doesn't follow is reported as `ACTIONS-UNREADABLE`. A pinned SHA makes a build repeatable and says nothing about whether the action is safe. [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) has the rules, the forms it refuses and what it can't tell you.
+
+**Needs:** 2026-12-21: A CI check that reports a pull request's npm dependency changes; 2026-12-21: The npm dependency check reports new and changed install scripts
+
+Files: [`scripts/npm_dep_diff.py`](scripts/npm_dep_diff.py), [`examples/ci/npm-dep-diff.yml`](examples/ci/npm-dep-diff.yml), [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md), [`tests/test_npm_dep_diff.py`](tests/test_npm_dep_diff.py), `CHANGELOG.md`.
+
+**Do:** nothing in the factory. In a project that already copied the check, copy both the script and the workflow again, as [`docs/npm-dependency-diff.md`](docs/npm-dependency-diff.md) says (*Set it up in a project*).
 
 ## 2026-12-21: The npm dependency check reports new and changed install scripts
 
