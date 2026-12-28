@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-28: A chat run holds its workflow for 12 hours
+
+When a chat run of a workflow had been open for more than 30 minutes, such as while its approver was away, `due` could start a second run and draft the same work again. Now a chat run holds its workflow for up to 12 hours, and `due` prints `waiting` until it ends. Runs started by `due` or the loop keep the 30 minutes. If a chat was closed partway, tell the agent nobody is on that run any more when it says the workflow is already open, and it closes it.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-28: The container starts when the factory's repository has a company folder
 
 A private factory can commit its own `company/`. With a `company/` in the config folder too, the container stopped at start with a Python error. The one in the config folder is now used in place of the committed one.

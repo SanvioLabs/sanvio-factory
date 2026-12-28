@@ -1386,6 +1386,20 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(self.names(), ["z-other", "terms"])
         self.assertEqual(self.due("07:10"), (0, [], []))
 
+    def test_a_chat_run_open_for_hours_still_holds_the_workflow_and_a_forgotten_one_lets_go(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2026-12-20 12:00")
+        folder = self.dir / "terms"
+        run = workflows.open_run(folder, workflows.read_manifest(folder / "workflow.json")[0], "chat", None)
+        opened = self.gateway.clock()
+        for hours in (0.6, 11.9):  # its approver is slow to answer
+            with mock.patch.object(self.gateway, "clock", lambda: opened + workflows.timedelta(hours=hours)):
+                self.assertEqual(self.due("07:00"), (0, ["waiting terms: terms is already open: " + run], []))
+        self.assertEqual((self.open_runs(), self.started()), ([run], []))
+        with mock.patch.object(self.gateway, "clock", lambda: opened + workflows.timedelta(hours=12.1)):
+            self.assertIn("started terms", self.due("07:05")[1][0])
+        self.assertIn("abandoned", self.outcomes())
+
     def test_a_scheduled_time_that_comes_while_a_chat_run_is_open_starts_once_it_closes(self):
         self.add("terms", {"schedule": "daily 07:00"})
         self.due("2026-12-20 12:00")
@@ -2258,6 +2272,19 @@ class ThroughTheGateway(CopiedScripts):
         self.assertEqual(list(self.state("terms")["open"]), [run])
         self.closed(run)
         self.opened("terms", "schedule", "--request", "r2")
+
+    def test_only_a_chat_run_may_stay_open_for_hours(self):
+        self.add("terms", runs=self.MODES)
+        for mode, extra, seconds in (("chat", (), 12 * 3600), ("loop", ("--request", "a"), 1800),
+                                     ("schedule", ("--request", "b"), 1800)):
+            run = self.opened("terms", mode, *extra)
+            self.assertEqual(self.state("terms")["open"][run]["timeout"], seconds, mode)
+            self.closed(run)
+
+    def test_a_run_nobody_is_on_can_be_closed_so_another_can_start(self):
+        self.add("terms", runs=self.MODES)
+        self.closed(self.opened("terms"), "--outcome", "failed")
+        self.opened("terms")
 
     def test_invoke_refuses_when_a_pre_hook_blocks(self):
         for name, point in (("one", "pre:request"), ("two", "pre:invoke"), ("three", "pre:handoff")):
