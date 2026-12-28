@@ -65,6 +65,7 @@ MIN_GATE_CASES = 6
 MIN_REVIEW_CASES = 2
 EXPECTS = ("fail", "pass")
 TRIGGER_KINDS = ("schedule", "inbox")
+GATEWAY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # the names scripts/gateway.py opens a run for
 SCHEDULE_FORMS = ("daily HH:MM", "weekdays HH:MM", "mon,wed HH:MM", "hourly :MM")
 SCHEDULE = re.compile("(?:daily|weekdays|{0}(?:,{0})*) (?:[01][0-9]|2[0-3]):[0-5][0-9]|hourly :[0-5][0-9]"
                       .format("(?:mon|tue|wed|thu|fri|sat|sun)"))
@@ -251,6 +252,9 @@ def check_triggers(manifest):
     runs = manifest.get("runs")
     if not isinstance(runs, list) or "schedule" not in runs:
         found.append("workflow.json: triggers needs schedule in runs: a triggered run is a schedule run")
+    if not GATEWAY_NAME.fullmatch(str(manifest.get("name"))):
+        found.append("workflow.json: triggers needs a name of lowercase letters, digits, - and _, starting with a letter "
+                     "or digit and at most 64 long: no run of any other can be opened")
     if manifest.get("restricted_data") != "none":
         found.append('workflow.json: triggers needs restricted_data "none": a triggered run has nobody watching')
     return found

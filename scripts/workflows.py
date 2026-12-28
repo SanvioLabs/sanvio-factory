@@ -46,9 +46,13 @@ A `next` name that isn't a workflow in D is left out, and the check names it.
 workflow's `triggers` that's due, one at a time, and prints a line for each. A
 `schedule` is due when its most recent time, in this machine's local time, is
 after it last fired; the first `due` to see one records now and starts nothing.
-An `inbox` glob is due when a file in the workflow's `inputs` matches it and no
-earlier run took that file, by name, size and modified time; one run takes every
-such file. Each run is first opened through the gateway, as `invoke` below does,
+An `inbox` glob is due when a file in the workflow's `inputs` matches it, no
+earlier `due` took that file, by name, size and modified time, and nothing has
+changed it for a minute; one run takes every such file, and `show` names them to
+that run as `new_inputs`. A file a person ran by hand still counts as new. `due`
+starts at most 24 inbox runs of a workflow in any 24 hours, and the rest wait.
+When `inputs` holds a link, it says so on stderr, starts nothing for that
+workflow and exits 1. Each run is first opened through the gateway, as `invoke` below does,
 by the door `schedule` with the request id `<name>:<trigger>@<firing time>`, so one
 firing is never run twice. A firing whose earlier run never started its agent
 gets `#2`, `#3` and so on after that id. A refusal prints `refused <name>: <reason>`, starts no
@@ -57,7 +61,9 @@ the refusal is that another run of the workflow is open, it prints
 `waiting <name>: <reason>` instead and records nothing, so the next `due` tries
 the firing again. A run is the program in SANVIO_WORKFLOW_AGENT (default claude), given
 `-p "/run-workflow <name> --as schedule --run <id>"` from the harness root, stopped
-after 30 minutes, its output discarded. It counts as a run only if it leaves a
+after 30 minutes with everything it started, its output discarded. SANVIO_WORKFLOW_RUN
+holds the run's id in the agent's environment, and there this script and
+workflow_runs.py refuse whatever only a person may do. It counts as a run only if it leaves a
 record of that id in local-data/workflow-runs/, as run-workflow does: an agent
 that was refused a tool exits 0 too. A run its agent left open is finished as
 `failed`. A run that fails isn't tried again. While one is in progress for a
@@ -111,14 +117,19 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TRIGGER_STATE = ROOT / "local-data" / "workflow-triggers"
 RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafting agent gets
+RUN_MARK = "SANVIO_WORKFLOW_RUN"  # set by `due` for the agent it starts, to its run's id: nobody is watching that run
+INBOX_RUNS = 24  # inbox runs `due` starts for one workflow in any 24 hours, so dropped files can't spend without limit
+STILL = 60  # seconds an inbox file must have been left alone, so one still being saved isn't drafted half written
 WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
 STEPS = ("draft", "gate", "review", "approve")  # a run's steps, which the gateway runs hooks around
@@ -416,8 +427,29 @@ def show(where, name, mode):
     for key in PATH_KEYS:
         if isinstance(manifest.get(key), str) and manifest[key]:
             manifest[key] = from_root(path.parent, manifest[key])
+    new = files_of_run(name, os.environ.get(RUN_MARK))
+    if new:
+        manifest["new_inputs"] = [manifest["inputs"].rstrip("/") + "/" + file for file in new]
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
+
+
+def files_of_run(name, run):
+    """The names of the inbox files `due` started this run for, or [] when it wasn't started by one."""
+    state, _ = read_state(TRIGGER_STATE / (name + ".json")) if run else (None, None)
+    firing = state and state["firing"]
+    return sorted(file for file, _, _ in firing["files"]) if firing and firing["run"] == run else []
+
+
+def not_its_run(args):
+    """Why the agent `due` started may not do this, or None. It has one run, already open: it opens no other, and
+    steps through and closes only its own. Anyone else may."""
+    run = os.environ.get(RUN_MARK)
+    if not run or args.command not in ("due", "invoke", "at", "finish"):
+        return None
+    if args.command in ("due", "invoke"):
+        return "an unattended run can't start another run"
+    return None if args.run == run else "an unattended run can only step through and finish its own run"
 
 
 def reach(start, edges):
@@ -521,9 +553,25 @@ def latest_time(schedule, now):
     return next(at for at in times if at <= now and WEEK[at.weekday()] in on)
 
 
-def new_files(inputs, glob, taken):
+def link_in(folder):
+    """The first link anywhere in the inputs folder, by its path there, or None. An agent reads everything in inputs,
+    so a link put there could lead it to a file nobody meant it to have. Inputs itself may be one: its owner made it."""
+    def stop(err):
+        raise err
+
+    is_junction = getattr(os.path, "isjunction", lambda path: False)  # Windows' other link, which Python 3.12 can tell
+    for base, folders, files in os.walk(str(folder), onerror=stop) if folder.is_dir() else ():
+        for name in sorted(folders + files):
+            path = os.path.join(base, name)
+            if os.path.islink(path) or is_junction(path):
+                return os.path.relpath(path, str(folder))
+    return None
+
+
+def new_files(inputs, glob, taken, now):
     """The files in the inputs folder that match the glob and aren't in taken, as a set of (name, size, modified
-    time in nanoseconds). As in a shell, case counts, and a dot-file matches only a glob that starts with a dot."""
+    time in nanoseconds). As in a shell, case counts, and a dot-file matches only a glob that starts with a dot. One
+    changed in the last STILL seconds is left for a later look."""
     found = set()
     for path in inputs.iterdir():
         if not fnmatch.fnmatchcase(path.name, glob) or (path.name.startswith(".") and not glob.startswith(".")):
@@ -531,7 +579,8 @@ def new_files(inputs, glob, taken):
         try:
             if path.is_file():
                 stat = path.stat()
-                found.add((path.name, stat.st_size, stat.st_mtime_ns))
+                if not 0 <= now.timestamp() - stat.st_mtime < STILL:  # one dated in the future isn't held back
+                    found.add((path.name, stat.st_size, stat.st_mtime_ns))
         except FileNotFoundError:
             pass  # gone since the folder was listed
     return found - taken
@@ -571,12 +620,13 @@ def firing_from(data):
 def read_state(path):
     """(state, None), or (None, why it can't be used). state is {"fired": {trigger: when it last fired}, "taken":
     {(name, size, modified time)}, "firing": the firing in progress or None, as firing_from gives it, "spent":
-    {trigger: [the request ids of its firings that never started an agent]}}, empty only when there's no file:
-    reading a bad one as empty would run every old input again."""
+    {trigger: [the request ids of its firings that never started an agent]}, "inbox_runs": [when each inbox run of
+    the last day started]}, empty only when there's no file: reading a bad one as empty would run every old input
+    again."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"fired": {}, "taken": set(), "firing": None, "spent": {}}, None
+        return {"fired": {}, "taken": set(), "firing": None, "spent": {}, "inbox_runs": []}, None
     except (OSError, ValueError) as err:
         return None, "{} can't be read: {}".format(path, err)
     try:
@@ -584,7 +634,8 @@ def read_state(path):
                 "taken": file_set(data["taken"]),
                 "firing": firing_from(data["firing"]) if "firing" in data else None,
                 "spent": {trigger: [checked(request, str) for request in checked(requests, list)]
-                          for trigger, requests in data.get("spent", {}).items()}}, None
+                          for trigger, requests in data.get("spent", {}).items()},
+                "inbox_runs": [local_time(when) for when in checked(data.get("inbox_runs", []), list)]}, None
     except (AttributeError, KeyError, TypeError, ValueError):
         return None, "{} isn't a record of what its triggers last fired for".format(path)
 
@@ -605,6 +656,8 @@ def save_state(path, state):
             data["firing"].update(run=firing["run"], started=firing["started"].isoformat())
     if state["spent"]:
         data["spent"] = state["spent"]
+    if state["inbox_runs"]:
+        data["inbox_runs"] = [when.isoformat() for when in state["inbox_runs"]]
     temporary = path.with_name(path.name + ".tmp")
     with open(temporary, "w", encoding="utf-8") as out:
         out.write(json.dumps(data, indent=2) + "\n")
@@ -678,8 +731,10 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
         records = state_folder.with_name("workflow-runs")
 
         def save(firing=None):
-            """Save the state with this firing in progress, or with none."""
+            """Save the state with this firing in progress, or with none. One with a run is about to start its agent."""
             state["firing"] = firing
+            if firing and firing["run"] and firing["trigger"].startswith("inbox "):
+                state["inbox_runs"].append(firing["started"])
             if not dry_run:
                 save_state(state_path, state)
 
@@ -687,14 +742,28 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             settled, ok = settle(name, manifest, state, save, records, now, dry_run)
             if not settled:
                 return ok
+        inputs = folder / manifest["inputs"]
+        link = link_in(inputs)
+        if link:
+            # Quoted, since whoever put it there chose its name.
+            say("skipped {}: its inputs hold a link, {}, which could lead the agent to a file nobody meant it to have. "
+                "Take it out, or put the file itself there".format(name, json.dumps(link)), sys.stderr)
+            return False
         for trigger in manifest.get("triggers") or []:
             (kind, value), = trigger.items()
             label = "{} {}".format(kind, value)
             files = set()
             if kind == "inbox":
                 # Listed before the run starts, so a file that lands during it is still new to the next one.
-                files = new_files(folder / manifest["inputs"], value, state["taken"])
+                files = new_files(inputs, value, state["taken"], now)
                 if not files:
+                    continue
+                # A time ahead of now is from a clock since set back, and holds nothing up.
+                state["inbox_runs"] = [at for at in state["inbox_runs"] if now - timedelta(days=1) < at <= now]
+                if len(state["inbox_runs"]) >= INBOX_RUNS:
+                    say("waiting {}: {}: {} inbox runs started in the last day, the most `due` starts. Its new files "
+                        "wait until {}".format(name, label, INBOX_RUNS, (
+                            min(state["inbox_runs"]) + timedelta(days=1)).isoformat(" ", "minutes")))
                     continue
             elif label in state["fired"] and latest_time(value, now) <= state["fired"][label]:
                 continue
@@ -824,7 +893,7 @@ def fire(folder, manifest, firing, save, agent, clock, timeout, records):
             name, label, why), sys.stderr)
 
     # The agent runs from ROOT, so a relative path to it is taken from there.
-    program = shutil.which(str(ROOT / agent[0]) if os.path.dirname(agent[0]) else agent[0])
+    program = shutil.which(str(ROOT / agent[0])) if os.path.dirname(agent[0]) else on_path(agent[0])
     if program is None:
         cant_start("there's no program {}".format(agent[0]))
         return None, False, False
@@ -862,16 +931,57 @@ def fire(folder, manifest, firing, save, agent, clock, timeout, records):
     return line, True, worked and closed
 
 
+def on_path(name):
+    """The program's path from PATH, or None. shutil.which looks in the current folder first on Windows before Python
+    3.12, whatever PATH says, so there each folder is looked in here."""
+    if os.name != "nt":
+        return shutil.which(name)
+    endings = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+    if name.lower().endswith(tuple(ending.lower() for ending in endings if ending)):
+        endings = [""]
+    paths = (os.path.join(folder, name + ending) for folder in os.environ.get("PATH", "").split(";")
+             if os.path.isabs(folder) for ending in endings)
+    return next((path for path in paths if os.path.isfile(path)), None)
+
+
+@contextmanager
+def term_as_exit():
+    """While the agent runs, a SIGTERM (launchd, or a shutdown) ends `due` the way Ctrl-C does, so the agent, in a
+    process group of its own, is ended first."""
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    try:
+        before = signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # not the main thread: leave signals as they are
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def run_agent(agent, name, run, timeout, records):
     """Run the workflow as run-workflow does on a schedule, on the run `due` opened, and return how it ended: a run
     whose id isn't in its records failed, whatever the agent's exit code. OSError when the agent can't be
-    started. What it prints is discarded: it could put an input's text in cron's log."""
-    try:
-        done = subprocess.run(agent + ["-p", "/run-workflow {} --as schedule --run {}".format(name, run)],
-                              cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
+    started. What it prints is discarded: it could put an input's text in cron's log. RUN_MARK tells the scripts it
+    calls that nobody is watching. Stopping it stops everything it started."""
+    import hooks  # here, as gateway is: only a factory with both gets this far
+    with term_as_exit():
+        done = subprocess.Popen(agent + ["-p", "/run-workflow {} --as schedule --run {}".format(name, run)],
+                                cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=dict(os.environ, **{RUN_MARK: run}), **hooks.own_group())
+        try:
+            done.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            hooks.end_group(done.pid)
+            done.wait()
+            return "FAILED, the agent was stopped after {} seconds, and this run is not tried again".format(timeout)
+        except BaseException:
+            hooks.end_group(done.pid)
+            done.wait()
+            raise
     if done.returncode:
         return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
     if not recorded(records, name, run):
@@ -1024,6 +1134,10 @@ def main(argv):
     closing.add_argument("run")
     closing.add_argument("--outcome", choices=("done", "failed"), default="done")
     args = parser.parse_args(argv)
+    why = not_its_run(args)
+    if why:
+        say("{} is refused: {}".format(args.command, why), sys.stderr)
+        return 1
     if args.command in ("invoke", "at", "finish"):
         return through_gateway(args)
     where = Path(args.dir).resolve()

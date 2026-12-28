@@ -308,6 +308,60 @@ class RunIds(Runs):
         self.refused(self.record("--run", run, env=self.env), "already has a record of run " + run)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_a_run_is_recorded_only_as_it_was_opened(self):
+        run = self.opened()
+        self.gateway("finish", run)
+        self.refused(self.record("--run", run, mode="schedule", approved="waiting", env=self.env),
+                     "was opened as chat, so it's recorded with --mode chat, not schedule")
+        self.assertEqual(self.lines(), [])
+
+    def test_a_session_nobody_watches_records_no_answer(self):
+        for env in ({"SANVIO_UNATTENDED": "1"}, {"SANVIO_WORKFLOW_RUN": "supplier-terms-1"}):
+            for args in (["record", "supplier-terms", "--mode", "chat", "--gate", "pass", "--approved", "yes"],
+                         ["record", "supplier-terms", "--mode", "chat", "--gate", "pass", "--approved", "no"],
+                         ["approve", "supplier-terms", "supplier-terms-1", "--approved", "yes"]):
+                with self.subTest(env=env, args=args):
+                    self.refused(self.run_it(*args, env=env), "can't record a person's answer")
+        self.assertFalse(self.records.exists())
+        # What the loop's agent and a cron job's record still goes in.
+        done = self.record(mode="loop", approved="waiting", env={"SANVIO_UNATTENDED": "1"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_agent_due_starts_records_its_own_run_and_nothing_else(self):
+        shutil.rmtree(str(self.tmp / "scripts"))  # the three setUp copied: this needs them all
+        self.a_factory_of_its_own()
+        path = self.workflows / "supplier-terms" / "workflow.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps(dict(manifest, runs=["chat", "schedule"], restricted_data="none")), encoding="utf-8")
+        run = self.gateway("invoke", "supplier-terms", "--as", "schedule", "--request", "one").split()[1]
+        self.gateway("finish", run)
+        kept = self.tmp / "local-data" / "workflow-runs" / "supplier-terms.jsonl"
+        env = dict(self.env, SANVIO_WORKFLOW_RUN=run)
+
+        def go(*args):
+            environ = {k: v for k, v in os.environ.items() if not k.startswith(("SANVIO_", "HARNESS_"))}
+            return subprocess.run([sys.executable, "-B", str(self.script)] + list(args), cwd=str(self.tmp),
+                                  env=dict(environ, **env), capture_output=True, text=True, timeout=60, encoding="utf-8")
+        log = (self.calls / "supplier-terms.jsonl").read_bytes()
+        own = ["record", "supplier-terms", "--mode", "schedule", "--gate", "pass", "--approved", "waiting"]
+        for args, says in ((own, "records only itself"), (own + ["--run", run + "0"], "records only itself"),
+                           (own[:3] + ["chat"] + own[4:] + ["--run", run], "records only itself"),
+                           (own + ["--run", run, "--output", "a.md"], "no --output, --changed or --pr"),
+                           (own + ["--run", run, "--changed"], "no --output, --changed or --pr"),
+                           (own + ["--run", run, "--pr", "https://github.com/a/b/pull/1"], "no --output, --changed or --pr"),
+                           (own + ["--run", run, "--records", str(self.calls)], "no --dir or --records"),
+                           (own + ["--run", run, "--dir", str(self.workflows)[:-1]], "no --dir or --records"),
+                           (["prune"], "only record itself, not prune"),
+                           (["settle", "supplier-terms"], "only record itself, not settle"),
+                           (["hold", "supplier-terms", "tag", "--worktree", "w"], "only record itself, not hold")):
+            with self.subTest(args=args):
+                self.refused(go(*args), says)
+        self.assertFalse(kept.exists())
+        self.assertEqual((self.calls / "supplier-terms.jsonl").read_bytes(), log)
+        done = go(*(own + ["--run", run]))
+        self.assertEqual((done.returncode, done.stdout), (0, "Recorded {}.\n".format(run)), done.stderr)
+        self.assertEqual(json.loads(kept.read_text(encoding="utf-8"))["approved"], "waiting")
+
     def test_run_id_only_in_another_workflows_call_log_is_refused(self):
         run = "supplier-terms-20261225T090000000000"
         self.calls.mkdir()

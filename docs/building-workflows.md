@@ -436,13 +436,26 @@ run, not one for each.
 
 An `inbox` is a glob matched against the names of the files in the workflow's
 `inputs` folder, with no `/`, `\` or `..` in it. It's due when a matching file
-is one no earlier run took, so files already there are due the first time. One
-run takes every new match.
+is one no earlier `due` took, so files already there are due the first time. One
+run takes every new match, and is told which files are new, so it drafts those
+and leaves the rest alone.
+
+- **A file you run by hand still counts as new.** `due` can't tell which files a
+  chat run read. Keep a file you'll run by hand out of the inbox until you've
+  finished, or give it a name the glob doesn't match.
+- **A file has to sit still for a minute** before it counts, so one that's still
+  being saved isn't drafted half written.
+- **At most 24 inbox runs a day** start for each workflow, since each one costs
+  money. After that `due` says `waiting`, and new files wait their turn.
+- **No links.** While `inputs` holds a link to another file or folder, `due`
+  starts nothing for that workflow and says so, since a link could lead the agent
+  to a file nobody meant it to read. `inputs` itself may be a link you made.
 
 `triggers` needs `schedule` in `runs`, since a triggered run is a `schedule`
 run with nobody watching. A workflow that touches restricted data can't declare
 `triggers` at all. `check-workflow` fails either, and any entry in another
-form.
+form. It also fails a name a run can't be opened for: with `triggers`, use
+lowercase letters, digits, `-` and `_`.
 
 If the workflow also runs in `chat` and takes a hand-off its `inbox` glob
 matches, answer no when the hand-off asks whether to run it now. `due` takes
@@ -517,11 +530,20 @@ Bash(python3 scripts/workflows.py invoke:*)
 Bash(date:*)
 ```
 
+Set `SANVIO_UNATTENDED=1` in that entry too, so the scripts know nobody is
+watching. `due` tells them itself.
+
+**What it may never do.** In a session nobody is watching, `workflow_runs.py`
+refuses to record a yes or a no. The agent `due` starts can record only its own
+run, as waiting for a person, and can't start another run. So nothing it reads in
+an input can talk it into approving its own draft or handing it on.
+
 **When a run fails.** `due` prints a line for each run it started and how it
 ended. A run with no record of its id in `local-data/workflow-runs/` is
 reported as `FAILED`, even when the agent exited 0, which is what an agent
 refused a tool does. If the agent left the run open, `due` closes it as
-`failed`, so the workflow's next run isn't held up. A failed run isn't tried
+`failed`, so the workflow's next run isn't held up. When a run takes more than 30 minutes, `due` stops its agent and
+everything the agent started. A failed run isn't tried
 again, and its line is printed once, so keep the output: the plist above writes
 it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
 end of the line does the same.
