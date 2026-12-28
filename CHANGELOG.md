@@ -42,6 +42,14 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-28: On Windows, the factory takes programs from PATH only
+
+Windows looks for a program in the current folder first. The loop now starts your agent, `git`, `gh` and Python from `PATH`, and never from the folder it's working on. `test_command`, your other commands in `loop.json` and hooks run as before, so a script in the repo still runs by its bare name. [`scripts/hooks.py`](scripts/hooks.py) is Sanvio Factory Skeleton's file, copied exactly.
+
+Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_hooks.py`](tests/test_hooks.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
+
 ## 2026-12-27: A power cut can't stop a workflow through its call log
 
 A power cut could leave half a line at the end of a workflow's `.loop/calls/<name>.jsonl`. After that, every new run of the workflow failed until a person mended the file. Now the gateway moves a line it can't read to `<name>.jsonl.bad`, with one `WARN` line, and the workflow carries on. That file is deleted once nothing has been added to it for 90 days, or `SANVIO_KEEP_DAYS`. A `finish` or a blocked step that fails partway can be run again, and its run still gets one line in the log. [`scripts/gateway.py`](scripts/gateway.py) is Sanvio Factory Skeleton's file, copied exactly.

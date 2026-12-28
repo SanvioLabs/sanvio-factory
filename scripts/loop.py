@@ -103,6 +103,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hooks import shell_env  # noqa: E402 (beside this file: on Windows it also keeps programs to PATH)
 import names  # noqa: E402 (beside this file: the state and home folders)
 from context_connector import (  # noqa: E402 (beside this file: the context connector's pure parts, SPEC-008)
     CONTEXT_SERVER, CONTEXT_REFUSED, CONTEXT_WRITES, CONTEXT_RUN_INTO, CONTEXT_RUN_INTO_AT, CONTEXT_TOOL,
@@ -8101,7 +8102,7 @@ class Loop:
         with self.launch(self.cfg["app_command"], tree, env_for_tests(os.environ)) as (cmd, shell, env):
             # shell=True only where launch() runs no sandbox, as for test_command: app_command is the factory's own
             # configured command, a machine key a project can't set, meant to run as shell text.
-            proc = subprocess.Popen(cmd, cwd=str(tree), env=env, shell=shell,  # nosec B602
+            proc = subprocess.Popen(cmd, cwd=str(tree), env=shell_env(env) if shell else env, shell=shell,  # nosec B602
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
             self.apps.add(proc)
@@ -9209,7 +9210,8 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            given = dict(cwd=str(cwd or self.root), input=stdin, env=env, capture_output=True, text=True,
+            given = dict(cwd=str(cwd or self.root), input=stdin, env=shell_env(env) if shell else env,
+                         capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=timeout, pass_fds=fds)
             if on_windows():  # a timeout there has to end what the command started too (#1052)
                 done = run_ending_tree(cmd, shell=shell, **given)
