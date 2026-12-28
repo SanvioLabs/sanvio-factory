@@ -61,7 +61,7 @@ it depends on, and the command that proves it. Test first in every task.
 - [x] Unit tests pass: in CI on each of the three, Linux 3.9 and 3.13 and Windows
 - [x] Security requirements verified: restricted data can't declare `triggers`, and an inbox glob can't leave the workflow's `inputs` (#1111), each with tests; a real unattended run with the shipped settings was refused its first command, and is reported as `FAILED` (#1113)
 - [x] Documentation updated: *Triggers* in [`docs/building-workflows.md`](../../building-workflows.md), both skills, a CHANGELOG entry per phase
-- [ ] Independent review (review-spec): not run. Each phase had the loop's own review, and phases 2 and 3 were run for real on `supplier-setup` before merging, the second time with the documented crontab line and cron's environment
+- [x] Independent review (review-spec): done 2026-12-27, one reviewer for correctness and one for security. Both asked for changes before completion, made in #1165 and checked again by both. The smaller findings are in #1166; REQ-009 and REQ-010 are met apart from two of them: what `list` shows as last fired, and a chat run open for more than 30 minutes
 
 ## Requirement Traceability
 
