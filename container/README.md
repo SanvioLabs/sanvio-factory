@@ -43,7 +43,7 @@ Everything in the image is pinned: the base image by digest, Node and `gh` by ve
 
 ## Start it
 
-Put the factory's `loop.json` in a folder called `config` beside [`compose.yaml`](compose.yaml), with `company/` next to it if a project is on Azure Repos. Git ignores that folder. To keep it somewhere else, set `FACTORY_CONFIG_DIR` to its path. Each project still needs its own `loop.json` with a `test_command`, in its own repository, as [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md) says.
+Put the factory's `loop.json` in a folder called `config` beside [`compose.yaml`](compose.yaml), with `company/` next to it if a project is on Azure Repos. If your factory's repository has a `company/` of its own, the one in `config` is used instead. Git ignores the `config` folder. To keep it somewhere else, set `FACTORY_CONFIG_DIR` to its path. Each project still needs its own `loop.json` with a `test_command`, in its own repository, as [`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md) says.
 
 Then set the settings and the sign-ins in the shell that starts it, and pick a mode:
 

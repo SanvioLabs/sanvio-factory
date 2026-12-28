@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-28: The container starts when the factory's repository has a company folder
+
+A private factory can commit its own `company/`. With a `company/` in the config folder too, the container stopped at start with a Python error. The one in the config folder is now used in place of the committed one.
+
+**Needs:** 2026-12-21: The factory in a container
+
+Files: [`container/start.py`](container/start.py), [`container/README.md`](container/README.md), [`tests/test_container.py`](tests/test_container.py)
+
+**Do:** if you use the container, rebuild its image.
+
 ## 2026-12-28: The last tag comes off an Azure DevOps work item
 
 A work item whose only tag was the ready label kept it after the loop opened its pull request. Azure DevOps answers yes to an empty list of tags and leaves the old ones on. The loop now removes the last tag in the way Azure DevOps acts on.

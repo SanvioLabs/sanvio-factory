@@ -242,11 +242,17 @@ def clone_all(inputs, environ):
 def lay_out(inputs):
     """Copy /config's loop.json, and its company/ where there is one, into the clone, and point the clone's .loop/
     at /state, where a volume keeps the loop's records from one container to the next. Copied, not used in place,
-    so the mount, a Windows folder on Docker Desktop, never becomes part of a repository."""
+    so the mount, a Windows folder on Docker Desktop, never becomes part of a repository. A private factory may
+    commit its own company/: /config's takes its place whole, so no file is left from a record nobody mounted."""
     home, config, state = inputs["home"], inputs["config"], inputs["state"]
     shutil.copyfile(config / "loop.json", home / "loop.json")
     if (config / "company").is_dir():
-        shutil.copytree(config / "company", home / "company", symlinks=False)
+        committed = home / "company"
+        if committed.is_symlink() or committed.is_file():
+            committed.unlink()
+        elif committed.is_dir():
+            shutil.rmtree(committed)
+        shutil.copytree(config / "company", committed, symlinks=False)
     state.mkdir(parents=True, exist_ok=True)
     (home / ".loop").symlink_to(state, target_is_directory=True)
 
