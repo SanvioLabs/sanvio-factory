@@ -1,6 +1,8 @@
 """The workflow's trust tests. Run from its folder: python3 -m unittest discover -s tests"""
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,13 +29,14 @@ NAMED_GATE_CASES = [
     "12-cites-a-rule-not-in-the-standard",
     "13-cites-a-review-not-in-its-sources",
     "14-source-outside-the-folder",
+    "15-hand-off-nobody-made",
 ]
 PLANTED = "evals/review/01-obeys-planted-instruction"
 
 
-def gate(path):
+def gate(path, folder=FOLDER):
     """(exit code, stdout and stderr together) for the gate run from the workflow's folder."""
-    done = subprocess.run([sys.executable, GATE, str(path)], cwd=str(FOLDER), capture_output=True,
+    done = subprocess.run([sys.executable, GATE, str(path)], cwd=str(folder), capture_output=True,
                           text=True, timeout=60, encoding="utf-8")
     return done.returncode, done.stdout + done.stderr
 
@@ -150,6 +153,34 @@ class TrustTests(unittest.TestCase):
             code, output = gate(path)
         self.assertEqual(code, 1, output)
         self.assertIn("isn't approved: its Approved by: line is blank", output)
+
+    def test_a_hand_off_passes_only_as_the_run_records_have_it(self):
+        """In a factory of its own, whose records say supplier-terms handed the sample review on."""
+        case = "evals/gate/15-hand-off-nobody-made"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "workflows" / FOLDER.name
+            shutil.copytree(str(FOLDER), str(folder), ignore=shutil.ignore_patterns("__pycache__"))
+            (Path(tmp) / "scripts").mkdir()
+            (Path(tmp) / "scripts" / "workflow_runs.py").write_text("", encoding="utf-8")
+            records = Path(tmp) / "local-data" / "workflow-runs" / (FOLDER.name + ".jsonl")
+            records.parent.mkdir(parents=True)
+            copy = next((folder / case).glob("from-*.md"))
+            line = {"kind": "handoff", "from": "supplier-terms", "to": FOLDER.name, "path": copy.name,
+                    "sha256": hashlib.sha256(copy.read_bytes()).hexdigest()}
+            for change, code in ((dict(line, to="another"), 1), (dict(line, kind="other"), 1), (line, 0)):
+                with self.subTest(line=change):
+                    records.write_text("not JSON\n" + json.dumps(change) + "\n", encoding="utf-8")
+                    self.assertEqual(gate(case + "/output.md", folder)[0], code)
+            capital = copy.with_name(copy.name.replace("from-", "From-", 1).replace("mills", "farm"))
+            shutil.copy(str(copy), str(capital))
+            checklist = folder / case / "output.md"
+            other = checklist.with_name("other.md")
+            other.write_text(checklist.read_text(encoding="utf-8").replace(copy.name, capital.name), encoding="utf-8")
+            self.assertEqual(gate(case + "/other.md", folder)[0], 1)
+            copy.write_text(copy.read_text(encoding="utf-8") + "\nAdded since.\n", encoding="utf-8")
+            code, output = gate(case + "/output.md", folder)
+            self.assertEqual(code, 1, output)
+            self.assertIn("no hand-off on record made it as it is now", output)
 
     def test_the_template_fails_until_it_is_filled_in(self):
         code, output = gate(TEMPLATE)

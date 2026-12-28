@@ -16,6 +16,8 @@ in the supplier-terms folder, and this gate never follows them. The gate checks:
 
 - the sources and the standard exist inside this folder, and every source's
   Approved by: line is filled in: only an approved review is set up
+- a source named as supplier-terms' hand-off is one the run records say it handed
+  on, unchanged since: anyone who can write to inbox/ can pick that name
 - every rule in the standard has a line, every cited rule is in the standard,
   and every rule line cites a line of the review
 - every cited review line exists, in a file the checklist names as a source
@@ -26,6 +28,8 @@ in the supplier-terms folder, and this gate never follows them. The gate checks:
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 """
+import hashlib
+import json
 import re
 import sys
 from decimal import Decimal, InvalidOperation
@@ -39,6 +43,7 @@ CITED_REVIEW = re.compile(r"([\w./-]+\.md), S(\d+)\b")
 REVIEW_RULE = re.compile(r"^- S(\d+), (Met|Not met)\b", re.M)
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 AMOUNT = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)")
+HANDED_ON = "from-supplier-terms-"
 TO_SUPPLIER = re.compile(r"^(Dear |To:|Subject:)", re.M)
 
 
@@ -82,6 +87,38 @@ def check_approved(texts):
         if not approved or not approved.group(1).strip():
             problems.append("{} isn't approved: its Approved by: line is blank, and only an approved review is "
                             "set up".format(source))
+    return problems
+
+
+def handed_on():
+    """{(a copy's name, its SHA-256)} for every hand-off to this workflow in the factory's run records."""
+    root = next((p for p in FOLDER.parents if (p / "scripts" / "workflow_runs.py").is_file()), None)
+    made = set()
+    try:
+        lines = (root / "local-data" / "workflow-runs" / (FOLDER.name + ".jsonl")).read_bytes().splitlines() if root else []
+    except OSError:
+        lines = []
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("kind") == "handoff" and entry.get("to") == FOLDER.name:
+            made.add((Path(str(entry.get("path"))).name, str(entry.get("sha256"))))
+    return made
+
+
+def check_handed_on(sources):
+    """Every source named as a hand-off is one supplier-terms made, as it was then."""
+    problems, made = [], None
+    for source in sources:
+        path = inside(source)
+        # The name it's cited by and the file's own, in any case, so neither a link nor a capital letter gets past.
+        if not any(name.lower().startswith(HANDED_ON) for name in (Path(source).name, path.name)):
+            continue
+        made = handed_on() if made is None else made
+        if (path.name, hashlib.sha256(path.read_bytes()).hexdigest()) not in made:
+            problems.append("{} is named as a hand-off, and no hand-off on record made it as it is now".format(source))
     return problems
 
 
@@ -174,7 +211,7 @@ def check(path):
         else:
             problems.append("source not found in this folder: " + source)
     reviews = {source: review_rules(text) for source, text in texts.items()}
-    problems += check_approved(texts)
+    problems += check_approved(texts) + check_handed_on(texts)
 
     standard = fields.get("standard", "")
     if not standard:

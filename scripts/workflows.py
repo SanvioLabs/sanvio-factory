@@ -51,7 +51,9 @@ earlier `due` took that file, by name, size and modified time, and nothing has
 changed it for a minute; one run takes every such file, and `show` names them to
 that run as `new_inputs`. A file a person ran by hand still counts as new. `due`
 starts at most 24 inbox runs of a workflow in any 24 hours, and the rest wait.
-When `inputs` holds a link, it says so on stderr, starts nothing for that
+A file named as a hand-off from a workflow that has this one in its `next` counts
+only if a hand-off on record made it as it is now; any other is left out, said on
+stderr, and `due` exits 1. When `inputs` holds a link, it says so on stderr, starts nothing for that
 workflow and exits 1. Each run is first opened through the gateway, as `invoke` below does,
 by the door `schedule` with the request id `<name>:<trigger>@<firing time>`, so one
 firing is never run twice. A firing whose earlier run never started its agent
@@ -113,6 +115,7 @@ From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-fa
 """
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -131,6 +134,7 @@ RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafti
 RUN_MARK = "SANVIO_WORKFLOW_RUN"  # set by `due` for the agent it starts, to its run's id: nobody is watching that run
 INBOX_RUNS = 24  # inbox runs `due` starts for one workflow in any 24 hours, so dropped files can't spend without limit
 STILL = 60  # seconds an inbox file must have been left alone, so one still being saved isn't drafted half written
+HANDOFF_BYTES = 100 * 2**20  # a file bigger than this isn't taken as a hand-off: `due` reads each one whole to check it
 CLOCK_BACK = timedelta(hours=2)  # a last firing further ahead than this is a wrong clock's: autumn's hour is one
 WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
@@ -615,6 +619,49 @@ def local_time(value):
     return when
 
 
+def not_handed_on(where, name, inputs, files, records):
+    """Those of files that are named as a hand-off, whatever the case, and that no hand-off on record made as they are
+    now. The name alone proves nothing: whoever can write to the inbox picks it, and a hand-off is taken as approved.
+    A sender is a workflow in where that has this one in its `next`, one whose `next` can't be read, so a mistake there
+    lets nothing in, or one that has handed something on to this one before."""
+    made, senders = {}, set()
+    try:
+        lines = (records / (name + ".jsonl")).read_bytes().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("kind") == "handoff" and entry.get("to") == name:
+            made.setdefault(Path(str(entry.get("path"))).name, set()).add(str(entry.get("sha256")))
+            senders.add(str(entry.get("from")))
+    for path in where.glob("*/workflow.json"):
+        manifest, _ = read_manifest(path)
+        names = next_of(manifest) if manifest is not None else None
+        if names is None or name in names:
+            senders.add(path.parent.name)
+    starts = tuple("from-{}-".format(sender).lower() for sender in senders)
+    # Only a file with a recorded name is read at all, so what anyone else drops here costs nothing to refuse.
+    return {file for file in files if file[0].lower().startswith(starts) and (
+        file[0] not in made or digest_of(inputs / file[0]) not in made[file[0]])}
+
+
+def digest_of(path):
+    """The file's SHA-256, or None when it can't be read or is too big to have been handed on."""
+    found = hashlib.sha256()
+    try:
+        with open(path, "rb") as data:
+            if os.fstat(data.fileno()).st_size > HANDOFF_BYTES:
+                return None
+            for chunk in iter(lambda: data.read(1 << 20), b""):
+                found.update(chunk)
+    except OSError:
+        return None
+    return found.hexdigest()
+
+
 def file_set(value):
     """The set of (name, size, modified time) a state file holds as a list, else TypeError or ValueError."""
     return {(checked(name, str), checked(size, int), checked(modified, int))
@@ -778,6 +825,14 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             if kind == "inbox":
                 # Listed before the run starts, so a file that lands during it is still new to the next one.
                 files = new_files(inputs, value, state["taken"], moment)
+                forged = not_handed_on(folder.parent, name, inputs, files, records)
+                if forged:
+                    # Quoted, for the same reason as a link. The others still run.
+                    say("skipped a file in {}: {}: {}{} is named as a hand-off, and no hand-off on record made it as it "
+                        "is now. If you've checked it's approved, save it under a name that doesn't start with from-, "
+                        "and run the workflow on it by hand".format(name, label, json.dumps(min(forged)[0]), (
+                            " (and {} more)".format(len(forged) - 1) if len(forged) > 1 else "")), sys.stderr)
+                    files, ok = files - forged, False
                 if not files:
                     continue
                 # A time ahead of now is from a clock since set back, and holds nothing up.

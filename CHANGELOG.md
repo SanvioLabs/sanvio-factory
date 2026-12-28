@@ -70,6 +70,20 @@ Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.
 
 **Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
 
+## 2026-12-28: A handed-on file has to be on record as handed on
+
+For a workflow that takes another one's approved work, a file named
+`from-<workflow>-...` counts only if a hand-off in the run records made it, and it
+hasn't changed since. `workflows.py due` leaves any other file out and says so.
+The `supplier-setup` example's gate checks the same.
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`examples/workflows/supplier-setup/`](examples/workflows/supplier-setup/), [`docs/building-workflows.md`](docs/building-workflows.md)
+
+**Do:** if you copied `supplier-setup`, take its new
+`gates/supplier_setup_gate.py`. If your own gate treats a handed-on file as
+approved, add the same check. If you edit a file after it's handed on, save it
+under another name and run the workflow on it yourself.
+
 ## 2026-12-28: A scheduled workflow whose agent can't start keeps its files
 
 - **No file is lost while the agent is broken.** When the agent can't start, or the
