@@ -45,7 +45,7 @@ Schedule semantics: a trigger is due when its most recent scheduled time is
 after the time it last fired. The first `due` to see a trigger records now and
 fires nothing for times already past; a machine that was off fires once on its
 next check, not once per missed time. Inbox semantics: a file in `inputs`
-matching the glob that no run has taken, by name, size and modified time.
+matching the glob that no earlier `due` has taken, by name, size and modified time.
 
 ## Files Expected to Change
 

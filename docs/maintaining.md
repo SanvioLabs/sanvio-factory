@@ -3,6 +3,57 @@
 For whoever releases Sanvio Factory itself. A copy of this factory needs none of
 this, and most can't reach the repo it names.
 
+## Monthly releases
+
+`main` is what people copy and update from, so it changes once a month, on the
+month's last Tuesday. Work merges to `staging`. The same goes for
+[Sanvio Factory Skeleton](https://github.com/SanvioLabs/sanvio-factory-skeleton)
+and its [extensions](https://github.com/SanvioLabs/sanvio-factory-extensions).
+
+| When | What happens |
+|---|---|
+| Any day | A pull request goes to `staging` and is squashed, so each change is one commit |
+| The Tuesday a week before the last | [`release.yml`](../.github/workflows/release.yml) cuts `release/2027.01` from `staging` and opens its pull request to `main`, with notes drafted from [`CHANGELOG.md`](../CHANGELOG.md) |
+| That week | The release is tested. Only fixes go into the release branch. Work on `staging` carries on |
+| The last Tuesday | A person merges it. The version is tagged, and its notes go on the [Releases page](https://github.com/SanvioLabs/sanvio-factory/releases) |
+
+To cut one on another day, run the `release` workflow by hand and give it the
+version.
+
+**Test it** in the week before it merges:
+
+- a fresh copy, set up from the README
+- a copy of the last version, updated with [`skills/factory-updates/`](../skills/factory-updates/)
+- the container on a Mac and on Windows
+- one issue taken to a pull request on GitHub, and one on Azure DevOps
+- the two checks below, *Factories, against GitHub* and *The review, against
+  GitHub*, when the release changes what they name
+
+**Write the notes** in the pull request's description, which becomes the
+release page. Start with two or three sentences on what the release means for
+someone who uses it. The draft under them lists every change.
+
+**Merge it with a merge commit, never a squash.**
+`gh pr merge <N> --merge --subject "Release 2027.01"` does it. `main` then keeps
+one commit per change, which [`skills/factory-updates/`](../skills/factory-updates/) needs: it offers a
+copy the changes one at a time. `git log --first-parent main` shows one line per
+release. A squash would also leave `staging` and `main` with no shared history,
+and the next release would conflict.
+
+**Then bring `main` back into `staging`:** merge the pull request
+[`release.yml`](../.github/workflows/release.yml) opens for that, also with a merge commit.
+
+**An urgent fix doesn't wait.** A security problem, an install that's broken or
+a customer who's blocked goes from a branch off `main` named for the next
+version, such as `hotfix/2027.01.1`, straight to `main`. The same jobs tag it,
+publish its notes and open the pull request back to `staging`.
+
+GitHub closes an issue only when its fix reaches `main`.
+[`staging-issues.yml`](../.github/workflows/staging-issues.yml) closes it when the fix merges to `staging`.
+
+A copy of this factory skips all of this: the jobs run in Sanvio Labs' own repo
+only.
+
 ## Factories, against GitHub
 
 The tests answer each `gh` call from a fake that matches its exact arguments

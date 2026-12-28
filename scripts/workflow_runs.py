@@ -8,7 +8,7 @@
                                              [--dir D] [--records R]
     python3 scripts/workflow_runs.py record <name> --mode chat|loop|schedule --gate pass|fail
                                             --approved yes|no|waiting [--finding KIND ...] [--pr URL]
-                                            [--output FILE] [--dir D] [--records R]
+                                            [--output FILE] [--run ID] [--dir D] [--records R]
 
 `record` appends one JSON line to R/<name>.jsonl (R is local-data/workflow-runs/ unless --records says, and git
 ignores it): the run, today's date, the mode, whether the gate passed, the reviewer's findings counted by kind,
@@ -27,6 +27,10 @@ session start by .claude/hooks/usage_log.py; nothing is dropped while SANVIO_HOL
 file's lock, as the usage log does. A workflow with no restricted_data counts as restricted. It refuses a workflow that isn't in D
 (workflows/ unless --dir says) and a value it doesn't know, with one line on stderr and exit 1, and writes nothing
 then. It never holds a draft's text or an input's.
+
+A run opened with `workflows.py invoke` is recorded with --run and the id that printed, so its record and its
+call-log line name the same run. `record` refuses an id with no line yet in .loop/calls/<name>.jsonl, which
+`workflows.py finish <id>` writes, and an id it already has a record for. Without --run it makes an id of its own.
 
 The hand-off (SPEC-017): a run of a workflow whose `next` names others, approved yes by `record` or `approve`,
 needs --output FILE, the approved file's path inside its `output` folder; --output is refused anywhere else. Before
@@ -77,6 +81,7 @@ ISSUE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues
 MAIN = "main"  # the branch a drafted change's pull request asks to go into
 CHECK = ROOT / "scripts" / "check_workflow.py"  # this checkout's, never the draft branch's copy
 HANDOFF = "handoff"  # the kind of a hand-off's line in the run records; a run's own line has no kind
+CALLS = Path(os.environ.get("SANVIO_GATEWAY_CALLS") or ROOT / ".loop" / "calls")  # the same as scripts/gateway.py's
 OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}")  # the approved file's name, whole, as the copy's takes it
 
 
@@ -277,6 +282,45 @@ def run_prune(args):
     return 0
 
 
+def finished_run(records, name, run, mode):
+    """run, the id the gateway gave a run of name, or Refused: before `finish` it has no call-log line, its mode is
+    the door the gateway opened it by, and each run is recorded once."""
+    line = next((entry for _, entry in read_lines(CALLS, name) if entry is not None and entry.get("run") == run), None)
+    if line is None:
+        raise Refused("{0} has no call-log line for run {1} yet: run `workflows.py finish {1}` first".format(
+            name, plain(run)))
+    door = line.get("door")
+    if door not in (None, mode):  # None: a line from something else that logs its calls here
+        raise Refused("run {} was opened as {}, so it's recorded with --mode {}, not {}".format(run, door, door, mode))
+    if any(entry.get("run") == run for entry in read_records(records, name)):
+        raise Refused("{} already has a record of run {}".format(name, run))
+    return run
+
+
+def nobody_watching(args):
+    """Why this command is refused in a session nobody is watching, or None. A person's answer can only come from a
+    person, so an unattended session records none: SANVIO_UNATTENDED=1 is what the loop sets, and a cron job that
+    starts an agent itself should. The agent `workflows.py due` starts has workflows.RUN_MARK too, and may only
+    record its own run, as waiting."""
+    run = os.environ.get(workflows.RUN_MARK)
+    if not run and os.environ.get("SANVIO_UNATTENDED") != "1":
+        return None
+    if args.command == "approve" or (args.command == "record" and args.approved != "waiting"):
+        return "nobody is watching this session, so it can't record a person's answer"
+    folders = build_parser().parse_args(["prune"])
+    if args.command != "waiting" and (args.dir, args.records) != (folders.dir, folders.records):
+        return "a session nobody is watching takes no --dir or --records"
+    if not run:
+        return None
+    if args.command != "record":
+        return "an unattended run can only record itself, not {}".format(args.command)
+    if args.run != run or args.mode != "schedule":
+        return "an unattended run records only itself: --mode schedule --run {}".format(plain(run))
+    if args.output is not None or args.changed or args.pr is not None:
+        return "an unattended run takes no --output, --changed or --pr: those follow a person's answer"
+    return None
+
+
 def run_record(args):
     manifest = manifest_of(args.dir, args.name)
     if args.mode not in MODES:
@@ -297,8 +341,11 @@ def run_record(args):
         findings[kind] = findings.get(kind, 0) + 1
     changed, summary, tag, confirmed = change_fields(args, manifest)
     source = output_file(args.dir, args.name, manifest, args.output, args.approved)
-    started = datetime.now().strftime("%Y%m%dT%H%M%S%f")
-    entry = {"v": VERSION, "run": "{}-{}".format(args.name, started), "date": date.today().isoformat(),
+    if args.run is None:
+        run = "{}-{}".format(args.name, datetime.now().strftime("%Y%m%dT%H%M%S%f"))
+    else:
+        run = finished_run(args.records, args.name, args.run, args.mode)
+    entry = {"v": VERSION, "run": run, "date": date.today().isoformat(),
              "mode": args.mode, "gate": args.gate, "findings": findings, "approved": args.approved,
              "changed": changed, "summary": summary, "tag": tag, "confirmed": confirmed, "pr": args.pr}
     planned = check_handoff(args.dir, args.name, manifest, entry["run"], source) if source else []
@@ -557,6 +604,9 @@ def check_handoff(where, name, manifest, run, source):
         if missing:
             raise Refused("nothing handed off: {} doesn't declare restricted data {} holds: {}".format(
                 receiver, name, ", ".join(sorted(missing))))
+        if opens_issue(got) and Path(where).resolve() != (ROOT / "workflows").resolve():
+            raise Refused("nothing handed off: {} runs through the loop, which takes only the factory's own "
+                          "workflows/ folder".format(receiver))
         folder = within(Path(where) / receiver, got.get("inputs"), "{}'s inputs folder".format(receiver))
         if not folder.is_dir():
             raise Refused("nothing handed off: {}'s inputs folder isn't there: {}".format(receiver, folder))
@@ -565,6 +615,12 @@ def check_handoff(where, name, manifest, run, source):
             raise Refused("nothing handed off: {} is already there".format(target))
         planned.append((receiver, got, target))
     return planned
+
+
+def opens_issue(manifest):
+    """Whether a hand-off to this workflow opens an issue for the loop, which builds what an issue says."""
+    runs = workflows.runs_of(manifest)
+    return "loop" in runs and "chat" not in runs
 
 
 def shown(path):
@@ -641,11 +697,13 @@ def start_next(name, run, receiver, manifest, target):
 def issue_body(name, run, receiver, manifest, where):
     """The loop issue for a loop-only receiver: which workflow to run on which copy, by names and paths alone,
     never the file's content (PRIV-001), in the sections the loop reads."""
-    output = manifest.get("output") if isinstance(manifest.get("output"), str) else "its output folder"
+    output = manifest.get("output")
+    if not isinstance(output, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", output):
+        output = "its output folder"  # never other text from a manifest, since the loop builds what the issue says
     return "\n".join([
         "## Objective", "",
-        "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop`, with "
-        "`{}` as its input.".format(receiver, name, run, receiver, where), "",
+        "Run the `{}` workflow on the output `{}` approved in run `{}`: `/run-workflow {} --as loop --parent {}`, "
+        "with `{}` as its input.".format(receiver, name, run, receiver, run, where), "",
         "## Acceptance Criteria", "",
         "- [ ] A draft from `{}` is in `{}`'s `{}`, its gate passes and its reviewer has read it.".format(
             where, receiver, output),
@@ -1295,6 +1353,7 @@ def build_parser():
     record.add_argument("--approved", required=True)
     record.add_argument("--finding", action="append")
     record.add_argument("--pr")
+    record.add_argument("--run", help="the id workflows.py invoke printed, once workflows.py finish has closed it")
     waiting = commands.add_parser("waiting", help="list a workflow's runs still waiting for an answer")
     waiting.add_argument("name")
     patterns = commands.add_parser("patterns", help="the corrections that recur in a workflow's runs")
@@ -1353,6 +1412,9 @@ def build_parser():
 def main(argv):
     args = build_parser().parse_args(argv)
     try:
+        why = nobody_watching(args)
+        if why:
+            raise Refused(why)
         return {"record": run_record, "approve": run_approve, "prune": run_prune, "waiting": run_waiting,
                 "patterns": run_patterns, "due": run_due, "draft": run_draft, "hold": run_hold, "held": run_held,
                 "note": run_note, "branch": run_branch, "propose": run_propose, "vote": run_vote,

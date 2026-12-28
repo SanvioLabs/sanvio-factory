@@ -1,0 +1,44 @@
+# GitHub closes an issue a pull request says it fixes only when that pull request merges to main, and work
+# merges to staging (docs/maintaining.md). This closes them then, on the push a merge makes: that covers a pull request from a
+# fork or Dependabot too, and GitHub refuses pull_request_target on a public repo unless a policy allows it.
+# It reads the pull request's text as data. Only SanvioLabs/sanvio-factory runs it: a copy of this repo skips it.
+name: staging issues
+
+on:
+  push:
+    branches: [staging]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  close:
+    if: github.repository == 'SanvioLabs/sanvio-factory'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Close the issues it fixes
+        run: |
+          # GitHub can take a few seconds to tie a new commit to the pull request it came from.
+          for wait in 5 10 15 0; do
+            gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+              -q 'map(select(.base.ref == "staging" and .merge_commit_sha == env.GITHUB_SHA))[0] // empty' > pull.json
+            if [ -s pull.json ]; then break; fi
+            sleep "$wait"
+          done
+          if ! [ -s pull.json ]; then echo "No pull request merged as $GITHUB_SHA."; exit 0; fi
+          python3 - <<'PY' > numbers.txt
+          import json, re
+          pull = json.load(open("pull.json", encoding="utf-8"))
+          words = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? +#(\d+)\b"
+          for issue in dict.fromkeys(re.findall(words, pull["body"] or "", re.I)):
+              print(pull["number"], issue)
+          PY
+          while read -r number issue; do
+            if [ "$(gh api "repos/$GH_REPO/issues/$issue" -q 'select(.pull_request | not) | .state')" = open ]; then
+              gh issue close "$issue" --comment "Merged to staging in #$number. It reaches main with the next monthly release."
+            fi
+          done < numbers.txt

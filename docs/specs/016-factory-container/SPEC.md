@@ -1,8 +1,8 @@
 ---
 id: SPEC-016
-status: draft
+status: ready
 created: 2026-12-19
-updated: 2026-12-19
+updated: 2026-12-20
 owner: Pat
 ---
 
@@ -144,7 +144,7 @@ and the stop signal (Q4).
 | ID | Requirement |
 |---|---|
 | SEC-001 | Sign-ins arrive only as environment variables or Docker secrets at start. None is written into the image, a build argument or a layer. |
-| SEC-002 | The loop's agents get only the agent sign-in variables the loop already passes them (`AGENT_SIGN_IN` in [`scripts/loop.py`](../../../scripts/loop.py)). The git host's token and the Azure sign-in reach `gh`, `az` and git, never an agent. |
+| SEC-002 | The loop's agents get only the agent sign-in variables the loop already passes them (`AGENT_SIGN_IN` in [`scripts/loop.py`](../../../scripts/loop.py)): the git host's token and the Azure sign-in are never put in an agent's environment. Inside the container an agent's shell can still read them, since it runs as the same user with no sandbox (SEC-004); the protection is their scope, SEC-005 and SEC-006. Narrowed by Pat, 2026-12-20, after implementation found the first wording couldn't hold in one container. |
 | SEC-003 | The container runs as a non-root user. |
 | SEC-005 | GitHub is reached with a fine-grained personal access token scoped to the repos the factory works, authorized for the organisation's SAML SSO where it has one. A GitHub App is a later step: `run` asks GitHub who it is, which an App's token can't answer. |
 | SEC-006 | Azure DevOps is reached as a service principal in Entra ID, added to the organisation with access to only the projects the factory works, signed in with `az login --service-principal` from a secret or certificate given at start. |
@@ -233,7 +233,7 @@ Answered by Pat, 2026-12-19:
 - [x] Q1. Agents: Claude Code and Codex both in one image, `loop.json` picking which runs.
 - [x] Q4. `docker stop`: each loop finishes its step and exits, with a longer stop timeout set.
 - [x] Q5. Windows proof: the Windows 10 machine with Docker Desktop used on 2026-12-19, against a test repository Pat names when AC-004 runs.
-- [x] Q6. Location: a new top-level `container/`, apart from [`.devcontainer/`](../../../.devcontainer/).
+- [x] Q6. Location: a new top-level [`container/`](../../../container/), apart from [`.devcontainer/`](../../../.devcontainer/).
 - [x] Q7. Compliance: the families above, the ids from `controls.py touched`.
 - [x] Q8. Size or start time: no target.
 - [x] Q9. Hosts: github.com and dev.azure.com only.
@@ -241,7 +241,7 @@ Answered by Pat, 2026-12-19:
 - [x] Q11. Sign-ins with Entra ID SSO: GitHub by a fine-grained, SSO-authorized token (an App later); Azure DevOps by a service principal; the agent by an API key or an SSO-issued token, whichever is set.
 - [x] Q12. The factory's own loop: off by default; a setting turns it on beside the projects' loops.
 
-Still open:
+Moved into the plan by Pat, 2026-12-20, so the build can start on Claude Code and GitHub:
 
-- [ ] Q2. Does Codex sign in headless from `OPENAI_API_KEY` or `CODEX_API_KEY` with `codex exec`, and does the loop's Codex agent run unchanged on Linux? To be checked by a test run before `ready`. (ask: Pat, for an OpenAI key to test with)
-- [ ] Q3. Does the loop's `az` use work signed in as a service principal, with the principal added to an Azure DevOps organisation? Only an interactive `az login` has been tried. To be checked before `ready`. (ask: Pat, for a test organisation and principal)
+- [x] Q2. Codex signing in headless, and the loop's Codex agent on Linux: moved into the plan as a verification task, run once an OpenAI key is available, before the spec is `complete` (Pat, 2026-12-20).
+- [x] Q3. The loop's `az` signed in as a service principal: moved into the plan as a verification task, run once a test organisation and principal are available, before the spec is `complete` (Pat, 2026-12-20).

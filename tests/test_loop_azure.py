@@ -625,6 +625,22 @@ class AzureIssues(OnTheFake, unittest.TestCase):
         self.boards.add(17, state="To Do", depends_on=[16])
         self.assertEqual(self.loop.dependencies(16, "")[0], "block")
 
+    def test_two_work_items_that_depend_on_one_open_predecessor_each_read_it(self):
+        # Only a GitHub pass shares its reads between issues: here each one asks for itself.
+        self.boards.add(10, state="Doing")
+        self.boards.add(15, tags=["loop-ready"], depends_on=[10])
+        self.boards.add(16, tags=["loop-ready"], depends_on=[10])
+        real, read = loop.AzureTracker.issue, []
+
+        def issue(this, number):
+            read.append(number)
+            return real(this, number)
+
+        with mock.patch.object(loop.AzureTracker, "issue", issue):
+            self.assertIsNone(self.loop.discover())
+        self.assertEqual({row["number"]: row.get("waiting_on") for row in self.loop.status["queue"]}, {15: [10], 16: [10]})
+        self.assertEqual(read, [10, 10])
+
     def test_a_depends_on_line_the_html_reading_runs_together_still_waits(self):
         self.boards.add(10, state="Doing")
         raw = "<p>Intro</p>Some text\nDepends on #10"
@@ -643,6 +659,19 @@ class AzureIssues(OnTheFake, unittest.TestCase):
         self.assertEqual(patches[0], [{"op": "test", "path": "/rev", "value": 1},
                                       {"op": "add", "path": "/fields/System.Tags", "value": "bug"}])
         self.assertEqual(patches[1][0], {"op": "test", "path": "/rev", "value": 2})
+
+    def test_an_items_last_tag_comes_off(self):
+        self.boards.add(3, tags=["loop-ready"])
+        self.assertEqual(self.host.remove_label(3, "loop-ready")[0], 0)
+        self.assertEqual(self.boards.item_tags(3), [])
+        (patch,) = self.fake.named("update_work_item")
+        self.assertEqual(patch["body"][1], {"op": "remove", "path": "/fields/System.Tags"})
+
+    def test_an_item_with_no_tags_is_asked_about_without_removing_a_field_it_lacks(self):
+        self.boards.add(3)
+        self.assertIsNone(self.host.can_take(3, "loop-ready"))
+        (asked,) = self.fake.named("validate_work_item")
+        self.assertEqual(asked["body"], [{"op": "add", "path": "/fields/System.Tags", "value": ""}])
 
     def test_a_tag_change_that_holds_already_sends_nothing(self):
         self.boards.add(3, tags=["bug"])
@@ -1382,7 +1411,7 @@ class AzureTake(ARun, unittest.TestCase):
                 (asked,) = self.fake.named("validate_work_item")
                 self.assertEqual(asked["query"]["validateOnly"], "true")
                 self.assertEqual(asked["params"]["id"], "3")
-                self.assertEqual(asked["body"], [{"op": "add", "path": "/fields/System.Tags", "value": ""}])
+                self.assertEqual(asked["body"], [{"op": "remove", "path": "/fields/System.Tags"}])
 
     def test_one_work_item_it_cant_edit_doesnt_stop_the_others(self):
         self.boards.add(4, "Four", "<div>Write <code>feature.txt</code>.</div>", tags=["loop-ready"])

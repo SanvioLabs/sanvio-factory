@@ -87,19 +87,21 @@ class KeepingTheLoopToItsOwnWork(unittest.TestCase):
         text = " ".join(self.section.split())
         for needed in ("network_allow", "max_issue_tokens", "sandbox_commands", "fine-grained",
                        "Contents read and write", "Pull requests read and write", "Issues read and write",
-                       "Commit statuses read", "Checks read", "Metadata read",
+                       "Commit statuses read", "Metadata read", "A fine-grained token has no Checks permission",
                        "Contents write is needed only where the loop pushes branches or `auto_merge` is on",
                        ".devcontainer/README.md", "https://code.claude.com/docs/en/sandboxing",
                        "The guard is a backstop rather than a sandbox.",
                        "None of the three stops an agent from reading what's inside its own boundary."):
             self.assertIn(needed, text)
+        self.assertNotIn("Checks read", text, "GitHub offers a fine-grained token no Checks permission")
 
     def test_it_points_at_the_vm_and_actions_rows_rather_than_repeating_them(self):
         self.assertEqual([line for line in self.section.splitlines() if line.startswith("|")], [])
 
-    def test_off_your_laptop_keeps_its_three_rows(self):
+    def test_off_your_laptop_keeps_its_four_rows(self):
         self.assertEqual(table_rows(part(self.how, "### Off your laptop")),
-                         ["Your own machine, in tmux", "An always-on machine (a VM) beside the repo", "GitHub Actions"])
+                         ["Your own machine, in tmux", "An always-on machine (a VM) beside the repo", "GitHub Actions",
+                          "A container"])
 
 
 class ReadmePointsAtIt(unittest.TestCase):

@@ -1,0 +1,49 @@
+# Sanvio Factory in a container (SPEC-016), for Docker Compose on Windows, macOS or Linux.
+# README.md beside this file says how to start each mode, what each setting is, and how to stop it.
+#
+#   docker compose up -d                                         watch for issues until stopped
+#   docker compose run --rm -e FACTORY_MODE=issue -e FACTORY_ISSUE=12 factory    one issue, then exit
+#   docker compose down                                          each loop ends before its next round, then it's removed
+#
+# Every sign-in below is a name alone: compose passes it from the shell that starts the container, so no value
+# is ever written in this file or built into the image.
+services:
+  factory:
+    build: .
+    image: sanvio-factory
+    environment:
+      - FACTORY_MODE=${FACTORY_MODE:-watch}
+      - FACTORY_REPO
+      - FACTORY_PROJECTS
+      - FACTORY_ISSUE
+      - FACTORY_ISSUE_PROJECT
+      - FACTORY_FOR
+      - FACTORY_OWN_LOOP
+      - FACTORY_GIT_NAME
+      - FACTORY_GIT_EMAIL
+      # GitHub: a fine-grained token, scoped to the factory's repos and authorized for SSO where there is one.
+      - GH_TOKEN
+      # The agent: one of these, for the agent loop.json names.
+      - ANTHROPIC_API_KEY
+      - ANTHROPIC_AUTH_TOKEN
+      - CLAUDE_CODE_OAUTH_TOKEN
+      - OPENAI_API_KEY
+      - CODEX_API_KEY
+      # Azure DevOps: a service principal, with a secret or a certificate mounted into the container.
+      - AZURE_CLIENT_ID
+      - AZURE_TENANT_ID
+      - AZURE_CLIENT_SECRET
+      - AZURE_CLIENT_CERTIFICATE_PATH
+    volumes:
+      # The loop's records, kept from one container to the next.
+      - factory-state:/state
+      # loop.json, and company/ for an Azure Repos project. Read-only: start.py copies them in.
+      - ${FACTORY_CONFIG_DIR:-./config}:/config:ro
+    # A stop lets each loop finish the round it's on: the loop checks for one before each round. A round can hold
+    # a step-back, the build, the tests and the review, each up to 30 minutes by default (agent_timeout and
+    # test_timeout in loop.json), so Docker's 10 seconds would cut one off. Most rounds take minutes.
+    stop_grace_period: 2h
+    restart: "no"
+
+volumes:
+  factory-state:

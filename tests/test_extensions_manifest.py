@@ -23,9 +23,12 @@ CORE = {
     "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "LICENSE", "README.md", "factory.json",
     "agents/README.md", "agents/reviewer.md", "company/README.md", "docs/README.md", "extensions/README.md",
     "extensions/known.json", "gates/README.md", "projects/README.md", "scripts/README.md",
-    "scripts/check_setup.py", "scripts/extensions.py", "scripts/loop.py", "skills/README.md",
+    "scripts/check_setup.py", "scripts/extensions.py", "scripts/gateway.py", "scripts/hooks.py", "scripts/loop.py",
+    "skills/README.md",
     "skills/learn/SKILL.md", "skills/loop-control/SKILL.md", "steering/README.md", "steering/operating.md",
     "tests/README.md"}
+# Its files the workflow tests run, which go in the tree as this repo has them. The rest only have to be there.
+RUN = ("scripts/gateway.py", "scripts/hooks.py")
 # Where its extensions.py lets an extension write.
 ALLOWED = ("agents", "docs", "examples", "gates", "scripts", "skills", "steering", "tests")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -116,6 +119,8 @@ class TheWorkflowsExtension(unittest.TestCase):
             for to, source in self.placed.items():
                 (Path(tmp) / to).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(str(ROOT / source), str(Path(tmp) / to))
+            for path in RUN:
+                shutil.copyfile(str(ROOT / path), str(Path(tmp) / path))
             (Path(tmp) / ".gitignore").write_text(".loop/\n.sanvio/\n__pycache__/\n", encoding="utf-8")  # the core's
             for path in CORE:
                 target = Path(tmp) / path
@@ -128,9 +133,11 @@ class TheWorkflowsExtension(unittest.TestCase):
                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.test")
             subprocess.run(["git", "commit", "-q", "-m", "core with workflows"], cwd=tmp, check=True, env=env)
             modules = [posixpath.splitext(path)[0].replace("/", ".") for path in tests]
-            done = subprocess.run([sys.executable, "-m", "unittest"] + modules, cwd=tmp, capture_output=True,
+            done = subprocess.run([sys.executable, "-m", "unittest", "-v"] + modules, cwd=tmp, capture_output=True,
                                   text=True, env=env, timeout=900)
             self.assertEqual(done.returncode, 0, done.stderr[-4000:])
+            # -v names each skip's reason: tests/test_workflows_script.py skips with this one when there's no gateway.
+            self.assertNotIn("isn't in this factory's core", done.stderr)
 
 
 if __name__ == "__main__":

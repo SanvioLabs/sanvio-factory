@@ -10,6 +10,8 @@ projects/*
 !projects/README.md
 factories/*
 !factories/README.md
+# The container's /config: a team's loop.json and company/ (container/compose.yaml)
+/container/config/
 /factories.json
 /.sanvio
 /.harness

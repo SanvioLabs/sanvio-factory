@@ -110,7 +110,9 @@ in Claude Code. It compares your [`CHANGELOG.md`](CHANGELOG.md) with the one on 
 remote and tells you what you don't have yet and what to do to take it.
 For what the public Sanvio Factory has shipped since you copied it, ask "check
 the starter": [`skills/factory-updates/`](skills/factory-updates/) asks what you want to bring over, then lists
-each commit and says which to take.
+each commit and says which to take. A new version comes out on the last
+Tuesday of each month, with an urgent fix in between when one is needed. The
+[Releases page](https://github.com/SanvioLabs/sanvio-factory/releases) says what each one changes.
 
 Copied before 2026-11-08, when this repo was `sanvio-harness-starter`?
 [`docs/upgrading-to-sanvio-factory.md`](docs/upgrading-to-sanvio-factory.md) has the steps to take the rename, in order.
@@ -516,6 +518,7 @@ Each one walks through a single job from start to finish, with an animation of h
 | [`docs/factory-in-ci.md`](docs/factory-in-ci.md) | Run your factory in a product repo's CI: checks on every push, a review on every pull request from one factory repo, and the loop on a runner |
 | [`docs/factory-evals.md`](docs/factory-evals.md) | Measure a factory change: check a reviewer still catches what it should, run the whole factory through a suite of jobs, and compare two runs |
 | [`docs/aws-review-agents.md`](docs/aws-review-agents.md) | Keep the AWS Security Agent and DevOps agent on the factory's review rules: the files each one reads, written from [`review-rules.json`](review-rules.json), and a CI check that fails when they drift |
+| [`docs/review-receipt.md`](docs/review-receipt.md) | Show on a pull request whether its head commit went through the review-pr skill: the receipt a finished review leaves, the CI check that looks for it, and what a receipt proves |
 | [`docs/token-burn-cheat-sheet.md`](docs/token-burn-cheat-sheet.md) | Keep what your agents spend down: eight habits, from splitting your instruction files to measuring cost per merged change, with a PDF to share |
 | [`docs/pi-builder.md`](docs/pi-builder.md) | Set up a Raspberry Pi 5 as a builder that works one repo's issues into pull requests while your laptop is closed. Written for your coding agent to follow, with the steps that stay yours marked |
 | [`docs/workshop/`](docs/workshop/) | Run the workshop yourself: the deck, a walkthrough of each section with its finish line, and eight one-page onboarding cards, from the first commands to your own loop, a deploy, and the monthly review for the owner and finance |

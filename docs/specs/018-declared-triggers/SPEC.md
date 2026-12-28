@@ -82,7 +82,7 @@ agent, decides what runs.
 | Term | Means |
 |---|---|
 | **Trigger** | One entry in `triggers`: a `schedule` or an `inbox` |
-| **Due** | A trigger whose time has come, or whose inbox holds a file no run has taken, since it last fired |
+| **Due** | A trigger whose time has come, or whose inbox holds a file no earlier `due` has taken, since it last fired |
 | **Fired** | `due` started a run for it, recorded with the trigger that started it |
 
 ## How it works
@@ -138,11 +138,16 @@ without starting anything.
 
 - A triggered run is unattended: the existing `schedule` rules hold, and
   restricted data never runs that way (REQ-005).
-- An `inbox` glob can't name a path outside the workflow's `inputs` (REQ-003).
+- An `inbox` glob can't name a path outside the workflow's `inputs` (REQ-003),
+  and `due` starts nothing for a workflow whose `inputs` holds a link.
+- An unattended run can't record a person's answer, hand its draft on or start
+  another run. The scripts refuse it, whatever the agent was told.
+- One workflow starts at most 24 inbox runs in any 24 hours.
 
 ## Privacy and Compliance Requirements
 
-No new data. Run records gain the trigger that started a run.
+No new data. The gateway's call-log line names the trigger that started a run,
+in its request id, and the run's record has the same run id.
 
 ## Constraints
 

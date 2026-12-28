@@ -8,23 +8,29 @@
 #
 # This file alone doesn't switch on alerts: turn on Dependabot alerts under
 # Settings, Code security in the repo on GitHub.
+# Work merges to staging and reaches main monthly (docs/maintaining.md), so the updates go there. GitHub
+# opens a security update against main whatever this says: retarget it, or take it as an urgent fix.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: staging
     schedule:
       interval: weekly
   - package-ecosystem: "npm"
     directory: "/examples/typescript"
+    target-branch: staging
     schedule:
       interval: weekly
   # The usage store's Grafana image (by digest) and its Terraform providers. The DuckDB plugin and its
   # extensions are pinned by hand in examples/usage-store/Dockerfile, with their SHA-256s.
   - package-ecosystem: "docker"
     directory: "/examples/usage-store"
+    target-branch: staging
     schedule:
       interval: weekly
   - package-ecosystem: "terraform"
     directory: "/examples/usage-store/cloud"
+    target-branch: staging
     schedule:
       interval: weekly

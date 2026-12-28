@@ -146,8 +146,10 @@ item, a wiki page or a pull request a connector reads, the same as in a file.
 |---|---|---|
 | Your usage log, `.sanvio/usage/<user>.jsonl` | 90 days | [`.claude/hooks/usage_log.py`](../.claude/hooks/usage_log.py), at each session start, log on or off |
 | Detailed mode's commands, `.sanvio/usage/<user>.commands.jsonl` | 90 days, and none are added once detailed mode ends | [`.claude/hooks/usage_log.py`](../.claude/hooks/usage_log.py), at each session start |
+| An outside review finding's text, in `.loop/status.json`, when the loop's triage marks it to fix | Until the push of the round whose plan it went to. A finding accepted as is, or listed for a person, keeps no text, and nor does one that looks like it holds a key | [`scripts/loop.py`](../scripts/loop.py), once that push succeeds |
 | The loop's `.loop/issue-N/` folders | 90 days after their last file changed, once `.loop/status.json` no longer lists the issue | [`scripts/loop.py`](../scripts/loop.py), each time a run starts |
 | A workflow's run records, `local-data/workflow-runs/<name>.jsonl`, and beside them the changes drafted from them, `_held.jsonl`, and each workflow's last pass, `_passes.json` | 90 days. Each run's mode, gate result, the reviewer's findings by kind, whether it was approved, and a one-line summary of the kind of correction the person confirmed, never a draft's or an input's text. A hand-off adds a line to both workflows' records: the two names, the run, the copy's path and its SHA-256, never its content. A drafted change (its tag, run dates, branch and commit) is kept while it waits for an answer, and for 90 days once it's settled; a last pass for 90 days after the run it names | [`scripts/workflow_runs.py`](../scripts/workflow_runs.py), each time it records a run, settles one with `approve` or `settle`, and its `prune` command |
+| The gateway's call log, `.loop/calls/`. A line for each run of a workflow that was opened or refused holds its times, how it started, its run and request ids, the run that handed it work, who asked and how it ended, never a draft's or an input's text. A chat run's line has the person's login name | 90 days, or `SANVIO_KEEP_DAYS` | [`scripts/gateway.py`](../scripts/gateway.py), the next time that workflow goes through it |
 | Session retro copies, `local-data/retro/` | 30 days, or once read | [`.claude/hooks/session_retro.py`](../.claude/hooks/session_retro.py) |
 | Test run status files, `.sanvio/tests/` | 30 days after their last update | [`scripts/run_tests.py`](../scripts/run_tests.py), each time a run starts |
 | Pull request timelines for wait times, `.sanvio/cache/waits.json` | Until you delete it. Each merged or closed loop pull request's times, review states and check names, never a login or any text, so the dashboard doesn't ask GitHub again | Nothing removes it. Deleting it costs one read per pull request on the next refresh |
@@ -182,7 +184,8 @@ approved for the team's data, the same as any other tool here, and a hosted
 analytics service isn't one unless it's been approved like any other.
 
 `SANVIO_KEEP_DAYS` changes the 90 days for the usage log, detailed mode's
-commands, the loop's issue folders and a workflow's run records. An investigation holds everything:
+commands, the loop's issue folders, a workflow's run records and the gateway's
+call log. An investigation holds everything:
 [`incidents.md`](incidents.md) says what to keep, and a period never outranks
 it. `SANVIO_HOLD=on` is that hold: while it's set, none of the removals in the
 table runs, whatever its period, and the retro skill's `record` and `drop`
