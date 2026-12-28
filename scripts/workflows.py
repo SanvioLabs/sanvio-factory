@@ -91,20 +91,22 @@ for that workflow and exits 1, and the next `due` tries again.
 
 `invoke`, `at` and `finish` take one run through scripts/gateway.py, which gives
 it a run id, takes each request once, allows one open run of a workflow at a
-time and keeps the call log. `invoke` prints `run <id>`. It refuses for the
-reasons `show` gives for a mode, a loop or schedule call with no --request, a
-request that's open or finished, another open run, or a `pre:` hook that blocks.
-`at` runs the hooks before or after a step: draft, gate, review or approve.
-`finish` closes the run, `done` unless --outcome says `failed`, and writes its
-call-log line, which `workflow_runs.py record --run <id>` needs. The hooks are
-loop.json's for `workflows` or `workflows/<name>`, then the manifest's own
-`hooks` list. In a linked checkout, as the loop's are, both come from the main
-folder's copies. `invoke` and `due` start runs only from the factory's own
-workflows/ folder. `at` and `finish` print nothing when they work. A refusal is one
-line on stderr and exit 1, and an error one line and exit 2, each after a WARN
-line for every hook that failed. Without scripts/gateway.py beside this file,
-these three say so and exit 1, `due` refuses each run with that reason, and the
-other commands work.
+time and keeps the call log. A run left open is closed as abandoned when another
+starts, once it's 12 hours old for a chat run and 30 minutes for any other.
+`invoke` prints `run <id>`. It refuses for the reasons `show` gives for a mode,
+a loop or schedule call with no --request, a request that's open or finished,
+another open run, or a `pre:` hook that blocks. `at` runs the hooks before or
+after a step: draft, gate, review or approve. `finish` closes the run, `done`
+unless --outcome says `failed`, and writes its call-log line, which
+`workflow_runs.py record --run <id>` needs. The hooks are loop.json's for
+`workflows` or `workflows/<name>`, then the manifest's own `hooks` list. In a
+linked checkout, as the loop's are, both come from the main folder's copies.
+`invoke` and `due` start runs only from the factory's own workflows/ folder.
+`at` and `finish` print nothing when they work. A refusal is one line on stderr
+and exit 1, and an error one line and exit 2, each after a WARN line for every
+hook that failed. Without scripts/gateway.py beside this file, these three say
+so and exit 1, `due` refuses each run with that reason, and the other commands
+work.
 
 `due` writes each workflow's lock, what its triggers last fired for and any firing
 in progress, in local-data/workflow-triggers/. It, `invoke`, `at` and `finish` write what the
@@ -133,6 +135,8 @@ TRIGGER_STATE = ROOT / "local-data" / "workflow-triggers"
 RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafting agent gets
 RUN_MARK = "SANVIO_WORKFLOW_RUN"  # set by `due` for the agent it starts, to its run's id: nobody is watching that run
 INBOX_RUNS = 24  # inbox runs `due` starts for one workflow in any 24 hours, so dropped files can't spend without limit
+CHAT_TIMEOUT = 12 * 3600  # seconds a chat run may stay open before another run takes it as forgotten: its approver may
+# be slow to answer, and a second run would draft the same work again. The other doors keep the gateway's 30 minutes.
 STILL = 60  # seconds an inbox file must have been left alone, so one still being saved isn't drafted half written
 HANDOFF_BYTES = 100 * 2**20  # a file bigger than this isn't taken as a hand-off: `due` reads each one whole to check it
 CLOCK_BACK = timedelta(hours=2)  # a last firing further ahead than this is a wrong clock's: autumn's hour is one
@@ -1128,6 +1132,7 @@ def open_run(folder, manifest, mode, request, parent=None):
     Called only when no_gateway() is None."""
     import gateway
     return gateway.invoke("workflows", folder.name, mode, request, parent,
+                          timeout=CHAT_TIMEOUT if mode == "chat" else gateway.TIMEOUT,
                           policy=lambda job, door: refusal(manifest, door), steps=STEPS,
                           job_hooks=own_hooks(folder, manifest), folder=str(folder))
 

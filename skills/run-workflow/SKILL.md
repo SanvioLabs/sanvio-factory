@@ -61,7 +61,12 @@ each step* below says.
    It prints `run <id>`. Keep that id: it's `<run>` in every command below. On
    exit 1, report the message it printed, as it came, and stop. It refuses a
    workflow that already has a run open, a request it has already taken, and a
-   run one of the workflow's hooks blocks. On exit 2 the gateway itself failed:
+   run one of the workflow's hooks blocks. When it says the workflow is already
+   open, a person in chat may know that nobody is on that run any more, such as
+   a chat that was closed partway. Its id ends with the date and time it
+   started. Only when they say so, run
+   `python3 scripts/workflows.py finish <that run> --outcome failed` and try once
+   more. Never decide that yourself, or `--as loop` or `--as schedule`. On exit 2 the gateway itself failed:
    report its line and stop too.
    - **`--request`** says what asked for the run. `--as loop`, it's
      `issue-<N>-<time>`, `<N>` being the loop issue's number. `--as schedule`,
@@ -201,8 +206,8 @@ Act on how `at` exited:
 - **0:** go on. A `WARN` line beside it is a hook that failed and stops
   nothing: show it.
 - **1, and the message says `was already closed as abandoned`:** the run was
-  open for more than 30 minutes, as when a chat waits for its approver, and
-  someone started another run of the workflow. No hook stopped it, so carry
+  open too long, 12 hours in chat or 30 minutes otherwise, and another run of
+  the workflow started. No hook stopped it, so carry
   on. Skip its other `at` and `finish` calls, and still run
   `record ... --run <run>` in step 7, which takes it, so the approver's answer
   isn't lost. `finish` can say the same thing, and the same holds.

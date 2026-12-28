@@ -389,9 +389,13 @@ the gateway can hold every run to the same rules:
 - A request is taken once: a firing of `due`, or a loop run's issue number and
   start time.
 - A workflow has one run open at a time. A second one is refused, whoever
-  starts it. A run open for more than 30 minutes, such as a chat waiting for
-  its approver, is closed as abandoned when someone starts another. Its
-  approver's answer can still be recorded.
+  starts it. A chat run holds the workflow for up to 12 hours, since its
+  approver may be slow to answer, and any other run for 30 minutes. After that
+  it's closed as abandoned when another starts. Its approver's answer can still
+  be recorded.
+- A chat that was closed partway holds the workflow too. To free it sooner, run
+  `python3 scripts/workflows.py finish <run> --outcome failed`, with the run's id
+  from the message that says it's already open.
 - Every run leaves a line in the call log, `.loop/calls/<name>.jsonl`, on your
   machine. A loop run leaves it in its own checkout, and the loop copies it to
   the main folder's file of the same name, as it does the run's record (*How a
