@@ -1094,6 +1094,18 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(len(self.started()), 3)
         self.assertEqual(len(self.saved()["inbox_runs"]), 3)
 
+    def test_a_file_that_goes_while_the_links_are_looked_for_stops_nothing(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        real = os.walk
+
+        def walk(*args, **more):
+            for base, folders, files in real(*args, **more):
+                yield base, folders, files + ["gone.tmp"]
+        with mock.patch.object(workflows.os, "walk", walk):
+            code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+
     def test_a_link_put_there_during_one_triggers_run_stops_the_next(self):
         self.add("terms", {"inbox": "*.pdf"}, {"inbox": "*.txt"})
         (self.root / "secret.txt").write_text("Not for the agent.\n", encoding="utf-8")
@@ -1124,11 +1136,16 @@ class DueTriggers(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows ends a process with no signal to catch")
     def test_a_signal_that_ends_due_ends_its_agent_too(self):
-        for name in ("SIGTERM", "SIGHUP"):
+        """Also when a second one follows while an agent that ignores the first is being ended."""
+        for name in ("SIGTERM", "SIGHUP", "SIGINT"):
             with self.subTest(signal=name):
                 mark = self.root / name
-                self.fake("import time\nopen({!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)".format(str(mark)))
-                driver = ("import sys, datetime; from pathlib import Path; sys.path.insert(0, {!r}); import workflows; "
+                self.fake("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                          "open({!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)".format(str(mark)))
+                # A shell's background job, or nohup, starts a program with some of these ignored: put them back.
+                driver = ("import signal, sys; from pathlib import Path; sys.path.insert(0, {!r}); import workflows; "
+                          "signal.signal(signal.SIGHUP, signal.SIG_DFL); "
+                          "signal.signal(signal.SIGINT, signal.default_int_handler); "
                           "workflows.run_agent({!r}, 'terms', 'terms-1', 60, Path({!r}))").format(
                               str(ROOT / "scripts"), self.agent, str(self.records))
                 proc = subprocess.Popen([sys.executable, "-B", "-c", driver], stderr=subprocess.DEVNULL)
@@ -1138,7 +1155,12 @@ class DueTriggers(unittest.TestCase):
                 while not (mark.exists() and mark.read_text()) and time.monotonic() < until:
                     time.sleep(0.05)
                 proc.send_signal(getattr(signal, name))
-                self.assertEqual(proc.wait(timeout=20), 128 + getattr(signal, name))
+                time.sleep(0.5)
+                for again in (signal.SIGINT, signal.SIGTERM):
+                    proc.send_signal(again)
+                code = proc.wait(timeout=20)
+                self.assertIn(code, (-signal.SIGINT, 128 + signal.SIGINT) if name == "SIGINT" else
+                              (128 + getattr(signal, name),))
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(mark.read_text()), 0)
 

@@ -70,6 +70,19 @@ Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.
 
 **Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
 
+## 2026-12-28: Two small fixes to stopping and checking scheduled runs
+
+- **Pressing Ctrl-C twice no longer cuts the clean-up short.** The first one stops
+  `workflows.py due`, its agent and what the agent started. A second signal used
+  to leave some of that running.
+- **A file that disappears while `due` checks an inbox no longer stops that
+  workflow's turn**, as a sync tool's temporary file does.
+- **On Windows, `az` comes from `PATH` only,** as every other program already does.
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/azure_devops.py`](scripts/azure_devops.py), [`scripts/check_setup.py`](scripts/check_setup.py)
+
+**Do:** nothing.
+
 ## 2026-12-28: Scheduled workflow runs are held to tighter limits
 
 This is for workflows with `triggers`, which `workflows.py due` starts with nobody watching.

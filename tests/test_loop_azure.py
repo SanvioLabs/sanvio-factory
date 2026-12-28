@@ -152,6 +152,21 @@ class AzureClient(unittest.TestCase):
         self.repo = azure_devops.AzureRepo("fabrikam-example", "Fabrikam Fiber", "web")
         self.client = self.make()
 
+    @unittest.skipUnless(os.name == "nt", "only Windows looks in the current folder")
+    def test_az_never_comes_from_the_current_folder_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, there = os.getcwd(), Path(tmp).resolve() / "bin"
+            there.mkdir()
+            (there.parent / "az-test.cmd").write_text("@exit 0\n", encoding="utf-8")
+            os.chdir(str(there.parent))
+            try:
+                with mock.patch.dict(os.environ, PATH=str(there)):
+                    self.assertIsNone(azure_devops.on_path("az-test"))
+                    (there / "az-test.cmd").write_text("@exit 0\n", encoding="utf-8")
+                    self.assertEqual(Path(azure_devops.on_path("az-test")), there / "az-test.cmd")
+            finally:
+                os.chdir(before)
+
     def make(self, az=None):
         return azure_devops.Client(self.repo, self.lines.append, az=str(az or self.az), sleep=self.slept.append,
                                    clock=lambda: self.now[0])
@@ -1287,9 +1302,7 @@ class AzureSignIn(ARun, unittest.TestCase):
         return errors[0]
 
     def test_no_az(self):
-        real = shutil.which
-        with mock.patch.object(azure_devops.shutil, "which",
-                               side_effect=lambda name, *a, **k: None if name == "az" else real(name, *a, **k)):
+        with mock.patch.object(azure_devops, "on_path", return_value=None):
             for command in ("run", "run-one"):
                 with self.subTest(command):
                     self.setUp()

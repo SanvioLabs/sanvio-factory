@@ -566,7 +566,10 @@ def link_in(folder):
         raise err
 
     def is_junction(path):  # Windows' other link: islink says no to it, and os.path.isjunction needs Python 3.12
-        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+        try:
+            tag = getattr(os.lstat(path), "st_reparse_tag", None)
+        except FileNotFoundError:
+            return False  # gone since the folder was listed, as a sync tool's temporary file goes
         return tag is not None and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)
 
     for base, folders, files in os.walk(str(folder), onerror=stop) if folder.is_dir() else ():
@@ -958,16 +961,19 @@ def on_path(name):
 @contextmanager
 def term_as_exit():
     """While the agent runs, a SIGTERM (launchd, or a shutdown) or a SIGHUP (a closed terminal) ends `due` the way
-    Ctrl-C does, so the agent, in a process group of its own, is ended first. A second one doesn't cut that short."""
+    Ctrl-C does, so the agent, in a process group of its own, is ended first. A second signal, or a second Ctrl-C,
+    doesn't cut that short."""
     before = {}
 
     def stop(signum, frame):
         for each in before:
             signal.signal(each, signal.SIG_IGN)
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt()
         raise SystemExit(128 + signum)
 
     try:
-        for each in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        for each in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
             if each is not None and signal.getsignal(each) != signal.SIG_IGN:  # nohup asks for it to be ignored
                 before[each] = signal.signal(each, stop)
     except ValueError:  # not the main thread: leave signals as they are
