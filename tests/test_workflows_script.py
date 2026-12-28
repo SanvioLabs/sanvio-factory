@@ -962,6 +962,7 @@ class DueTriggers(unittest.TestCase):
         code, out, err = self.due("07:05")
         self.assertEqual((code, len(out), err), (0, 1, []))
         self.assertIn("FAILED, the agent exited 0 but recorded no run", out[0])
+        self.assertIn('asks for: claude "/run-workflow ', out[0])  # a session, so a person can answer what it asks
         self.assertIn('"/run-workflow terms --as schedule"', out[0])  # with no --run, since this one is closed
         self.assertEqual((self.outcomes(), self.open_runs()), (["done", "failed"], []))
         self.assertEqual(self.due("07:10"), (0, [], []))
@@ -1616,7 +1617,7 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual((code, len(out), err), (0, 2, []), out)
         self.assertIn(run, out[0])
         self.assertIn('Its files: "a.pdf", "b.pdf". ', out[0])
-        self.assertTrue(out[0].endswith('claude -p "/run-workflow terms --as schedule"'), out)
+        self.assertTrue(out[0].endswith('hand: claude "/run-workflow terms --as schedule"'), out)
         self.assertTrue(out[1].startswith("started terms: "), out)
         self.assertEqual([entry[0] for entry in self.saved()["taken"]], ["a.pdf", "b.pdf", "late.pdf"])
         self.assertEqual(self.due("07:35"), (0, [], []))

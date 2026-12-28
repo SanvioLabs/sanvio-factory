@@ -556,7 +556,11 @@ ended. A run with no record of its id in `local-data/workflow-runs/` is
 reported as `FAILED`, even when the agent exited 0, which is what an agent
 refused a tool does. If the agent left the run open, `due` closes it as
 `failed`, so the workflow's next run isn't held up. When a run takes more than 30 minutes, `due` stops its agent and
-what the agent started, apart from a program that detached itself. A failed run isn't tried
+what the agent started, apart from a program that detached itself. When the agent
+recorded nothing, the line gives a command to run by hand. That opens a session,
+so the agent asks you for each tool it isn't allowed. Add a rule for any that's
+on the first list above. It asks for the second list's too, which a run `due`
+starts doesn't need. A failed run isn't tried
 again, and its line names the inbox files it had. It's printed once, so keep the output: the plist above writes
 it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
 end of the line does the same.
