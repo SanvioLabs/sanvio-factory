@@ -760,6 +760,23 @@ def on_windows():
     return os.name == "nt"
 
 
+# Windows looks for a program in the current folder before PATH, unless this is set. Its value says who set it. The
+# same as scripts/hooks.py's (tests/test_loop_windows.py holds the two equal), which copies of this file can lack.
+PATH_ONLY, PATH_ONLY_OURS = "NoDefaultCurrentDirectoryInExePath", "sanvio-factory"
+if on_windows():
+    os.environ.setdefault(PATH_ONLY, PATH_ONLY_OURS)
+
+
+def shell_env(env=None):
+    """The environment for a shell command from loop.json, such as test_command: a script in its folder still runs by
+    its bare name."""
+    env = dict(os.environ if env is None else env)
+    if env.get(PATH_ONLY.upper(), env.get(PATH_ONLY)) == PATH_ONLY_OURS:  # os.environ has it in capitals on Windows
+        env.pop(PATH_ONLY.upper(), None)
+        env.pop(PATH_ONLY, None)
+    return env
+
+
 def git_exec_path():
     """What git --exec-path prints, or "" where git can't be run. Its own function, so a test can answer it."""
     try:
@@ -8101,7 +8118,7 @@ class Loop:
         with self.launch(self.cfg["app_command"], tree, env_for_tests(os.environ)) as (cmd, shell, env):
             # shell=True only where launch() runs no sandbox, as for test_command: app_command is the factory's own
             # configured command, a machine key a project can't set, meant to run as shell text.
-            proc = subprocess.Popen(cmd, cwd=str(tree), env=env, shell=shell,  # nosec B602
+            proc = subprocess.Popen(cmd, cwd=str(tree), env=shell_env(env) if shell else env, shell=shell,  # nosec B602
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
             self.apps.add(proc)
@@ -9209,7 +9226,8 @@ class Loop:
             # request's diff or commit message needn't be UTF-8.
             # shell=True only for the loop's own configured commands (test_command, setup, generate), which are
             # meant to run as shell text.
-            given = dict(cwd=str(cwd or self.root), input=stdin, env=env, capture_output=True, text=True,
+            given = dict(cwd=str(cwd or self.root), input=stdin, env=shell_env(env) if shell else env,
+                         capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=timeout, pass_fds=fds)
             if on_windows():  # a timeout there has to end what the command started too (#1052)
                 done = run_ending_tree(cmd, shell=shell, **given)

@@ -23,7 +23,8 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import loop  # noqa: E402 (needs scripts/ on the path first)
+import hooks  # noqa: E402 (needs scripts/ on the path first)
+import loop  # noqa: E402
 
 STILL_ACTIVE, ACCESS_DENIED, INVALID_PARAMETER = 259, 5, 87
 
@@ -866,3 +867,34 @@ class LogLine(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertEqual(lines[0].split()[1:3], ["#12", "WARN"])
         self.assertTrue(lines[0].endswith("gh said: HTTP 502  retry later "), lines)
+
+
+class ProgramsComeFromPath(Folder):
+    """Windows looks for a program in the current folder first. The loop's don't come from there."""
+
+    def test_the_loop_and_the_hook_runner_agree_on_the_setting(self):
+        self.assertEqual((loop.PATH_ONLY, loop.PATH_ONLY_OURS), (hooks.PATH_ONLY, hooks.OURS))
+        for name in (hooks.PATH_ONLY, hooks.PATH_ONLY.upper()):
+            for value in (hooks.OURS, "1"):
+                given = {"PATH": "p", name: value}
+                self.assertEqual(loop.shell_env(given), hooks.shell_env(given))
+
+    def test_an_agent_keeps_the_setting_and_a_shell_command_loses_it(self):
+        given = {"PATH": "p", hooks.PATH_ONLY: hooks.OURS}
+        self.assertEqual(loop.env_for_agents(given)[hooks.PATH_ONLY], hooks.OURS)
+        with mock.patch.object(loop.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as run, \
+                mock.patch.object(loop, "on_windows", return_value=False):
+            self.loop().sh("tests", shell=True, env=dict(given))
+            self.loop().sh(["agent"], env=dict(given))
+        self.assertEqual([call.kwargs["env"] for call in run.call_args_list], [{"PATH": "p"}, given])
+
+    @unittest.skipUnless(sys.platform == "win32", "needs a real Windows")
+    def test_a_program_in_the_worktree_is_never_the_one_that_runs(self):
+        for folder in ("path", "work"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "zzagent.cmd").write_text("@echo {}\n".format(folder), encoding="utf-8")
+        (self.root / "work" / "only-here.cmd").write_text("@echo only-here\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "path") + os.pathsep + os.environ["PATH"]}):
+            agent = self.loop().sh(["zzagent.cmd"], cwd=self.root / "work")
+            tests = self.loop().sh("only-here", cwd=self.root / "work", shell=True)
+        self.assertEqual([(code, out.strip()) for code, out in (agent, tests)], [(0, "path"), (0, "only-here")])
