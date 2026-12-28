@@ -277,7 +277,8 @@ again once the line's problem is fixed.
 Then each receiver gets its own copy in its `inputs`, named
 `from-<workflow>-<run>-<file>`, and both workflows' run records get a
 `handoff` line: the two names, the run, the copy's path and its SHA-256,
-never its content. One tab-separated line per receiver says what starts
+never its content. A gate that takes a hand-off as approved should look for that
+line and compare the SHA-256, as supplier-setup's does. One tab-separated line per receiver says what starts
 next, as its `runs` allows:
 
 | Receiver's `runs` | What happens |
@@ -449,6 +450,12 @@ and leaves the rest alone.
   being saved isn't drafted half written.
 - **At most 24 inbox runs a day** start for each workflow, since each one costs
   money. After that `due` says `waiting`, and new files wait their turn.
+- **A hand-off has to be a real one.** When a workflow in the same folder names
+  this one in its `next`, a file named `from-<that workflow>-...` counts only if a
+  hand-off on record made it, as it is now. The name alone proves nothing: anyone
+  who can write to the inbox picks it. `due` leaves any other out, says so and
+  exits 1. If you've checked the file yourself, save it under another name and run
+  the workflow on it by hand.
 - **No links.** While `inputs` holds a link to another file or folder, `due`
   starts nothing for that workflow and says so, since a link could lead the agent
   to a file nobody meant it to read. `inputs` itself may be a link you made.

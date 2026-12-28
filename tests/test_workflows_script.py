@@ -1164,6 +1164,77 @@ class DueTriggers(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(mark.read_text()), 0)
 
+    def test_a_file_named_as_a_hand_off_counts_only_when_one_on_record_made_it(self):
+        import workflow_runs
+        self.add("terms", next=["setup"])
+        self.add("setup", {"inbox": "*.md"})
+        self.fake("sys.path.insert(0, {!r})\nimport workflows\n"
+                  "note = [f[0] for f in sorted(workflows.read_state(Path({!r}))[0]['firing']['files'])]".format(
+                      str(ROOT / "scripts"), str(self.state / "setup.json")))
+        run = "terms-20261219T120000000000"
+        source = self.root / "review.md"
+        source.write_text("Approved.\n", encoding="utf-8")
+        inbox = self.dir / "setup" / "inbox"
+        real = inbox / "from-terms-{}-review.md".format(run)
+        with contextlib.redirect_stdout(io.StringIO()):
+            workflow_runs.hand_off(str(self.records), "terms", run, source, [("setup", {"runs": ["schedule"]}, real)])
+        os.utime(str(real), (1000, 1000))
+        self.drop("setup", "from-terms-forged.md")
+        self.drop("setup", "from-elsewhere.md")
+        code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (1, 1, 1), out + err)
+        self.assertIn('skipped a file in setup: inbox *.md: "from-terms-forged.md" is named as a hand-off', err[0])
+        self.assertEqual(self.started()[-1]["note"], ["from-elsewhere.md", real.name])
+        code, out, err = self.due("07:05")  # said until it's taken out, and never run
+        self.assertEqual((code, out, len(err)), (1, [], 1))
+        (inbox / "from-terms-forged.md").unlink()
+        self.assertEqual(self.due("07:10"), (0, [], []))
+        real.write_text("Approved, and changed since.\n", encoding="utf-8")
+        os.utime(str(real), (1000, 1000))
+        self.assertIn(real.name, self.due("07:15")[2][0])
+        self.assertEqual(len(self.started()), 1)
+
+    def test_a_named_hand_off_is_refused_whatever_state_its_sender_is_in(self):
+        self.add("setup", {"inbox": "*.md"})
+        self.drop("setup", "From-terms-x.md")
+        sender = self.dir / "terms" / "workflow.json"
+        sender.parent.mkdir()
+        for text in ("not JSON", '{"next": "setup"}', '{"next": ["setup"]}'):
+            with self.subTest(sender=text):
+                sender.write_text(text, encoding="utf-8")
+                self.assertIn('"From-terms-x.md" is named as a hand-off', " ".join(self.due("07:00")[2]))
+        shutil.rmtree(str(sender.parent))
+        self.records.mkdir(parents=True, exist_ok=True)
+        with open(self.records / "setup.jsonl", "a", encoding="utf-8") as out:
+            out.write(json.dumps({"kind": "handoff", "from": "terms", "to": "setup", "path": "from-terms-1.md",
+                                  "sha256": "0"}) + "\n")
+        self.assertIn('"From-terms-x.md" is named as a hand-off', self.due("07:00")[2][0])
+        self.assertEqual(self.started(), [])
+
+    def test_a_huge_or_unreadable_named_hand_off_stops_nothing_else(self):
+        self.add("terms", next=["setup"])
+        self.add("setup", {"inbox": "*.md"})
+        self.add("zebra", {"inbox": "*.md"})
+        self.records.mkdir(parents=True, exist_ok=True)
+        for name in ("from-terms-huge.md", "from-terms-shut.md"):
+            path = self.drop("setup", name)
+            with open(self.records / "setup.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps({"kind": "handoff", "from": "terms", "to": "setup", "path": name, "sha256":
+                                      hashlib.sha256(path.read_bytes()).hexdigest()}) + "\n")
+        self.drop("setup", "plain.md")
+        self.drop("zebra", "z.md")
+        real = open
+
+        def shut(path, *args, **more):
+            if str(path).endswith("from-terms-shut.md"):
+                raise PermissionError("not for you")
+            return real(path, *args, **more)
+        with mock.patch.object(workflows, "HANDOFF_BYTES", 3), mock.patch("builtins.open", shut):
+            code, out, err = self.due("07:00")
+        self.assertEqual((code, len(out), len(err)), (1, 2, 1), out + err)
+        self.assertIn("(and 1 more) is named as a hand-off", err[0])
+        self.assertEqual(self.names(), ["setup", "zebra"])
+
     def test_due_starts_nothing_while_the_inputs_hold_a_link(self):
         secret = self.root / "secret.pdf"
         secret.write_text("Not for the agent.\n", encoding="utf-8")

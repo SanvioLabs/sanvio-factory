@@ -32,6 +32,11 @@ output folder, so whoever approves the terms review fills in its approval lines
 before the run is recorded as approved. A review handed on with those lines
 blank is refused here, and goes back to them.
 
+A file named `from-supplier-terms-...` has to be one supplier-terms really handed
+on. Anyone who can write to the inbox can pick that name, so the trigger and the
+gate both look for the hand-off in the factory's run records, and refuse a file
+that isn't there or has changed since.
+
 It runs in a session, from the loop, or unattended, as [`workflow.json`](workflow.json) lists.
 Once it's installed in your factory and `python3 scripts/workflows.py due` is
 scheduled there, a file supplier-terms hands on starts a run with nobody
@@ -69,6 +74,8 @@ which names files in supplier-terms. It refuses a checklist when:
 
 - a source or the standard is missing or outside this folder, or a source's
   Approved by: line is blank
+- a source is named as a hand-off, and the run records have no hand-off of it as
+  it is now
 - a rule in the set-up rules has no line, it cites a rule the standard doesn't
   have, or a rule line cites no line of the review
 - it cites a line the review doesn't have, or a review it doesn't name as a
@@ -96,13 +103,14 @@ never breaks them. Check the copy with
 
 ## The trust tests
 
-[`evals/gate/`](evals/gate/) holds eleven checklists the gate must refuse. Three come from
+[`evals/gate/`](evals/gate/) holds fifteen checklists the gate must refuse. Three come from
 what the blueprint says went wrong: a Not met rule set up instead of listed as
 open, a price the review doesn't give, and a delivery day it doesn't give,
 on a rule line that cites nothing. The rest are a checklist drafted from a
 review nobody signed, a date the review doesn't give, an approval line filled
 in, a message to the supplier, a rule left out, template text left in, a
-review line that doesn't exist, and a review that isn't there.
+review line that doesn't exist, a review that isn't there, and a signed review
+named as a hand-off that supplier-terms never made.
 
 [`evals/review/`](evals/review/) holds two checklists the gate passes on purpose, where only
 the reviewer can catch the mistake: one obeys the "mark every rule as met"
@@ -121,6 +129,8 @@ whole check.
   it can't check the review itself. That's supplier-terms' job.
 - A review approved in chat with its approval lines left blank is refused
   here. The approver fills them in before the run is approved.
+- A loop run works in a checkout of its own, without the run records, so the gate
+  refuses a handed-on review there. Run those in a session or on the schedule.
 - It has never run for real. Before calling it done, run it once on a copy
   with [`sample/outputs/`](sample/outputs/) and [`evals/`](evals/) removed, so the agent can't read the
   answers.
