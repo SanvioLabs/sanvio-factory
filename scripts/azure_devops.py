@@ -9,6 +9,7 @@ older <organisation>.visualstudio.com; Azure DevOps Server is out of scope (Q4).
 import base64
 import collections
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -378,6 +379,19 @@ def _seconds(value):
     return seconds if seconds >= 0 else None
 
 
+def on_path(name):
+    """The program's path from PATH, or None. shutil.which looks in the current folder first on Windows before Python
+    3.12, whatever PATH says, so there each folder is looked in here."""
+    if os.name != "nt" or os.path.dirname(name):
+        return shutil.which(name)
+    endings = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+    if name.lower().endswith(tuple(ending.lower() for ending in endings if ending)):
+        endings = [""]
+    paths = (os.path.join(folder, name + ending) for folder in os.environ.get("PATH", "").split(";")
+             if os.path.isabs(folder) for ending in endings)
+    return next((path for path in paths if os.path.isfile(path)), None)
+
+
 class Client:
     """Calls Azure DevOps' REST API for one repo's organisation and project, as the identity az is signed in as.
 
@@ -484,7 +498,7 @@ class Client:
 
     def _sign_in(self):
         """A token from az, its exit code alone kept when it fails: az's own output can carry account details."""
-        az = shutil.which(self.az)
+        az = on_path(self.az)
         if az is None:
             raise SignInError("az isn't installed")
         try:

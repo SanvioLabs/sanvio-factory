@@ -520,7 +520,7 @@ def azure_devops_servers(root):
     return found
 
 
-def check_azure_devops(root, which=shutil.which):
+def check_azure_devops(root, which=azure_devops.on_path):
     """An Azure DevOps server is set up as SPEC-011 plans: named so the guard holds it to its lookups, at an
     exact version, signed in through az, and loading only the domains those lookups need. Then, for the server
     the guard reads, its organisation has a cleared company/DATA.md row and az is signed in. It never prints
@@ -631,7 +631,7 @@ def az_profile(environ=None):
     return "the az profile in " + shown
 
 
-def check_azure_devops_loop(root, which=shutil.which, projects_seen=projects_seen, environ=None):
+def check_azure_devops_loop(root, which=azure_devops.on_path, projects_seen=projects_seen, environ=None):
     """For each project under projects/ whose origin is on Azure Repos (SPEC-011 T021): what the loop would refuse
     at start, from loop.py's own azure_problems(), az signed in, and git reaching origin, each by its exit code
     alone. Then the projects the sign-in sees that company/DATA.md doesn't clear, as a count and never by name,
