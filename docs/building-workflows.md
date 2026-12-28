@@ -546,9 +546,17 @@ reported as `FAILED`, even when the agent exited 0, which is what an agent
 refused a tool does. If the agent left the run open, `due` closes it as
 `failed`, so the workflow's next run isn't held up. When a run takes more than 30 minutes, `due` stops its agent and
 what the agent started, apart from a program that detached itself. A failed run isn't tried
-again, and its line is printed once, so keep the output: the plist above writes
+again, and its line names the inbox files it had. It's printed once, so keep the output: the plist above writes
 it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
 end of the line does the same.
+
+**When the agent can't start.** If `due` can't find the agent, or the system won't
+run it, it prints `couldn't start <name>: ...` and exits 1. No file or scheduled
+time is used up: each later `due` tries again until the agent starts.
+
+**When this computer's clock was wrong.** A schedule that last fired more than two
+hours from now did so under a clock set ahead. `due` says it's counting from now,
+and the schedule fires at its next time.
 
 **When a run waits or is refused.** While the workflow has a run open, such as a
 chat run, `due` prints `waiting <name>: <reason>` and records nothing. The next

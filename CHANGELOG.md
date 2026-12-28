@@ -70,6 +70,20 @@ Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.
 
 **Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
 
+## 2026-12-28: A scheduled workflow whose agent can't start keeps its files
+
+- **No file is lost while the agent is broken.** When the agent can't start, or the
+  core has no [`scripts/gateway.py`](scripts/gateway.py), `workflows.py due` says so, exits 1 and tries
+  again next time. It used to count the new files as done.
+- **A `FAILED` line names the files that run had,** so you can see which to run by hand.
+- **A clock that was set ahead no longer silences a schedule.** `due` says so and
+  counts from now.
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md)
+
+**Do:** nothing, unless something of yours expects `due` to exit 0 when the core
+has no [`scripts/gateway.py`](scripts/gateway.py).
+
 ## 2026-12-28: Two small fixes to stopping and checking scheduled runs
 
 - **Pressing Ctrl-C twice no longer cuts the clean-up short.** The first one stops

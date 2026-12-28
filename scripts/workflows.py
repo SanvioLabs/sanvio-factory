@@ -131,6 +131,7 @@ RUN_TIMEOUT = 1800  # seconds a run `due` starts may take, as long as the drafti
 RUN_MARK = "SANVIO_WORKFLOW_RUN"  # set by `due` for the agent it starts, to its run's id: nobody is watching that run
 INBOX_RUNS = 24  # inbox runs `due` starts for one workflow in any 24 hours, so dropped files can't spend without limit
 STILL = 60  # seconds an inbox file must have been left alone, so one still being saved isn't drafted half written
+CLOCK_BACK = timedelta(hours=2)  # a last firing further ahead than this is a wrong clock's: autumn's hour is one
 WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("chat", "loop", "schedule")
 STEPS = ("draft", "gate", "review", "approve")  # a run's steps, which the gateway runs hooks around
@@ -695,6 +696,13 @@ def say(text, out=None):
     print(line, file=out, flush=True)
 
 
+def files_named(firing):
+    """" Its files: ..." for a line about a firing that had some, else nothing. Quoted, since whoever put a file in the
+    inbox chose its name, and the line names a command to run."""
+    return " Its files: {}.".format(", ".join(json.dumps(entry[0]) for entry in sorted(firing["files"]))
+                                    ) if firing["files"] else ""
+
+
 def due(where, state_folder, agent, clock, timeout=RUN_TIMEOUT, dry_run=False):
     """Start one run for each due trigger of each workflow in where, one at a time, and return the exit code.
     agent is the command that takes -p and a prompt, and clock() gives the local time, with no time zone. One
@@ -779,6 +787,10 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                         "wait until {}".format(name, label, INBOX_RUNS, (
                             min(state["inbox_runs"]) + timedelta(days=1)).isoformat(" ", "minutes")))
                     continue
+            elif label in state["fired"] and state["fired"][label] - now > CLOCK_BACK:
+                say("counting {}: {} from now: it last fired at {}, which is still to come, so this computer's clock "
+                    "was ahead then".format(name, label, state["fired"][label].isoformat(" ", "minutes")))
+                del state["fired"][label]  # a first sighting again
             elif label in state["fired"] and latest_time(value, now) <= state["fired"][label]:
                 continue
             if kind == "inbox" or label in state["fired"]:  # else a schedule's first sighting, only recorded
@@ -797,6 +809,10 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                         say(line)  # before the save that uses the firing up, so a stop between them can't hide it
                     if not used:
                         if state["firing"]:
+                            if state["firing"]["run"]:  # opened, but its agent couldn't start: not a run that counts
+                                state["spent"].setdefault(label, []).append(request)
+                                if kind == "inbox":
+                                    state["inbox_runs"].pop()
                             save()
                         continue
             use_up(state, label, now, files)
@@ -857,12 +873,10 @@ def settle(name, manifest, state, save, records, now, dry_run):
             return False, False
         line = None
         if run:
-            # Quoted, since whoever put a file in the inbox chose its name, and this line names a command to run.
-            files = ", ".join(json.dumps(entry[0]) for entry in sorted(firing["files"]))
             line = ("unfinished {}: {}: `due` was stopped once run {} was ready for its agent, and the run was never "
                     "recorded, so it is not tried again.{} Look in the workflow's output for a draft, then run it by "
                     "hand: claude -p \"/run-workflow {} --as schedule\"".format(
-                        name, label, run, " Its files: {}.".format(files) if files else "", name))
+                        name, label, run, files_named(firing), name))
     if run:
         would = "would {}mark the firing used and print: ".format("close its run, " if left else "")
         say((would if dry_run else "") + line)  # before the save that uses the firing up, as in due_for
@@ -896,8 +910,8 @@ def close_run(run):
 def fire(folder, manifest, firing, save, agent, clock, timeout, records):
     """Open one firing's run through the gateway, run the agent on it, and close it if the agent left it open.
     Returns (the line for stdout or None, whether the firing is used up, whether nothing went wrong). It isn't
-    used up when no run was opened and none was refused, or when another run of the workflow is open, so the next
-    `due` tries it again. save(firing) records the firing in progress, before the run is opened and again just
+    used up when the agent never started, or when another run of the workflow is open, so the next `due` tries it
+    again. save(firing) records the firing in progress, before the run is opened and again just
     before the agent starts, for settle to read after a stop. An OSError from either is raised with no agent
     started. After that no gateway error is raised from here, so the caller always gets to record the firing."""
     name, label = folder.name, firing["trigger"]
@@ -913,7 +927,8 @@ def fire(folder, manifest, firing, save, agent, clock, timeout, records):
         return None, False, False
     missing = no_gateway()
     if missing:
-        return "refused {}: {}".format(name, missing), True, True
+        say("couldn't start {}: {}: {}".format(name, label, missing), sys.stderr)
+        return None, False, False
     import gateway  # here, as in through_gateway
     save(firing)
     try:
@@ -930,19 +945,20 @@ def fire(folder, manifest, firing, save, agent, clock, timeout, records):
     except OSError:
         close_run(run)  # no agent starts, and the state still says so, so the next `due` fires this again
         raise
-    line, worked = None, True
+    line, used, worked = None, True, True
     try:
         with gateway.during(run):  # its during: hooks, beside the agent
-            line = "started {}: {}: {}".format(name, label, run_agent(
-                [os.path.abspath(program)] + agent[1:], name, run, timeout, records))
-    except OSError as err:
+            ended = run_agent([os.path.abspath(program)] + agent[1:], name, run, timeout, records)
+        line = "started {}: {}: {}{}".format(
+            name, label, ended, "." + files_named(firing) if ended.startswith("FAILED") and firing["files"] else "")
+    except NotStarted as err:
         cant_start(err)
-        worked = False
+        used, worked = False, False
     except Exception as err:  # from the hooks beside the agent
         say(gateway_error("during", run, err), sys.stderr)
         worked = False
     closed = close_run(run)  # or it would hold the workflow until its timeout
-    return line, True, worked and closed
+    return line, used, worked and closed
 
 
 def on_path(name):
@@ -985,16 +1001,24 @@ def term_as_exit():
             signal.signal(each, handler)
 
 
+class NotStarted(Exception):
+    """The system couldn't start the agent, so it did nothing."""
+
+
 def run_agent(agent, name, run, timeout, records):
     """Run the workflow as run-workflow does on a schedule, on the run `due` opened, and return how it ended: a run
-    whose id isn't in its records failed, whatever the agent's exit code. OSError when the agent can't be
+    whose id isn't in its records failed, whatever the agent's exit code. NotStarted when the agent can't be
     started. What it prints is discarded: it could put an input's text in cron's log. RUN_MARK tells the scripts it
     calls that nobody is watching. Stopping it stops everything it started."""
     import hooks  # here, as gateway is: only a factory with both gets this far
     with term_as_exit():
-        done = subprocess.Popen(agent + ["-p", "/run-workflow {} --as schedule --run {}".format(name, run)],
-                                cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=dict(os.environ, **{RUN_MARK: run}), **hooks.own_group())
+        try:
+            done = subprocess.Popen(
+                agent + ["-p", "/run-workflow {} --as schedule --run {}".format(name, run)], cwd=str(ROOT),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=dict(os.environ, **{RUN_MARK: run}), **hooks.own_group())
+        except OSError as err:
+            raise NotStarted(err)
         try:
             if hasattr(hooks, "finish"):  # on Windows it lets a Ctrl-C through, and an older core lacks it
                 hooks.finish(done, timeout=timeout)

@@ -1223,7 +1223,7 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(self.due("07:35")[0], 0)
         self.assertEqual(self.names(), ["a-terms", "b-terms"])
 
-    def test_due_closes_the_run_and_records_the_firing_when_a_found_agent_cant_start(self):
+    def test_due_closes_the_run_and_keeps_the_firing_when_a_found_agent_cant_start(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
         with mock.patch.object(workflows.subprocess, "Popen", side_effect=PermissionError("not for this machine")):
@@ -1232,8 +1232,37 @@ class DueTriggers(unittest.TestCase):
         self.assertIn("couldn't start terms: inbox *.pdf: not for this machine", err[0])
         self.assertIn("SANVIO_WORKFLOW_AGENT", err[0])
         self.assertEqual((self.outcomes(), self.open_runs()), (["failed"], []))
-        self.assertEqual(self.due("07:05"), (0, [], []))
-        self.assertEqual(self.started(), [])
+        self.assertNotIn("inbox_runs", self.saved())  # no agent ran, so it isn't one of the day's 24
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.assertEqual(len(self.started()), 1)
+        self.assertEqual(self.due("07:10"), (0, [], []))
+
+    def test_a_schedule_whose_agent_couldnt_start_runs_once_it_can(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("06:00")
+        for _ in range(2):
+            with mock.patch.object(workflows.subprocess, "Popen", side_effect=PermissionError("not for this machine")):
+                self.assertEqual(self.due("07:00")[0], 1)
+        self.assertEqual(len(self.due("07:05")[1]), 1)
+        self.assertEqual((len(self.started()), self.due("07:10")), (1, (0, [], [])))
+
+    def test_a_schedule_that_fired_under_a_clock_set_ahead_counts_from_now(self):
+        self.add("terms", {"schedule": "daily 07:00"})
+        self.due("2027-01-20T06:00")
+        code, out, err = self.due("2026-12-21T06:00")
+        self.assertEqual((code, len(out), err), (0, 1, []))
+        self.assertIn("counting terms: schedule daily 07:00 from now: it last fired at 2027-01-20 06:00", out[0])
+        self.assertEqual((self.due("2026-12-21T06:05"), self.started()), ((0, [], []), []))
+        self.assertEqual(len(self.due("2026-12-21T07:00")[1]), 1)
+        self.assertEqual(self.due("2026-12-21T05:30"), (0, [], []))  # within two hours is autumn's repeated one
+
+    def test_a_failed_run_names_the_files_it_had(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "good.pdf")
+        self.drop("terms", "bad.pdf")
+        self.fake("sys.exit(3)")
+        out = self.due("07:00")[1]
+        self.assertTrue(out[0].endswith('is not tried again. Its files: "bad.pdf", "good.pdf".'), out)
 
     def test_due_takes_a_relative_agent_from_the_factory_root(self):
         self.add("terms", {"inbox": "*.pdf"})
@@ -2292,7 +2321,7 @@ class WithoutTheGateway(CopiedScripts):
                              "its release of 2026-12-21 or later")
         self.assertFalse(self.calls.exists())
 
-    def test_due_refuses_each_firing_once_and_starts_no_agent(self):
+    def test_due_keeps_each_firing_and_starts_no_agent(self):
         self.add("terms", {"inbox": "*.pdf"})
         self.drop("terms", "a.pdf")
         started = self.root / "started"
@@ -2302,12 +2331,11 @@ class WithoutTheGateway(CopiedScripts):
                          "#!/bin/sh\n: > '{}'\n".format(started), encoding="utf-8")
         agent.chmod(0o755)
         due = ("due", "--dir", str(self.dir))
-        done = self.script(*due, SANVIO_WORKFLOW_AGENT=str(agent))
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (
-            0, "refused terms: the factory's core needs the skeleton's scripts/gateway.py "
-               "(its release of 2026-12-21 or later)\n", ""))
-        done = self.script(*due, SANVIO_WORKFLOW_AGENT=str(agent))
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        for _ in range(2):  # the file waits until the core has it
+            done = self.script(*due, SANVIO_WORKFLOW_AGENT=str(agent))
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (
+                1, "", "couldn't start terms: inbox *.pdf: the factory's core needs the skeleton's scripts/gateway.py "
+                       "(its release of 2026-12-21 or later)\n"))
         self.assertFalse(started.exists() or self.calls.exists())
 
     def test_list_show_chain_and_a_dry_run_of_due_work_without_it(self):
