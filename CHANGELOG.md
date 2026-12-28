@@ -59,6 +59,16 @@ Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.p
 
 **Do:** if you use `triggers`, run `python3 scripts/workflows.py due --dry-run` once and fix what it names. If a cron or launchd entry of your own starts an agent for a workflow, set `SANVIO_UNATTENDED=1` in it.
 
+## 2026-12-28: The last tag comes off an Azure DevOps work item
+
+A work item whose only tag was the ready label kept it after the loop opened its pull request. Azure DevOps answers yes to an empty list of tags and leaves the old ones on. The loop now removes the last tag in the way Azure DevOps acts on.
+
+**Needs:** 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description; 2026-12-11: The loop on Azure Repos checks it can edit a work item, and blocks hidden text
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/fake_azure_devops.py`](tests/fake_azure_devops.py), [`tests/test_loop_azure.py`](tests/test_loop_azure.py)
+
+**Do:** nothing.
+
 ## 2026-12-28: On Windows, the factory takes programs from PATH only
 
 Windows looks for a program in the current folder first. The loop now starts your agent, `git`, `gh` and Python from `PATH`, and never from the folder it's working on. `test_command`, your other commands in `loop.json` and hooks run as before, so a script in the repo still runs by its bare name. [`scripts/hooks.py`](scripts/hooks.py) is Sanvio Factory Skeleton's file, copied exactly.
