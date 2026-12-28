@@ -103,7 +103,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hooks import shell_env  # noqa: E402 (beside this file: on Windows it also keeps programs to PATH)
 import names  # noqa: E402 (beside this file: the state and home folders)
 from context_connector import (  # noqa: E402 (beside this file: the context connector's pure parts, SPEC-008)
     CONTEXT_SERVER, CONTEXT_REFUSED, CONTEXT_WRITES, CONTEXT_RUN_INTO, CONTEXT_RUN_INTO_AT, CONTEXT_TOOL,
@@ -759,6 +758,23 @@ def interrupt(signum, frame):
 def on_windows():
     """Whether this is Windows. Every Windows choice below asks this, so a test can answer it."""
     return os.name == "nt"
+
+
+# Windows looks for a program in the current folder before PATH, unless this is set. Its value says who set it. The
+# same as scripts/hooks.py's (tests/test_loop_windows.py holds the two equal), which copies of this file can lack.
+PATH_ONLY, PATH_ONLY_OURS = "NoDefaultCurrentDirectoryInExePath", "sanvio-factory"
+if on_windows():
+    os.environ.setdefault(PATH_ONLY, PATH_ONLY_OURS)
+
+
+def shell_env(env=None):
+    """The environment for a shell command from loop.json, such as test_command: a script in its folder still runs by
+    its bare name."""
+    env = dict(os.environ if env is None else env)
+    if env.get(PATH_ONLY.upper(), env.get(PATH_ONLY)) == PATH_ONLY_OURS:  # os.environ has it in capitals on Windows
+        env.pop(PATH_ONLY.upper(), None)
+        env.pop(PATH_ONLY, None)
+    return env
 
 
 def git_exec_path():

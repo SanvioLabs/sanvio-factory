@@ -872,6 +872,13 @@ class LogLine(unittest.TestCase):
 class ProgramsComeFromPath(Folder):
     """Windows looks for a program in the current folder first. The loop's don't come from there."""
 
+    def test_the_loop_and_the_hook_runner_agree_on_the_setting(self):
+        self.assertEqual((loop.PATH_ONLY, loop.PATH_ONLY_OURS), (hooks.PATH_ONLY, hooks.OURS))
+        for name in (hooks.PATH_ONLY, hooks.PATH_ONLY.upper()):
+            for value in (hooks.OURS, "1"):
+                given = {"PATH": "p", name: value}
+                self.assertEqual(loop.shell_env(given), hooks.shell_env(given))
+
     def test_an_agent_keeps_the_setting_and_a_shell_command_loses_it(self):
         given = {"PATH": "p", hooks.PATH_ONLY: hooks.OURS}
         self.assertEqual(loop.env_for_agents(given)[hooks.PATH_ONLY], hooks.OURS)
