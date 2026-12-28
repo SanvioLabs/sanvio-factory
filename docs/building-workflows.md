@@ -441,8 +441,10 @@ run takes every new match, and is told which files are new, so it drafts those
 and leaves the rest alone.
 
 - **A file you run by hand still counts as new.** `due` can't tell which files a
-  chat run read. Keep a file you'll run by hand out of the inbox until you've
-  finished, or give it a name the glob doesn't match.
+  chat run read. Give a file you'll run by hand a name the glob doesn't match.
+- **With a `schedule` as well,** each starts its own run. The scheduled run works
+  from every file in the inbox, new or not, so declare both only when that's what
+  you want.
 - **A file has to sit still for a minute** before it counts, so one that's still
   being saved isn't drafted half written.
 - **At most 24 inbox runs a day** start for each workflow, since each one costs
@@ -543,7 +545,7 @@ ended. A run with no record of its id in `local-data/workflow-runs/` is
 reported as `FAILED`, even when the agent exited 0, which is what an agent
 refused a tool does. If the agent left the run open, `due` closes it as
 `failed`, so the workflow's next run isn't held up. When a run takes more than 30 minutes, `due` stops its agent and
-everything the agent started. A failed run isn't tried
+what the agent started, apart from a program that detached itself. A failed run isn't tried
 again, and its line is printed once, so keep the output: the plist above writes
 it to a log, and in a crontab `>> /path/to/logs/workflows-due.log 2>&1` at the
 end of the line does the same.

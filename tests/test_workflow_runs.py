@@ -323,9 +323,9 @@ class RunIds(Runs):
                 with self.subTest(env=env, args=args):
                     self.refused(self.run_it(*args, env=env), "can't record a person's answer")
         self.assertFalse(self.records.exists())
-        # What the loop's agent and a cron job's record still goes in.
-        done = self.record(mode="loop", approved="waiting", env={"SANVIO_UNATTENDED": "1"})
-        self.assertEqual(done.returncode, 0, done.stderr)
+        # A folder of its own choosing would have its old lines dropped, as any record does.
+        self.refused(self.record(mode="loop", approved="waiting", env={"SANVIO_UNATTENDED": "1"}),
+                     "takes no --dir or --records")
 
     def test_the_agent_due_starts_records_its_own_run_and_nothing_else(self):
         shutil.rmtree(str(self.tmp / "scripts"))  # the three setUp copied: this needs them all
@@ -349,8 +349,8 @@ class RunIds(Runs):
                            (own + ["--run", run, "--output", "a.md"], "no --output, --changed or --pr"),
                            (own + ["--run", run, "--changed"], "no --output, --changed or --pr"),
                            (own + ["--run", run, "--pr", "https://github.com/a/b/pull/1"], "no --output, --changed or --pr"),
-                           (own + ["--run", run, "--records", str(self.calls)], "no --dir or --records"),
-                           (own + ["--run", run, "--dir", str(self.workflows)[:-1]], "no --dir or --records"),
+                           (own + ["--run", run, "--records", str(self.calls)], "takes no --dir or --records"),
+                           (own + ["--run", run, "--dir", str(self.workflows)[:-1]], "takes no --dir or --records"),
                            (["prune"], "only record itself, not prune"),
                            (["settle", "supplier-terms"], "only record itself, not settle"),
                            (["hold", "supplier-terms", "tag", "--worktree", "w"], "only record itself, not hold")):
@@ -358,6 +358,10 @@ class RunIds(Runs):
                 self.refused(go(*args), says)
         self.assertFalse(kept.exists())
         self.assertEqual((self.calls / "supplier-terms.jsonl").read_bytes(), log)
+        env.update(SANVIO_WORKFLOW_RUN="", SANVIO_UNATTENDED="1")  # as the loop's agent has it, or a cron job's
+        self.assertEqual(go(*(own[:3] + ["loop"] + own[4:])).returncode, 0)
+        env.update(SANVIO_WORKFLOW_RUN=run)
+        kept.unlink()
         done = go(*(own + ["--run", run]))
         self.assertEqual((done.returncode, done.stdout), (0, "Recorded {}.\n".format(run)), done.stderr)
         self.assertEqual(json.loads(kept.read_text(encoding="utf-8"))["approved"], "waiting")

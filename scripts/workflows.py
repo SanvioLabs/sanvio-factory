@@ -118,6 +118,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -430,7 +431,12 @@ def show(where, name, mode):
     new = files_of_run(name, os.environ.get(RUN_MARK))
     if new:
         manifest["new_inputs"] = [manifest["inputs"].rstrip("/") + "/" + file for file in new]
-    print(json.dumps(manifest, indent=2, ensure_ascii=False))
+    text = json.dumps(manifest, indent=2, ensure_ascii=False)
+    try:
+        text.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:  # such as a file's name on a Windows console: JSON's own escapes say the same
+        text = json.dumps(manifest, indent=2)
+    print(text)
     return 0
 
 
@@ -559,7 +565,10 @@ def link_in(folder):
     def stop(err):
         raise err
 
-    is_junction = getattr(os.path, "isjunction", lambda path: False)  # Windows' other link, which Python 3.12 can tell
+    def is_junction(path):  # Windows' other link: islink says no to it, and os.path.isjunction needs Python 3.12
+        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+        return tag is not None and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)
+
     for base, folders, files in os.walk(str(folder), onerror=stop) if folder.is_dir() else ():
         for name in sorted(folders + files):
             path = os.path.join(base, name)
@@ -578,9 +587,10 @@ def new_files(inputs, glob, taken, now):
             continue
         try:
             if path.is_file():
-                stat = path.stat()
-                if not 0 <= now.timestamp() - stat.st_mtime < STILL:  # one dated in the future isn't held back
-                    found.add((path.name, stat.st_size, stat.st_mtime_ns))
+                info = path.stat()
+                # Either side of now, since a file share's clock can be a little ahead. One dated further on isn't held.
+                if abs(now.timestamp() - info.st_mtime) >= STILL:
+                    found.add((path.name, info.st_size, info.st_mtime_ns))
         except FileNotFoundError:
             pass  # gone since the folder was listed
     return found - taken
@@ -743,23 +753,24 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             if not settled:
                 return ok
         inputs = folder / manifest["inputs"]
-        link = link_in(inputs)
-        if link:
-            # Quoted, since whoever put it there chose its name.
-            say("skipped {}: its inputs hold a link, {}, which could lead the agent to a file nobody meant it to have. "
-                "Take it out, or put the file itself there".format(name, json.dumps(link)), sys.stderr)
-            return False
         for trigger in manifest.get("triggers") or []:
+            # Looked at for each trigger: the one before it may have taken half an hour.
+            link, moment = link_in(inputs), clock()
+            if link:
+                # Quoted, since whoever put it there chose its name.
+                say("skipped {}: its inputs hold a link, {}, which could lead the agent to a file nobody meant it to "
+                    "have. Take it out, or put the file itself there".format(name, json.dumps(link)), sys.stderr)
+                return False
             (kind, value), = trigger.items()
             label = "{} {}".format(kind, value)
             files = set()
             if kind == "inbox":
                 # Listed before the run starts, so a file that lands during it is still new to the next one.
-                files = new_files(inputs, value, state["taken"], now)
+                files = new_files(inputs, value, state["taken"], moment)
                 if not files:
                     continue
                 # A time ahead of now is from a clock since set back, and holds nothing up.
-                state["inbox_runs"] = [at for at in state["inbox_runs"] if now - timedelta(days=1) < at <= now]
+                state["inbox_runs"] = [at for at in state["inbox_runs"] if moment - timedelta(days=1) < at <= moment]
                 if len(state["inbox_runs"]) >= INBOX_RUNS:
                     say("waiting {}: {}: {} inbox runs started in the last day, the most `due` starts. Its new files "
                         "wait until {}".format(name, label, INBOX_RUNS, (
@@ -946,20 +957,26 @@ def on_path(name):
 
 @contextmanager
 def term_as_exit():
-    """While the agent runs, a SIGTERM (launchd, or a shutdown) ends `due` the way Ctrl-C does, so the agent, in a
-    process group of its own, is ended first."""
+    """While the agent runs, a SIGTERM (launchd, or a shutdown) or a SIGHUP (a closed terminal) ends `due` the way
+    Ctrl-C does, so the agent, in a process group of its own, is ended first. A second one doesn't cut that short."""
+    before = {}
+
     def stop(signum, frame):
+        for each in before:
+            signal.signal(each, signal.SIG_IGN)
         raise SystemExit(128 + signum)
 
     try:
-        before = signal.signal(signal.SIGTERM, stop)
+        for each in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if each is not None and signal.getsignal(each) != signal.SIG_IGN:  # nohup asks for it to be ignored
+                before[each] = signal.signal(each, stop)
     except ValueError:  # not the main thread: leave signals as they are
-        yield
-        return
+        pass
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, before)
+        for each, handler in before.items():
+            signal.signal(each, handler)
 
 
 def run_agent(agent, name, run, timeout, records):
@@ -973,7 +990,10 @@ def run_agent(agent, name, run, timeout, records):
                                 cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, env=dict(os.environ, **{RUN_MARK: run}), **hooks.own_group())
         try:
-            done.wait(timeout=timeout)
+            if hasattr(hooks, "finish"):  # on Windows it lets a Ctrl-C through, and an older core lacks it
+                hooks.finish(done, timeout=timeout)
+            else:
+                done.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             hooks.end_group(done.pid)
             done.wait()

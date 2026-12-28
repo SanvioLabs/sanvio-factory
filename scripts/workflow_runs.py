@@ -307,6 +307,9 @@ def nobody_watching(args):
         return None
     if args.command == "approve" or (args.command == "record" and args.approved != "waiting"):
         return "nobody is watching this session, so it can't record a person's answer"
+    folders = build_parser().parse_args(["prune"])
+    if args.command != "waiting" and (args.dir, args.records) != (folders.dir, folders.records):
+        return "a session nobody is watching takes no --dir or --records"
     if not run:
         return None
     if args.command != "record":
@@ -315,9 +318,6 @@ def nobody_watching(args):
         return "an unattended run records only itself: --mode schedule --run {}".format(plain(run))
     if args.output is not None or args.changed or args.pr is not None:
         return "an unattended run takes no --output, --changed or --pr: those follow a person's answer"
-    folders = build_parser().parse_args(["prune"])
-    if (args.dir, args.records) != (folders.dir, folders.records):
-        return "an unattended run takes no --dir or --records"
     return None
 
 

@@ -50,7 +50,7 @@ This is for workflows with `triggers`, which `workflows.py due` starts with nobo
 - **A new file is drafted on its own.** The run is told which files are new, so it leaves the ones already drafted alone.
 - **An inbox can't run up a bill.** At most 24 inbox runs start for a workflow in any 24 hours, and a file has to sit still for a minute first.
 - **No links in an inbox.** `due` starts nothing for a workflow whose `inputs` holds one, and says so.
-- **A run stopped after 30 minutes stops completely**, with everything its agent started.
+- **A run stopped after 30 minutes takes what its agent started with it.**
 - `check-workflow` now fails a workflow with `triggers` whose name no run can be opened for.
 
 **Needs:** 2026-12-27: A scheduled workflow run survives `due` being stopped partway
