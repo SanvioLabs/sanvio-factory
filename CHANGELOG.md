@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-28: A failed workflow run gives a command that shows what it was refused
+
+When a run `due` started recorded nothing, its line gave a `claude -p` command to run by hand. That runs with nobody to ask, and opens its own run, which needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`, so it was refused before it reached the tool the first run lacked. The command now opens a session, `claude "/run-workflow <name> --as schedule"`, where the agent asks you for each tool it isn't allowed. The `unfinished` line gives the same command.
+
+**Needs:** 2026-12-26: Every workflow run goes through the gateway; 2026-12-21: One command starts every due workflow run
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-28: The workflow list and the dry run say when nothing started
 
 `python3 scripts/workflows.py list` showed a `last fired` time for a schedule `due` had only seen, and for a firing the gateway refused, though no run started. It now says `not fired since` and `last refused`. `due --dry-run` said `would start` when a run of the workflow was already open, or when the workflow was retired. It now says `would wait to start` or `would refuse`, and why.

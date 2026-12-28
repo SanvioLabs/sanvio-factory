@@ -977,8 +977,7 @@ def settle(name, manifest, state, save, records, now, dry_run):
         if run:
             line = ("unfinished {}: {}: `due` was stopped once run {} was ready for its agent, and the run was never "
                     "recorded, so it is not tried again.{} Look in the workflow's output for a draft, then run it by "
-                    "hand: claude -p \"/run-workflow {} --as schedule\"".format(
-                        name, label, run, files_named(firing), name))
+                    "hand: {}".format(name, label, run, files_named(firing), by_hand(name)))
     if run:
         would = "would {}mark the firing used and print: ".format("close its run, " if left else "")
         say((would if dry_run else "") + line)  # before the save that uses the firing up, as in due_for
@@ -1137,11 +1136,16 @@ def run_agent(agent, name, run, timeout, records):
     if done.returncode:
         return "FAILED, the agent exited {}, and this run is not tried again".format(done.returncode)
     if not recorded(records, name, run):
-        # The command to run by hand has no --run: this one is closed by the time anyone reads it.
         return ("FAILED, the agent exited 0 but recorded no run, most often because it was refused a tool it needs, "
-                "and this run is not tried again. To see why, run it by hand: "
-                "claude -p \"/run-workflow {} --as schedule\"".format(name))
+                "and this run is not tried again. To see why, run it by hand and see what it "
+                "asks for: " + by_hand(name))
     return "the agent exited 0 and recorded the run"
+
+
+def by_hand(name):
+    """The command a person runs after a failed run. No -p, so the agent asks them for a tool that isn't allowed, where
+    an unattended run is refused it. No --run: that one is closed by the time anyone reads this."""
+    return "claude \"/run-workflow {} --as schedule\"".format(name)
 
 
 def recorded(records, name, run):
