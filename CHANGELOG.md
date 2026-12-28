@@ -42,23 +42,6 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-28: Scheduled workflow runs are held to tighter limits
-
-This is for workflows with `triggers`, which `workflows.py due` starts with nobody watching.
-
-- **Only a person can approve.** A session nobody is watching can't record a yes or a no. The agent `due` starts can record only its own run, as waiting, and can't start another.
-- **A new file is drafted on its own.** The run is told which files are new, so it leaves the ones already drafted alone.
-- **An inbox can't run up a bill.** At most 24 inbox runs start for a workflow in any 24 hours, and a file has to sit still for a minute first.
-- **No links in an inbox.** `due` starts nothing for a workflow whose `inputs` holds one, and says so.
-- **A run stopped after 30 minutes takes what its agent started with it.**
-- `check-workflow` now fails a workflow with `triggers` whose name no run can be opened for.
-
-**Needs:** 2026-12-27: A scheduled workflow run survives `due` being stopped partway
-
-Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`scripts/check_workflow.py`](scripts/check_workflow.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`docs/specs/018-declared-triggers/SPEC.md`](docs/specs/018-declared-triggers/SPEC.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py)
-
-**Do:** if you use `triggers`, run `python3 scripts/workflows.py due --dry-run` once and fix what it names. If a cron or launchd entry of your own starts an agent for a workflow, set `SANVIO_UNATTENDED=1` in it.
-
 ## 2026-12-28: The last tag comes off an Azure DevOps work item
 
 A work item whose only tag was the ready label kept it after the loop opened its pull request. Azure DevOps answers yes to an empty list of tags and leaves the old ones on. The loop now removes the last tag in the way Azure DevOps acts on.
@@ -76,6 +59,23 @@ Windows looks for a program in the current folder first. The loop now starts you
 Files: [`scripts/hooks.py`](scripts/hooks.py), [`scripts/loop.py`](scripts/loop.py), [`tests/test_hooks.py`](tests/test_hooks.py), [`tests/test_loop_windows.py`](tests/test_loop_windows.py), `CHANGELOG.md`.
 
 **Do:** nothing, unless your agent is a program kept inside your repo. Then give its full path in `loop.json`.
+
+## 2026-12-28: Scheduled workflow runs are held to tighter limits
+
+This is for workflows with `triggers`, which `workflows.py due` starts with nobody watching.
+
+- **Only a person can approve.** A session nobody is watching can't record a yes or a no. The agent `due` starts can record only its own run, as waiting, and can't start another.
+- **A new file is drafted on its own.** The run is told which files are new, so it leaves the ones already drafted alone.
+- **An inbox can't run up a bill.** At most 24 inbox runs start for a workflow in any 24 hours, and a file has to sit still for a minute first.
+- **No links in an inbox.** `due` starts nothing for a workflow whose `inputs` holds one, and says so.
+- **A run stopped after 30 minutes takes what its agent started with it.**
+- `check-workflow` now fails a workflow with `triggers` whose name no run can be opened for.
+
+**Needs:** 2026-12-27: A scheduled workflow run survives `due` being stopped partway
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`scripts/workflow_runs.py`](scripts/workflow_runs.py), [`scripts/check_workflow.py`](scripts/check_workflow.py), [`skills/run-workflow/SKILL.md`](skills/run-workflow/SKILL.md), [`docs/building-workflows.md`](docs/building-workflows.md), [`docs/specs/018-declared-triggers/SPEC.md`](docs/specs/018-declared-triggers/SPEC.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), [`tests/test_workflow_runs.py`](tests/test_workflow_runs.py), [`tests/test_check_workflow.py`](tests/test_check_workflow.py)
+
+**Do:** if you use `triggers`, run `python3 scripts/workflows.py due --dry-run` once and fix what it names. If a cron or launchd entry of your own starts an agent for a workflow, set `SANVIO_UNATTENDED=1` in it.
 
 ## 2026-12-27: A power cut can't stop a workflow through its call log
 
