@@ -121,6 +121,15 @@ the issue: the tests and the review would only repeat. A pass needs the tests to
 **and** the review to say PASS: the script runs the tests, so the agent never
 grades its own work.
 
+**A fresh start's first build gets no earlier run's notes.** Each round's build
+gets the last review, test output and evaluator's report from `.loop/issue-N/`.
+When the issue has no open pull request and its branch has nothing ahead of the
+base, any already there are about work the branch doesn't have. The loop leaves
+them out of the first build, and out of the build after a bug's diagnosis was
+discarded. A blocked issue put back on a branch that still has its commits gets
+them, so it picks up where it left off. The old files stay in `.loop/issue-N/`
+until a round replaces them.
+
 The review says FIX only when the tests failed, a requirement in the plan has
 no test, a build with `test_first` on worked around the tests written first, or
 it finds something on the Blocks list in step 5 of
@@ -448,7 +457,7 @@ on an issue still being worked waits for it. So does one held by a path: when a
 ticket's Scope **In** names, in backticks, a file or folder that a running
 issue's ticket also named, it waits until that issue's worker ends, and any
 ready issue that doesn't overlap can start meanwhile. [`CHANGELOG.md`](CHANGELOG.md) never holds anything: nearly every ticket names it, and a
-hold wouldn't stop two entries conflicting. The loop merges a conflict in [`CHANGELOG.md`](CHANGELOG.md) alone itself instead, once it's idle: it merges the base into the pull request, keeps both sets of entries with the branch's on top, runs the tests, and pushes if they pass. An added entry dated before the base's newest takes the day of the merge, so the log stays newest first, and the loop's comment on the pull request says so. The log says
+hold wouldn't stop two entries conflicting. The loop merges a conflict in [`CHANGELOG.md`](CHANGELOG.md) alone itself instead, once it's idle: it merges the base into the pull request, keeps both sets of entries with the branch's on top, runs the tests, and pushes if they pass. While it keeps polling, it looks for a stop, the end of `--for` and ready issues after each pull request's tests, so a ready issue goes before the next pull request. An added entry dated before the base's newest takes the day of the merge, so the log stays newest first, and the loop's comment on the pull request says so. The log says
 `#13 HELD waits on #12 for src/app/main.py` once, its queue row in `status.json`
 has `waiting_on` and `held_path` while it's held, and with more than one worker
 a `--dry-run` prints a `HELD` line for each issue that overlaps its pick. The
@@ -569,11 +578,11 @@ issue runs on the settings above:
 
     "model_rules": [
       {"name": "loop", "paths": ["scripts/loop.py", ".claude/hooks/**"],
-       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
+       "agent": "claude:claude-opus-5-6", "review_agent": "claude:claude-opus-5-6"},
       {"name": "security", "labels": ["security"],
-       "agent": "claude:claude-opus-5-5", "review_agent": "claude:claude-opus-5-5"},
-      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-5"},
-      {"name": "small", "max_files": 2, "max_criteria": 3, "agent": "claude:claude-sonnet-5-5"}
+       "agent": "claude:claude-opus-5-6", "review_agent": "claude:claude-opus-5-6"},
+      {"name": "docs", "labels": ["documentation"], "agent": "claude:claude-sonnet-5-6"},
+      {"name": "small", "max_files": 2, "max_criteria": 3, "agent": "claude:claude-sonnet-5-6"}
     ]
 
 A rule matches when every condition it carries holds:
@@ -793,10 +802,10 @@ model and move one up to the strongest when its tests fail or its review says
 FIX:
 
     "model_rules": [
-      {"name": "small", "labels": ["small"], "agent": "claude:claude-sonnet-5-5",
-       "on_fail": {"agent": "claude:claude-opus-5-5"}}
+      {"name": "small", "labels": ["small"], "agent": "claude:claude-sonnet-5-6",
+       "on_fail": {"agent": "claude:claude-opus-5-6"}}
     ],
-    "on_fail": {"agent": "claude:claude-opus-5-5"}
+    "on_fail": {"agent": "claude:claude-opus-5-6"}
 
 A `small` issue whose round 1 fails builds round 2 and every later round on
 the strongest model. The top-level `on_fail` does the same for an issue no
@@ -883,6 +892,11 @@ To give a ticket a new dependency, add it yourself first:
   it's open. A repo the loop's token can't read blocks the ticket, with a
   comment naming the repo. Written `repo #N`, with a space, it's still this
   repo's `#N`. On Azure Boards, `owner/repo#N` isn't read.
+- On GitHub, each look through the queue reads an issue that several tickets
+  depend on once, and uses that answer for all of them. A read that failed, or
+  found no such issue, is tried again for the next ticket. Nothing is kept after
+  that: the next poll reads them all again, and so does the check just before
+  work starts, so a dependency reopened in between still holds its ticket.
 - If the ticket has already blocked, its old checkout and branch are reused as
   they are when it's relabelled, without your dependency. Remove both first,
   `git worktree remove <worktree_dir>/issue-N` then `git branch -D
@@ -1049,6 +1063,33 @@ so it checks the rest by reading the code. If the proof is a command, put
 that command in `test_command`, which the script runs itself. That includes
 end-to-end tests: `npm test && npx playwright test` runs them every round, and
 makes each round slower.
+
+**What a cut diff leaves out.** A review prompt holds 60,000 characters of the
+diff: its last ones in a build's review, its first ones in `loop.py review`'s.
+When the diff is longer, a line in the prompt says it was cut and which end is
+there. Above the diff, both prompts list every changed file under
+`CHANGED FILES`, from git's own comparison of the same two commits. Each line
+has the file's status, both names of a rename, and how much of its patch text
+the prompt holds: `full`, `partial` or `absent`. Each path is written as a JSON
+string, so a newline in a file's name can't start a line of the prompt.
+
+The list proves which paths changed and how much of each patch the reviewer was
+given. It doesn't prove the reviewer read any of it, and it changes nothing
+about the verdict or a merge. `full` on a binary file means only git's notice
+that it differs. A caller's or a `sandbox_strict` project's diff leaves
+submodules out, so the list does too. To see whether a diff was cut, check its
+length on the branch: `git diff origin/<base>...HEAD | wc -m` over about
+60,000. Then read the patches the prompt didn't hold whole yourself before you
+merge, deletions above all: the reviewer can open a changed file in the
+checkout, but a deleted one isn't there.
+
+When git can't give the list, it doesn't match the diff, or it's over 20,000
+characters, the prompt says this instead, and the review still runs: `The
+changed-file inventory is unavailable: it could not be computed or did not fit.
+Do not assume the diff below is complete.` It never holds part of a list. Git
+settings that change how a patch starts, such as an external diff program or
+`color.ui=always`, cause it, and so does a changed line that reads as the start
+of another file's patch.
 
 **Whether the app starts.** Three keys have the script start the project's
 app and check that it answers:
@@ -1691,7 +1732,9 @@ It lists the open, non-draft pull requests that match `review_query` or carry
 new head commit it checks the pull request out detached, outside your clone, in
 `~/.sanvio-loop/`, and has a fresh `reader_agent` follow
 [`skills/review-pr/`](skills/review-pr/) for the change between the base and the
-head. The agent ends its report with a verdict line, `VERDICT: ready`,
+head. Its prompt lists every changed file, and holds only the first 60,000
+characters of a longer diff: *What a cut diff leaves out* above says what the
+list proves and what's left for you to read. The agent ends its report with a verdict line, `VERDICT: ready`,
 `VERDICT: ready with nits` or `VERDICT: changes needed`. The script, not the
 agent, posts the report: one comment per pull request, marked, edited in place
 on the next commit (only its own: a marked comment with another header, such as
@@ -1809,6 +1852,15 @@ A key you leave out keeps its default: `min_grade` 10, `method` `squash`, and
 pull request's review the watcher merges it with
 `gh pr merge <N> --<method> --match-head-commit <sha>` when all of these hold:
 
+- Its review saw the whole patch. The review's prompt holds the first 60,000
+  characters of the diff, so a longer one is graded on part of it. That grade
+  is still posted, but nothing is merged on it, whatever `min_grade` is, and
+  the log says `its review did not see the whole patch`. This is checked before
+  anything else. A person reads the part the review didn't get and merges by
+  hand. A review from before the loop recorded this is held the same way.
+  Restarting the loop doesn't release it, and nor does `review --pr`, which
+  skips a head and base that already have a posted review. Only a review of a
+  new head or base that fits does.
 - Its review's posted grade is at least `min_grade`, on the head it graded. A
   grade still `pending`, or none, is never merged.
 - Its base is in `bases`. Empty `bases` merges nothing.
@@ -2022,7 +2074,9 @@ Next to `run`, it leaves out:
   open with `review_logins` empty, whose review it then can't read.
 - **The lock and tmux.** It never takes, writes or deletes `.loop/lock`, but it
   refuses to start while a live loop holds it in the same clone, and names that
-  loop's pid. A `review` watcher holds the same lock.
+  loop's pid. A `review` watcher holds the same lock. The operating system holds
+  a loop's lock too, on `.loop/lock.guard`, so a lock file a power cut left behind
+  never stops the next start.
 - **Hours and housekeeping.** Someone asked for this issue, so hours don't
   apply, and none of `run`'s clean-up between issues runs.
 

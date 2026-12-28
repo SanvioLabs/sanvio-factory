@@ -625,6 +625,22 @@ class AzureIssues(OnTheFake, unittest.TestCase):
         self.boards.add(17, state="To Do", depends_on=[16])
         self.assertEqual(self.loop.dependencies(16, "")[0], "block")
 
+    def test_two_work_items_that_depend_on_one_open_predecessor_each_read_it(self):
+        # Only a GitHub pass shares its reads between issues: here each one asks for itself.
+        self.boards.add(10, state="Doing")
+        self.boards.add(15, tags=["loop-ready"], depends_on=[10])
+        self.boards.add(16, tags=["loop-ready"], depends_on=[10])
+        real, read = loop.AzureTracker.issue, []
+
+        def issue(this, number):
+            read.append(number)
+            return real(this, number)
+
+        with mock.patch.object(loop.AzureTracker, "issue", issue):
+            self.assertIsNone(self.loop.discover())
+        self.assertEqual({row["number"]: row.get("waiting_on") for row in self.loop.status["queue"]}, {15: [10], 16: [10]})
+        self.assertEqual(read, [10, 10])
+
     def test_a_depends_on_line_the_html_reading_runs_together_still_waits(self):
         self.boards.add(10, state="Doing")
         raw = "<p>Intro</p>Some text\nDepends on #10"

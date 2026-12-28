@@ -2,11 +2,12 @@
 """Quick check: is this copy set up, and are its updates in place?
 
 Usage:
-    python3 scripts/quick_check.py
+    python3 scripts/quick_check.py [--show-setup]
 
 Runs three parts from the repo root: the setup check, the link check, and the tests that cover a copy's
 setup and its updates. Prints PASS or FAIL for each, with that part's output when it fails, and any WARN
 from a part that passes, then the time the whole run took. A failing part doesn't stop the parts after it.
+--show-setup prints everything the setup check says, pass or fail, in the form check_setup.py prints it.
 Exits 1 when any part fails. The full suite is still python3 -m unittest discover -s tests.
 """
 import argparse
@@ -67,7 +68,9 @@ def run_part(command):
 
 def main(argv, parts=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.parse_args(argv)
+    parser.add_argument("--show-setup", action="store_true",
+                        help="print everything the setup check says, as it prints it, whether it passes or fails")
+    args = parser.parse_args(argv)
     parts = default_parts() if parts is None else parts
     started = time.monotonic()
     failed = 0
@@ -76,13 +79,17 @@ def main(argv, parts=None):
         passed, output = run_part(command)
         took = time.monotonic() - part_started
         print("{} {} ({:.1f}s)".format("PASS" if passed else "FAIL", name, took), flush=True)
-        if passed:
-            for line in warnings(output):
-                print("    " + line)
-        else:
+        if not passed:
             failed += 1
-            for line in output.rstrip().splitlines():
-                print("    " + line)
+        lines = output.rstrip().splitlines()
+        if args.show_setup and name == "setup":
+            indent = ""  # orientation reads these lines in the form check_setup.py prints them
+        else:
+            indent = "    "
+            if passed:
+                lines = warnings(output)
+        for line in lines:
+            print(indent + line)
         sys.stdout.flush()
     total = time.monotonic() - started
     print("{} of {} parts passed in {:.1f} seconds".format(len(parts) - failed, len(parts), total))
