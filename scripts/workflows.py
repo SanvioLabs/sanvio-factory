@@ -16,10 +16,11 @@ none). A workflow with `triggers` gets a sixth field: each trigger and, to the
 minute, when it last fired, joined by "; ", as in `schedule daily 07:00 (last
 fired 2026-12-21 07:00); inbox *.pdf (last fired never)`. The times are what
 `due` recorded in local-data/workflow-triggers/<name>.json under the workflow's
-folder name, whatever D is. `due` records a schedule's first sighting as its
-last firing, so a schedule that hasn't started a run yet shows that time. When
-the file can't be read, `list` says so on stderr, shows `last fired unknown` and
-still exits 0. It leaves out a malformed trigger, which check_workflow.py names.
+folder name, whatever D is. A schedule `due` has seen and not fired yet shows
+`not fired since` and when it was first seen, and a trigger whose last firing
+was refused shows `last refused`. When the file can't be read, `list` says so on
+stderr, shows `last fired unknown` and still exits 0. It leaves out a malformed
+trigger, which check_workflow.py names.
 Each `--facet NAME=VALUE` keeps only the workflows with that value, so
 repeating it keeps those that match every pair. It reads the facets file, D's
 own facets.json or else the factory's workflows/facets.json, and exits 1 with
@@ -75,7 +76,8 @@ stderr, and still exits 0. It exits 1 when an agent couldn't start, the gateway
 failed, an inbox couldn't be listed, or a lock or state file couldn't be opened
 or written. When the agent can't be found, or the gateway fails before the run is
 open, the firing isn't recorded and the next `due` tries it again. `--dry-run`
-prints what it would start, and changes nothing here or in the gateway.
+prints what it would start, or that it would wait for an open run or be refused,
+and changes nothing here or in the gateway.
 
 `due` saves a firing in progress before it opens the run, and again, with the run's
 id, just before it starts the agent. When a kill or a power cut stops it, the next
@@ -384,10 +386,12 @@ def triggers_shown(name, manifest, state_folder):
     for trigger in triggers:
         (kind, value), = trigger.items()
         label = "{} {}".format(kind, value)  # the key due_for records it under
-        when = "unknown" if problem else "never"
+        when = "last fired " + ("unknown" if problem else "never")
         if not problem and label in state["fired"]:
-            when = state["fired"][label].isoformat(" ", "minutes")
-        shown.append("{} (last fired {})".format(" ".join(label.split()), when))
+            why = state["unstarted"].get(label)
+            said = {"seen": "not fired since", "refused": "last refused"}.get(why, "last fired")
+            when = "{} {}".format(said, state["fired"][label].isoformat(" ", "minutes"))
+        shown.append("{} ({})".format(" ".join(label.split()), when))
     return "; ".join(shown)
 
 
@@ -686,12 +690,12 @@ def read_state(path):
     """(state, None), or (None, why it can't be used). state is {"fired": {trigger: when it last fired}, "taken":
     {(name, size, modified time)}, "firing": the firing in progress or None, as firing_from gives it, "spent":
     {trigger: [the request ids of its firings that never started an agent]}, "inbox_runs": [when each inbox run of
-    the last day started]}, empty only when there's no file: reading a bad one as empty would run every old input
-    again."""
+    the last day started], "unstarted": {trigger: "seen" or "refused", when no run came of its time in fired}}, empty
+    only when there's no file: reading a bad one as empty would run every old input again."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"fired": {}, "taken": set(), "firing": None, "spent": {}, "inbox_runs": []}, None
+        return {"fired": {}, "taken": set(), "firing": None, "spent": {}, "inbox_runs": [], "unstarted": {}}, None
     except (OSError, ValueError) as err:
         return None, "{} can't be read: {}".format(path, err)
     try:
@@ -700,7 +704,8 @@ def read_state(path):
                 "firing": firing_from(data["firing"]) if "firing" in data else None,
                 "spent": {trigger: [checked(request, str) for request in checked(requests, list)]
                           for trigger, requests in data.get("spent", {}).items()},
-                "inbox_runs": [local_time(when) for when in checked(data.get("inbox_runs", []), list)]}, None
+                "inbox_runs": [local_time(when) for when in checked(data.get("inbox_runs", []), list)],
+                "unstarted": {trigger: checked(why, str) for trigger, why in data.get("unstarted", {}).items()}}, None
     except (AttributeError, KeyError, TypeError, ValueError):
         return None, "{} isn't a record of what its triggers last fired for".format(path)
 
@@ -723,6 +728,8 @@ def save_state(path, state):
         data["spent"] = state["spent"]
     if state["inbox_runs"]:
         data["inbox_runs"] = [when.isoformat() for when in state["inbox_runs"]]
+    if state["unstarted"]:
+        data["unstarted"] = state["unstarted"]
     temporary = path.with_name(path.name + ".tmp")
     with open(temporary, "w", encoding="utf-8") as out:
         out.write(json.dumps(data, indent=2) + "\n")
@@ -810,7 +817,8 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             if not dry_run:
                 save_state(state_path, state)
 
-        if state["firing"]:
+        stopped = state["firing"]
+        if stopped:
             settled, ok = settle(name, manifest, state, save, records, now, dry_run)
             if not settled:
                 return ok
@@ -852,9 +860,16 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                 del state["fired"][label]  # a first sighting again
             elif label in state["fired"] and latest_time(value, now) <= state["fired"][label]:
                 continue
-            if kind == "inbox" or label in state["fired"]:  # else a schedule's first sighting, only recorded
+            unstarted = "seen"  # a schedule's first sighting, only recorded
+            if kind == "inbox" or label in state["fired"]:
+                unstarted = None
                 if dry_run:
-                    say("would start {}: {}".format(name, label))
+                    line, used = would_start(name, manifest, label, stopped)
+                    ok = ok and line is not None
+                    if line:
+                        say(line)
+                    if not used:
+                        continue
                 else:
                     # A schedule's own slot, so the gateway refuses a repeat even if this state is lost. An inbox has
                     # no slot, and a file's time could be one an earlier run used, which would refuse a new file.
@@ -874,7 +889,9 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
                                     state["inbox_runs"].pop()
                             save()
                         continue
-            use_up(state, label, now, files)
+                    if not state["firing"]["run"]:  # used up with no run opened
+                        unstarted = "refused"
+            use_up(state, label, now, files, unstarted)
             save()
         return ok
     finally:
@@ -882,11 +899,37 @@ def due_for(folder, manifest, state_folder, agent, clock, timeout, dry_run):
             handle.close()
 
 
-def use_up(state, label, when, files):
-    """Count the trigger as fired at this time, and these files as taken."""
+def use_up(state, label, when, files, unstarted=None):
+    """Count the trigger as fired at this time, and these files as taken. unstarted says why no run came of it, for
+    `list`: "seen", a schedule's first sighting, or "refused"."""
     state["fired"][label] = when
     state["taken"] |= files
     state["spent"].pop(label, None)
+    state["unstarted"].pop(label, None)
+    if unstarted:
+        state["unstarted"][label] = unstarted
+
+
+def would_start(name, manifest, label, stopped):
+    """(the line for what `due` would do with this firing, whether it would be used up), for a dry run. The line is
+    None when the open runs can't be read, which is said on stderr. stopped is a firing settle has dealt with: its run
+    would be closed by now. A hook that would block the run isn't run, so it isn't known."""
+    why = refusal(manifest, "schedule")
+    if why:
+        return "would refuse {}: {}: {}".format(name, label, why), True
+    if no_gateway() is None:
+        import gateway  # here, as in through_gateway
+        try:
+            now, runs = gateway.clock(), gateway.read_state(name)["open"].items()  # without its lock, as in settle
+            left = next((run for run, entry in runs
+                         if now - datetime.fromisoformat(entry["started"]) <= timedelta(seconds=entry["timeout"])
+                         and not (stopped and entry["request"] == stopped["request"])), None)
+        except Exception as err:
+            say(gateway_error("reading the open runs", name, err), sys.stderr)
+            return None, False
+        if left:
+            return "would wait to start {}: {}: {} is already open: {}".format(name, label, name, left), False
+    return "would start {}: {}".format(name, label), True
 
 
 def request_id(name, label, when, spent):

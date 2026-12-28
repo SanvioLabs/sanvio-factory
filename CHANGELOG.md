@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-28: The workflow list and the dry run say when nothing started
+
+`python3 scripts/workflows.py list` showed a `last fired` time for a schedule `due` had only seen, and for a firing the gateway refused, though no run started. It now says `not fired since` and `last refused`. `due --dry-run` said `would start` when a run of the workflow was already open, or when the workflow was retired. It now says `would wait to start` or `would refuse`, and why.
+
+**Needs:** 2026-12-28: A chat run holds its workflow for 12 hours; 2026-12-26: Every workflow run goes through the gateway; 2026-12-21: The workflow list shows triggers and when each last fired
+
+Files: [`scripts/workflows.py`](scripts/workflows.py), [`docs/building-workflows.md`](docs/building-workflows.md), [`tests/test_workflows_script.py`](tests/test_workflows_script.py), `CHANGELOG.md`.
+
+**Do:** nothing. A time recorded before this still shows as `last fired` until the trigger next fires. If a script of yours reads `list`'s sixth field, it can now hold `not fired since` and `last refused`.
+
 ## 2026-12-28: A chat run holds its workflow for 12 hours
 
 When a chat run of a workflow had been open for more than 30 minutes, such as while its approver was away, `due` could start a second run and draft the same work again. Now a chat run holds its workflow for up to 12 hours, and `due` prints `waiting` until it ends. Runs started by `due` or the loop keep the 30 minutes. If a chat was closed partway, tell the agent nobody is on that run any more when it says the workflow is already open, and it closes it.

@@ -1579,7 +1579,7 @@ class DueTriggers(unittest.TestCase):
         chat = self.chat()
         for now in ("07:05", "07:10"):
             self.assertEqual(self.due(now), (0, ["waiting terms: terms is already open: " + chat], []))
-            self.assertEqual(sorted(self.saved()), ["fired", "spent", "taken"])
+            self.assertEqual(sorted(self.saved()), ["fired", "spent", "taken", "unstarted"])
             self.assertEqual(self.open_runs(), [chat])
         self.gateway.finish(chat)
         self.assertIn("started terms", self.due("07:15")[1][0])
@@ -1663,7 +1663,7 @@ class DueTriggers(unittest.TestCase):
         self.chat("b-waiting")
         out = self.due("07:05")[1]
         self.assertEqual([line.split(":")[0] for line in out], ["refused a-refused", "waiting b-waiting"])
-        self.assertEqual(sorted(self.saved("a-refused")), ["fired", "taken"])
+        self.assertEqual(sorted(self.saved("a-refused")), ["fired", "taken", "unstarted"])
         self.assertEqual((self.state / "b-waiting.json").read_bytes(), before)
 
     def test_due_keeps_a_stopped_firing_while_the_gateway_cant_settle_it(self):
@@ -1769,7 +1769,7 @@ class DueTriggers(unittest.TestCase):
                 mock.patch.object(workflows.os, "fsync", sync):
             workflows.save_state(self.root / "x.json", {
                 "fired": {"inbox *.pdf": datetime(2026, 12, 21, 7)}, "taken": set(), "firing": None,
-                "spent": {}, "inbox_runs": []})
+                "spent": {}, "inbox_runs": [], "unstarted": {}})
         self.assertEqual(done, ["file", "name", "folder"])
 
     def test_due_dry_run_says_what_it_would_do_about_a_stopped_firing_and_changes_nothing(self):
@@ -1927,6 +1927,39 @@ class DueTriggers(unittest.TestCase):
         self.assertFalse(self.calls.exists())  # nothing was asked of the gateway
         self.assertEqual(len(self.due("07:00")[1]), 2)
 
+    def test_due_dry_run_says_it_would_wait_or_be_refused_as_due_does(self):
+        self.add("a-open", {"schedule": "daily 07:00"}, {"inbox": "*.pdf"})
+        self.add("b-retired", {"inbox": "*.pdf"}, status="retired")
+        self.due("2026-12-20 12:00")
+        for name in ("a-open", "b-retired"):
+            self.drop(name, "a.pdf")
+        run = self.chat("a-open")
+        before = snapshot(self.root)
+        self.assertEqual(self.due("07:00", dry_run=True), (0, [
+            "would wait to start a-open: schedule daily 07:00: a-open is already open: " + run,
+            "would wait to start a-open: inbox *.pdf: a-open is already open: " + run,
+            "would refuse b-retired: inbox *.pdf: it's retired"], []))
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual([line.split(":")[0] for line in self.due("07:00")[1]],
+                         ["waiting a-open", "waiting a-open", "refused b-retired"])
+
+    def test_due_dry_run_starts_beside_a_run_due_would_close_as_abandoned(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.chat()
+        opened = self.gateway.clock()
+        with mock.patch.object(self.gateway, "clock", lambda: opened + workflows.timedelta(days=2)):
+            self.assertEqual(self.due("07:00", dry_run=True), (0, ["would start terms: inbox *.pdf"], []))
+
+    def test_due_dry_run_says_when_the_open_runs_cant_be_read(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.drop("terms", "a.pdf")
+        self.calls.mkdir()
+        (self.calls / "terms.json").write_text("{ half a file", encoding="utf-8")
+        code, out, err = self.due("07:00", dry_run=True)
+        self.assertEqual((code, out, len(err)), (1, [], 1))
+        self.assertIn("reading the open runs for terms", err[0])
+
     def test_due_dry_run_from_the_command_line_makes_no_folder(self):
         name = "due-dry-run-test"
         self.add(name, {"inbox": "*.pdf"})
@@ -1965,7 +1998,28 @@ class DueTriggers(unittest.TestCase):
         self.assertEqual(self.listed(), (0, [
             "terms\tAna Ruiz, office lead\tlive\tchat,schedule\tfunction=finance,process=review\t"
             "schedule mon,wed 07:00 (last fired 2026-12-21 07:00); "
-            "schedule daily 09:00 (last fired 2026-12-21 07:05); inbox *.pdf (last fired never)"], []))
+            "schedule daily 09:00 (not fired since 2026-12-21 07:05); inbox *.pdf (last fired never)"], []))
+        self.assertEqual(len(self.due("09:00")[1]), 1)
+        self.assertIn("schedule daily 09:00 (last fired 2026-12-21 09:00)", self.listed()[1][0])
+
+    def test_list_shows_a_refused_firing_as_refused_until_a_run_starts(self):
+        self.add("terms", {"inbox": "*.pdf"}, status="retired")
+        self.drop("terms", "a.pdf")
+        self.assertIn("refused terms", self.due("07:00")[1][0])
+        self.assertIn("inbox *.pdf (last refused 2026-12-21 07:00)", self.listed()[1][0])
+        manifest = json.loads((self.dir / "terms" / "workflow.json").read_text(encoding="utf-8"))
+        self.write_manifest("terms", dict(manifest, status="live"))
+        self.drop("terms", "b.pdf")
+        self.assertIn("started terms", self.due("07:05")[1][0])
+        self.assertIn("inbox *.pdf (last fired 2026-12-21 07:05)", self.listed()[1][0])
+        self.assertEqual(sorted(self.saved()), ["fired", "inbox_runs", "taken"])
+
+    def test_list_reads_a_state_file_from_before_it_kept_why_nothing_started(self):
+        self.add("terms", {"inbox": "*.pdf"})
+        self.record("terms", {"fired": {"inbox *.pdf": "2026-12-21T07:00:00"}, "taken": []})
+        self.assertIn("(last fired 2026-12-21 07:00)", self.listed()[1][0])
+        self.record("terms", {"fired": {"inbox *.pdf": "2026-12-21T07:00:00"}, "taken": [], "unstarted": ["x"]})
+        self.assertIn("(last fired unknown)", self.listed()[1][0])
 
     def test_list_keeps_its_five_fields_for_a_workflow_with_no_triggers(self):
         self.add("empty")
