@@ -99,17 +99,17 @@ already keeps. REQ-009 to REQ-014 carry Pat's answers to the open questions,
 
 | ID | Requirement | Criteria | Verification |
 |---|---|---|---|
-| AC-001 | REQ-001 | An issue whose body carries a command for the metric runs the `loop.json` command, and the body's command never runs | a test in `tests/test_loop.py` with a stand-in measurement that records what ran |
-| AC-002 | REQ-002, REQ-003 | With a stand-in that returns better, worse, equal and unreadable values in turn, only the better try is a commit on the branch, and the worktree is clean after each of the others | a test in `tests/test_loop.py` |
-| AC-003 | REQ-003 | A try that improves the metric but fails the tests is undone | a test in `tests/test_loop.py` |
+| AC-001 | REQ-001 | An issue whose body carries a command for the metric runs the `loop.json` command, and the body's command never runs | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) with a stand-in measurement that records what ran |
+| AC-002 | REQ-002, REQ-003 | With a stand-in that returns better, worse, equal and unreadable values in turn, only the better try is a commit on the branch, and the worktree is clean after each of the others | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
+| AC-003 | REQ-003 | A try that improves the metric but fails the tests is undone | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
 | AC-004 | REQ-004 | The record holds one row per try, the base measurement first | a test reading the record after a stand-in run |
 | AC-005 | REQ-005, REQ-006 | A run that keeps two tries opens one pull request with two commits, and one that keeps none opens none and comments the record; neither merges with `auto_merge` on | a test with the GitHub calls stubbed |
-| AC-006 | REQ-008 | An issue naming an undeclared metric is blocked with the declared names in the comment | a test in `tests/test_loop.py` |
+| AC-006 | REQ-008 | An issue naming an undeclared metric is blocked with the declared names in the comment | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
 | AC-007 | REQ-002 | A live run on `sanvio-factory-04`, on `sanvio-vr-room`, with a metric that project already has (its test suite's runtime, say), keeps at least one try and opens a pull request | recorded on the planning issue, with the record attached |
-| AC-008 | REQ-009 | An issue with the ready label and no `## Metric` section runs the issue loop, unchanged | the existing `tests/test_loop.py` suite passes, plus one test that the section switches the mode |
-| AC-009 | REQ-010 | A metric missing `command`, `direction` or `pattern`, or with a `pattern` that has no capturing group, makes `run` refuse to start, naming the metric and the field | a test in `tests/test_loop.py` |
-| AC-010 | REQ-011 | With base measurements 10, 12, 11 and `min_change` 0.5 on a `lower` metric, a try measuring 10.6 is undone and one measuring 10.4 is kept | a test in `tests/test_loop.py` |
-| AC-011 | REQ-012 | A stand-in run stops at 30 tries with no other limit, and earlier when the cost budget or `--for` is reached first | a test in `tests/test_loop.py` |
+| AC-008 | REQ-009 | An issue with the ready label and no `## Metric` section runs the issue loop, unchanged | the existing [`tests/test_loop.py`](../../../tests/test_loop.py) suite passes, plus one test that the section switches the mode |
+| AC-009 | REQ-010 | A metric missing `command`, `direction` or `pattern`, or with a `pattern` that has no capturing group, makes `run` refuse to start, naming the metric and the field | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
+| AC-010 | REQ-011 | With base measurements 10, 12, 11 and `min_change` 0.5 on a `lower` metric, a try measuring 10.6 is undone and one measuring 10.4 is kept | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
+| AC-011 | REQ-012 | A stand-in run stops at 30 tries with no other limit, and earlier when the cost budget or `--for` is reached first | a test in [`tests/test_loop.py`](../../../tests/test_loop.py) |
 | AC-012 | REQ-013 | A run with kept tries calls the reviewer once, after the last try, and a FIX verdict appears on the pull request with every kept commit still on the branch | a test with the agents stubbed |
 | AC-013 | REQ-014 | The third try's prompt holds the first two tries' values and summaries and neither diff | a test on the prompt the loop builds |
 
@@ -132,7 +132,7 @@ already keeps. REQ-009 to REQ-014 carry Pat's answers to the open questions,
 ## Privacy and Compliance Requirements
 
 None identified for this spec. A measurement reads the project's own code and
-test data. `steering/data-and-tools.md` already keeps production and customer
+test data. [`steering/data-and-tools.md`](../../../steering/data-and-tools.md) already keeps production and customer
 data out of the loop, and a metric is no exception.
 
 ## Infrastructure Requirements
@@ -164,8 +164,8 @@ improvements is the run's own record.
 
 ## Constraints
 
-- The loop never merges (`AGENTS.md`), and metric mode is no exception.
-- One copy of the loop: metric mode lives in `scripts/loop.py`, alongside the issue loop, not as a second runner.
+- The loop never merges ([`AGENTS.md`](../../../AGENTS.md)), and metric mode is no exception.
+- One copy of the loop: metric mode lives in [`scripts/loop.py`](../../../scripts/loop.py), alongside the issue loop, not as a second runner.
 - Customer copies of the factory take it through the monthly release like any other change; it is off until a `loop.json` declares a metric.
 
 ## Dependencies

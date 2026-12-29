@@ -18,7 +18,7 @@ passes.
 
 ## Phase 1: Declaring a metric
 
-- [ ] T001 `DEFAULTS` gains `metrics: {}` and `max_tries: 30`; `metrics` joins `PROJECT_KEYS` and `CALLER_KEYS`, so a project's own `loop.json` declares its metrics and a caller project takes them from the factory's, as `test_command` does. In the same task, `projects/README.md`, `skills/loop-control/SKILL.md` and `HOW-IT-WORKS.md` name `metrics` in their project-keys sentence, or `TestProjectKeysInDocs` goes red for every later task
+- [ ] T001 `DEFAULTS` gains `metrics: {}` and `max_tries: 30`; `metrics` joins `PROJECT_KEYS` and `CALLER_KEYS`, so a project's own `loop.json` declares its metrics and a caller project takes them from the factory's, as `test_command` does. In the same task, [`projects/README.md`](../../../projects/README.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md) and [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) name `metrics` in their project-keys sentence, or `TestProjectKeysInDocs` goes red for every later task
   - Requirements: REQ-001, REQ-010, REQ-012, SEC-001, US-001
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_loop.TestMetricParts.test_metrics_come_from_where_test_command_comes_from tests.test_loop.TestProjectKeysInDocs`
@@ -116,7 +116,7 @@ passes.
 
 ## Phase 7: Docs and the live trial
 
-- [ ] T021 `HOW-IT-WORKS.md` (metric mode, and rows for `metrics` and `max_tries`), `README.md`, `steering/tickets.md` (the `## Metric` section, and Scope's **Out:** as protected paths), and a top `CHANGELOG.md` entry with a `**Controls:**` line from `python3 scripts/controls.py touched origin/main` and a **Do:** line. A test reads the docs for those names
+- [ ] T021 [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) (metric mode, and rows for `metrics` and `max_tries`), [`README.md`](../../../README.md), [`steering/tickets.md`](../../../steering/tickets.md) (the `## Metric` section, and Scope's **Out:** as protected paths), and a top [`CHANGELOG.md`](../../../CHANGELOG.md) entry with a `**Controls:**` line from `python3 scripts/controls.py touched origin/main` and a **Do:** line. A test reads the docs for those names
   - Requirements: US-001, US-002
   - Depends on: T001, T020
   - Verification: `python3 -m unittest tests.test_loop.TestMetricParts.test_the_docs_describe_metric_mode`
@@ -158,7 +158,7 @@ Result:
 | Requirement | Task | Implementation | Verification | Status |
 |---|---|---|---|---|
 | US-001 | T001, T021 | `PROJECT_KEYS`, docs | `TestMetricParts.test_metrics_come_from_where_test_command_comes_from` | NOT STARTED |
-| US-002 | T008, T021 | `metric_prompt()`, `steering/tickets.md` | `TestMetricParts.test_the_third_try_sees_two_summaries_and_no_diff` | NOT STARTED |
+| US-002 | T008, T021 | `metric_prompt()`, [`steering/tickets.md`](../../../steering/tickets.md) | `TestMetricParts.test_the_third_try_sees_two_summaries_and_no_diff` | NOT STARTED |
 | US-003 | T018, T022 | `pr_body()` metric section | `TestMetricMode.test_a_fix_review_goes_on_the_pull_request_and_undoes_nothing` | NOT STARTED |
 | REQ-001 | T001, T012 | `PROJECT_KEYS`, `CALLER_KEYS`, `metric_run()` | `TestMetricMode.test_the_body_command_never_runs` | NOT STARTED |
 | REQ-002 | T006, T012 | `improves()`, `metric_run()` | `TestMetricMode.test_only_a_better_try_is_kept_and_the_tree_is_clean_after_the_rest` | NOT STARTED |

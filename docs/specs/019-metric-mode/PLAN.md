@@ -36,7 +36,7 @@ be stale.
 | [`scripts/dashboard_data.py`](../../../scripts/dashboard_data.py) `loop_throughput()` line 427 | Reads each status row's `round` |
 | [`examples/mods/factory-floor/hooks/logic.ts`](../../../examples/mods/factory-floor/hooks/logic.ts) line 409, `crew-logic.ts` `roundText()` line 34 | Where the List and Crew views show a row's round |
 | [`tests/test_loop.py`](../../../tests/test_loop.py) `TestAPass.setUp()` line 2420, [`tests/stand_ins.py`](../../../tests/stand_ins.py) | Full runs use a bare origin, a clone, stand-in `gh`, `agent` and `tmux` installed with `stand_ins.install()`, `LOOP_TEST_STATE`, and `loop.Loop(work, cfg).run(once=True)` |
-| `tests/test_loop.py` `TestProjectKeysInDocs`, line 16219 | Fails unless `projects/README.md`, `skills/loop-control/SKILL.md` and `HOW-IT-WORKS.md` each name every project key in one sentence |
+| [`tests/test_loop.py`](../../../tests/test_loop.py) `TestProjectKeysInDocs`, line 16219 | Fails unless [`projects/README.md`](../../../projects/README.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md) and [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) each name every project key in one sentence |
 | `python3 -m unittest tests.test_loop.TestPureParts -k cost_budget` | Runs, 0 tests, `OK`: a `-k` filter that matches nothing passes, so no task's verification uses `-k` |
 | `python3 -m unittest tests.test_loop.TestMetricMode` and `tests.test_loop.TestPureParts.test_does_not_exist` | Both `FAILED (errors=1)`: a test named in full fails until it exists, which is the form every task uses |
 | `python3 --version` | Python 3.9.6 on this Mac; the loop supports 3.9 |
@@ -129,7 +129,7 @@ best-effort or absent.
 | [`examples/mods/factory-floor/hooks/logic.ts`](../../../examples/mods/factory-floor/hooks/logic.ts), [`crew-logic.ts`](../../../examples/mods/factory-floor/hooks/crew-logic.ts), [`types/index.d.ts`](../../../examples/mods/factory-floor/types/index.d.ts) | A metric row shows `try K of N, best V` where a round shows |
 | [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md), [`README.md`](../../../README.md), [`projects/README.md`](../../../projects/README.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md), [`steering/tickets.md`](../../../steering/tickets.md) | Metric mode, the `metrics` and `max_tries` keys, the `## Metric` section |
 | [`CHANGELOG.md`](../../../CHANGELOG.md) | Top entry with a `**Controls:**` line and a **Do:** line |
-| [`tests/test_loop.py`](../../../tests/test_loop.py), [`tests/test_agent_hooks.py`](../../../tests/test_agent_hooks.py), [`tests/test_kiro_guard.py`](../../../tests/test_kiro_guard.py), [`tests/test_opencode_guard.py`](../../../tests/test_opencode_guard.py), [`tests/test_copilot_guard.py`](../../../tests/test_copilot_guard.py), [`tests/test_goose_guard.py`](../../../tests/test_goose_guard.py), [`tests/test_dashboard_data.py`](../../../tests/test_dashboard_data.py), `examples/mods/factory-floor/hooks/logic.test.ts` | The tests |
+| [`tests/test_loop.py`](../../../tests/test_loop.py), [`tests/test_agent_hooks.py`](../../../tests/test_agent_hooks.py), [`tests/test_kiro_guard.py`](../../../tests/test_kiro_guard.py), [`tests/test_opencode_guard.py`](../../../tests/test_opencode_guard.py), [`tests/test_copilot_guard.py`](../../../tests/test_copilot_guard.py), [`tests/test_goose_guard.py`](../../../tests/test_goose_guard.py), [`tests/test_dashboard_data.py`](../../../tests/test_dashboard_data.py), [`examples/mods/factory-floor/hooks/logic.test.ts`](../../../examples/mods/factory-floor/hooks/logic.test.ts) | The tests |
 
 ## New Files Expected
 
@@ -195,8 +195,8 @@ Phase 7.
 
 Covers: REQ-001, REQ-010, NFR-001, AC-009, SEC-001 (where commands come from), US-001
 
-The project-keys sentence in `projects/README.md`, `skills/loop-control/SKILL.md`
-and `HOW-IT-WORKS.md` lands here, with the key, or `TestProjectKeysInDocs` stays
+The project-keys sentence in [`projects/README.md`](../../../projects/README.md), [`skills/loop-control/SKILL.md`](../../../skills/loop-control/SKILL.md)
+and [`HOW-IT-WORKS.md`](../../../HOW-IT-WORKS.md) lands here, with the key, or `TestProjectKeysInDocs` stays
 red for every later phase.
 
 Expected changes: `DEFAULTS`, `PROJECT_KEYS`, `CALLER_KEYS`, `metrics_problem()`
@@ -254,7 +254,7 @@ Verification: `python3 -m unittest tests.test_dashboard_data.Throughput.test_a_m
 
 Covers: AC-007, US-001, US-002, and the documentation every change carries
 
-Expected changes: the docs listed above, `CHANGELOG.md`, then one live run on
+Expected changes: the docs listed above, [`CHANGELOG.md`](../../../CHANGELOG.md), then one live run on
 `sanvio-factory-04` against `sanvio-vr-room`.
 
 Verification: `python3 -m unittest tests.test_loop.TestMetricParts.test_the_docs_describe_metric_mode`, then
@@ -262,22 +262,22 @@ the live run's pull request and record, as T022 says.
 
 ## Testing Strategy
 
-Python's `unittest`, the runner `steering/building-and-testing.md` and
+Python's `unittest`, the runner [`steering/building-and-testing.md`](../../../steering/building-and-testing.md) and
 [`scripts/run_tests.py`](../../../scripts/run_tests.py) use:
 `python3 -m unittest discover -s tests` for the suite, and each task's test by
 its full name (`tests.test_loop.TestMetricMode.<test>`), since a `-k` filter
 that matches nothing passes.
 
-- **Unit:** `TestMetricParts` in `tests/test_loop.py` for the pure functions and
+- **Unit:** `TestMetricParts` in [`tests/test_loop.py`](../../../tests/test_loop.py) for the pure functions and
   config checks.
-- **Integration:** `TestMetricMode` in `tests/test_loop.py`, built on
+- **Integration:** `TestMetricMode` in [`tests/test_loop.py`](../../../tests/test_loop.py), built on
   `TestAPass.setUp()`'s pattern (a bare origin, a clone, stand-in `gh` and
   `agent`) through a shared helper rather than a subclass, so `TestAPass`'s
   tests don't run twice, with a stand-in measurement script whose output the test scripts
   per call, so a run sees better, worse, equal and unreadable values in order.
 - **Guards:** the existing guard test modules.
 - **factory-floor:** its `*.test.ts`, run by `claude plugin test factory-floor`
-  from `examples/mods/`, which the suite runs where Claude Code is installed.
+  from [`examples/mods/`](../../../examples/mods/), which the suite runs where Claude Code is installed.
 - **Live:** AC-007 on `sanvio-factory-04`.
 
 ## Migration Strategy
