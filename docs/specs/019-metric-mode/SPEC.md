@@ -57,7 +57,9 @@ tries a night, steered by one `program.md`. Pat asked for it in the factory on
 Affected:
 - scripts/loop.py (picking the issue, the try loop, keep and undo, the record, the stop limits, the pull request)
 - loop.json (where the owner declares each metric and its command)
-- .claude/hooks/guard.py (keeping a try's agent off the files the metric depends on)
+- .claude/hooks/guard.py and the engine guards (kiro_guard.py, opencode_guard.py, copilot_guard.py, goose_guard.py) (keeping a try's agent off the files the metric depends on)
+- scripts/dashboard_data.py and examples/mods/factory-floor/ (OBS-002)
+- projects/README.md (a project's `metrics` in its own loop.json)
 - HOW-IT-WORKS.md, README.md, skills/loop-control/SKILL.md, steering/tickets.md
 - tests/test_loop.py
 ```
@@ -189,3 +191,8 @@ written into REQ-009 to REQ-014 and AC-007.
 - [x] Q5. Reviewer: once, on the final diff; a FIX goes on the pull request and undoes nothing (REQ-013).
 - [x] Q6. History: each try's agent sees earlier values and one-line summaries, no diffs (REQ-014).
 - [x] Q7. First trial: `sanvio-factory-04`, on `sanvio-vr-room` (AC-007).
+
+Two more, raised by planning and answered by Pat on 2026-12-29:
+
+- [x] Q8. May an unguarded build agent (Codex) build in metric mode? No. Metric mode refuses a build agent the factory has no guard for, so SEC-002 holds for every try.
+- [x] Q9. Does a metric run write and check a plan? No. The ticket check still runs on the issue; there is no `plan.md` and no plan check, since each try is its own small idea.
