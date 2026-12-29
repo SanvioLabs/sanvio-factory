@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: The parts the loop will use to improve a metric
+
+[`scripts/loop.py`](scripts/loop.py) has the parts a later release will use to work an issue that improves a metric. They read the metric an issue's `## Metric` section names and the number its command prints, take the median of the first measurements, decide whether a try beats the best value by more than `min_change`, and write a try's row in the record and the next try's prompt. That prompt gives each earlier try's value, whether it was kept and a one-line summary, never its diff. Nothing calls them yet: no issue uses a metric, and the loop works as it did.
+
+**Needs:** 2026-12-29: A loop.json can declare metrics
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-29: A loop.json can declare metrics
 
 `metrics` in `loop.json` names the numbers a later release will let an issue ask the loop to improve, such as a test suite's run time. No issue uses one yet. Each has a `command` that measures it, a `direction` (`lower` or `higher`) and a `pattern` whose group captures the number, and may have `timeout_seconds`, `min_change` and `protect`, the paths a try may never change. A project declares its own, and a caller project takes the factory's, as with `test_command`. `max_tries`, 30 unless the factory's `loop.json` says otherwise, will limit the tries on one issue. `run` refuses to start on a metric it can't use, with one `ERROR` line naming the metric and the field. Reviews still run.
