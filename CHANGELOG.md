@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: A loop.json can declare metrics
+
+`metrics` in `loop.json` names the numbers a later release will let an issue ask the loop to improve, such as a test suite's run time. No issue uses one yet. Each has a `command` that measures it, a `direction` (`lower` or `higher`) and a `pattern` whose group captures the number, and may have `timeout_seconds`, `min_change` and `protect`, the paths a try may never change. A project declares its own, and a caller project takes the factory's, as with `test_command`. `max_tries`, 30 unless the factory's `loop.json` says otherwise, will limit the tries on one issue. `run` refuses to start on a metric it can't use, with one `ERROR` line naming the metric and the field. Reviews still run.
+
+**Needs:** 2026-12-21: A test run stopped at test_timeout blocks the issue; 2026-12-13: A caller's commands reach the network only through the loop's proxy
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`projects/README.md`](projects/README.md), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-28: A failed workflow run gives a command that shows what it was refused
 
 When a run `due` started recorded nothing, its line gave a `claude -p` command to run by hand. That runs with nobody to ask, and opens its own run, which needs `Bash(python3 scripts/workflows.py invoke:*)` and `Bash(date:*)`, so it was refused before it reached the tool the first run lacked. The command now opens a session, `claude "/run-workflow <name> --as schedule"`, where the agent asks you for each tool it isn't allowed. The `unfinished` line gives the same command.

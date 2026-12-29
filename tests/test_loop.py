@@ -16015,10 +16015,11 @@ class TestProject(unittest.TestCase):
     def test_a_projects_own_loop_json_sets_only_the_project_keys(self):
         (self.project / "loop.json").write_text(json.dumps({
             "test_command": "make test", "test_timeout": 9, "base": "dev", "ready_label": "go",
-            "blocked_label": "stuck", "generate_command": "make files", "setup_command": "make deps"}), encoding="utf-8")
+            "blocked_label": "stuck", "generate_command": "make files", "setup_command": "make deps",
+            "metrics": {"size": METRIC}}), encoding="utf-8")
         cfg = loop.Loop(self.harness, project=self.project).cfg
         self.assertEqual([cfg[k] for k in loop.PROJECT_KEYS],
-                         ["make test", 9, "dev", "go", "stuck", "make files", "make deps"])
+                         ["make test", 9, "dev", "go", "stuck", "make files", "make deps", {"size": METRIC}])
 
     def test_only_the_factory_turns_the_sandbox_off_and_a_projects_own_loop_json_never_does(self):
         self.assertIn("sandbox_commands", loop.MACHINE_KEYS)
@@ -25790,6 +25791,205 @@ class TestModelRulesReview(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.agents_started(), 2)
         self.assertNotIn("rule-model", (self.state / "argv").read_text(encoding="utf-8"))
         self.assertNotIn("MODELS", [l.split()[2] for l in self.lines()])
+
+
+# A metric with only the fields it must have (SPEC-019).
+METRIC = {"command": "make size", "direction": "lower", "pattern": r"size: (\d+)"}
+
+
+def metric_without(field):
+    return {k: v for k, v in METRIC.items() if k != field}
+
+
+class TestMetricParts(unittest.TestCase):
+    """metrics and max_tries (SPEC-019, REQ-001 and REQ-010): where each comes from, the start a malformed one
+    refuses, and a command run with a timeout of its own. No issue uses a metric yet."""
+
+    lines, raw_lines, calls, go, tearDown = (
+        TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown)
+
+    def setUp(self):
+        TestAPass.setUp(self)
+        self.factory = Path(self.tmp.name) / "factory"
+        self.project = self.factory / "projects" / "app"
+        self.project.mkdir(parents=True)
+
+    def loaded(self, harness, own=None):
+        """The project's config, with harness as the factory's loop.json and own as the project's."""
+        (self.factory / "loop.json").write_text(json.dumps(harness), encoding="utf-8")
+        (self.project / "loop.json").write_text(json.dumps(own or {}), encoding="utf-8")
+        return loop.load_project_config(self.factory, self.project)
+
+    # -- where they come from ------------------------------------------------------
+
+    def test_metrics_come_from_where_test_command_comes_from(self):
+        self.assertEqual((loop.DEFAULTS["metrics"], loop.DEFAULTS["max_tries"]), ({}, 30))
+        self.assertIn("metrics", loop.PROJECT_KEYS)
+        self.assertIn("metrics", loop.CALLER_KEYS)
+        self.assertIn("max_tries", loop.MACHINE_KEYS)
+        own, top, entry = ({name: METRIC} for name in ("own", "top", "entry"))
+        for name, harness, mine, expected in (
+                ("a project's own", {"metrics": top}, {"metrics": own}, own),
+                ("a project that names none", {"metrics": top}, {}, {}),
+                ("a caller's entry", {"metrics": top, "projects": {"app": {"caller": True, "metrics": entry}}},
+                 {"metrics": own}, entry),
+                ("a caller, from the top level", {"metrics": top, "projects": {"app": {"caller": True}}},
+                 {"metrics": own}, top),
+                ("a caller the factory names none for", {"projects": {"app": {"caller": True}}},
+                 {"metrics": own}, {}),
+                ("another project's entry", {"projects": {"other": {"caller": True, "metrics": entry}}},
+                 {"metrics": own}, own),
+                ("another caller's entry", {"caller": True, "metrics": top, "projects": {"other": {"metrics": entry}}},
+                 {"metrics": own}, top)):
+            with self.subTest(name):
+                self.assertEqual(self.loaded(harness, mine)["metrics"], expected)
+
+    def test_the_factorys_own_metrics_come_from_its_loop_json(self):
+        self.loaded({"metrics": {"top": METRIC}, "max_tries": 5})
+        cfg = loop.load_config(self.factory)
+        self.assertEqual((cfg["metrics"], cfg["max_tries"]), ({"top": METRIC}, 5))
+
+    def test_a_callers_own_metrics_are_named_as_ignored(self):
+        self.loaded({"caller": True}, {"metrics": {"own": METRIC}})
+        self.assertEqual(loop.caller_ignored(self.project), ["metrics"])
+
+    def test_max_tries_comes_only_from_the_factory(self):
+        for harness, expected in (({}, 30), ({"max_tries": 5}, 5),
+                                  ({"max_tries": 5, "projects": {"app": {"max_tries": 7}}}, 7)):
+            with self.subTest(harness=harness):
+                self.assertEqual(self.loaded(harness, {"max_tries": 900})["max_tries"], expected)
+
+    # -- what stops run --------------------------------------------------------------
+
+    # Each metric that can't be used, and the field its ERROR line names.
+    REFUSED = (
+        (metric_without("command"), "command"),
+        (dict(METRIC, command="  "), "command"),
+        (dict(METRIC, command=["make", "size"]), "command"),
+        (metric_without("direction"), "direction"),
+        (dict(METRIC, direction="down"), "direction"),
+        (dict(METRIC, direction=["lower"]), "direction"),
+        (metric_without("pattern"), "pattern"),
+        (dict(METRIC, pattern=7), "pattern"),
+        (dict(METRIC, pattern="size: ("), "pattern"),
+        (dict(METRIC, pattern="(a{99999999999999999999})"), "pattern"),  # re raises OverflowError, not re.error
+        (dict(METRIC, pattern=r"size: \d+"), "pattern"),
+        (dict(METRIC, pattern=r"size: (?:\d+)"), "pattern"),
+        (dict(METRIC, timeout_seconds=0), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds=-1), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds=True), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds="60"), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds=None), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds=float("inf")), "timeout_seconds"),
+        (dict(METRIC, timeout_seconds=10 ** 400), "timeout_seconds"),  # too big for a float
+        (dict(METRIC, min_change=-0.5), "min_change"),
+        (dict(METRIC, min_change=False), "min_change"),
+        (dict(METRIC, min_change="1"), "min_change"),
+        (dict(METRIC, min_change=float("nan")), "min_change"),
+        (dict(METRIC, protect="bench"), "protect"),
+        (dict(METRIC, protect=[7]), "protect"),
+        (dict(METRIC, protect=["bench", " "]), "protect"),
+        (dict(METRIC, protect=["/etc/hosts"]), "protect"),
+        (dict(METRIC, protect=["C:\\bench"]), "protect"),
+        (dict(METRIC, protect=["C:bench"]), "protect"),
+        (dict(METRIC, protect=["\\bench"]), "protect"),
+        (dict(METRIC, protect=["~/bench"]), "protect"),
+        (dict(METRIC, protect=["bench/../../other"]), "protect"),
+        (dict(METRIC, protect=["bench\\..\\other"]), "protect"),
+    )
+
+    def refused(self, **overrides):
+        """The one ERROR line of a run with overrides, which took no issue and started no agent."""
+        log = self.work / ".loop" / "loop.log"
+        if log.exists():
+            log.unlink()
+        self.cfg = dict(self.base, **overrides)
+        self.assertEqual(self.go(), 1)
+        errors = [line for line in self.lines() if line.split()[2] == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].endswith("so no issue is taken"), errors[0])
+        self.assertFalse((self.state / "agents-started").exists())
+        return errors[0]
+
+    def test_a_metric_missing_a_field_stops_run_naming_it(self):
+        self.base = dict(self.cfg)
+        for metric, field in self.REFUSED:
+            with self.subTest(metric=repr(metric)[:200]):
+                # A good metric first: the line names the bad one.
+                line = self.refused(metrics={"good": METRIC, "bundle size": metric})
+                self.assertIn("metric 'bundle size' in loop.json: {} ".format(field), line)
+                self.assertNotIn("'good'", line)
+        for metric in ("make size", ["make size"], None):
+            with self.subTest(metric=metric):
+                self.assertIn("metric 'bundle size' in loop.json: ", self.refused(metrics={"bundle size": metric}))
+        for metrics in ([METRIC], "make size", None):
+            with self.subTest(metrics=metrics):
+                self.assertIn("metrics in loop.json: ", self.refused(metrics=metrics))
+        for tries in (0, -1, 2.5, True, "30", None):
+            with self.subTest(max_tries=tries):
+                self.assertIn("max_tries in loop.json: ", self.refused(max_tries=tries))
+
+    def test_a_long_name_or_value_still_leaves_one_line_naming_the_field(self):
+        self.base = dict(self.cfg)
+        line = self.refused(metrics={"n" * 5000: dict(METRIC, pattern="(" * 50 + "x\n" * 5000)})
+        self.assertIn(" in loop.json: pattern ", line)
+        self.assertLess(len(line), 600)
+
+    def test_the_defaults_and_a_valid_metric_stop_nothing(self):
+        for metric in (METRIC, dict(METRIC, direction="higher", timeout_seconds=0.5, min_change=0, protect=[]),
+                       dict(METRIC, timeout_seconds=600, min_change=0.5, protect=["bench", "tests/data/in..put.json"])):
+            with self.subTest(metric=metric):
+                self.assertIsNone(loop.metrics_problem(dict(loop.DEFAULTS, metrics={"size": metric})))
+        self.assertIsNone(loop.metrics_problem({}))
+        self.assertIsNone(loop.metrics_problem(loop.DEFAULTS))
+
+    def works_its_issue(self):
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(any(call.startswith("pr create") for call in self.calls()), self.lines())
+
+    def test_run_works_an_issue_with_the_defaults(self):
+        self.assertEqual((self.cfg["metrics"], self.cfg["max_tries"]), ({}, 30))
+        self.works_its_issue()
+
+    def test_run_works_an_issue_with_a_valid_metric_declared(self):
+        self.cfg["metrics"] = {"size": METRIC}
+        self.works_its_issue()
+
+    # -- a timeout of its own ----------------------------------------------------------
+
+    def test_own_command_takes_a_timeout_of_its_own(self):
+        sleeps = '"{}" -c "import time; time.sleep(30)"'.format(sys.executable)
+        for name, test_timeout, given in (("its own", 60, {"timeout": 1}), ("test_timeout", 1, {})):
+            with self.subTest(name):
+                runner = loop.Loop(self.work, dict(self.cfg, test_timeout=test_timeout))
+                code, out = runner.own_command(sleeps, self.work, **given)
+                self.assertIsInstance(code, loop.Deadline)
+                self.assertEqual(code, 124)
+                self.assertIn("timed out after 1s", out)
+
+    def test_a_callers_command_gets_the_timeout_it_was_given(self):
+        runner = loop.Loop(self.work, dict(self.cfg, caller=True, test_timeout=60))
+        with mock.patch.object(runner, "sandboxed", return_value=True), \
+                mock.patch.object(runner, "held_git", side_effect=lambda step, tree, run: run()), \
+                mock.patch.object(runner, "caller_command", return_value=(0, "")) as ran:
+            runner.own_command("make size", self.work, timeout=7)
+            runner.own_command("make size", self.work)
+        self.assertEqual([call.args[3] for call in ran.call_args_list], [7, 60])
+
+
+class TestMetricPartsReview(ReviewFixture, unittest.TestCase):
+    """The review watcher and review --pr measure nothing, so a metric that stops run doesn't stop them (SPEC-019)."""
+
+    def test_a_malformed_metric_doesnt_stop_a_review(self):
+        self.cfg.update(metrics={"size": metric_without("command")}, max_tries=0)
+        self.assertIsNotNone(loop.metrics_problem(self.cfg))
+        seven = self.push(7, "seven.txt")
+        self.list_prs(self.pr(7, seven))
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.agents_started(), 1)
+        eight = self.push(8, "eight.txt")
+        self.view_pr(8, eight)
+        self.assertEqual(self.alone(8)["state"], "posted")
 
 
 class TestModelRulesIsAMachineKey(unittest.TestCase):

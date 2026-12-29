@@ -1428,7 +1428,7 @@ script; [`examples/typescript/`](examples/typescript/) has a fuller one. The loo
 isn't on github.com or Azure Repos, or a `loop.json` without `test_command`.
 
 Which `loop.json` sets what: the project's own sets only `test_command`,
-`test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command` and `setup_command`. Every other key,
+`test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command`, `setup_command` and `metrics`. Every other key,
 `agent`, `max_workers`, `allow_lockfile_changes` and `sandbox_allow` among them, comes from the
 factory's `loop.json`, and can be set for one project under `"projects"` there,
 keyed by the folder name:
