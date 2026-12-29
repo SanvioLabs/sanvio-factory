@@ -190,8 +190,8 @@ the harness root as above. Name the tmux session after the project,
    command. Don't write one up. `{"test_command": ""}` is allowed and runs no
    tests: say so whenever you report on that project's pull requests, since
    only the reviewer checked them, and never suggest it yourself. Its `loop.json` may set only `test_command`,
-   `test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command`
-   and `setup_command`. Every other key
+   `test_timeout`, `base`, `ready_label`, `blocked_label`, `generate_command`,
+   `setup_command` and `metrics`. Every other key
    (`agent`, `max_workers`, `allow_lockfile_changes`, `sandbox_commands`, `sandbox_allow`, `sandbox_strict`,
    `sandbox_write_allow`, `sandbox_network`, ...) is the machine's: it
    goes in the factory's `loop.json`, for one project under `"projects"`, such

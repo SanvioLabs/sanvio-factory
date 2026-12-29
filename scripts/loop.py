@@ -100,7 +100,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import names  # noqa: E402 (beside this file: the state and home folders)
@@ -272,6 +272,13 @@ DEFAULTS = {
     # before each agent starts, as max_issue_tokens is: once a run is over, the issue is blocked. 0 means
     # no budget. An agent that reports no cost counts as $0.
     "max_issue_cost_usd": 0,
+    # The numbers an issue may ask the loop to improve (SPEC-019), by name. Each is an object with command, which
+    # measures it, direction (lower or higher) and pattern, a regular expression whose group captures the number,
+    # and may have timeout_seconds (300 when absent), min_change (0 when absent) and protect, a list of relative
+    # paths a try may never change. Never read from an issue. metrics_problem() checks them; no issue uses one yet.
+    "metrics": {},
+    # Tries one issue that improves a metric may take. A machine key: it bounds what a run spends.
+    "max_tries": 30,
     # Whether each lessons.md entry also gets findings on why the lesson reached the agent late, from one
     # more reader_agent run over the run's session logs. Only true turns it on.
     "retro": False,
@@ -1618,7 +1625,7 @@ def load_config(root):
 # sandbox_commands isn't one: a project's own loop.json is in a clone anyone who can push to it can change,
 # and the sandbox is what keeps that clone's commands away from your credentials.
 PROJECT_KEYS = ("test_command", "test_timeout", "base", "ready_label", "blocked_label", "generate_command",
-                "setup_command")
+                "setup_command", "metrics")
 MACHINE_KEYS = frozenset(DEFAULTS) - set(PROJECT_KEYS) | {"allow_lockfile_changes"}
 # Machine keys a project takes only from its own projects[<name>] entry, never from the factory's top level: a
 # context connector is one company's, and the top level reaches every project the factory works (SPEC-008 SEC-004).
@@ -1628,7 +1635,7 @@ ENTRY_ONLY_KEYS = ("context_connector", "context_allow")
 # how long they may take, and base, which git is handed as an argument (#596). A caller can push to its own
 # loop.json, and the person accepting its issue reads the issue, not that file.
 CALLER_KEYS = ("ready_label", "blocked_label", "test_command", "test_timeout", "setup_command", "generate_command",
-               "base")
+               "base", "metrics")
 # Seconds claim_command may run before the loop stops it and leaves the issue alone (#869).
 CLAIM_TIMEOUT = 60
 
@@ -2687,6 +2694,72 @@ def app_problem(cfg):
                                "this machine").format(repr(url)[:100])
     return None
 
+
+def finite_number(value):
+    """Whether value is a number a float can hold: not a bool, NaN or infinity, which JSON loading lets in."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too big for a float
+        return False
+
+
+def inside_path(path):
+    """Whether path is relative and stays under the folder it's read from, on POSIX and on Windows: text that isn't
+    blank, with no root, drive, leading ~ or .. part."""
+    if not (isinstance(path, str) and path.strip()) or path.startswith("~"):
+        return False
+    windows = PureWindowsPath(path)  # it reads / and \ alike, so a POSIX path's root and .. parts show too
+    return not windows.anchor and ".." not in windows.parts
+
+
+def metric_fault(metric):
+    """The first field of a metric that can't be used and why, as one text, or None (SPEC-019, REQ-010)."""
+    if not isinstance(metric, dict):
+        return "{} isn't an object with a command, a direction and a pattern".format(repr(metric)[:100])
+    for field in ("command", "direction", "pattern"):
+        if field not in metric:
+            return "{} is missing".format(field)
+    text, direction, pattern = metric["command"], metric["direction"], metric["pattern"]
+    if not (isinstance(text, str) and text.strip()):
+        return "command {} isn't a command to run".format(repr(text)[:100])
+    if direction not in ("lower", "higher"):
+        return "direction {} isn't lower or higher".format(repr(direction)[:100])
+    if not isinstance(pattern, str):
+        return "pattern {} isn't a string".format(repr(pattern)[:100])
+    try:
+        groups = re.compile(pattern).groups
+    except (re.error, OverflowError, RecursionError) as err:
+        return "pattern {} isn't a regular expression ({})".format(repr(pattern)[:100], str(err)[:100])
+    if groups < 1:
+        return "pattern {} has no group to capture the number".format(repr(pattern)[:100])
+    if "timeout_seconds" in metric and not (finite_number(metric["timeout_seconds"]) and metric["timeout_seconds"] > 0):
+        return "timeout_seconds {} isn't a number of seconds above 0".format(repr(metric["timeout_seconds"])[:100])
+    if "min_change" in metric and not (finite_number(metric["min_change"]) and metric["min_change"] >= 0):
+        return "min_change {} isn't a number of 0 or more".format(repr(metric["min_change"])[:100])
+    if "protect" in metric:
+        paths = metric["protect"]
+        if not (isinstance(paths, list) and all(inside_path(path) for path in paths)):
+            return "protect {} isn't a list of relative paths with no .. in them".format(repr(paths)[:100])
+    return None
+
+
+def metrics_problem(cfg):
+    """One line naming the first thing in metrics or max_tries that can't be used, its metric and its field, or None:
+    checked before any issue is taken, as app_problem() is, so a mistake shows at start and not partway through a
+    night's tries (SPEC-019)."""
+    metrics = cfg.get("metrics", DEFAULTS["metrics"])
+    if not isinstance(metrics, dict):
+        return "metrics in loop.json: {} isn't an object of metrics by name".format(repr(metrics)[:100])
+    for name, metric in metrics.items():
+        why = metric_fault(metric)
+        if why:
+            return "metric {} in loop.json: {}".format(repr(name)[:100], why)
+    tries = cfg.get("max_tries", DEFAULTS["max_tries"])
+    if isinstance(tries, bool) or not isinstance(tries, int) or tries < 1:
+        return "max_tries in loop.json: {} isn't a whole number above 0".format(repr(tries)[:100])
+    return None
 
 
 def keychain_value(item):
@@ -7965,9 +8038,10 @@ class Loop:
                 return self.sandbox_error
         return None
 
-    def own_command(self, command, tree, partial=False, network=False):
-        """sh for test_command, generate_command or setup_command: in tree, with test_timeout and the test
-        environment. Where sandboxed() says so, inside sandbox-exec, which can't read or write what
+    def own_command(self, command, tree, partial=False, network=False, timeout=None):
+        """sh for test_command, generate_command or setup_command: in tree, with the test environment and timeout
+        seconds to run, or test_timeout where that's None. Past either it's the same Deadline.
+        Where sandboxed() says so, inside sandbox-exec, which can't read or write what
         sandbox_profile denies but what sandbox_allow lets through, with sandbox_env's git settings, so git
         neither stops on the denied ~/.gitconfig nor warns about ~/.config/git. A sandbox_allow of .gitconfig
         or .config/git drops the matching git setting, so git reads what it lets through. For a caller
@@ -7982,7 +8056,9 @@ class Loop:
         without it, a caller's command reaches no network (#806)."""
         if not isinstance(self.cfg.get("sandbox_commands", DEFAULTS["sandbox_commands"]), bool):
             return 126, "refused: sandbox_commands in loop.json isn't true or false"
-        env, timeout = env_for_tests(os.environ), self.cfg["test_timeout"]
+        env = env_for_tests(os.environ)
+        if timeout is None:
+            timeout = self.cfg["test_timeout"]
         if self.sandboxed() and self.caller():
             # #640: what the loop's own git reads next is checked before and after.
             return self.held_result(tree, self.held_git(
@@ -14138,6 +14214,11 @@ class Loop:
         found = app_problem(self.cfg)
         if found:
             self.log("ERROR", "{} in loop.json: {}, so no issue is taken".format(*found)[:300])
+            return 1
+        # Here alone too, not in start_problem(): review measures nothing, so a bad metric doesn't stop it (SPEC-019).
+        why = metrics_problem(self.cfg)
+        if why:
+            self.log("ERROR", "{}, so no issue is taken".format(why))
             return 1
         found = context_problem(self.cfg)
         if not found and self.project and not self.cfg.get("context_connector") and context_left_at_top(self.root):
