@@ -72,8 +72,9 @@ Affected:
 
 ## Requirements
 
-Rows here follow from what was asked and from rules the loop already keeps.
-Everything that is a design choice rather than a given is an Open Question.
+Rows REQ-001 to REQ-008 follow from what was asked and from rules the loop
+already keeps. REQ-009 to REQ-014 carry Pat's answers to the open questions,
+2026-12-29.
 
 | ID | Pattern | Requirement |
 |---|---|---|
@@ -85,6 +86,12 @@ Everything that is a design choice rather than a given is an Open Question.
 | REQ-006 | Ubiquitous | The system shall never merge a metric-mode pull request, whatever `auto_merge` says. |
 | REQ-007 | Event-Driven | When metric mode starts, the system shall measure the base before any try and use that value as the first best kept value. |
 | REQ-008 | Unwanted Behavior | If an issue names a metric that no `loop.json` declares, then the system shall block the issue with a comment naming the metrics that are declared. |
+| REQ-009 | Event-Driven | When an issue labelled with the ready label has a `## Metric` section naming a metric, the system shall work it in metric mode; an issue without that section is built as today. |
+| REQ-010 | Ubiquitous | The system shall read each metric from a `metrics` object in `loop.json`, keyed by name, each with `command`, `direction` (`lower` or `higher`), `pattern` (a regular expression with one group that captures the number), `timeout_seconds` (300 when absent), `min_change` (0 when absent) and `protect` (paths a try may never change). |
+| REQ-011 | Ubiquitous | The system shall measure the base three times and use the median as the first best kept value, and measure each try once. A try improves the metric only when it beats the best kept value by more than `min_change`. |
+| REQ-012 | State-Driven | While a metric-mode run is working, the system shall stop at the first of: `max_tries` tries (30 when absent), the issue's `max_issue_cost_usd` counted across every try, or the loop's `--for` limit. |
+| REQ-013 | Event-Driven | When the run stops with at least one kept try, the system shall have the reviewer read the final diff once before the pull request, and put its verdict and findings on the pull request without undoing any try. |
+| REQ-014 | Ubiquitous | The system shall give each try's agent the record so far: each earlier try's value, whether it was kept, and a one-line summary of what it changed, but no diffs. |
 
 ## Acceptance Criteria
 
@@ -96,7 +103,13 @@ Everything that is a design choice rather than a given is an Open Question.
 | AC-004 | REQ-004 | The record holds one row per try, the base measurement first | a test reading the record after a stand-in run |
 | AC-005 | REQ-005, REQ-006 | A run that keeps two tries opens one pull request with two commits, and one that keeps none opens none and comments the record; neither merges with `auto_merge` on | a test with the GitHub calls stubbed |
 | AC-006 | REQ-008 | An issue naming an undeclared metric is blocked with the declared names in the comment | a test in `tests/test_loop.py` |
-| AC-007 | REQ-002 | A live run on a scratch project with a real measurement keeps at least one try and opens a pull request | recorded on the planning issue, with the record attached |
+| AC-007 | REQ-002 | A live run on `sanvio-factory-04`, on `sanvio-vr-room`, with a metric that project already has (its test suite's runtime, say), keeps at least one try and opens a pull request | recorded on the planning issue, with the record attached |
+| AC-008 | REQ-009 | An issue with the ready label and no `## Metric` section runs the issue loop, unchanged | the existing `tests/test_loop.py` suite passes, plus one test that the section switches the mode |
+| AC-009 | REQ-010 | A metric missing `command`, `direction` or `pattern`, or with a `pattern` that has no capturing group, makes `run` refuse to start, naming the metric and the field | a test in `tests/test_loop.py` |
+| AC-010 | REQ-011 | With base measurements 10, 12, 11 and `min_change` 0.5 on a `lower` metric, a try measuring 10.6 is undone and one measuring 10.4 is kept | a test in `tests/test_loop.py` |
+| AC-011 | REQ-012 | A stand-in run stops at 30 tries with no other limit, and earlier when the cost budget or `--for` is reached first | a test in `tests/test_loop.py` |
+| AC-012 | REQ-013 | A run with kept tries calls the reviewer once, after the last try, and a FIX verdict appears on the pull request with every kept commit still on the branch | a test with the agents stubbed |
+| AC-013 | REQ-014 | The third try's prompt holds the first two tries' values and summaries and neither diff | a test on the prompt the loop builds |
 
 ## Forbidden Shortcuts
 
@@ -166,12 +179,13 @@ improvements is the run's own record.
 
 ## Open Questions
 
-Each has a recommended answer, for Pat to accept or change.
+All seven answered by Pat on 2026-12-29, each as recommended. They are
+written into REQ-009 to REQ-014 and AC-007.
 
-- [ ] Q1. How does an issue ask for metric mode: a label (`loop-metric`) plus a `## Metric` section naming the metric, or a `metric:` line in the body with the usual `loop-ready`? Recommended: the usual `loop-ready` and a `## Metric` section, so the queue stays one queue. (ask: Pat)
-- [ ] Q2. What does `loop.json` declare per metric? Recommended: `metrics: {"<name>": {"command": "...", "direction": "lower" | "higher", "pattern": "<regex with one number group>", "timeout_seconds": 300, "protect": ["<paths>"]}}`. (ask: Pat)
-- [ ] Q3. How much better counts as better, given noise? Recommended: the metric declares `min_change` (absolute), default 0, and the base is measured three times with the median used; tries are measured once. (ask: Pat)
-- [ ] Q4. What stops a run? Recommended: the first of `max_tries` (default 30), the issue's cost budget (`max_issue_cost_usd`, counted across all tries), and the loop's `--for`. Karpathy's runs were about 100 tries a night; 30 is a cautious first default. (ask: Pat)
-- [ ] Q5. Does the reviewer read every try, or only the final diff? Recommended: only the final diff, once, before the pull request. A reviewer FIX then undoes nothing; it goes on the pull request for the person merging. (ask: Pat)
-- [ ] Q6. Does the agent see earlier tries? Recommended: yes, the record so far (values and one-line summaries, not diffs), so it doesn't repeat a failed idea. (ask: Pat)
-- [ ] Q7. Where is it tried first? Recommended: `sanvio-factory-04`, which builds only Sanvio's own `sanvio-vr-room` now, on a metric that project already has (its test suite's runtime, say), before any customer copy turns it on. (ask: Pat)
+- [x] Q1. How an issue asks for metric mode: the usual ready label and a `## Metric` section naming a declared metric. One queue (REQ-009).
+- [x] Q2. What `loop.json` declares per metric: `command`, `direction`, `pattern`, `timeout_seconds`, `min_change`, `protect` (REQ-010).
+- [x] Q3. Noise: a `min_change` per metric, default 0; the base measured three times and the median used; each try once (REQ-011).
+- [x] Q4. Stop limits: the first of 30 tries by default, the issue's cost budget across all tries, or `--for` (REQ-012).
+- [x] Q5. Reviewer: once, on the final diff; a FIX goes on the pull request and undoes nothing (REQ-013).
+- [x] Q6. History: each try's agent sees earlier values and one-line summaries, no diffs (REQ-014).
+- [x] Q7. First trial: `sanvio-factory-04`, on `sanvio-vr-room` (AC-007).
