@@ -26046,11 +26046,14 @@ class TestMetricParts(unittest.TestCase):
         for entry, expected in (
                 ({"try": 2, "value": 10.6, "kept": False, "why": "not\tbetter\nthan 10.4", "cost": 1.5,
                   "summary": "Cached\tthe lexer\r\nand the parser\n"},
-                 ["2", "10.6", "no", "not better than 10.4", "1.50", "Cached the lexer and the parser"]),
+                 ["2", "10.6", "no", "not better than 10.4", "1.5", "Cached the lexer and the parser"]),
                 ({"try": 1, "value": 0, "kept": True, "why": None, "cost": 0, "summary": "Skipped the build"},
-                 ["1", "0", "yes", "", "0.00", "Skipped the build"]),
+                 ["1", "0", "yes", "", "0", "Skipped the build"]),
                 ({"try": 3, "value": None, "kept": False, "why": "tests failed", "cost": None, "summary": None},
-                 ["3", "", "no", "tests failed", "", ""])):
+                 ["3", "", "no", "tests failed", "", ""]),
+                # A try under a cent isn't recorded as free, and a long summary is cut.
+                ({"try": 4, "value": 9, "kept": True, "why": None, "cost": 0.004, "summary": "w" * 201},
+                 ["4", "9", "yes", "", "0.004", "w" * 200])):
             with self.subTest(entry=entry):
                 row = loop.results_row(entry)
                 self.assertEqual(row.split("\t"), expected)
@@ -26067,7 +26070,8 @@ class TestMetricParts(unittest.TestCase):
                                     ["bench", "loop.json"], tries, rules="RULES {n}\n\n")
         self.assertEqual(json.dumps(tries), before)
         self.assertTrue(prompt.startswith("RULES {n}\n\n"), prompt)
-        for text in ("#7", "suite_seconds", "lower is better", "best value so far is 10.9", "Don't commit"):
+        for text in ("#7", "suite_seconds", "lower is better", "best value so far is 10.9",
+                     "Make one change", "and only one", "Don't commit"):
             self.assertIn(text, prompt)
 
         def line_with(text):
@@ -26102,6 +26106,9 @@ class TestMetricParts(unittest.TestCase):
             {"try": 1, "value": None, "kept": False, "why": "tests failed", "cost": None, "summary": None}])
         self.assertIn("tests failed", failed)
         self.assertNotIn("None", failed)
+        long = loop.metric_prompt(7, "score", METRIC, 3, ["src"], ["bench"], [dict(tries[0], summary="w" * 201)])
+        self.assertIn("w" * 200, long)
+        self.assertNotIn("w" * 201, long)
 
 
 class TestMetricPartsReview(ReviewFixture, unittest.TestCase):

@@ -2808,9 +2808,8 @@ def results_row(entry):
     """One try as a line under RESULTS_HEADER, with no newline at its end. entry has try, value, kept, why, cost and
     summary; a None is an empty field, and one_line() keeps a tab or newline in an agent's words from adding a field
     or a row."""
-    cost = entry["cost"]
-    fields = (entry["try"], entry["value"], "yes" if entry["kept"] else "no", entry["why"],
-              None if cost is None else "{:.2f}".format(cost), entry["summary"])
+    fields = (entry["try"], entry["value"], "yes" if entry["kept"] else "no", entry["why"], entry["cost"],
+              entry["summary"])
     return "\t".join("" if field is None else one_line(field) for field in fields)
 
 
