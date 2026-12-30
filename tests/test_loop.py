@@ -25803,7 +25803,9 @@ def metric_without(field):
 
 class TestMetricParts(unittest.TestCase):
     """metrics and max_tries (SPEC-019, REQ-001 and REQ-010): where each comes from, the start a malformed one
-    refuses, and a command run with a timeout of its own. No issue uses a metric yet."""
+    refuses, and a command run with a timeout of its own. Then the pure parts metric mode builds on (T004 to T008):
+    the metric an issue names, its value, whether a try improves it, a try's row and a try's prompt. No issue uses a
+    metric yet."""
 
     lines, raw_lines, calls, go, tearDown = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown)
@@ -25975,6 +25977,138 @@ class TestMetricParts(unittest.TestCase):
             runner.own_command("make size", self.work, timeout=7)
             runner.own_command("make size", self.work)
         self.assertEqual([call.args[3] for call in ran.call_args_list], [7, 60])
+
+    # -- the pure parts ------------------------------------------------------------------
+
+    def test_the_metric_section_names_one_metric(self):
+        for body, expected in (
+                ("## Metric\n\n`suite_seconds`\n", "suite_seconds"),
+                ("## Metric\n\nMake `bundle size` smaller, not `suite_seconds`.\n", "bundle size"),
+                ("## Metric\n\nsuite_seconds on the main suite\n", "suite_seconds"),
+                ("## Metric\n\n` ` then ` suite_seconds `\n", "suite_seconds"),
+                ("## Scope\r\n\r\n`src`\r\n\r\n## METRIC\r\n\r\n`suite_seconds`\r\n\r\n## Notes\r\n", "suite_seconds"),
+                ("## Scope\n\n`src`\n", None),
+                ("## Metrics\n\n`suite_seconds`\n", None),
+                ("## Scope\n\n### Metric\n\n`suite_seconds`\n", None),
+                ("## Metric\n\n## Scope\n\n`src`\n", None),
+                ("## Metric\n# Notes\n\nwords\n", None),
+                ("## Metric", None),
+                ("", None),
+                (None, None)):
+            with self.subTest(body=body):
+                self.assertEqual(loop.metric_section(body), expected)
+
+    def test_read_value_takes_the_last_number_the_pattern_captures(self):
+        took = r"took (\S+) s"
+        for output, pattern, expected in (
+                ("took 12.5 s\n", took, 12.5),
+                ("took 12.5 s\ntook 9 s\nOK\n", took, 9.0),
+                ("took -3.25 s\n", took, -3.25),
+                ("took 0 s\n", took, 0.0),
+                ("ran 4 of 6\n", r"ran (\d+) of (\d+)", 4.0),
+                ("OK\n", took, None),
+                ("", took, None),
+                ("took 12.5 s\ntook ages s\n", took, None),  # never the earlier number: it's stale
+                ("took 12 s\ntook forever\n", r"took (?:(\d+) s|forever)", None),  # a group that didn't match
+                ("took nan s\n", took, None),
+                ("took inf s\n", took, None),
+                ("took -inf s\n", took, None),
+                ("took 1e999 s\n", took, None)):
+            with self.subTest(output=output):
+                self.assertEqual(loop.read_value(output, pattern), expected)
+
+    def test_lower_metric_keeps_only_a_change_past_min_change(self):
+        best = loop.median([10, 12, 11])
+        self.assertEqual(best, 11)
+        self.assertEqual(loop.median([7.5]), 7.5)
+        for value, against, direction, min_change, expected in (
+                (10.6, best, "lower", 0.5, False),
+                (10.4, best, "lower", 0.5, True),
+                (10.5, best, "lower", 0.5, False),  # exactly min_change better
+                (12, best, "lower", 0.5, False),
+                (11.4, best, "higher", 0.5, False),
+                (11.6, best, "higher", 0.5, True),
+                (11.5, best, "higher", 0.5, False),
+                (10, best, "higher", 0.5, False),
+                # As floats 1.1 - 1.0 is a little over 0.1, which would keep a try that only ties min_change.
+                (1.0, 1.1, "lower", 0.1, False),
+                (1.1, 1.0, "higher", 0.1, False)):
+            with self.subTest(value=value, best=against, direction=direction):
+                self.assertIs(loop.improves(value, against, direction, min_change), expected)
+        for direction, better in (("lower", 10.9), ("higher", 11.1)):
+            with self.subTest("no min_change", direction=direction):
+                self.assertIs(loop.improves(better, best, direction), True)
+                self.assertIs(loop.improves(best, best, direction), False)
+
+    def test_a_results_row_is_one_line_with_every_field(self):
+        self.assertEqual(loop.RESULTS_HEADER.split("\t"),
+                         ["try", "value", "kept", "why not", "cost in dollars", "summary"])
+        for entry, expected in (
+                ({"try": 2, "value": 10.6, "kept": False, "why": "not\tbetter\nthan 10.4", "cost": 1.5,
+                  "summary": "Cached\tthe lexer\r\nand the parser\n"},
+                 ["2", "10.6", "no", "not better than 10.4", "1.5", "Cached the lexer and the parser"]),
+                ({"try": 1, "value": 0, "kept": True, "why": None, "cost": 0, "summary": "Skipped the build"},
+                 ["1", "0", "yes", "", "0", "Skipped the build"]),
+                ({"try": 3, "value": None, "kept": False, "why": "tests failed", "cost": None, "summary": None},
+                 ["3", "", "no", "tests failed", "", ""]),
+                # A try under a cent isn't recorded as free, and a long summary is cut.
+                ({"try": 4, "value": 9, "kept": True, "why": None, "cost": 0.004, "summary": "w" * 201},
+                 ["4", "9", "yes", "", "0.004", "w" * 200])):
+            with self.subTest(entry=entry):
+                row = loop.results_row(entry)
+                self.assertEqual(row.split("\t"), expected)
+                self.assertEqual(row.count("\t"), 5)
+                self.assertEqual(row.splitlines(), [row])
+
+    def test_the_third_try_sees_two_summaries_and_no_diff(self):
+        tries = [{"try": 1, "value": 11.2, "kept": False, "why": "not better", "cost": 0.5,
+                  "summary": "Split the\nslow fixture", "diff": "FIRST-DIFF"},
+                 {"try": 2, "value": 10.9, "kept": True, "why": None, "cost": 0.5,
+                  "summary": "Cached the lexer", "diff": "SECOND-DIFF"}]
+        before = json.dumps(tries)
+        prompt = loop.metric_prompt(7, "suite_seconds", METRIC, 10.9, ["src/app.py", "src/lib"],
+                                    ["bench", "loop.json"], tries, rules="RULES {n}\n\n")
+        self.assertEqual(json.dumps(tries), before)
+        self.assertTrue(prompt.startswith("RULES {n}\n\n"), prompt)
+        for text in ("#7", "suite_seconds", "lower is better", "best value so far is 10.9",
+                     "Make one change", "and only one", "Don't commit"):
+            self.assertIn(text, prompt)
+
+        def line_with(text):
+            found = [line for line in prompt.splitlines() if text in line]
+            self.assertEqual(len(found), 1, (text, found))
+            return found[0]
+
+        may, never = line_with("src/app.py"), line_with("loop.json")
+        self.assertIn("may change", may)
+        self.assertIn("src/lib", may)
+        self.assertIn("Never touch", never)
+        self.assertIn("bench", never)
+        self.assertNotEqual(may, never)
+        line_with("bench")
+        line_with("src/lib")
+
+        first, second = line_with("Split the slow fixture"), line_with("Cached the lexer")
+        self.assertIn("11.2", first)
+        self.assertIn("not better", first)
+        self.assertIn("10.9", second)
+        self.assertIn("kept", second)
+        self.assertNotIn("not kept", second)
+        self.assertNotIn("FIRST-DIFF", prompt)
+        self.assertNotIn("SECOND-DIFF", prompt)
+        self.assertIn("SUMMARY:", prompt.strip().splitlines()[-1])
+
+        # The first try has no record to show, and a try that measured nothing never shows a None.
+        alone = loop.metric_prompt(7, "score", dict(METRIC, direction="higher"), 3, ["src"], [], [])
+        self.assertIn("higher is better", alone)
+        self.assertNotIn("Try 1", alone)
+        failed = loop.metric_prompt(7, "score", METRIC, 3, ["src"], ["bench"], [
+            {"try": 1, "value": None, "kept": False, "why": "tests failed", "cost": None, "summary": None}])
+        self.assertIn("tests failed", failed)
+        self.assertNotIn("None", failed)
+        long = loop.metric_prompt(7, "score", METRIC, 3, ["src"], ["bench"], [dict(tries[0], summary="w" * 201)])
+        self.assertIn("w" * 200, long)
+        self.assertNotIn("w" * 201, long)
 
 
 class TestMetricPartsReview(ReviewFixture, unittest.TestCase):
