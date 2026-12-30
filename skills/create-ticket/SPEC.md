@@ -78,7 +78,7 @@ sub-issues. The original stays open until the children exist, then closes with
 a comment listing them.
 
 Work big enough that its requirements need reviewing and tracing gets a spec
-and one parent issue instead. Minting an issue per requirement puts execution
+first, then one ticket, or one per phase when it won't fit one pull request. Minting an issue per requirement puts execution
 state in two places.
 
 ## The Ready label is a human act

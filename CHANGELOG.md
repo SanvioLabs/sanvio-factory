@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: A large spec becomes one ticket per phase
+
+Ask to "create tickets for this spec" and [`steering/tickets.md`](steering/tickets.md) now says how to split it: one ticket when the spec fits one pull request, otherwise one per phase, linked by what each one needs, under a parent. They go to the tracker the project's `loop.json` entry names, GitHub or Jira, and only after a person has seen the drafts. `create-ticket` and `review-ticket` said a spec gets one parent issue however big it is, and now say the same as the steering file.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`steering/tickets.md`](steering/tickets.md), [`skills/create-ticket/SKILL.md`](skills/create-ticket/SKILL.md), [`skills/create-ticket/SPEC.md`](skills/create-ticket/SPEC.md), [`skills/review-ticket/SKILL.md`](skills/review-ticket/SKILL.md), [`skills/review-ticket/SPEC.md`](skills/review-ticket/SPEC.md), [`skills/review-ticket/STANDARD.md`](skills/review-ticket/STANDARD.md).
+
+**Do:** nothing.
+
 ## 2026-12-29: The loop can take a project's issues from Jira
 
 A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
