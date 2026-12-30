@@ -29,7 +29,13 @@ Execution state for this spec. A fresh session resumes from the checkboxes here.
   - Requirements: REQ-007, SEC-004
   - Depends on: T003
   - Verification: `python3 -m unittest tests.test_check_setup tests.test_steering`
-- [ ] T006 One real issue on a live Jira Cloud project, by a person
+- [x] T006 One real issue on a live Jira Cloud project, by a person
   - Requirements: AC-012
   - Depends on: T004, T005
   - Verification: the run's log and the pull request's link, recorded here
+  - Result, 2026-12-29: Pat ran it on a Jira project of Sanvio's own, with the code in a private GitHub repo. The
+    dry run named the issue, then `run --once` took it to a pull request in one round, 57 seconds and about $1.09.
+    The title, branch, commit and log carry the key as they should, and the body closes nothing. Jira's history
+    shows one change, the ready label coming off, and one comment. The status didn't change. The site and the key
+    aren't named here (PRIV-001).
+  - Not tried live: a blocked issue, dependencies, hidden text, and code on Azure Repos

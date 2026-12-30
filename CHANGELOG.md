@@ -46,7 +46,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
 
-It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It hasn't run on a live Jira site yet: try it on one small issue.
+It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It has built one small issue on a live Jira site, with the code on GitHub. Azure Repos has only been tested against a fake, so try one small issue first.
 
 Nothing changes for a project on GitHub or Azure Boards.
 

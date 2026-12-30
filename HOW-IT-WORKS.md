@@ -1473,8 +1473,8 @@ the project's issues are in Jira.
 
 **On a project whose issues are in Jira.** Jira Cloud holds the issues and the
 code stays where `origin` is, on GitHub or Azure Repos
-([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)). It hasn't run on a live Jira site yet, so
-try it on one small issue first. Set it in the project's entry in the factory's
+([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)). It has built one small issue on a live Jira
+site, with the code on GitHub, so try it on one of yours first. Set it in the project's entry in the factory's
 `loop.json`, never at the top level or in the project's own:
 
     {"projects": {"app": {"tracker": "jira", "jira": {
@@ -1526,6 +1526,17 @@ keychain, and give it to one command, so nothing else in that terminal gets it:
 
     JIRA_EMAIL="loop@example.com" JIRA_API_TOKEN="$(security find-generic-password -s jira-loop -w)" \
       python3 scripts/loop.py run --project projects/app
+
+On a Mac, run these two lines one at a time to save it. Copy the token after
+the first line is waiting, then paste it and press Return; nothing shows. Don't
+type it at the prompt `security` gives by itself: that keeps 128 characters,
+says nothing, and Jira then refuses the token with `HTTP 401`.
+
+    read -rs JIRA_TOKEN
+    printf 'add-generic-password -U -s jira-loop -a %s -w %s\n' "$USER" "$JIRA_TOKEN" | security -i; unset JIRA_TOKEN
+
+It has to be a token made with *Create API token with scopes*. The address the
+loop calls refuses the other kind.
 
 The loop takes both out of its environment before it starts anything, so your
 agents, tests and hooks aren't given them. That isn't a wall: an agent runs as
