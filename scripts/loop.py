@@ -11760,7 +11760,7 @@ class Loop:
                 blockers = reads[shared]
             else:
                 code, out = self.tracker.blocked_by(n)
-                if code == 2:
+                if code == 2 and isinstance(self.tracker, JiraTracker):  # gh exits 2 when it's cancelled
                     raise NeverMet(out)
                 if code != 0:
                     raise LookupError(out)

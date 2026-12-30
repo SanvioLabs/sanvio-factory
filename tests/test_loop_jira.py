@@ -477,6 +477,12 @@ class EndToEnd(test_loop.TestProject):
         self.assertEqual(said, "Loop: issue SHOP-12, round 1 (try).", self.log())
         self.assertNotIn("#12", self.log() + "".join(self.said("SHOP-12")))
 
+    def test_a_gh_that_was_cancelled_is_an_error_and_not_a_block(self):
+        run = loop.Loop(self.harness, project=self.project)
+        github = mock.Mock(blocked_by=lambda n: (2, "cancelled"))
+        with mock.patch.object(loop.Loop, "tracker", github):
+            self.assertEqual(run.dependencies(12, ""), ("error", "cancelled"))
+
     def test_waiting_on_something_outside_the_project_is_said_on_the_issue(self):
         self.jira.add("SHOP-12", labels=["loop-ready"], description=doc(para("Depends on OPS-4")))
         self.go()
