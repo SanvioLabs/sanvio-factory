@@ -27154,6 +27154,43 @@ class TestMetricMode(unittest.TestCase):
                 self.assertIn("> | 1 | 12.0 | no | not better | 0.25 |", block)
                 self.assertIn(".loop/issue-12/results.tsv", block)
 
+    def test_run_one_exits_1_where_no_try_was_kept_whatever_ended_the_run(self):
+        real = loop.Loop.agent
+
+        def over(runner, which, prompt, cwd, **kwargs):
+            if kwargs.get("step") == "build":
+                return loop.OVER_BUDGET, ""
+            return real(runner, which, prompt, cwd, **kwargs)
+
+        # A block over a budget exits 3. This is no block, though its note reads the same.
+        for name, agent, kept, state, expected in (("max_tries", real, False, "no-gain", 1),
+                                                   ("max_issue_tokens", over, False, "no-gain", 1),
+                                                   ("a kept try", real, True, "pr", 0)):
+            with self.subTest(name):
+                self.again()
+                self.cfg.update(max_tries=1, max_issue_tokens=100_000)
+                if kept:
+                    self.measures(10, 10, 10, 8)
+                    self.plans = [{"build-writes": "one.txt"}]
+                skip_named_agents_on_windows(self.cfg)  # as go() does
+                sh_on_windows(self.cfg, self.state)
+                with mock.patch.object(loop.Loop, "agent", agent):
+                    code, said = TestRunOne.one(self)
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], code), (state, expected), (said, self.lines()))
+                self.assertEqual(bool(loop.OVER_BUDGET_NOTE.match(row["note"] or "")), name == "max_issue_tokens")
+
+    def test_an_issue_closed_during_a_run_that_kept_nothing_is_skipped_and_left_alone(self):
+        self.cfg["max_tries"] = 1
+        (self.state / "issue-state").write_text("CLOSED", encoding="utf-8")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("skipped", "issue is closed"), self.lines())
+        self.assertIn("skipped: issue is closed", self.lines()[-1])
+        self.assertEqual((self.comments(), self.pull_requests(), self.on_origin()), ([], [], []))
+        self.assertNotIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertEqual(self.whys(), ["no change"])  # the record is still in results.tsv
+
     def test_a_last_try_that_fails_its_tests_leaves_the_last_kept_tries_output(self):
         self.cfg.update(max_tries=2, test_command="git log -1 --format=%s; test ! -f bad.txt")
         self.measures(10, 10, 10, 8)

@@ -2312,7 +2312,7 @@ class LoopHistory(Factory):
         self.assertEqual(list(found["runs"][0]), ["issue", "started", "ended", "outcome", "rounds", "tests", "verdicts",
                                                   "tokens", "cost_usd"])
         self.assertEqual(list(found["by_day"][0]), ["day", "runs", "pr", "blocked", "stopped", "skipped",
-                                                    "more_than_one_round"])
+                                                    "no-gain", "more_than_one_round"])
 
     def test_runs_ending_at_the_same_time_keep_the_harness_before_the_project(self):
         same = "2026-10-20T10:00:00"
@@ -2328,7 +2328,7 @@ class LoopHistory(Factory):
         rows = found["loop_history"]["by_day"]
         self.assertEqual([r["day"] for r in rows], [d["day"] for d in found["loop_spend"]["by_day"]])
         by_day = {r["day"]: r for r in rows}
-        empty = {"runs": 0, "pr": 0, "blocked": 0, "stopped": 0, "skipped": 0, "more_than_one_round": 0}
+        empty = {"runs": 0, "pr": 0, "blocked": 0, "stopped": 0, "skipped": 0, "no-gain": 0, "more_than_one_round": 0}
         self.assertEqual(by_day["2026-10-16"], dict(empty, day="2026-10-16"))
         self.assertEqual(by_day["2026-10-15"], dict(empty, day="2026-10-15", runs=1, skipped=1))
         self.assertEqual(by_day["2026-10-21"], dict(empty, day="2026-10-21", runs=1, pr=1))
@@ -2337,13 +2337,23 @@ class LoopHistory(Factory):
 
     def test_by_outcome_totals(self):
         self.fill_history()
-        self.assertEqual(self.history()["by_outcome"], {"pr": 3, "blocked": 1, "stopped": 1, "skipped": 1})
+        self.assertEqual(self.history()["by_outcome"],
+                         {"pr": 3, "blocked": 1, "stopped": 1, "skipped": 1, "no-gain": 0})
+
+    def test_a_metric_run_that_kept_nothing_counts_so_the_outcomes_add_up_to_the_runs(self):
+        self.harness.append(finished(12, "2026-10-22T12:00:00", "no-gain"))
+        self.fill_history()
+        found = self.history()
+        self.assertEqual(found["by_outcome"]["no-gain"], 1)
+        self.assertEqual(sum(found["by_outcome"].values()), len(found["runs"]))
+        for day in found["by_day"]:
+            self.assertEqual(sum(day[name] for name in dashboard_data.OUTCOMES), day["runs"], day)
 
     def test_by_outcome_has_every_key_with_no_run_counted(self):
         lines(self.root, ".loop/history.jsonl", [self.harness[0]])
         found = self.history()
         self.assertEqual(found["runs"], [])
-        self.assertEqual(found["by_outcome"], {"pr": 0, "blocked": 0, "stopped": 0, "skipped": 0})
+        self.assertEqual(found["by_outcome"], {"pr": 0, "blocked": 0, "stopped": 0, "skipped": 0, "no-gain": 0})
 
     def test_a_run_ending_after_today_is_in_runs_and_by_outcome_on_no_day(self):
         lines(self.root, ".loop/history.jsonl", [finished(11, "2026-10-28T09:00:00")])
@@ -2397,10 +2407,10 @@ class LoopHistory(Factory):
                 found = json.loads(out)["loop_history"]
                 self.assertEqual(len(found["runs"]), 1)
                 self.assertIsNone(found["runs"][0]["rounds"])
-                self.assertEqual(found["by_outcome"], {"pr": 0, "blocked": 0, "stopped": 0, "skipped": 0})
+                self.assertEqual(found["by_outcome"], {"pr": 0, "blocked": 0, "stopped": 0, "skipped": 0, "no-gain": 0})
                 day = {r["day"]: r for r in found["by_day"]}["2026-10-20"]
                 self.assertEqual(day, {"day": "2026-10-20", "runs": 1, "pr": 0, "blocked": 0, "stopped": 0,
-                                       "skipped": 0, "more_than_one_round": 0})
+                                       "skipped": 0, "no-gain": 0, "more_than_one_round": 0})
 
     def test_a_field_of_the_wrong_type_prints_as_null(self):
         lines(self.root, ".loop/history.jsonl", [dict(
@@ -2441,7 +2451,7 @@ class LoopHistory(Factory):
         self.assertIn("It keys on `ended`", doc)
         for sentence in ("A run counts when the date of its `ended`, its first 10 characters, is on or after `--since`.",
                          "A run ending after today counts in `runs` and `by_outcome` but has no day.",
-                         "`by_outcome` has `pr`, `blocked`, `stopped` and `skipped`, every key always present.",
+                         "`by_outcome` has `pr`, `blocked`, `stopped`, `skipped` and `no-gain`, every key always present.",
                          "Run fields: `issue`, `started`, `ended`, `outcome`, `rounds`, `tests`, `verdicts`, `tokens` "
                          "and `cost_usd`. Nothing else goes in.",
                          "Issue names: `issue-N` for this repo and `<name>/issue-N` for a project.",

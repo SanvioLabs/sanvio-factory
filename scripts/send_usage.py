@@ -68,7 +68,7 @@ import usage_scrub  # noqa: E402 (same reason as export)
 import usage_shape  # noqa: E402 (same reason as export)
 
 LAST_SEND = Path("usage") / "last-send"  # under names.state_dir(); the dashboard reads it
-ENDED = ("pr", "blocked", "stopped", "skipped")
+ENDED = ("pr", "blocked", "stopped", "skipped", "no-gain")  # the states a run ends in; see mark() in loop.py
 CLI_TIMEOUT = 60
 
 

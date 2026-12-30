@@ -13195,6 +13195,9 @@ class Loop:
         until GitHub has them; the label goes first, so the issue never gets both comments."""
         self.halt_if_interrupted()  # as scale() does: a Ctrl-C ends no run
         self.mark(number, step="SCALE")
+        if self.closed_meanwhile(number):
+            return None
+        self.halt_if_interrupted()
         code, out = self.tracker.remove_label(number, self.cfg["ready_label"])
         if code != 0:
             self.log("ERROR", "couldn't take {} off: {}".format(self.cfg["ready_label"], out.strip()[:200]), number)
@@ -13470,6 +13473,16 @@ class Loop:
             self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
             self.log(step, "{} edited files; discarded".format(who), number)
 
+    def closed_meanwhile(self, number):
+        """Whether someone closed the issue while the run worked it, which ends the run as skipped, with nothing said
+        on the issue. A state that can't be read counts as open."""
+        code, state = self.tracker.issue_state(number)
+        if code != 0 or state.strip() == "OPEN":
+            return False
+        self.mark(number, state="skipped", note="issue is {}".format(state.strip().lower()))
+        self.log("SCALE", "skipped: issue is {}, no pull request opened".format(state.strip().lower()), number)
+        return True
+
     def scale(self, issue, branch, rounds, problems, fixed=(), reviewed=None, metric=None):
         """fixed is process()'s list of the tester's files, for the pull request to name. reviewed, a caller's
         commit the review read, has to be the branch's tip at the push (#640). metric is a metric run's account of
@@ -13478,10 +13491,8 @@ class Loop:
         number = issue["number"]
         self.halt_if_interrupted()
         self.mark(number, step="SCALE")
-        code, state = self.tracker.issue_state(number)
-        if code == 0 and state.strip() != "OPEN":
-            self.mark(number, state="skipped", note="issue is {}".format(state.strip().lower()))
-            return self.log("SCALE", "skipped: issue is {}, no pull request opened".format(state.strip().lower()), number)
+        if self.closed_meanwhile(number):
+            return None
         self.halt_if_interrupted()  # the Ctrl-C reaches gh too, so a failed look is no reason to push
         reopened = self.reopened.get(number)
         if reopened:
@@ -14690,8 +14701,8 @@ class Loop:
 
         Exits 0 when the issue ended with a pull request, 2 blocked, 3 blocked over max_issue_tokens, and 1 for
         anything else, such as an issue fresh() couldn't read or held() left waiting, or a metric run that kept no
-        try. The exit code comes from
-        the issue's row in status.json, and only when this run changed it, so an earlier run's row never counts.
+        try, whatever ended it. The exit code comes from the issue's row in status.json, and only when this run
+        changed it, so an earlier run's row never counts.
         """
         number = int(number)
         pid = loop_holding(self.dir)  # a dead loop's lock file is left as it is

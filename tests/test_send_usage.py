@@ -401,6 +401,21 @@ class Heartbeat(unittest.TestCase):
         for leak in ("payments", "secret-client", "acme"):
             self.assertNotIn(leak, text)
 
+    def test_an_issue_that_ended_is_never_the_one_in_progress(self):
+        """Each state a run ends in, newest first as the loop keeps its rows, above the issue it's really on."""
+        import loop
+        for ended in ("pr", "blocked", "stopped", "skipped", "no-gain"):
+            with self.subTest(ended):
+                done = {"number": 9, "state": ended, "step": "SCALE", "tokens": 900}
+                working = {"number": 7, "state": "working", "step": "BUILD", "tokens": 1200}
+                with mock.patch.object(loop, "pid_alive", lambda pid: pid == os.getpid()):
+                    self.state(self.root / ".loop", True, [], [done])
+                    alone = send_usage.beat(self.root / ".loop", "factory", None, True)
+                    self.state(self.root / ".loop", True, [], [done, working])
+                    beside = send_usage.beat(self.root / ".loop", "factory", None, True)
+                self.assertEqual((alone["alive"], alone["issue"], alone["tokens"]), (True, None, None))
+                self.assertEqual((beside["issue"], beside["tokens"]), (7, 1200))
+
     @unittest.skipUnless(hasattr(time, "tzset"), "sets the machine's zone with time.tzset, which Windows lacks")
     def test_a_listed_loop_reports_each_issue_its_step_and_its_repository(self):
         """RQ-8: what each loop is working on, at which step, and where to review it, with no title."""
