@@ -108,7 +108,7 @@ the next. Nothing runs until you start it, and `run` never merges.
 | Discover | The next open issue labelled `loop-ready` that isn't assigned to someone else, skipping one still waiting on an open dependency until it closes. A dependency counts as met when a merged change closes it; one closed by hand blocks the issue, with a comment saying why. On a `base` that isn't the default branch, a merged pull request into `base` whose body closes the dependency counts. Only the 200 most recently opened pull requests merged into `base` are read, so an older dependency is refused until someone takes the `Depends on` line out | `ticket.md` |
 | Shape | First a reader checks the ticket against itself and the repository, and a ticket with two statements that can't both hold stops for a person, with no plan written. A fresh agent then writes the smallest plan that would count, plus the check that proves it. A reader then checks the plan against itself, and a plan that still contradicts itself after one replan stops for a person. With `step_back` on, a second reader then steps back from the plan before the first build, and once more after two FIX reviews in a row | `ticket-check.md`, `plan.md`, `plan-check.md`, and `step-back.md` with `step_back` on |
 | Build | A fresh agent makes the change in a git worktree, outside your clone (`~/.sanvio-loop/`). Once the pull request is merged or closed, the loop removes the worktree and its branch while it's idle, unless the worktree has changes or the branch has commits the pull request doesn't. A pull request someone rebased or amended is still tidied, as long as the branch is still the commit the loop pushed. While it's idle the loop also merges the base into an open pull request whose only conflict is in [`CHANGELOG.md`](CHANGELOG.md). An `UPDATE` line says how that went: `merged <base>, kept both CHANGELOG.md entries` means it pushed the merge, and `kept: <why>` means it pushed nothing, with the reason, such as a conflict in another file or failing tests. It tries each commit of the base once per issue, and the tests' output goes to `.loop/issue-<N>/update-output.txt` | the commit |
-| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. Every round it also writes a `CONFLICT:` line quoting any two statements in the plan that disagree. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts | `test-output.txt`, `diff.patch`, `review.md` |
+| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. Every round it also writes a `CONFLICT:` line quoting any two statements in the plan that disagree. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts. Once everything passes, a third fresh agent reads the diff for security | `test-output.txt`, `diff.patch`, `review.md`, `security.md` |
 | Scale | On PASS, and if the issue is still open, it opens a pull request that says `Closes #N`, the files changed, the tests (the passed, failed and skipped counts read from each unittest, `node --test` and pytest summary in the output, then the last test lines), the review in full and the plan (collapsed), and comments the link on the issue. A blocked issue gets a comment saying why. It writes what went wrong into `.loop/lessons.md`, in the shape [`skills/learn/`](skills/learn/) reads, then takes the next issue | the pull request |
 
 Build and Validate repeat up to five rounds. After that the issue is labelled
@@ -122,7 +122,8 @@ the issue: the tests and the review would only repeat. A pass needs the tests to
 grades its own work.
 
 **A fresh start's first build gets no earlier run's notes.** Each round's build
-gets the last review, test output and evaluator's report from `.loop/issue-N/`.
+gets the last review, test output, security review and evaluator's report from
+`.loop/issue-N/`.
 When the issue has no open pull request and its branch has nothing ahead of the
 base, any already there are about work the branch doesn't have. The loop leaves
 them out of the first build, and out of the build after a bug's diagnosis was
@@ -508,6 +509,7 @@ caller project still has to set one. Tests stay on by default.
 | `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`, or `copilot:<model>`, or `goose:ollama/<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build*, *An OpenCode build*, *A Copilot build* and *A Goose build* below have what each gets |
 | `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `security_review` | `true` | Whether [`agents/security-reviewer.md`](agents/security-reviewer.md) reads each issue's diff after everything else passes, before its pull request opens. `false` turns it off, and `run` refuses anything but `true` or `false`. A project's own `loop.json` can't set it |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` does. A rule in `model_rules`, or an `on_fail`, can set it for the issues it matches. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason. For a first run, narrow it: see *First run: narrow `test_command`* above this table. Empty (`""`) runs no tests, and every round passes on the review alone, marked untested: see *Or skip the tests* there. A run the loop stops at `test_timeout` (1800 seconds unless set) blocks the issue once: after the tester's run, its tests aren't committed and no build starts, and in VALIDATE the round isn't reviewed or built again. The block names the step, the limit and the file in `.loop/issue-N/` that keeps what the run printed before it was stopped. A command that exits 124 itself counts as failed tests, as before |
@@ -1171,6 +1173,26 @@ to start, with one `ERROR` line and before it takes any issue, when:
 - a caller project sets `app_command`.
 
 `review` never starts the app.
+
+**Whether the change is safe to merge.** `security_review` is on unless
+`loop.json` sets it to `false`. Once a round's tests, review and any evaluator
+pass, a fresh agent follows [`agents/security-reviewer.md`](agents/security-reviewer.md) on the issue's
+diff. It runs last, so a round that failed anything else never pays for it.
+
+- **A Critical or High finding** sends the round back to the build with the
+  report. It counts towards `max_rounds`, `max_issue_tokens` and
+  `max_issue_cost_usd` like any other round.
+- **Anything smaller** is listed in the pull request, one short line each. The
+  full report can hold attack steps, so it stays in `.loop/issue-N/security.md`.
+- **A review that fails or gives no verdict** runs once more, then blocks the
+  issue. No pull request opens without it.
+
+It costs one more agent on each issue, and one more on each round it sends
+back. `review_agent` runs it when that's set, or `reader_agent`, with read tools
+and no shell. **So it runs no dependency audit:** it reads what a lockfile
+change says, and can't look a package up. Metric mode doesn't run it, since it
+opens no pull request. Only the factory's own `loop.json` can turn it off, at
+the top level or in a project's entry, never the project's.
 
 **Whether the app does what the issue asks.** With `app_browser_command` set,
 an evaluator checks each line of the issue's `## Acceptance Criteria` in the
@@ -2266,7 +2288,7 @@ python3 scripts/dashboard_data.py --json --local-timings --history-project NAME 
 ```
 
 Each prints, for SHAPE, BUILD, VALIDATE and SCALE and for VALIDATE's parts
-(tests, app, evaluate and review), the runs, total, median and 90th
+(tests, app, evaluate, review and security), the runs, total, median and 90th
 percentile in minutes. A part is never added into VALIDATE. Each also prints
 the rounds repeated, by what sent them round: tests failed, a review FIX, or
 unknown, for a replan or a line that doesn't say. A window with no runs prints

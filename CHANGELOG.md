@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: The loop runs the security reviewer before each pull request
+
+Once an issue's tests, review and any evaluator pass, the loop runs [`agents/security-reviewer.md`](agents/security-reviewer.md) on its diff. A Critical or High finding goes back to the build for another round. Anything smaller is listed in the pull request, one short line each, and the full report stays in `.loop/issue-N/security.md`. A review that doesn't finish runs once more, then blocks the issue, so no pull request opens without one.
+
+It's on by default and costs one more agent on each issue. It has no shell, so it runs no dependency audit. Metric mode doesn't run it. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Whether the change is safe to merge*) has the detail.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py).
+
+**Do:** restart a running loop to pick it up. To keep a loop as it was, set `"security_review": false` in the factory's `loop.json`, at the top level or in a project's entry.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.
