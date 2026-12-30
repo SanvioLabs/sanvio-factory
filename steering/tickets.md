@@ -88,7 +88,9 @@ Asked to "create tickets for this spec":
 - **Check each ticket can merge alone, in order, and leave the repo working.**
   Phases are written as a checklist, so they may not. Look at what the tasks
   change, not only their "Depends on" lines. Reorder, join or split phases where
-  they need it, such as a step only a person can do, and say so with the drafts.
+  they need it, such as a step only a person can do. If a single task ties two
+  together, propose splitting it in `TASKS.md`. Say what you changed with the
+  drafts.
 - **Each ticket stands on its own.** It has every section above, names its tasks
   (T001 to T003), and links the spec: a `Spec: docs/specs/<name>` line and the
   IDs it meets, never their text. A phase that meets no `AC-` names its other
