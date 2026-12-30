@@ -263,15 +263,21 @@ minimal data, API, and UI change for one complete outcome, beats a frontend
 ticket plus a backend ticket plus a database ticket. Use a horizontal
 infrastructure ticket only when a real architectural prerequisite forces it.
 
-## Spec-backed work gets one ticket, not many
+## Spec-backed work gets one ticket per pull request
 
 If your team writes specs, a spec's own task list is the execution state.
 Minting one issue per requirement or acceptance criterion puts that state in
 two places, and the two drift.
 
-So **a feature with a spec gets one parent issue** whose body is short and
+So **a spec that fits one pull request gets one ticket**, and **a larger one
+gets one ticket per phase of its task list**, under a parent. Each phase has to
+be able to merge by itself and leave the repo working. Every ticket is short and
 points at the spec. It references requirement IDs and never copies their text.
 The spec's task list stays the work queue, and the checkboxes live there.
+
+A phase's ticket names its tasks and the acceptance criteria, or other spec IDs,
+that phase meets. The parent never gets the Ready label. This is the ticket for a whole
+spec, and the parent's body when there are several:
 
 ```markdown
 ## Objective
@@ -304,7 +310,7 @@ into this ticket.
 ```
 
 Work with no spec gets ticketed normally. Work large enough to need
-decomposition gets a spec first, not a pile of issues. The dividing line is
+decomposition gets a spec first, then its tickets. The dividing line is
 whether the work has requirements that need reviewing and tracing, or just an
 outcome that needs building.
 

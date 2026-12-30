@@ -74,6 +74,39 @@ turns it into work, and that work gets its own issue with its own type label.
 type and the loop's labels Sanvio Factory ships none, so it says when one is
 missing, and that's fine to leave.
 
+## Tickets from a spec
+
+Asked to "create tickets for this spec":
+
+- **Check it's ready to split.** The spec's status is `ready`, it has a
+  `TASKS.md`, both are on the project's `base`, or the loop can't read them, and
+  `PLAN.md` has no question still waiting on a person. If not, say what's
+  missing.
+- **One ticket when a person could review the whole spec as one pull request,
+  otherwise one per phase of `TASKS.md`.** Say which you chose and why. Never one
+  per requirement, and never one per task just because it's a task.
+- **Check each ticket can merge alone, in order, and leave the repo working.**
+  Phases are written as a checklist, so they may not. Look at what the tasks
+  change, not only their "Depends on" lines. Reorder, join or split phases where
+  they need it, such as a step only a person can do, and say so with the drafts.
+- **Each ticket stands on its own.** It has every section above, names its tasks
+  (T001 to T003), and links the spec: a `Spec: docs/specs/<name>` line and the
+  IDs it meets, never their text. A phase that meets no `AC-` names its other
+  IDs. Its last criterion is that its pull request ticks those tasks in
+  `TASKS.md`, the only place they're ticked.
+- **More than one ticket gets a parent:** a parent issue with each ticket
+  attached as a sub-issue, or an Epic in Jira. It holds the objective and a link
+  to the spec, and never gets the ready label. It closes when `review-spec`
+  passes and a person marks the spec complete.
+- **Link what each one needs:** `Depends on #N`, or an "is blocked by" link in
+  Jira. Two that don't need each other aren't linked.
+- **Put them where the loop looks:** the tracker the project's entry in
+  `loop.json` names, or GitHub issues when it names none. This repo's own specs
+  go to its own GitHub issues. If a project isn't in `loop.json` and nobody
+  said, ask.
+- **Show every draft and where it will go first.** Create them on a yes. The
+  ready label is a separate yes.
+
 ## Ready for the loop
 
 Label an issue `loop-ready` only when all of these hold. The `loop-control`

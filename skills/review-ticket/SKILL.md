@@ -106,8 +106,8 @@ boundary between them, and the dependency order.
 
 Don't split tightly coupled work to make the pieces smaller, and don't propose
 a frontend, backend and database split when a vertical slice is available.
-Where the requirements need reviewing and tracing, the answer is a spec and one
-parent issue, not a pile of issues.
+Where the requirements need reviewing and tracing, the answer is a spec first,
+then one ticket, or one per phase when it won't fit one pull request.
 
 ### 6. Report
 
