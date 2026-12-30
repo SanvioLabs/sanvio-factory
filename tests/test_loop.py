@@ -25959,7 +25959,8 @@ class TestSecurityReview(unittest.TestCase):
         for report, want in ((self.FINE, "PASS"), (self.FOUND, "FIX"), ("looks fine", None),
                              ("**Verdict:** NOT-READY\nVERDICT: PASS", "FIX"),
                              ("**Verdict:** READY\n- **FINDING:** Critical | a.py:1 | open\nVERDICT: PASS", "FIX"),
-                             ("VERDICT: PASS", "PASS")):
+                             ("VERDICT: PASS", "PASS"), ("**VERDICT: PASS**", "PASS"), ("`VERDICT: FIX`.", "FIX"),
+                             ("VERDICT: PASS or FIX", None)):
             with self.subTest(report=report):
                 self.assertEqual(loop.security_verdict(0, report)[0], want)
         self.assertIsNone(loop.security_verdict(1, self.FINE)[0])
@@ -25969,6 +25970,48 @@ class TestSecurityReview(unittest.TestCase):
         prompt = loop.build_prompt(12, "p", security="WORST-FIRST " + "x" * 50_000 + " LAST-WORDS")
         self.assertIn("WORST-FIRST", prompt)
         self.assertNotIn("LAST-WORDS", prompt)
+
+    def test_a_change_too_long_to_send_whole_is_said_to_the_reviewer_and_the_pull_request(self):
+        def body(**more):
+            return loop.pr_body(12, 1, "", "true", "p", "r", "t", **more)
+        self.assertIn("too long to send whole", body(security=[], security_cut=True))
+        self.assertNotIn("too long to send whole", body(security=[]) + body(security=None, security_cut=True))
+        with mock.patch.object(loop, "REVIEW_DIFF_CAP", 20):
+            self.go()
+        self.assertIn("feature.txt", self.prompt("security").split("DIFF:")[0])
+        self.assertIn("too long to send whole", self.calls())
+
+    def test_a_change_git_cant_read_is_never_passed(self):
+        real = loop.Loop.git
+
+        def git_fails(lp, *args, **kwargs):
+            if args == ("diff", "origin/main...HEAD"):
+                return 128, "fatal: bad revision"
+            return real(lp, *args, **kwargs)
+        with mock.patch.object(loop.Loop, "git", git_fails):
+            self.go()
+        self.assertNotIn("security", self.started_steps())
+        self.assertFalse(self.opened())
+        self.assertIn("could not read the change", "".join(self.comments()))
+
+    def test_each_rounds_verdict_is_kept_for_the_retro(self):
+        self.says(self.FOUND, self.FINE)
+        kept, real = {}, loop.Loop.save_runs
+
+        def save(lp, number, *args):
+            kept.update({k: dict(v) for k, v in lp.outcomes[number].items()})
+            return real(lp, number, *args)
+        with mock.patch.object(loop.Loop, "save_runs", save):
+            self.go()
+        self.assertEqual([kept[n]["security"] for n in (1, 2)], ["FIX", "PASS"])
+
+    def test_the_comment_on_a_pull_request_already_open_counts_what_was_listed(self):
+        lp = loop.Loop(self.work, self.cfg)
+        self.assertEqual(lp.security_note(12), "")
+        lp.rounds[12] = {"security": [("Low", "app.py:9", "SECRET-DETAIL")]}
+        text = loop.pr_comment("https://x.example/1", 1, updated=True, note=lp.security_note(12))
+        self.assertIn("listed 1 smaller finding, in .loop/issue-12/security.md", text)
+        self.assertNotIn("SECRET-DETAIL", text)
 
     def test_nothing_is_taken_without_its_instructions_or_with_a_setting_that_isnt_true_or_false(self):
         with mock.patch.object(loop, "security_instructions", return_value=None):

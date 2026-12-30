@@ -5191,15 +5191,20 @@ SECURITY_FINDING = re.compile(r"^[\s*_`-]*FINDING:[\s*_`]*(critical|high|medium|
 SECURITY_NOT_READY = re.compile(r"^[\s*_]*Verdict:[\s*_]*NOT-READY\b", re.I | re.M)
 
 
+# As VERDICT, and in bold, in code or with a full stop, which say the same.
+SECURITY_VERDICT = re.compile(r"^[\s*_`]*VERDICT:[\s*_`]*(PASS|FIX)[\s*_`.]*$", re.I | re.M)
+
+
 def security_verdict(code, report):
     """(PASS, FIX or None, [(severity, place, what)]) from a security review's exit code and report. None when it
     didn't run or gave no verdict. FIX when either verdict says so or a finding is Critical or High, whatever the
     last line says."""
     found = [(severity.capitalize(), one_line(place.strip("`* ")), one_line(what.strip("`* ")))
              for severity, place, what in SECURITY_FINDING.findall(report or "")]
-    if code != 0 or not VERDICT.search(report or ""):
+    said = SECURITY_VERDICT.findall(report or "")
+    if code != 0 or not said:
         return None, found
-    bad = (parse_verdict(report) == "FIX" or SECURITY_NOT_READY.search(report)
+    bad = (said[-1].upper() == "FIX" or SECURITY_NOT_READY.search(report)
            or any(severity in ("Critical", "High") for severity, _, _ in found))
     return "FIX" if bad else "PASS", found
 
@@ -5619,6 +5624,8 @@ def evidence_digest(rounds):
             out.append("Tests {}: record {}".format(row["tests"], review[0] if review else "none, no session log"))
         if row.get("verdict"):
             out.append("Review {}: record {}".format(row["verdict"], review[-1] if review else "none, no session log"))
+        if row.get("security"):
+            out.append("Security review {}".format(row["security"]))
     return "\n".join(out) + "\n"
 
 
@@ -6159,7 +6166,7 @@ def test_counts(text):
 
 def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=None, tests_first=(), merges=None,
             evaluation=None, step_back=(), reversed=(), context=None, checked=(), security=None,
-            ref=None):
+            security_cut=False, ref=None):
     """The pull request's description: what a reviewer on GitHub needs without this machine.
 
     numstat is `git diff --numstat` of the branch, or None when git couldn't read it. plan, review
@@ -6238,6 +6245,9 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
         "the machine that ran the loop.\n\n{}".format(number, "\n".join(
             "- {}: `{}` {}".format(severity, safe_to_post(place).replace("`", "'"), safe_to_post(what))
             for severity, place, what in security[:SECURITY_LISTED])))
+    if security is not None and security_cut:
+        security_text += ("The change was too long to send whole: the review was given its last {:,} characters and the "
+                          "names of the other files, to open itself.\n\n").format(REVIEW_DIFF_CAP)
     checked_text = "## Plan conflict checked\n\n{}\n\n".format(
         "\n\n".join(cleared_quotes(number, n, statements, name) for n, statements, name in checked)) if checked else ""
 
@@ -6979,13 +6989,13 @@ def who_merges(min_grade, off):
             "passes.").format(min_grade)
 
 
-def pr_comment(url, rounds, updated=False, merges=None, tested=True):
+def pr_comment(url, rounds, updated=False, merges=None, tested=True, note=""):
     """The issue's comment on its pull request. merges is as pr_body's. tested is False when test_command is
-    empty and no tests ran."""
-    return "The loop {} {} after {} round{}: {}. {}".format(
+    empty and no tests ran. note is Loop.security_note()'s, for a pull request that was already open."""
+    return "The loop {} {} after {} round{}: {}.{} {}".format(
         "updated" if updated else "opened", url, rounds, "" if rounds == 1 else "s",
         "the tests and the review passed" if tested else "no tests ran, and only the review passed",
-        who_merges(merges, "It doesn't merge; a person does."))
+        note, who_merges(merges, "It doesn't merge; a person does."))
 
 
 def reversal_quotes(n, entries):
@@ -13315,6 +13325,9 @@ class Loop:
                         problems.append("round {}: evaluator: {}".format(round_no, reason))
                         continue
             # Last, so a round that fails anything else never pays for it, and it reads the commit that's pushed.
+            if passed and self.security_on() and dcode != 0:
+                return self.block(number, "could not read the change for the security review in round {} (git exit {}), "
+                                  "so nothing is ready".format(round_no, dcode))
             if passed and self.security_on():
                 secure = self.security_review(tree, number, round_no, diff, files, folder)
                 if secure is None:
@@ -13810,6 +13823,13 @@ class Loop:
         self.discard_edits(tree, step.upper(), "security reviewer" if step == "security" else "reviewer", number)
         return found
 
+    def security_note(self, number):
+        """For the issue's comment on a pull request that was already open, whose description isn't written again: how
+        many findings the security review listed. A count alone, since more people read an issue than the code."""
+        listed = len(self.rounds.get(number, {}).get("security") or ())
+        return " The security review passed and listed {} smaller finding{}, in .loop/issue-{}/security.md on the " \
+               "machine that ran the loop.".format(listed, "" if listed == 1 else "s", number) if listed else ""
+
     def security_on(self):
         """Whether the security review runs. Only a plain false turns it off, and preflight() refuses anything else
         that isn't true."""
@@ -13854,6 +13874,8 @@ class Loop:
             self.log("SECURITY", "round {} {}, run once more".format(round_no, why), number)
         write_unfollowed(folder / "security.md", report)
         self.rounds[number]["security"] = found
+        self.rounds[number]["security_cut"] = len(diff) > REVIEW_DIFF_CAP
+        self.outcomes.setdefault(number, {}).setdefault(round_no, {})["security"] = verdict
         # Counts alone: the findings are in security.md, and this line can reach a comment or the lessons.
         self.log("SECURITY", "round {} {}, {} finding{}".format(
             round_no, verdict, len(found), "" if len(found) == 1 else "s"), number)
@@ -13997,7 +14019,7 @@ class Loop:
             self.mark(number, state="pr", pr=reopened["url"])
             self.save_runs(number, self.worktrees() / "issue-{}".format(number), reopened["url"])
             self.comment(number, pr_comment(reopened["url"], rounds, updated=True, merges=self.merge_grade(),
-                                            tested=self.tested()))
+                                            tested=self.tested(), note=self.security_note(number)))
             if problems:
                 self.lesson(number, rounds, problems, passed=True)
             return
@@ -14020,6 +14042,7 @@ class Loop:
                        context=self.rounds.get(number, {}).get("context"),
                        checked=self.rounds.get(number, {}).get("conflicts_cleared", []),
                        security=self.rounds.get(number, {}).get("security") if self.security_on() else None,
+                       security_cut=self.rounds.get(number, {}).get("security_cut") is True,
                        ref=self.ref(number) if isinstance(self.tracker, JiraTracker) else None)
         # A Jira issue's title already starts with its key.
         title = issue["title"] if isinstance(self.tracker, JiraTracker) else "{} (#{})".format(issue["title"], number)
