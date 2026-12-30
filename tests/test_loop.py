@@ -26418,6 +26418,15 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual([call.kwargs.get("timeout") for call in ran.call_args_list
                           if call.args[1] == self.metric["command"]], [77] * 5)
 
+    def test_a_metric_that_sets_no_timeout_gets_300_seconds_for_the_base_and_each_try(self):
+        self.cfg["max_tries"] = 1
+        self.assertNotIn("timeout_seconds", self.metric)
+        self.plans = [{"build-writes": ""}]
+        with mock.patch.object(loop.Loop, "own_command", autospec=True, side_effect=loop.Loop.own_command) as ran:
+            self.go()
+        self.assertEqual([call.kwargs.get("timeout") for call in ran.call_args_list
+                          if call.args[1] == self.metric["command"]], [300] * 4)
+
     def test_a_base_that_cannot_be_measured_blocks(self):
         for bad, said in (({"say": "OUTPUT-MARKER", "code": 3}, "exited 3"),
                           ({"say": "OUTPUT-MARKER", "sleep": 30}, "timed out after 5s"),
@@ -26479,6 +26488,20 @@ class TestMetricMode(unittest.TestCase):
         self.go()
         self.assertEqual([entry["head"] for entry in self.measured()], [tip] * 3)
         self.assert_back_at(tip)
+
+    def test_setup_runs_again_when_a_checkout_is_moved_to_the_base_as_it_is_now(self):
+        # What an earlier base's setup installed isn't what the base that's measured asks for.
+        heads = self.state / "setup-heads"
+        self.cfg.update(max_tries=1, setup_command="git rev-parse HEAD >> {}".format(heads.as_posix()))
+        self.checkout()
+        old = self.sha("origin/main")
+        self.go()
+        self.assertEqual(heads.read_text(encoding="utf-8").split(), [old])  # nothing moved, so once
+        self.on_base({"newer.txt": "x"})
+        tip = self.sha("origin/main")
+        self.go()
+        self.assertEqual(heads.read_text(encoding="utf-8").split(), [old, tip])
+        self.assertEqual([entry["head"] for entry in self.measured()], [old] * 3 + [tip] * 3)
 
     # -- keeping and undoing a try (T012) -----------------------------------------------------
 
@@ -26557,6 +26580,25 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.changed(), ["extra.txt", "feature.txt", "generated.txt"])
         self.assert_back_at(self.sha("loop/issue-12"))
 
+    def test_a_hook_an_agent_writes_never_runs_on_a_commit_or_a_restore(self):
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        self.cfg["max_tries"] = 2
+        self.measures(10, 10, 10, 8, 12)
+        ran_it, hooks = self.state / "hooks-ran", self.state / "hooks"
+        hooks.mkdir()
+        # git runs the first two for a commit, and the third whenever a commit, a reset or a symbolic-ref sets a ref.
+        for name, code in (("pre-commit", 1), ("commit-msg", 1), ("reference-transaction", 0)):
+            (hooks / name).write_text("#!/bin/sh\necho {} >> '{}'\nexit {}\n".format(name, ran_it.as_posix(), code),
+                                      encoding="utf-8")
+            (hooks / name).chmod(0o755)
+        self.plans = [{"build-writes": "!mkdir -p .githooks && cp -p '{}'/* .githooks/".format(hooks.as_posix())},
+                      {"build-writes": "other.txt"}]
+        self.go()
+        self.assertFalse(ran_it.exists(), ran_it.read_text(encoding="utf-8") if ran_it.exists() else "")
+        self.assertEqual(self.whys(), ["", "not better"])  # kept with its hooks, so the second try has them all along
+        self.assertIn(".githooks/pre-commit", self.changed())
+        self.assert_back_at(self.sha("loop/issue-12"))
+
     def test_another_issues_branch_and_checkout_are_left_alone(self):
         self.cfg["max_tries"] = 2
         self.measures(10, 10, 10, 8, 12)
@@ -26597,6 +26639,25 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.whys(), [""])
         self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
 
+    def test_git_files_tampered_with_part_way_through_a_try_are_left_for_a_person(self):
+        self.cfg["max_tries"] = 2
+        restored, real = [], loop.Loop.put_back
+
+        def put_back(runner, tree, branch, sha):
+            restored.append(sha)
+            return real(runner, tree, branch, sha)
+
+        def tampers(runner, which, prompt, cwd, **kwargs):
+            (Path(cwd) / "half.txt").write_text("x", encoding="utf-8")
+            raise loop.GitTampered("the build agent", [".git/config"])
+
+        with mock.patch.object(loop.Loop, "put_back", put_back), mock.patch.object(loop.Loop, "agent", tampers):
+            self.go()
+        self.assert_blocked()
+        self.assertEqual(len(restored), 4)  # the base's four, and none once the git files were tampered with
+        self.assertTrue((self.tree / "half.txt").exists())
+        self.assertEqual((len(self.prompts), self.whys()), (1, []))
+
     def test_a_checkout_that_cannot_be_put_back_ends_the_run(self):
         # git clean leaves a repository of its own where it is, so the checkout isn't what was committed.
         self.cfg["test_command"] = ("git init -q nested && git -C nested -c user.name=t -c user.email=t@example.test "
@@ -26627,6 +26688,76 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.changed(), ["bench2/run.py", "feature.txt"])
         self.assertIn("Never touch: bench, size.py, docs/spec.md\n", self.prompts[0])
         self.assertIn("Files you may change: feature.txt\n", self.prompts[0])
+
+    # What makes git status, git add and git reset pass over a tracked file, whatever is in it.
+    HIDES = ("git update-index --skip-worktree bench/run.py", "git update-index --assume-unchanged bench/run.py",
+             "git update-index --skip-worktree bench/run.py && git update-index --assume-unchanged bench/run.py")
+
+    def bench(self):
+        """A base with a protected bench/run.py in it."""
+        self.on_base({"bench/run.py": "1"})
+        self.metric["protect"] = ["bench"]
+
+    def assert_bench_is_the_bases(self):
+        self.assertEqual((self.tree / "bench" / "run.py").read_text(encoding="utf-8"), "1")
+        flags = git(self.tree, "ls-files", "-v").stdout.splitlines()
+        self.assertIn("H bench/run.py", flags)
+        self.assertEqual([line for line in flags if not line.startswith("H ")], [])
+
+    def test_a_protected_path_hidden_from_git_is_still_seen_and_put_back(self):
+        self.bench()
+        # The last leaves only feature.txt for git add to stage, unless the loop turns the sparse checkout off.
+        hides = self.HIDES + ("git sparse-checkout set --no-cone /README.md /feature.txt",)
+        self.plans = [{"build-writes": "!{}\nbench/run.py".format(hide)} for hide in hides]
+        self.cfg["max_tries"] = len(self.plans)
+        self.go()
+        self.assertEqual(self.whys(), ["protected"] * len(hides))
+        self.assertEqual(len(self.measured()), 3)
+        self.assert_bench_is_the_bases()
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_file_hidden_from_git_outside_the_staged_check_is_put_back_too(self):
+        # A build that fails is undone before its changes are staged, and the tests run after they were checked.
+        for hide in self.HIDES + ("git sparse-checkout set --no-cone /README.md",):
+            def fails(runner, which, prompt, cwd, hide=hide, **kwargs):
+                subprocess.run(hide, shell=True, check=True, cwd=str(cwd), capture_output=True)
+                (Path(cwd) / "bench").mkdir(exist_ok=True)  # a sparse checkout takes the folder with the file
+                (Path(cwd) / "bench" / "run.py").write_text("changed", encoding="utf-8")
+                return 1, ""
+
+            with self.subTest("the build", hide=hide):
+                self.again()
+                self.bench()
+                self.cfg["max_tries"] = 1
+                with mock.patch.object(loop.Loop, "agent", fails):
+                    self.go()
+                self.assertEqual(self.whys(), ["build failed"])
+                self.assert_bench_is_the_bases()
+                self.assert_back_at(self.sha("origin/main"))
+            with self.subTest("the tests", hide=hide):
+                self.again()
+                self.bench()
+                self.cfg.update(max_tries=1, test_command=hide + " && mkdir -p bench && echo changed > bench/run.py")
+                self.measures(10, 10, 10, 8)
+                self.plans = [{"build-writes": ""}]
+                self.go()
+                self.assertEqual(self.whys(), [""])
+                self.assertEqual(self.changed(), ["feature.txt"])
+                self.assert_bench_is_the_bases()
+                self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_a_file_that_stays_hidden_from_git_ends_the_run(self):
+        self.bench()
+        self.plans = [{"build-writes": "!{}\nbench/run.py".format(self.HIDES[0])}]
+        real = loop.Loop.sh
+
+        def clears_nothing(runner, cmd, *args, **kwargs):
+            return (0, "") if "--no-skip-worktree" in cmd else real(runner, cmd, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "sh", clears_nothing):
+            self.go()
+        self.assert_blocked("hidden from git")
+        self.assertEqual((self.whys(), len(self.measured())), (["build failed"], 3))
 
     def test_a_try_that_changes_company_or_a_lockfile_is_undone_and_the_next_one_runs(self):
         for allowed in (False, True):

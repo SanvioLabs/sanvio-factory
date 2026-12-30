@@ -566,6 +566,8 @@ GITHUB_REMOTE = re.compile(r"^(https://([^@/]+@)?github\.com/|git@github\.com:|s
 STEERING = re.compile(r"(?m)^@(steering/[\w.-]+\.md)\s*$")  # the steering files AGENTS.md loads every session
 NEVER_LOOSENS = "The project's own AGENTS.md or CLAUDE.md adds to these rules and never loosens them."
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null")  # for a git command that could run a hook the branch carries
+NOT_SPARSE = ("-c", "core.sparseCheckout=false")  # for one that has to see or write every file of a commit
+SETUP_DONE = "loop-setup-done"  # in a worktree's own git folder, once setup_command succeeded there
 # For each git the company checks run (#1022): no refs/replace entry swaps a commit that adds a company/ record for
 # one that doesn't, in what they read. The push sends the real objects whatever replace refs say.
 NO_REPLACE = ("-c", "core.useReplaceRefs=false")
@@ -9578,9 +9580,9 @@ class Loop:
             at += 1 + count
         return rows
 
-    def add_all(self, tree):
+    def add_all(self, tree, config=()):
         """git add -A in tree, never looking inside a submodule (#822): None, or why it refused, for the caller to
-        block the issue on. git add runs git status inside each submodule the index names, whatever config or
+        block the issue on. config is git's own options for that add, such as NOT_SPARSE. git add runs git status inside each submodule the index names, whatever config or
         flags say, and that status runs what the submodule's own config names, such as a clean filter, outside any
         sandbox: a command or a build can leave a repository there and stage it. So each submodule the index names
         is left out of the add, and its commit is staged from its HEAD, read by submodule_head() without running
@@ -9607,7 +9609,7 @@ class Loop:
         if code != 0 or any(entry.startswith("160000 ") for entry in out.split("\0")):
             return ("the worktree's index has a submodule git add might not leave out, which it could look inside, "
                     "so nothing was staged")
-        self.git("add", "-A", "--", ".", *excludes, cwd=tree)
+        self.git(*config, "add", "-A", "--", ".", *excludes, cwd=tree)
         for staged, path in links:
             where = Path(tree, path)
             if not os.path.lexists(str(where)):
@@ -11788,7 +11790,7 @@ class Loop:
         if code != 0 or not gitdir.strip():
             self.block(number, "could not find the worktree's git folder (git exit {}), so setup didn't run".format(code))
             return False
-        marker = Path(gitdir.strip()) / "loop-setup-done"
+        marker = Path(gitdir.strip()) / SETUP_DONE
         if marker.exists():
             return True
         # No marker and the loop's commits already on the branch: a reused branch, or setup_command set since.
@@ -12819,18 +12821,51 @@ class Loop:
                    "measured".format(branch, base)
         return None
 
+    def unhide(self, tree):
+        """Take assume-unchanged and skip-worktree off every file in tree's index: None, or why it couldn't. git add,
+        git diff, git status and git reset pass over a file with either one, so a try could change a protected file
+        and nothing here would see it or undo it. Asked with sparse checkout off, since with it on git reads
+        skip-worktree as unset on any file that's there."""
+        git = ["git", *NO_HOOKS, *NOT_SPARSE]
+
+        def hidden():
+            """git's exit code, then (tag, path) for each file with a flag: lower case for assume-unchanged, S or s
+            for skip-worktree."""
+            code, out = self.sh([*git, "ls-files", "-v", "-z"], cwd=tree, stderr=False)
+            return code, [(entry[0], entry[2:]) for entry in out.split("\0")
+                          if entry and (entry[0].islower() or entry[0] == "S")]
+
+        code, found = hidden()
+        if code == 0 and found:
+            # One call each: given both, git update-index acts on the first alone.
+            for option, paths in (("--no-assume-unchanged", [path for tag, path in found if tag.islower()]),
+                                  ("--no-skip-worktree", [path for tag, path in found if tag in "Ss"])):
+                if paths and code == 0:
+                    code = self.sh([*git, "update-index", option, "-z", "--stdin"], cwd=tree,
+                                   stdin="\0".join(paths) + "\0")[0]
+            if code == 0:
+                code, found = hidden()
+        if code != 0:
+            return "git couldn't clear what its index hides (git exit {})".format(code)
+        return "the checkout's index still has files hidden from git" if found else None
+
     def put_back(self, tree, branch, sha):
         """Put tree on branch at sha with nothing else in it, hooks off: None once git confirms it, or why not, for
         the caller to block on. HEAD goes back on branch first, so a reset never moves another branch that an agent
-        or a command switched to."""
-        for args in (("symbolic-ref", "HEAD", "refs/heads/" + branch), (*NO_HOOKS, "reset", "-q", "--hard", sha),
-                     (*NO_HOOKS, "clean", "-fdq")):
+        or a command switched to. Every file of the commit comes back, one hidden from git or left out by a sparse
+        checkout included."""
+        why = self.unhide(tree)
+        if why:
+            return "the checkout couldn't be put back to {}: {}".format(sha[:12], why)
+        for args in ((*NO_HOOKS, "symbolic-ref", "HEAD", "refs/heads/" + branch),
+                     (*NO_HOOKS, *NOT_SPARSE, "reset", "-q", "--hard", sha), (*NO_HOOKS, "clean", "-fdq")):
             code = self.git(*args, cwd=tree)[0]
             if code != 0:
                 return "the checkout couldn't be put back to {} (git {} exited {})".format(
                     sha[:12], args[git_subcommand(args)], code)
         hcode, head = self.sh(["git", "rev-parse", "HEAD"], cwd=tree, stderr=False)
-        scode, left = self.sh(["git", "status", "--porcelain", "--untracked-files=all"], cwd=tree, stderr=False)
+        scode, left = self.sh(["git", *NO_HOOKS, "status", "--porcelain", "--untracked-files=all"], cwd=tree,
+                              stderr=False)
         if hcode != 0 or head.strip() != sha or scode != 0 or left.strip():
             return "the checkout couldn't be put back to {}: git reset and git clean ran, and it isn't clean at " \
                    "that commit".format(sha[:12])
@@ -12865,11 +12900,20 @@ class Loop:
         code, tip = self.sh(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/{}^{{commit}}".format(
             self.cfg["base"])], cwd=tree, stderr=False)
         last = tip.strip()
+        was = self.sh(["git", "rev-parse", "HEAD"], cwd=tree, stderr=False)[1].strip()
         why = self.put_back(tree, branch, last) if code == 0 and SHA.fullmatch(last) else \
             "git couldn't read origin/{} (git exit {})".format(self.cfg["base"], code)
         look = "look at the checkout on the machine that ran it"
         if why:
             return self.block(number, "{}, so nothing was measured".format(why), fix=look)
+        if was != last:
+            # Setup last ran on the checkout as it was, and the base may ask for another install since. A git that
+            # can't name the folder here can't in setup() either, which blocks on it.
+            code, gitdir = self.sh(["git", "rev-parse", "--absolute-git-dir"], cwd=tree, stderr=False)
+            if code == 0 and gitdir.strip():
+                (Path(gitdir.strip()) / SETUP_DONE).unlink(missing_ok=True)
+            if not self.setup(number, tree):
+                return None
         # Worked out from the base, so no try has a say in what's protected.
         protected, may_change = protected_paths(metric, body, tree), scope_paths(body)
         values = []
@@ -12969,10 +13013,12 @@ class Loop:
                 self.log("GENERATE", "round {} exit {}".format(try_no, gcode), number)
         # Whatever the agent committed goes into this one try. The branch first, as in put_back(): a reset moves the
         # one HEAD is on. A merge left half done refuses the reset.
-        if (self.git("symbolic-ref", "HEAD", "refs/heads/" + branch, cwd=tree)[0] != 0
+        if (self.git(*NO_HOOKS, "symbolic-ref", "HEAD", "refs/heads/" + branch, cwd=tree)[0] != 0
                 or self.git(*NO_HOOKS, "reset", "-q", "--soft", last, cwd=tree)[0] != 0):
             return undone("build failed")
-        why = self.add_all(tree)
+        # Nothing hidden from the add, nor left out of it by a sparse checkout, so the check of what's staged sees
+        # every file the try changed.
+        why = self.unhide(tree) or self.add_all(tree, NOT_SPARSE)
         if why:
             return undone("build failed", why)
         code, out = self.sh(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"], cwd=tree, stderr=False)
