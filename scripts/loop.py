@@ -13004,7 +13004,7 @@ class Loop:
                 last_review = plain_text(folder / "review.md") or ""
                 last_tests = plain_text(folder / "test-output.txt") or ""
                 last_evaluation = plain_text(folder / "evaluation.md") or ""
-                last_security = plain_text(folder / "security.md") or ""
+                last_security = plain_text(folder / "security.md") or "" if self.security_on() else ""
             # No earlier work: round 1, or the round after a replan, which threw away round 1's work, with no
             # open pull request, no tester's commit and nothing ahead of the base.
             # A git that fails proves nothing, so it isn't fresh.

@@ -26024,9 +26024,12 @@ class TestSecurityReview(unittest.TestCase):
 
     def test_off_starts_no_security_reviewer_and_adds_no_section(self):
         self.cfg["security_review"] = False
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "security.md").write_text("OLD-REPORT", encoding="utf-8")  # from when it was on
         self.go()
         self.assertEqual(self.started_steps(), ["plan", "build", "review"])
         self.assertNotIn("## Security review", self.calls())
+        self.assertNotIn("OLD-REPORT", self.prompt("build"))
 
 
 class TestMetricParts(unittest.TestCase):
