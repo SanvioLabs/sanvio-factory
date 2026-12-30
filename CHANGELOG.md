@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: A file git ignores can't change a metric try's number
+
+In metric mode, a try could write a file git ignores, or change an installed one, and raise its number with something that never reaches its commit. Now the loop copies what git doesn't track once setup has run, and puts it back after each measurement, before each try is measured and after each try. What setup installed, such as `node_modules/` or `.venv/`, stays, and a file that didn't change isn't touched. The copies are in `.loop/issue-N/ignored`, readable only by you, and are deleted when the run ends. They hold whatever setup wrote, a `.env` included. If the loop is killed partway, they stay until that issue's next metric run or until its folder is removed.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** make each metric's `command` build any ignored output it reads, such as a bundle in `dist/`. What `generate_command` or the tests left there is gone before the number is measured. If an ordinary build has already run in an issue's checkout, remove the checkout before you work the issue for a metric, or the files that build left count as setup's.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.

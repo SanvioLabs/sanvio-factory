@@ -568,6 +568,7 @@ NEVER_LOOSENS = "The project's own AGENTS.md or CLAUDE.md adds to these rules an
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null")  # for a git command that could run a hook the branch carries
 NOT_SPARSE = ("-c", "core.sparseCheckout=false")  # for one that has to see or write every file of a commit
 SETUP_DONE = "loop-setup-done"  # in a worktree's own git folder, once setup_command succeeded there
+IGNORED_COPY = "ignored"  # in an issue's state folder while metric mode runs: save_ignored()'s copies
 # For each git the company checks run (#1022): no refs/replace entry swaps a commit that adds a company/ record for
 # one that doesn't, in what they read. The push sends the real objects whatever replace refs say.
 NO_REPLACE = ("-c", "core.useReplaceRefs=false")
@@ -4208,6 +4209,79 @@ def write_unfollowed(path, text):
         if os.path.lexists(temporary):
             os.unlink(temporary)
         raise
+
+
+# One path git doesn't track, as save_ignored() found it: what it is, its mode and modified time, a link's target, and
+# a file's SHA-256 and the loop's copy of it.
+SavedPath = collections.namedtuple("SavedPath", "kind mode mtime target digest copy")
+
+
+def path_kind(found):
+    """What an lstat found: "dir", "file" or "link", or "other" for anything else, such as a pipe. A junction, Windows'
+    link to a folder, is other, though lstat calls it a folder."""
+    if getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1):
+        return "other"
+    return ("dir" if stat.S_ISDIR(found.st_mode) else "file" if stat.S_ISREG(found.st_mode)
+            else "link" if stat.S_ISLNK(found.st_mode) else "other")
+
+
+def let_in(folder, rights=0o700):
+    """Give folder's owner rights to it where they're missing, as a package cache's read-only folders are. A link isn't
+    followed."""
+    found = os.lstat(folder)
+    if path_kind(found) == "dir" and found.st_mode & rights != rights:
+        os.chmod(folder, stat.S_IMODE(found.st_mode) | rights)
+
+
+def walk_unfollowed(top, path):
+    """(path, its lstat) for path and everything under it, each a path below top written with /, a folder before what's
+    in it, and links given but never followed."""
+    waiting = [path]
+    while waiting:
+        here = waiting.pop()
+        full = os.path.join(top, here)
+        found = os.lstat(full)
+        yield here, found
+        if path_kind(found) == "dir":
+            let_in(full, 0o500)
+            waiting.extend(here + "/" + name for name in os.listdir(full))
+
+
+def remove_one(path, kind):
+    """Delete path, a path_kind() of kind: a folder only once it's empty, and a link, never what it leads to."""
+    let_in(os.path.dirname(path))
+    if kind == "dir":
+        return os.rmdir(path)
+    if kind == "file" and on_windows():
+        os.chmod(path, stat.S_IWRITE)  # a read-only file can't be deleted there
+    os.unlink(path)
+
+
+def copy_bytes(source, copy=None):
+    """The SHA-256 of a plain file's bytes, also written to copy where it's given, a new file only its owner can read.
+    Neither is followed where it's a link, and a pipe isn't waited on."""
+    flags = os.O_RDONLY
+    for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):  # Windows has only the last
+        flags |= getattr(os, flag, 0)
+    digest = hashlib.sha256()
+    with open(os.open(source, flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "a file was replaced while it was read")
+        new = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        with open(os.open(copy, new, 0o600), "wb") if copy else contextlib.nullcontext() as out:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+                if out:
+                    out.write(chunk)
+    return digest.hexdigest()
+
+
+def has_bytes(path, digest):
+    """Whether path is a plain file with this SHA-256. One that can't be read isn't."""
+    try:
+        return copy_bytes(path) == digest
+    except OSError:
+        return False
 
 
 # The home folder's credential folders, unreadable from a sandboxed shell. Checked live on macOS on 2026-11-11:
@@ -12871,6 +12945,147 @@ class Loop:
                    "that commit".format(sha[:12])
         return None
 
+    def untracked(self, tree):
+        """(every path in tree git doesn't track, None), or ([], why they couldn't be listed): the ignored ones too,
+        whatever any ignore rule says, with a folder that holds nothing tracked as one path. git's own list leaves out
+        a .git in a folder that holds tracked files, and what's in a submodule, whose commit is all git keeps of it, so
+        both are added here."""
+        git = ["git", *NO_HOOKS, "ls-files", "-z"]
+        code, out = self.sh([*git, "--others", "--directory"], cwd=tree, stderr=False)
+        if code == 0:
+            code, staged = self.sh([*git, "--stage"], cwd=tree, stderr=False)
+        if code != 0:
+            return [], "git couldn't list them (git exit {})".format(code)
+        found = [path.rstrip("/") for path in out.split("\0") if path]
+        if any("\ufffd" in path or path in ("", ".") for path in found):
+            return [], "git listed one whose name can't be read"
+        folders = set()
+        for entry in staged.split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("160000 ") and is_folder(Path(tree, path)):
+                found.extend(path + "/" + name for name in os.listdir(str(Path(tree, path))))
+            parent = path.rpartition("/")[0]
+            while parent and parent not in folders:
+                folders.add(parent)
+                parent = parent.rpartition("/")[0]
+        found.extend(folder + "/.git" for folder in sorted(folders) if os.path.lexists(str(Path(tree, folder, ".git"))))
+        return list(dict.fromkeys(found)), None
+
+    def drop_ignored(self, folder):
+        """Delete save_ignored()'s copies from folder: whether they're gone."""
+        try:
+            if os.path.lexists(str(folder / IGNORED_COPY)):
+                for path, found in reversed(list(walk_unfollowed(str(folder), IGNORED_COPY))):
+                    remove_one(os.path.join(str(folder), path), path_kind(found))
+        except OSError as err:
+            self.log("WARN", "metric mode's copies of the checkout's ignored files couldn't be deleted from {}: "
+                             "{}".format(folder / IGNORED_COPY, err.strerror or "an error"))
+            return False
+        return True
+
+    def save_ignored(self, tree, folder):
+        """({path: SavedPath} for every path in tree git doesn't track, None), or (None, why not), for the caller to
+        block on (SPEC-019, FS-001): what setup installed, before any try, for restore_ignored() to put back. Each
+        file's bytes are copied into folder, where only this user can read them until drop_ignored() deletes them. The
+        SHA-256 of each stays in memory, so a copy something changed is never put back."""
+        refused, saved = "the files git ignores in the checkout couldn't be copied: {}", {}
+        if not self.drop_ignored(folder):  # a run that was killed left some
+            return None, refused.format("an earlier run's copies couldn't be deleted")
+        try:
+            os.mkdir(str(folder / IGNORED_COPY), 0o700)
+            paths, why = self.untracked(tree)
+            if why:
+                return None, refused.format(why)
+            for top in paths:
+                for path, found in walk_unfollowed(str(tree), top):
+                    full, kind = os.path.join(str(tree), path), path_kind(found)
+                    if kind == "other":
+                        return None, refused.format("one isn't a file, a folder or a link")
+                    copy = str(folder / IGNORED_COPY / str(len(saved))) if kind == "file" else None
+                    saved[path] = SavedPath(kind, stat.S_IMODE(found.st_mode), found.st_mtime_ns,
+                                            os.readlink(full) if kind == "link" else None,
+                                            copy_bytes(full, copy) if copy else None, copy)
+        except OSError as err:
+            return None, refused.format(err.strerror or "an error")  # never its path, which the issue would show
+        return saved, None
+
+    def restore_ignored(self, tree, saved):
+        """Put every path in tree that git doesn't track back to what save_ignored() found, once put_back() has put
+        back what git does: None, or why not, for the caller to block on. So a file git ignores that a try, its tests
+        or a measurement left or changed reaches no later measurement, and what setup installed stays (SPEC-019,
+        FS-001). A file that's as it was is left where it is: its bytes are compared, since its times can be set.
+        A path the commit tracks, or has a file or a link above, is the commit's, and nothing is written there."""
+        refused, top = "the files git ignores in the checkout couldn't be put back: {}", str(tree)
+        real = {"": True}  # for each folder looked at, whether it's one in tree itself
+
+        def is_real(path):
+            """Whether path is a folder in tree, made if it's gone, with no link at it or above it."""
+            if path not in real:
+                full = os.path.join(top, path)
+                real[path] = is_real(path.rpartition("/")[0])
+                if real[path]:
+                    if not os.path.lexists(full):
+                        let_in(os.path.dirname(full))
+                        os.mkdir(full)
+                    real[path] = path_kind(os.lstat(full)) == "dir"
+            return real[path]
+
+        try:
+            paths, why = self.untracked(tree)
+            if why:
+                return refused.format(why)
+            now = {path: path_kind(found) for start in paths for path, found in walk_unfollowed(top, start)}
+            above = set()  # the folders a saved path is in, which stay even where the commit has nothing left in them
+            for path in saved:
+                parent = path.rpartition("/")[0]
+                while parent and parent not in above:
+                    above.add(parent)
+                    parent = parent.rpartition("/")[0]
+            # What wasn't there goes first, a folder after what's in it: until then a link could stand where a folder
+            # was, and on a Mac a name in another case could answer for one that's gone.
+            for path in reversed(list(now)):
+                if now[path] != (saved[path].kind if path in saved else "dir" if path in above else None):
+                    remove_one(os.path.join(top, path), now.pop(path))
+            for path, was in saved.items():
+                full = os.path.join(top, path)
+                if was.kind == "dir":
+                    is_real(path)
+                    continue
+                if not is_real(path.rpartition("/")[0]) or (path not in now and os.path.lexists(full)):
+                    continue  # the commit's own
+                if path in now and (os.readlink(full) != was.target if was.kind == "link"
+                                    else not has_bytes(full, was.digest)):
+                    remove_one(full, now.pop(path))  # never written in place: a package store can share the file
+                if path not in now:
+                    let_in(os.path.dirname(full))
+                    if was.kind == "link":
+                        os.symlink(was.target, full, os.path.isdir(os.path.join(os.path.dirname(full), was.target)))
+                    elif copy_bytes(was.copy, full) != was.digest:
+                        os.unlink(full)
+                        return refused.format("the loop's copy of them was changed")
+                if was.kind == "file":
+                    found = os.lstat(full)
+                    if found.st_mtime_ns != was.mtime:  # a build tool goes by it, so an old output has to look old
+                        os.utime(full, ns=(was.mtime, was.mtime))
+                    if stat.S_IMODE(found.st_mode) != was.mode:
+                        os.chmod(full, was.mode)
+            for path, was in reversed(list(saved.items())):  # last, since a read-only folder takes no new file
+                full = os.path.join(top, path)
+                if was.kind == "dir" and is_real(path) and stat.S_IMODE(os.lstat(full).st_mode) != was.mode:
+                    os.chmod(full, was.mode)
+        except OSError as err:
+            return refused.format(err.strerror or "an error")
+        # A kept try can stop ignoring one of them, and the next try's git add would then commit it.
+        code, left = self.sh(["git", *NO_HOOKS, "status", "--porcelain", "--untracked-files=all"], cwd=tree,
+                             stderr=False)
+        if code != 0 or left.strip():
+            return refused.format("git status shows a change once they're back, as when a try stops ignoring one")
+        return None
+
+    def back_to(self, tree, branch, sha, saved):
+        """put_back(), and only once that worked, restore_ignored(): None, or the first one's why."""
+        return self.put_back(tree, branch, sha) or self.restore_ignored(tree, saved)
+
     def measure(self, metric, tree, folder):
         """Run a metric's command once in tree, as test_command runs but with the metric's own timeout: (its value,
         None, None), or (None, a try's reason, the same in words). What it printed is kept in metric-output.txt, on
@@ -12894,7 +13109,7 @@ class Loop:
         branch, and undoing every other, until a limit. The loop decides each from exit codes, the value and git,
         never from what an agent says. results.tsv in folder holds the base, then a row per try. A run ends as a
         block, which takes the ready label off, with the kept commits local and unpushed."""
-        number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
+        number = issue["number"]
         # The base as it is now: an issue put back can have a checkout from before it moved. Nothing here is lost,
         # since left_edits() found the checkout clean and metric_branch_problem() found no commit of its own.
         code, tip = self.sh(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/{}^{{commit}}".format(
@@ -12914,12 +13129,32 @@ class Loop:
                 (Path(gitdir.strip()) / SETUP_DONE).unlink(missing_ok=True)
             if not self.setup(number, tree):
                 return None
+        try:
+            saved, why = self.save_ignored(tree, folder)
+            if why:
+                return self.block(number, "{}, so nothing was measured".format(why), fix=look)
+            return self.metric_tries(issue, tree, branch, name, folder, last, saved)
+        finally:
+            self.drop_ignored(folder)
+
+    def metric_tries(self, issue, tree, branch, name, folder, last, saved):
+        """The rest of metric_run(), once the checkout is at last, the base, and saved holds what git ignores there:
+        the base's three measurements, then the tries. After each of them the checkout goes back to its last kept
+        commit and to saved."""
+        number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
+        look = "look at the checkout on the machine that ran it"
         # Worked out from the base, so no try has a say in what's protected.
         protected, may_change = protected_paths(metric, body, tree), scope_paths(body)
         values = []
         for _ in range(3):
-            value, failed, detail = self.measure(metric, tree, folder)
-            why = self.put_back(tree, branch, last)
+            try:
+                value, failed, detail = self.measure(metric, tree, folder)
+            except GitTampered:
+                raise  # no more git runs in this project until a person has looked
+            except BaseException:  # a Ctrl-C among them: what the command left would be taken for setup's next time
+                self.back_to(tree, branch, last, saved)
+                raise
+            why = self.back_to(tree, branch, last, saved)
             if failed:
                 return self.block(number, "the base of the metric {} couldn't be measured: {}. What it printed is in "
                                           ".loop/issue-{}/metric-output.txt".format(marked(name), detail, number),
@@ -12965,12 +13200,13 @@ class Loop:
             prompt = metric_prompt(number, name, metric, best, may_change, protected, tries,
                                    self.rules) + context_note(self.context_text(number))
             try:
-                sha, stop = self.metric_try(number, tree, branch, metric, protected, prompt, last, best, entry, folder)
-                why = self.put_back(tree, branch, sha or last)
+                sha, stop = self.metric_try(number, tree, branch, metric, protected, prompt, last, best, entry, folder,
+                                            saved)
+                why = self.back_to(tree, branch, sha or last, saved)
             except GitTampered:
                 raise  # no more git runs in this project until a person has looked
             except BaseException:  # a Ctrl-C among them: a try nobody finished measuring isn't left on the branch
-                self.put_back(tree, branch, last)
+                self.back_to(tree, branch, last, saved)
                 raise
             if sha:
                 last, best, entry["kept"] = sha, entry["value"], True
@@ -12985,10 +13221,10 @@ class Loop:
             if stop or why:
                 return end(stop or why)
 
-    def metric_try(self, number, tree, branch, metric, protected, prompt, last, best, entry, folder):
+    def metric_try(self, number, tree, branch, metric, protected, prompt, last, best, entry, folder, saved):
         """One try on top of last: a build, its commit, the tests and one measurement. Returns (its commit, None) when
         it's to be kept, else (None, why the run can't go on, or None when the next try may start), with entry's why
-        set. entry's value and summary are filled in as they come. metric_run() puts the checkout back after it."""
+        set. entry's value and summary are filled in as they come. metric_tries() puts the checkout back after it."""
         try_no = entry["try"]
 
         def undone(why, stop=None):
@@ -13058,8 +13294,8 @@ class Loop:
         write_unfollowed(folder / "test-output.txt", out[-OUTPUT_CAP:])
         if code != 0:
             return undone("tests failed")
-        # What's measured is the commit, with nothing the tests left beside it.
-        why = self.put_back(tree, branch, sha)
+        # What's measured is the commit, with nothing the try or its tests left beside it, ignored files included.
+        why = self.back_to(tree, branch, sha, saved)
         if why:
             return undone("measurement failed", why)
         entry["value"], failed, _ = self.measure(metric, tree, folder)

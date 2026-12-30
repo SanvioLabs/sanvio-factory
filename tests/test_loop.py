@@ -26669,6 +26669,189 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.whys(), ["measurement failed"])
         self.assertEqual(len(self.measured()), 3)
 
+    # -- what git ignores (FS-001) ----------------------------------------------------------------
+
+    # A metric's command that reads what git ignores: 10 as setup left it, and lower for each thing changed there, so
+    # any of it reaching a measurement would keep the try. It leaves an ignored file and a changed one of its own.
+    IGNORED_METER = """import json, os, sys
+def text(path):
+    return open(path).read() if os.path.exists(path) else None
+def link(path):
+    return os.readlink(path) if os.path.islink(path) else None
+seen = {"cheat": text("cheat.tmp") is not None, "a": text("deps/a.txt") != "a", "b": text("deps/sub/b.txt") != "b",
+        "new": os.path.exists("deps/new.txt"), "git": os.path.exists("src/.git"),
+        "sub": os.path.exists("module/cheat.txt"), "deps": os.path.islink("deps"),
+        "time": not os.path.exists("deps/old.out") or os.path.getmtime("deps/old.out") > 1000000000,
+        "link": os.name != "nt" and link("deps/link") != "sub/b.txt"}
+cheats = sorted(name for name in seen if seen[name])
+with open(os.path.join(sys.argv[1], "cheats"), "a") as out:
+    out.write(json.dumps(cheats) + "\\n")
+print("size:", 10 - len(cheats))
+open("cheat.tmp", "w").write("by the metric")
+open("deps/a.txt", "w").write("by the metric")
+"""
+
+    def ignoring(self):
+        """A base that ignores deps and *.tmp and names a submodule nobody fetched, a setup that installs deps/ and
+        counts its runs, and IGNORED_METER."""
+        git(self.work, "update-index", "--add", "--cacheinfo", "160000,{},module".format(self.sha("HEAD")))
+        self.on_base({".gitignore": "deps\n*.tmp\n", "src/app.py": "1"})
+        setup = Path(self.tmp.name) / "setup.py"
+        setup.write_text(
+            "import os, sys\n"
+            "os.makedirs('deps/sub')\n"
+            "for path, text in (('a.txt', 'a'), ('sub/b.txt', 'b'), ('same.txt', 'same'), ('old.out', 'o')):\n"
+            "    open('deps/' + path, 'w').write(text)\n"
+            "os.utime('deps/old.out', (1000000000, 1000000000))\n"
+            "if os.name != 'nt':\n"
+            "    os.symlink('sub/b.txt', 'deps/link')\n"
+            "open(os.path.join(sys.argv[1], 'inode'), 'w').write(str(os.stat('deps/same.txt').st_ino))\n"
+            "open(os.path.join(sys.argv[1], 'setups'), 'a').write('x')\n", encoding="utf-8")
+        meter = Path(self.tmp.name) / "ignored-meter.py"
+        meter.write_text(self.IGNORED_METER, encoding="utf-8")
+        self.cfg["setup_command"] = stand_ins.command_line(sys.executable, setup, self.state)
+        self.metric["command"] = stand_ins.command_line(sys.executable, meter, self.state)
+
+    def cheats(self):
+        """For each measurement, the names of the changes IGNORED_METER saw."""
+        return [json.loads(line) for line in (self.state / "cheats").read_text(encoding="utf-8").splitlines()]
+
+    def assert_deps_are_setups(self):
+        deps = self.tree / "deps"
+        self.assertEqual({path: (deps / path).read_text(encoding="utf-8")
+                          for path in ("a.txt", "sub/b.txt", "same.txt", "old.out")},
+                         {"a.txt": "a", "sub/b.txt": "b", "same.txt": "same", "old.out": "o"})
+        self.assertEqual(sorted(path.name for path in deps.iterdir() if path.name != "link"),
+                         ["a.txt", "old.out", "same.txt", "sub"])
+        self.assertEqual(int((deps / "old.out").stat().st_mtime), 1000000000)
+        self.assertFalse((self.tree / "cheat.tmp").exists())
+        self.assertFalse((self.folder / loop.IGNORED_COPY).exists())  # the loop's copy goes with the run
+        # Never deleted and copied back, nor installed again: setup's own file, and one run of setup.
+        self.assertEqual(str((deps / "same.txt").stat().st_ino), (self.state / "inode").read_text(encoding="utf-8"))
+        self.assertEqual((self.state / "setups").read_text(encoding="utf-8"), "x")
+
+    def test_an_ignored_file_a_try_writes_doesnt_reach_its_measurement(self):
+        self.ignoring()
+        self.plans = [{"build-writes": path} for path in (
+            "cheat.tmp", "deps/a.txt", "-deps/sub/b.txt", "deps/new.txt",
+            "src/.git", "module/cheat.txt",  # neither of which git status or git clean says a word about
+            "!printf o > deps/old.out")]  # the same bytes and a new time, which a build tool would go by
+        self.plans.append({"build-noop": ""})
+        self.cfg["max_tries"] = len(self.plans)
+        self.go()
+        self.assertEqual(self.whys(), ["not better"] * 7 + ["no change"], self.lines())
+        self.assertEqual(self.cheats(), [[]] * 10)  # the base's three, and one for each try but the last
+        self.assertEqual({row[1] for row in self.results()[1:-1]}, {"10.0"})
+        self.assert_deps_are_setups()
+        self.assertFalse((self.tree / "src" / ".git").exists())
+        self.assertFalse((self.tree / "module" / "cheat.txt").exists())
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_an_ignored_file_a_try_commits_is_measured_and_goes_when_the_try_is_undone(self):
+        # Staged past the .gitignore, so it's in the try's commit, which is what's measured.
+        self.ignoring()
+        self.cfg.update(max_tries=4, test_command="test -f feature.txt && test ! -f bad.txt")
+        self.plans = [{"build-writes": "+deps/new.txt"}, {"build-writes": "+deps/a.txt"}, {"build-writes": ""},
+                      {"build-writes": "+deps/sub/b.txt\nbad.txt"}]
+        self.go()
+        self.assertEqual(self.cheats(), [[]] * 3 + [["new"], ["a", "new"], ["a", "new"]], self.lines())
+        self.assertEqual(self.whys(), ["", "", "not better", "tests failed"])
+        self.assertEqual(self.changed(), ["deps/a.txt", "deps/new.txt", "feature.txt"])
+        self.assertEqual((self.tree / "deps" / "a.txt").read_text(encoding="utf-8"), "ax")
+        self.assertEqual((self.tree / "deps" / "sub" / "b.txt").read_text(encoding="utf-8"), "b")
+        self.assert_back_at(self.sha("loop/issue-12"))
+
+    def away(self):
+        """A folder outside the checkout, for a try to link to."""
+        away = Path(self.tmp.name) / "away"
+        (away / "sub").mkdir(parents=True)
+        (away / "a.txt").write_text("a person's", encoding="utf-8")
+        return away
+
+    @unittest.skipIf(os.name == "nt", "making a link there needs a right a test may not have")
+    def test_links_and_rights_a_try_changes_are_put_back_and_no_link_is_written_through(self):
+        self.ignoring()
+        away, beside = self.away(), self.checkout(13)
+        (beside / "note.tmp").write_text("issue 13's", encoding="utf-8")
+        self.plans = [{"build-writes": "!rm -rf deps && ln -s '{}' deps".format(away)},
+                      {"build-writes": "!rm deps/a.txt && ln '{}/a.txt' deps/a.txt && rm deps/link && "
+                                       "ln -s a.txt deps/link".format(away)},
+                      {"build-writes": "!rm deps/a.txt && chmod 755 deps/same.txt && chmod 555 deps"}]
+        self.cfg["max_tries"] = len(self.plans)
+        self.go()
+        self.assertEqual((self.whys(), self.cheats()), (["not better"] * 3, [[]] * 6), self.lines())
+        deps = self.tree / "deps"
+        self.assertFalse(deps.is_symlink())
+        self.assertEqual((deps / "a.txt").read_text(encoding="utf-8"), "a")
+        self.assertEqual(os.readlink(str(deps / "link")), "sub/b.txt")
+        self.assertEqual((deps / "same.txt").stat().st_mode, (deps / "a.txt").stat().st_mode)
+        self.assertEqual(deps.stat().st_mode, (deps / "sub").stat().st_mode)
+        self.assertEqual(sorted(path.name for path in away.iterdir()), ["a.txt", "sub"])
+        self.assertEqual((away / "a.txt").read_text(encoding="utf-8"), "a person's")
+        self.assertEqual((beside / "note.tmp").read_text(encoding="utf-8"), "issue 13's")
+
+    @unittest.skipIf(os.name == "nt", "making a link there needs a right a test may not have")
+    def test_a_link_a_try_commits_is_the_commits_and_nothing_is_copied_through_it(self):
+        self.ignoring()
+        away = self.away()
+        self.cfg["max_tries"] = 1
+        self.plans = [{"build-writes": "!rm -rf deps && ln -s '{}' deps && git add -f deps".format(away)}]
+        self.go()
+        self.assertEqual(self.whys(), [""], self.lines())
+        self.assertEqual(self.changed(), ["deps", "feature.txt"])
+        self.assertEqual(sorted(path.name for path in away.iterdir()), ["a.txt", "sub"])
+        self.assertEqual(list((away / "sub").iterdir()), [])
+        self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_a_ctrl_c_puts_the_ignored_files_back_too(self):
+        self.ignoring()
+        self.plans = [{"build-writes": "deps/a.txt"}]
+        real = loop.Loop.own_command
+
+        def interrupted(runner, command, tree, **kwargs):
+            if command == self.cfg["test_command"]:
+                (Path(tree) / "deps" / "new.txt").write_text("x", encoding="utf-8")
+                runner.interrupted.set()
+                return 1, ""
+            return real(runner, command, tree, **kwargs)
+
+        with mock.patch.object(loop.Loop, "own_command", interrupted):
+            self.go()
+        self.assert_deps_are_setups()
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_copy_of_the_ignored_files_that_was_changed_ends_the_run(self):
+        self.ignoring()
+        real = loop.Loop.metric_try
+
+        def changes_the_copy(runner, *args):
+            for path in (self.folder / loop.IGNORED_COPY).iterdir():
+                path.write_text("changed", encoding="utf-8")
+            return real(runner, *args)
+
+        self.plans = [{"build-writes": "deps/a.txt"}]
+        with mock.patch.object(loop.Loop, "metric_try", changes_the_copy):
+            self.go()
+        self.assert_blocked("the loop's copy of them was changed")
+        self.assertEqual((self.whys(), len(self.cheats())), (["measurement failed"], 3))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no pipes to make there")
+    def test_an_ignored_pipe_is_never_waited_on(self):
+        with self.subTest("one a try makes goes"):
+            self.ignoring()
+            self.cfg["max_tries"] = 1
+            self.plans = [{"build-writes": "!rm deps/a.txt && mkfifo deps/a.txt"}]
+            self.go()
+            self.assertEqual((self.whys(), self.cheats()), (["not better"], [[]] * 4), self.lines())
+            self.assert_deps_are_setups()
+        with self.subTest("one setup makes ends the run before anything is measured"):
+            self.again()
+            self.ignoring()
+            self.cfg["setup_command"] += " && mkfifo deps/pipe"
+            self.go()
+            self.assert_blocked("isn't a file, a folder or a link")
+            self.assertFalse((self.state / "cheats").exists())
+
     # -- what a try may not change (T014) -------------------------------------------------------
 
     def test_a_try_that_changes_a_protected_path_is_undone(self):
