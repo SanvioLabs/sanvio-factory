@@ -276,7 +276,8 @@ DEFAULTS = {
     # The numbers an issue may ask the loop to improve (SPEC-019), by name. Each is an object with command, which
     # measures it, direction (lower or higher) and pattern, a regular expression whose group captures the number,
     # and may have timeout_seconds (300 when absent), min_change (0 when absent) and protect, a list of relative
-    # paths a try may never change. Never read from an issue. metrics_problem() checks them; no issue uses one yet.
+    # paths a try may never change. Never read from an issue, whose ## Metric section only names one. metrics_problem()
+    # checks them at start, and Loop.metric_run() works an issue that names one.
     "metrics": {},
     # Tries one issue that improves a metric may take. A machine key: it bounds what a run spends.
     "max_tries": 30,
@@ -548,6 +549,7 @@ DEPENDS_HERE = re.compile(r"(?<![\w./-])#(\d+)")  # this repo's #N on a Depends 
 DEPENDS_THERE = re.compile(r"(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)")  # another repo's owner/repo#N on one
 SCOPE = re.compile(r"(?ims)^##[ \t]+scope[ \t]*$(.*?)(?=^#{1,2}\s|\Z)")  # a ticket's Scope section
 SCOPE_IN = re.compile(r"(?is)\*\*in:\*\*(.*?)(?=\*\*out:\*\*|\Z)")  # the In half of it
+SCOPE_OUT = re.compile(r"(?is)\*\*out:\*\*(.*?)(?=\*\*in:\*\*|\Z)")  # and the Out half
 # The sections a caller's issue needs before any agent reads it, each a ## heading with text under it, read the
 # way SCOPE reads Scope: a ### line belongs to the section, and the next # or ## heading ends it.
 WORK_ORDER = ("Objective", "Acceptance Criteria", "Scope", "Verification")
@@ -2021,14 +2023,15 @@ def depends_elsewhere(body):
     return sorted(found)
 
 
-def scope_paths(body):
-    """The files and folders an issue's Scope names in backticks under **In:**, in order, each once.
+def scope_paths(body, half=SCOPE_IN):
+    """The files and folders an issue's Scope names in backticks under **In:**, in order, each once, or under
+    **Out:** with half=SCOPE_OUT.
 
     A token counts when it's only path characters, doesn't start with - or /, and has a slash or a
     dot: `src/app`, `dir/` and `README.md` do; `max_workers` and `run --dry-run` don't. NEVER_HELD doesn't.
     """
     section = SCOPE.search((body or "").replace("\r\n", "\n"))
-    part = SCOPE_IN.search(section.group(1)) if section else None
+    part = half.search(section.group(1)) if section else None
     found = []
     for token in BACKTICKED.findall(part.group(1)) if part else []:
         if not PATH_TOKEN.fullmatch(token) or token.startswith(("-", "/")):
@@ -2811,6 +2814,66 @@ def results_row(entry):
     fields = (entry["try"], entry["value"], "yes" if entry["kept"] else "no", entry["why"], entry["cost"],
               entry["summary"])
     return "\t".join("" if field is None else one_line(field) for field in fields)
+
+
+def summary_line(said):
+    """What follows SUMMARY: on the last line of a try's reply that starts with it, or None (SPEC-019, REQ-014)."""
+    found = [line.split("SUMMARY:", 1)[1].strip(" *\t") for line in (said or "").splitlines()
+             if line.strip(" *\t").startswith("SUMMARY:")]
+    return (found[-1] or None) if found else None
+
+
+# Programs that run the script file they're given, for metric_script().
+INTERPRETER = re.compile(r"(python|pypy)[\d.]*|node|deno|bun|ruby|perl|php|Rscript|(ba|z|da|k)?sh")
+
+
+def metric_script(text, tree):
+    """The script a metric's command runs, as a path in tree, or None: its first word when that's a file there, or
+    the first file after an interpreter, as in python3 bench/size.py. No other argument is one: wc -c bundle.js
+    measures the very file a try has to change. With code or a module in place of a script (-c, -m, or -e outside
+    a shell, where it isn't code) there's none, and the owner lists what it reads in the metric's protect."""
+    try:
+        words = split_command(text)
+    except ValueError:  # a quote shlex can't close
+        return None
+    while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words = words[1:]
+
+    def in_tree(word):
+        return inside_path(word) and os.path.isfile(os.path.join(str(tree), word))
+
+    if not words or in_tree(words[0]):
+        return words[0] if words else None
+    program = tool_name(words[0])
+    if not INTERPRETER.fullmatch(program):
+        return None
+    for word in words[1:]:
+        if word in ("-c", "-m") or (word == "-e" and not program.endswith("sh")):
+            return None
+        if in_tree(word):
+            return word
+    return None
+
+
+def protected_paths(metric, body, tree):
+    """The paths no try at metric may change, as git lists paths, each once: the metric's protect, the script its
+    command runs, and what the issue's Scope names under **Out:** (SPEC-019, SEC-002). Where one is a link in tree,
+    the path it leads to as well, since that's where a change to it would show."""
+    script = metric_script(metric["command"], tree)
+    top, found = os.path.realpath(str(tree)), []
+    for path in list(metric.get("protect") or ()) + ([script] if script else []) + scope_paths(body, SCOPE_OUT):
+        plain = PureWindowsPath(path).as_posix()  # / for \, as inside_path() reads it, and no ./ or ending /
+        real = os.path.realpath(os.path.join(top, plain))
+        led = [PureWindowsPath(real[len(top) + 1:]).as_posix()] if real.startswith(top + os.sep) else []
+        found.extend(p for p in dict.fromkeys([plain] + led) if p not in found)
+    return found
+
+
+def is_under(path, protected):
+    """Whether path is one of protected or inside one: bench/ holds bench/run.py and not bench2/run.py. In any case,
+    since a Mac's and Windows' file systems take Bench for bench."""
+    path = path.casefold()
+    return any(top == "." or path == top.casefold() or path.startswith(top.casefold() + "/") for top in protected)
 
 
 def keychain_value(item):
@@ -12251,9 +12314,18 @@ class Loop:
                   started=started, window=self.windows.get(number),
                   ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
+        # An issue with a ## Metric section improves that metric, in metric_run(), in place of the plan and the rounds
+        # below (SPEC-019). One it can't work stops here, before the worktree and any agent.
+        metric_name = metric_section(issue.get("body"))
+        if metric_name is not None:
+            refused = self.metric_refusal(metric_name)
+            if refused:
+                return self.block(number, refused[0], fix=refused[1])
         # Before the worktree and any agent: an issue the evaluator would refuse, for having no criteria to check,
-        # stops here rather than after a round's build and review (#787). evaluate()'s own refusal stays.
-        if (self.cfg.get("app_browser_command") or "").strip() and not acceptance_criteria(issue.get("body")):
+        # stops here rather than after a round's build and review (#787). evaluate()'s own refusal stays. No evaluator
+        # runs on a metric's tries.
+        if (metric_name is None and (self.cfg.get("app_browser_command") or "").strip()
+                and not acceptance_criteria(issue.get("body"))):
             return self.block(number, "the issue has no ## Acceptance Criteria section with text under it, and the "
                                       "evaluator checks that section. Add it, then put {} back".format(
                                           self.cfg["ready_label"]))
@@ -12272,6 +12344,11 @@ class Loop:
             return self.block(number, "{} is on origin from before fork was set, so nothing was pushed to the fork; "
                                       "close its pull request and delete that branch, then put the issue back".format(
                                           branch))
+        if metric_name is not None:
+            why = self.metric_branch_problem(branch, pr)
+            if why:
+                return self.block(number, why, fix="close its pull request if it has one, remove its checkout and "
+                                                   "delete the branch {}".format(branch))
         if pr:
             if not self.from_remote(number, tree, branch, pr):
                 return
@@ -12298,6 +12375,8 @@ class Loop:
         if TICKET_CHECK_ON and not self.ticket_check(issue, tree, folder):
             return
         self.look_up(issue, tree, folder)  # its report, when used, is context_text()'s for every step after
+        if metric_name is not None:
+            return self.metric_run(issue, tree, branch, metric_name, folder)
         code, plan = self.plan(issue, tree, review)
         if code == OVER_BUDGET:
             return self.budget_stop(number, "plan", 0)
@@ -12695,6 +12774,254 @@ class Loop:
         self.lesson(number, self.cfg["max_rounds"], problems, passed=False)
         self.block(number, "still failing after {} rounds, see .loop/issue-{}/".format(
             self.cfg["max_rounds"], number), rounds=self.cfg["max_rounds"])
+
+    # -- metric mode (SPEC-019) -------------------------------------------
+
+    def metric_refusal(self, name):
+        """(why, what to do) when an issue can't be worked for the metric its ## Metric section names, or None."""
+        declared = self.cfg.get("metrics") or {}
+        if name not in declared:
+            # name is the issue's own text, so it can't add a line or mention anyone in the comment.
+            return ("its ## Metric section names {}, and loop.json declares {}".format(
+                safe_to_post(marked(name)), "only " + ", ".join(marked(known) for known in declared) if declared
+                else "no metrics"), "name a declared metric in the ticket, or declare this one in loop.json")
+        cfg = self.role_cfg()
+        engine, cmd = named(cfg["agent"])[0], command(cfg, "agent")[0]
+        # Not held_to(), which is None for an ordinary claude build: that one gets its guard from argv().
+        if not (engine in ("kiro", "opencode", "copilot", "goose") or (cmd and tool_name(cmd[0]) == "claude")):
+            return ("metric mode takes only a build agent the guard can hold, and {} isn't one".format(
+                marked(command_name(cfg["agent"]) or "an empty agent")),
+                "set agent in loop.json to claude, kiro, opencode, copilot or goose")
+        if not self.tested():
+            return ("metric mode keeps a try only when the tests pass, and test_command is empty",
+                    "set test_command in loop.json")
+        return None
+
+    def metric_branch_problem(self, branch, pr):
+        """Why a metric can't be measured from the base on branch, or None: it has an open pull request or commits of
+        an earlier run, so a base measured there would already hold their gains (SPEC-019, FS-002)."""
+        base = self.cfg["base"]
+        if pr:
+            return "{} has an open pull request, {}, and a metric is measured from {}, never on top of an earlier " \
+                   "change".format(branch, pr["url"], base)
+        with self.git_lock:
+            code = self.git("fetch", "-q", "origin", base)[0]
+        ahead = ""
+        if code == 0:
+            code, ahead = self.sh(["git", "rev-list", "--count", "origin/{}..refs/heads/{}".format(base, branch)],
+                                  cwd=self.repo, stderr=False)
+        if code != 0 or not ahead.strip().isdigit():
+            return "git couldn't say whether {} has commits beyond origin/{} (git exit {}), so nothing was " \
+                   "measured".format(branch, base, code)
+        if int(ahead):
+            return "{} has commits beyond origin/{}, and a metric is measured from the base, never on top of an " \
+                   "earlier run's tries. If a run was stopped part way, the last one may be a try nobody " \
+                   "measured".format(branch, base)
+        return None
+
+    def put_back(self, tree, branch, sha):
+        """Put tree on branch at sha with nothing else in it, hooks off: None once git confirms it, or why not, for
+        the caller to block on. HEAD goes back on branch first, so a reset never moves another branch that an agent
+        or a command switched to."""
+        for args in (("symbolic-ref", "HEAD", "refs/heads/" + branch), (*NO_HOOKS, "reset", "-q", "--hard", sha),
+                     (*NO_HOOKS, "clean", "-fdq")):
+            code = self.git(*args, cwd=tree)[0]
+            if code != 0:
+                return "the checkout couldn't be put back to {} (git {} exited {})".format(
+                    sha[:12], args[git_subcommand(args)], code)
+        hcode, head = self.sh(["git", "rev-parse", "HEAD"], cwd=tree, stderr=False)
+        scode, left = self.sh(["git", "status", "--porcelain", "--untracked-files=all"], cwd=tree, stderr=False)
+        if hcode != 0 or head.strip() != sha or scode != 0 or left.strip():
+            return "the checkout couldn't be put back to {}: git reset and git clean ran, and it isn't clean at " \
+                   "that commit".format(sha[:12])
+        return None
+
+    def measure(self, metric, tree, folder):
+        """Run a metric's command once in tree, as test_command runs but with the metric's own timeout: (its value,
+        None, None), or (None, a try's reason, the same in words). What it printed is kept in metric-output.txt, on
+        this machine alone."""
+        timeout = metric.get("timeout_seconds", 300)
+        code, out = self.own_command(metric["command"], tree, partial=True, timeout=timeout)
+        self.halt_if_interrupted()  # a Ctrl-C ended it, which isn't a measurement that failed
+        write_unfollowed(folder / "metric-output.txt", out[-OUTPUT_CAP:])
+        if isinstance(code, Deadline):
+            return None, "timed out", "its command timed out after {}s".format(timeout)
+        if code != 0:
+            return None, "measurement failed", "its command exited {}".format(code)
+        value = read_value(out, metric["pattern"])
+        if value is None:
+            return None, "unreadable", "its command's output was unreadable: no number its pattern captures"
+        return value, None, None
+
+    def metric_run(self, issue, tree, branch, name, folder):
+        """Work an issue that improves the metric name (SPEC-019): measure the base three times and take the median,
+        then try one change after another, keeping each that beats the best value and passes the tests as a commit on
+        branch, and undoing every other, until a limit. The loop decides each from exit codes, the value and git,
+        never from what an agent says. results.tsv in folder holds the base, then a row per try. A run ends as a
+        block, which takes the ready label off, with the kept commits local and unpushed."""
+        number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
+        # The base as it is now: an issue put back can have a checkout from before it moved. Nothing here is lost,
+        # since left_edits() found the checkout clean and metric_branch_problem() found no commit of its own.
+        code, tip = self.sh(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/{}^{{commit}}".format(
+            self.cfg["base"])], cwd=tree, stderr=False)
+        last = tip.strip()
+        why = self.put_back(tree, branch, last) if code == 0 and SHA.fullmatch(last) else \
+            "git couldn't read origin/{} (git exit {})".format(self.cfg["base"], code)
+        look = "look at the checkout on the machine that ran it"
+        if why:
+            return self.block(number, "{}, so nothing was measured".format(why), fix=look)
+        # Worked out from the base, so no try has a say in what's protected.
+        protected, may_change = protected_paths(metric, body, tree), scope_paths(body)
+        values = []
+        for _ in range(3):
+            value, failed, detail = self.measure(metric, tree, folder)
+            why = self.put_back(tree, branch, last)
+            if failed:
+                return self.block(number, "the base of the metric {} couldn't be measured: {}. What it printed is in "
+                                          ".loop/issue-{}/metric-output.txt".format(marked(name), detail, number),
+                                  fix="fix the metric in loop.json or what its command runs")
+            if why:
+                return self.block(number, "after measuring the base, {}".format(why), fix=look)
+            values.append(value)
+        base = best = median(values)
+        measured = "median of {}".format(", ".join(str(value) for value in values))
+        rows = [{"try": "base", "value": base, "kept": True, "why": None, "cost": None, "summary": measured}]
+        tries = []  # each try's row, which is what the next try's prompt shows
+
+        def record():
+            write_unfollowed(folder / "results.tsv", "".join(
+                line + "\n" for line in [RESULTS_HEADER] + [results_row(row) for row in rows + tries]))
+
+        def end(why):
+            """Block with why first, as run-one reads a budget's, then where the run got to."""
+            kept = sum(1 for row in tries if row["kept"])
+            self.block(number, "{}. The metric {} went from {} at the base to {} at best, in {} {}, {} kept. {}".format(
+                why, marked(name), base, best, len(tries), "try" if len(tries) == 1 else "tries", kept,
+                "The kept commits are on {} on the machine that ran it, not pushed".format(branch) if kept
+                else "Nothing was pushed"),
+                fix="read .loop/issue-{}/results.tsv, {}".format(
+                    number, "take what you want from {0}, remove its checkout and delete the branch {0}".format(branch)
+                    if kept else "then change the ticket or the limit"))
+
+        record()
+        self.log("TRY", "base value {} ({})".format(base, measured), number)
+        max_tries = self.cfg.get("max_tries", DEFAULTS["max_tries"])
+        while True:
+            try_no = len(tries) + 1
+            if self.stopped():
+                self.mark(number, state="stopped", note="stopped before try {}".format(try_no))
+                return self.log("STOPPED", "before try {}".format(try_no), number)
+            why = ("reached max_tries, {}".format(max_tries) if try_no > max_tries else self.over_budget(number)
+                   or ("--for's time is up" if self.expired() else None))
+            if why:
+                return end(why)
+            self.mark(number, step="BUILD", round=try_no, max_rounds=max_tries)
+            entry = {"try": try_no, "value": None, "kept": False, "why": None, "cost": None, "summary": None}
+            spent = self.run_cost(number)
+            prompt = metric_prompt(number, name, metric, best, may_change, protected, tries,
+                                   self.rules) + context_note(self.context_text(number))
+            try:
+                sha, stop = self.metric_try(number, tree, branch, metric, protected, prompt, last, best, entry, folder)
+                why = self.put_back(tree, branch, sha or last)
+            except GitTampered:
+                raise  # no more git runs in this project until a person has looked
+            except BaseException:  # a Ctrl-C among them: a try nobody finished measuring isn't left on the branch
+                self.put_back(tree, branch, last)
+                raise
+            if sha:
+                last, best, entry["kept"] = sha, entry["value"], True
+            # An agent that reports no cost adds none, which is an empty field and not a free try.
+            entry["cost"] = round(self.run_cost(number) - spent, 6) or None
+            tries.append(entry)
+            record()
+            self.log("TRY", "try {} value {} {} cost {}".format(
+                try_no, "none" if entry["value"] is None else entry["value"],
+                "kept" if entry["kept"] else "undone ({})".format(entry["why"]),
+                "not reported" if entry["cost"] is None else "${:,.2f}".format(entry["cost"])), number)
+            if stop or why:
+                return end(stop or why)
+
+    def metric_try(self, number, tree, branch, metric, protected, prompt, last, best, entry, folder):
+        """One try on top of last: a build, its commit, the tests and one measurement. Returns (its commit, None) when
+        it's to be kept, else (None, why the run can't go on, or None when the next try may start), with entry's why
+        set. entry's value and summary are filled in as they come. metric_run() puts the checkout back after it."""
+        try_no = entry["try"]
+
+        def undone(why, stop=None):
+            entry["why"] = why
+            return None, stop
+
+        code, said = self.agent("agent", prompt, tree, number=number, step="build", round_no=try_no)
+        entry["summary"] = summary_line(said)
+        if code == OVER_BUDGET:
+            self.log("BUDGET", "build round {} stopped at {:,} tokens".format(try_no, self.run_tokens(number)), number)
+            return undone("stopped over max_issue_tokens", self.budget_reason(number))
+        if code in (REFUSED, 126, 127):
+            return undone("build failed", "the build agent couldn't run (agent exit {}), as it couldn't on any later "
+                                          "try".format(code))
+        if code != 0:
+            return undone("build failed")
+        generate = self.cfg.get("generate_command", "")
+        if generate:
+            gcode = self.own_command(generate, tree)[0]
+            self.halt_if_interrupted()
+            if gcode != 0:
+                self.log("GENERATE", "round {} exit {}".format(try_no, gcode), number)
+        # Whatever the agent committed goes into this one try. The branch first, as in put_back(): a reset moves the
+        # one HEAD is on. A merge left half done refuses the reset.
+        if (self.git("symbolic-ref", "HEAD", "refs/heads/" + branch, cwd=tree)[0] != 0
+                or self.git(*NO_HOOKS, "reset", "-q", "--soft", last, cwd=tree)[0] != 0):
+            return undone("build failed")
+        why = self.add_all(tree)
+        if why:
+            return undone("build failed", why)
+        code, out = self.sh(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"], cwd=tree, stderr=False)
+        if code != 0:
+            return undone("build failed", "git couldn't list what try {} changed (git exit {}), so it wasn't "
+                                          "measured".format(try_no, code))
+        changed = [p for p in out.split("\0") if p]
+        if not changed:
+            return undone("no change")
+        if any(is_under(path, protected) for path in changed):
+            return undone("protected")
+        if self.project is None:
+            # The factory's own issues: pre-commit refuses company/, and the commit below runs with hooks off.
+            try:
+                held = self.company_paths(tree, self.cfg["base"])
+            except CompanyCheckFailed as failed:
+                return undone("build failed", "the check for company/ on {} couldn't run (git exit {}), so try {} "
+                                              "wasn't committed".format(branch, failed.code, try_no))
+            if held:
+                return undone("protected")
+        if lockfiles(changed) and self.cfg.get("allow_lockfile_changes") is not True:
+            return undone("lockfile")
+        # Hooks off, as a round's commit is: the agent can write .githooks/ in the worktree.
+        code = self.git(*NO_HOOKS, "commit", "-q", "-m", "Loop: issue #{}, round {} (try).".format(number, try_no),
+                        cwd=tree)[0]
+        if code != 0:
+            return undone("build failed", "commit refused (git exit {})".format(code))
+        code, out = self.sh(["git", "rev-parse", "HEAD"], cwd=tree, stderr=False)
+        sha = out.strip()
+        if code != 0 or not SHA.fullmatch(sha):
+            return undone("build failed", "git couldn't name try {}'s commit (git exit {})".format(try_no, code))
+        self.mark(number, step="VALIDATE")
+        started = clock()
+        code, out = self.own_command(self.cfg["test_command"], tree, partial=True)
+        self.add_part(number, "tests", clock() - started)
+        self.halt_if_interrupted()
+        write_unfollowed(folder / "test-output.txt", out[-OUTPUT_CAP:])
+        if code != 0:
+            return undone("tests failed")
+        # What's measured is the commit, with nothing the tests left beside it.
+        why = self.put_back(tree, branch, sha)
+        if why:
+            return undone("measurement failed", why)
+        entry["value"], failed, _ = self.measure(metric, tree, folder)
+        if failed:
+            return undone(failed)
+        if not improves(entry["value"], best, metric["direction"], metric.get("min_change", 0)):
+            return undone("not better")
+        return sha, None
 
     def tests_first(self, issue, plan, tree, folder):
         """Have a separate agent write failing tests and commit them, unless the branch already has that commit.
