@@ -25804,8 +25804,8 @@ def metric_without(field):
 class TestMetricParts(unittest.TestCase):
     """metrics and max_tries (SPEC-019, REQ-001 and REQ-010): where each comes from, the start a malformed one
     refuses, and a command run with a timeout of its own. Then the pure parts metric mode builds on (T004 to T008):
-    the metric an issue names, its value, whether a try improves it, a try's row and a try's prompt. No issue uses a
-    metric yet."""
+    the metric an issue names, its value, whether a try improves it, a try's row, a try's prompt and the paths no try
+    may change. TestMetricMode works a whole issue with them."""
 
     lines, raw_lines, calls, go, tearDown = (
         TestAPass.lines, TestAPass.raw_lines, TestAPass.calls, TestAPass.go, TestAPass.tearDown)
@@ -26109,6 +26109,754 @@ class TestMetricParts(unittest.TestCase):
         long = loop.metric_prompt(7, "score", METRIC, 3, ["src"], ["bench"], [dict(tries[0], summary="w" * 201)])
         self.assertIn("w" * 200, long)
         self.assertNotIn("w" * 201, long)
+
+    # -- what a try may not change, and what it says it did ------------------------------
+
+    def test_a_replys_last_summary_line_is_the_trys_summary(self):
+        for said, expected in (("Done.\nSUMMARY: cached the lexer\n", "cached the lexer"),
+                               ("SUMMARY: first\nSUMMARY: second\nOK\n", "second"),
+                               ("**SUMMARY:** cached the lexer", "cached the lexer"),
+                               ("SUMMARY:\n", None), ("I'll end with a SUMMARY: line\n", None), ("", None), (None, None)):
+            with self.subTest(said=said):
+                self.assertEqual(loop.summary_line(said), expected)
+
+    def test_a_metrics_script_is_its_first_word_or_an_interpreters_first_file(self):
+        tree = Path(self.tmp.name) / "script-tree"
+        (tree / "bench").mkdir(parents=True)
+        for name in ("bench/size.py", "run.sh", "bundle.js"):
+            (tree / name).write_text("", encoding="utf-8")
+        outside = Path(self.tmp.name) / "outside.py"
+        outside.write_text("", encoding="utf-8")
+        for command, expected in (
+                ("./run.sh --all", "./run.sh"),
+                ("python3 bench/size.py bundle.js", "bench/size.py"),
+                ("python3.12 -u bench/size.py", "bench/size.py"),
+                ("SIZE=1 bash -e run.sh", "run.sh"),
+                ("node bundle.js", "bundle.js"),
+                ("wc -c bundle.js", None),  # the file a try has to change
+                ("python3 -c 'print(1)' bundle.js", None),
+                ("python3 -m gzip bundle.js", None),
+                ("node -e 'x' bundle.js", None),
+                ("python3 {}".format(shlex.quote(outside.as_posix())), None),
+                ("python3 ../outside.py", None),
+                ("make size", None),
+                ("python3 'bench/size.py", None),  # a quote that never closes
+                ("A=1", None)):
+            with self.subTest(command=command):
+                self.assertEqual(loop.metric_script(command, tree), expected)
+
+    def test_the_protected_paths_are_the_metrics_its_script_and_the_scopes_out_half(self):
+        tree = Path(self.tmp.name) / "protected-tree"
+        (tree / "bench").mkdir(parents=True)
+        (tree / "size.py").write_text("", encoding="utf-8")
+        body = "## Scope\n\n**In:** `src/app.py`\n**Out:** `docs/spec.md`, `lib/`, `words` and `CHANGELOG.md`\n\n## Risk\n\n`a/b`\n"
+        metric = dict(METRIC, command="python3 ./size.py", protect=["./bench/", "data\\in.json", "bench"])
+        self.assertEqual(loop.protected_paths(metric, body, tree),
+                         ["bench", "data/in.json", "size.py", "docs/spec.md", "lib"])
+        self.assertEqual(loop.protected_paths(METRIC, "", tree), [])
+        self.assertEqual(loop.scope_paths(body), ["src/app.py"])  # the In half is what it was
+
+    @unittest.skipIf(os.name == "nt", "making a link there needs a right a test may not have")
+    def test_a_protected_link_protects_what_it_leads_to(self):
+        tree = Path(self.tmp.name) / "linked-tree"
+        (tree / "data" / "bench").mkdir(parents=True)
+        (tree / "bench").symlink_to("data/bench")
+        (tree / "away").symlink_to(self.tmp.name)
+        self.assertEqual(loop.protected_paths(dict(METRIC, protect=["bench", "away"]), "", tree),
+                         ["bench", "data/bench", "away"])
+
+    def test_a_path_is_protected_whole_or_as_a_folder_and_never_by_a_prefix(self):
+        for path, protected, expected in (
+                ("bench/run.py", ["bench"], True), ("bench", ["bench"], True), ("Bench/run.py", ["bench"], True),
+                ("bench2/run.py", ["bench"], False), ("src/bench/run.py", ["bench"], False),
+                ("bench", ["bench/run.py"], False), ("anything", ["."], True), ("anything", [], False)):
+            with self.subTest(path=path, protected=protected):
+                self.assertIs(loop.is_under(path, protected), expected)
+
+
+# A stand-in for a metric's command, kept outside the worktree. Each call takes the next entry of the values file, an
+# object with say (what it prints), code and sleep, and one past the end prints the base's 10. It logs the commit it
+# measured and what git status showed there, then leaves a file of its own in the worktree.
+MEASURE = """import json, os, subprocess, sys, time
+state = sys.argv[1]
+log = os.path.join(state, "measured")
+def seen(*args):
+    return subprocess.run(["git"] + list(args), capture_output=True, text=True).stdout.strip()
+with open(log, "a") as out:
+    out.write(json.dumps({"head": seen("rev-parse", "HEAD"), "left": seen("status", "--porcelain")}) + "\\n")
+with open(log) as read:
+    call = len(read.read().splitlines())
+values = os.path.join(state, "values")
+plan = json.load(open(values)) if os.path.exists(values) else []
+now = plan[call - 1] if call <= len(plan) else {"say": "size: 10"}
+print(now["say"], flush=True)
+open("left-by-measurement.txt", "w").write("x")
+time.sleep(now.get("sleep", 0))
+sys.exit(now.get("code", 0))
+"""
+REAL_METRIC_PROMPT = loop.metric_prompt
+
+
+class TestMetricMode(unittest.TestCase):
+    """An issue with a ## Metric section, worked from pickup to its end (SPEC-019, T009 to T016). The build agent is
+    the stand-in under the name claude, which the guard can hold."""
+
+    lines, raw_lines, status, calls, comments, go, started_steps, tearDown = (
+        TestAPass.lines, TestAPass.raw_lines, TestAPass.status, TestAPass.calls, TestAPass.comments, TestAPass.go,
+        TestAPass.started_steps, TestAPass.tearDown)
+
+    def setUp(self):
+        TestAPass.setUp(self)
+        tmp = Path(self.tmp.name)
+        stand_ins.install(tmp / "bin", "claude", AGENT, test=self)
+        self.meter = tmp / "measure.py"
+        self.meter.write_text(MEASURE, encoding="utf-8")
+        self.metric = {"command": stand_ins.command_line(sys.executable, self.meter, self.state),
+                       "direction": "lower", "pattern": r"size: (\S+)"}
+        self.cfg.update(agent="claude -p --permission-mode acceptEdits", reader_agent="claude -p",
+                        metrics={"size": self.metric})
+        self.tree = tmp / "trees" / "issue-12"
+        self.folder = self.work / ".loop" / "issue-12"
+        self.ask()
+        self.plans, self.prompts, self.before = [], [], []
+
+        def metric_prompt(*args, **kwargs):
+            """Before each try: note its prompt and the checkout it starts in, and set what its agent does."""
+            self.prompts.append(REAL_METRIC_PROMPT(*args, **kwargs))
+            self.before.append((self.sha("HEAD", self.tree), git(self.tree, "status", "--porcelain").stdout))
+            for name in ("build-writes", "build-noop", "build-says"):
+                (self.state / name).unlink(missing_ok=True)
+            for name, text in (self.plans.pop(0) if self.plans else {"build-noop": ""}).items():
+                (self.state / name).write_text(text, encoding="utf-8")
+            return self.prompts[-1]
+
+        patcher = mock.patch.object(loop, "metric_prompt", metric_prompt)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def again(self):
+        self.tearDown()
+        self.setUp()
+
+    def ask(self, number=12, section="## Metric\n\n`size`\n", more=""):
+        """The one issue the loop finds, its body holding section and more."""
+        body = "## Objective\n\nMake it small.\n\n{}\n{}".format(section, more)
+        (self.state / "issues.json").write_text(json.dumps([dict(issue(number), body=body)]), encoding="utf-8")
+
+    def measures(self, *found):
+        """What each measurement prints, in order: a number, a whole line, or an entry as MEASURE reads it."""
+        (self.state / "values").write_text(json.dumps([
+            entry if isinstance(entry, dict) else {"say": entry if isinstance(entry, str) else "size: {}".format(entry)}
+            for entry in found]), encoding="utf-8")
+
+    def measured(self):
+        path = self.state / "measured"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def results(self):
+        """results.tsv as rows of fields, its header first, or [] before there is one."""
+        path = self.folder / "results.tsv"
+        return [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def whys(self):
+        """Each try's reason, "" for a kept one."""
+        return [row[3] for row in self.results()[2:]]
+
+    def sha(self, ref, cwd=None):
+        return git(cwd or self.work, "rev-parse", ref).stdout.strip()
+
+    def commits(self, branch="loop/issue-12"):
+        """The whole message of each commit branch has beyond the base, oldest first."""
+        out = git(self.work, "log", "--reverse", "--format=%B%x00", "origin/main.." + branch).stdout
+        return [message.strip() for message in out.split("\0") if message.strip()]
+
+    def changed(self, branch="loop/issue-12"):
+        return git(self.work, "diff", "--name-only", "origin/main", branch).stdout.split()
+
+    def on_base(self, files):
+        """Commit files, path to text, on the base and push it."""
+        for name, text in files.items():
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text(text, encoding="utf-8")
+        git(self.work, "add", "--", *files)
+        git(self.work, "commit", "-q", "-m", "on the base")
+        git(self.work, "push", "-q", "origin", "main")
+
+    def checkout(self, number=12):
+        """A checkout of loop/issue-<number> at the base, as an earlier run leaves one."""
+        tree = Path(self.tmp.name) / "trees" / "issue-{}".format(number)
+        tree.parent.mkdir(exist_ok=True)
+        git(self.work, "worktree", "add", "-q", "-b", "loop/issue-{}".format(number), str(tree), "origin/main")
+        return tree
+
+    def commit(self, tree, name, message):
+        (tree / name).write_text("x", encoding="utf-8")
+        git(tree, "add", "--", name)
+        git(tree, "commit", "-q", "-m", message)
+        return self.sha("HEAD", tree)
+
+    def assert_blocked(self, *said):
+        """The issue is off the queue with one comment, which holds each of said."""
+        row = self.status()["issues"][0]
+        self.assertEqual(row["state"], "blocked", self.lines())
+        self.assertIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertIn("issue edit 12 --add-label loop:blocked", self.calls())
+        comments = self.comments()
+        self.assertEqual(len(comments), 1, comments)
+        for text in said:
+            self.assertIn(text, comments[0])
+        return row
+
+    def assert_back_at(self, sha):
+        """The branch and its checkout are at sha, with nothing beside it."""
+        self.assertEqual(self.sha("loop/issue-12"), sha)
+        self.assertEqual(self.sha("HEAD", self.tree), sha)
+        self.assertEqual(git(self.tree, "symbolic-ref", "HEAD").stdout.strip(), "refs/heads/loop/issue-12")
+        self.assertEqual(git(self.tree, "status", "--porcelain", "--untracked-files=all").stdout, "")
+
+    # -- which issues, and which are refused (T009, T010, T013) ---------------------------
+
+    def test_only_the_metric_section_switches_the_mode(self):
+        self.ask(section="## Notes\n\nThe metric is `size`.\n\n### Metric\n\n`size`\n")
+        self.go()
+        self.assertEqual(self.status()["issues"][0]["state"], "pr", self.lines())
+        self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+        self.assertEqual((self.measured(), self.prompts, self.results()), ([], [], []))
+
+        self.again()
+        self.cfg["max_tries"] = 1
+        self.go()
+        self.assertEqual(self.started_steps(), ["build"])
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(len(self.measured()), 3)
+        self.assertFalse((self.folder / "plan.md").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("pr create")])
+
+    def test_the_evaluators_criteria_check_leaves_a_metric_issue_alone(self):
+        # The issue has no ## Acceptance Criteria, which stops a built one here, and no evaluator reads a try.
+        self.cfg.update(max_tries=1, app_browser_command="browser")
+        with mock.patch.object(loop, "app_problem", return_value=None):
+            self.go()
+        self.assert_blocked("reached max_tries, 1")
+        self.assertEqual(self.started_steps(), ["build"])
+
+    def test_an_undeclared_metric_blocks_naming_the_declared_ones(self):
+        for declared, said in (({"size": self.metric, "suite seconds": self.metric}, "size, suite seconds"),
+                               ({}, "no metrics")):
+            with self.subTest(declared=sorted(declared)):
+                self.again()
+                self.cfg["metrics"] = declared
+                self.ask(section="## Metric\n\n`speed @someone`\n")
+                self.go()
+                self.assert_blocked("speed", said)
+                self.assertNotIn("@someone", self.comments()[0])
+                self.assertEqual((self.started_steps(), self.measured()), ([], []))
+                self.assertFalse(self.tree.exists())
+
+    def test_an_unguarded_build_agent_is_refused(self):
+        stand_in = "{} {}".format(sys.executable, Path(self.tmp.name) / "bin" / "agent")
+        for agent in ("codex", "codex exec -", "env claude -p", stand_in):
+            with self.subTest(agent=agent):
+                self.again()
+                self.cfg["agent"] = agent
+                self.go()
+                self.assert_blocked("a build agent the guard can hold")
+                self.assertEqual((self.started_steps(), self.measured()), ([], []))
+                self.assertFalse(self.tree.exists())
+
+    def test_each_engine_with_a_guard_is_let_through(self):
+        for agent in ("claude", "claude:claude-opus-5-5", "/somewhere/claude -p", "kiro", "opencode:ollama/qwen3",
+                      "copilot:gpt-5", "goose:ollama/qwen3"):
+            with self.subTest(agent=agent):
+                runner = loop.Loop(self.work, dict(self.cfg, agent=agent))
+                self.assertIsNone(runner.metric_refusal("size"))
+
+    def test_metric_mode_needs_a_test_command(self):
+        self.cfg["test_command"] = " "
+        self.go()
+        self.assert_blocked("test_command is empty")
+        self.assertEqual((self.started_steps(), self.measured()), ([], []))
+        self.assertFalse(self.tree.exists())
+
+    def test_a_try_starts_its_agent_as_a_round_build_does(self):
+        self.cfg.update(network_allow=["pypi.org"], max_tries=1)  # so a build's settings hold its sandbox too
+        started = []
+        for number, section in ((13, "## Notes\n"), (12, "## Metric\n\n`size`\n")):
+            self.ask(number, section)
+            for name in ("build-argv", "build-env"):
+                (self.state / name).unlink(missing_ok=True)
+            with mock.patch.object(loop, "sandbox_problem", return_value=None), \
+                    mock.patch.object(loop, "bwrap_probe", return_value=None), \
+                    mock.patch.object(loop, "sandbox_probe", return_value=None):
+                self.go()
+            started.append([json.loads((self.state / name).read_text(encoding="utf-8"))
+                            for name in ("build-argv", "build-env")])
+        self.assertEqual(len(self.prompts), 1, self.lines())
+        self.assertEqual(started[0], started[1])
+        argv = started[1][0]
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertIn("guard.py", json.dumps(settings["hooks"]))
+        self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], ["pypi.org"])
+
+    # -- the base (T011) --------------------------------------------------------------------
+
+    def test_the_base_is_measured_three_times_in_this_run(self):
+        self.cfg["max_tries"] = 2
+        self.metric.update(min_change=0.5, timeout_seconds=77)
+        self.folder.mkdir(parents=True)
+        (self.folder / "results.tsv").write_text(loop.RESULTS_HEADER + "\nbase\t1\tyes\t\t\tan earlier day\n",
+                                                 encoding="utf-8")
+        # Only the median, 11, undoes 10.6 and keeps 10.4: the first would undo both, and the last or the mean keep 10.6.
+        self.measures(10, 11, 13, 10.6, 10.4)
+        self.plans = [{"build-writes": ""}, {"build-writes": ""}]
+        base = self.sha("origin/main")
+        with mock.patch.object(loop.Loop, "own_command", autospec=True, side_effect=loop.Loop.own_command) as ran:
+            self.go()
+        self.assertEqual(self.measured()[:3], [{"head": base, "left": ""}] * 3)
+        self.assertEqual(self.results()[1], ["base", "11.0", "yes", "", "", "median of 10.0, 11.0, 13.0"])
+        self.assertEqual(self.whys(), ["not better", ""])
+        self.assertEqual([call.kwargs.get("timeout") for call in ran.call_args_list
+                          if call.args[1] == self.metric["command"]], [77] * 5)
+
+    def test_a_metric_that_sets_no_timeout_gets_300_seconds_for_the_base_and_each_try(self):
+        self.cfg["max_tries"] = 1
+        self.assertNotIn("timeout_seconds", self.metric)
+        self.plans = [{"build-writes": ""}]
+        with mock.patch.object(loop.Loop, "own_command", autospec=True, side_effect=loop.Loop.own_command) as ran:
+            self.go()
+        self.assertEqual([call.kwargs.get("timeout") for call in ran.call_args_list
+                          if call.args[1] == self.metric["command"]], [300] * 4)
+
+    def test_a_base_that_cannot_be_measured_blocks(self):
+        for bad, said in (({"say": "OUTPUT-MARKER", "code": 3}, "exited 3"),
+                          ({"say": "OUTPUT-MARKER", "sleep": 30}, "timed out after 5s"),
+                          ("size: big OUTPUT-MARKER", "unreadable")):
+            for good in ([], [10, 10]):  # the first of the three, and the last
+                with self.subTest(said=said, good=len(good)):
+                    self.again()
+                    self.metric["timeout_seconds"] = 5 if "timed out" in said else 60
+                    self.measures(*good, bad)
+                    self.go()
+                    self.assert_blocked("couldn't be measured", said)
+                    self.assertNotIn("OUTPUT-MARKER", self.comments()[0])
+                    self.assertIn("OUTPUT-MARKER", (self.folder / "metric-output.txt").read_text(encoding="utf-8"))
+                    self.assertEqual(len(self.measured()), len(good) + 1)
+                    self.assertEqual((self.started_steps(), self.results()), ([], []))
+                    self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_branch_ahead_of_base_blocks_before_measuring(self):
+        with self.subTest("a killed run's try"):
+            tip = self.commit(self.checkout(), "old.txt", "Loop: issue #12, round 1 (try).")
+            self.go()
+            self.assert_blocked("commits beyond origin/main", "delete the branch loop/issue-12")
+            self.assertEqual((self.started_steps(), self.measured()), ([], []))
+            self.assert_back_at(tip)
+        with self.subTest("an open pull request"):
+            self.again()
+            tip = self.commit(self.checkout(), "old.txt", "Loop: issue #12, round 1.")
+            git(self.tree, "push", "-q", "origin", "loop/issue-12")
+            (self.state / "open-prs.json").write_text(json.dumps({"loop/issue-12": [{
+                "number": 1, "url": "https://example.test/pull/1", "headRefOid": tip, "isCrossRepository": False,
+                "baseRefName": "main"}]}), encoding="utf-8")
+            self.go()
+            self.assert_blocked("open pull request", "https://example.test/pull/1")
+            self.assertEqual((self.started_steps(), self.measured()), ([], []))
+            self.assertEqual(self.sha("loop/issue-12", self.origin), tip)
+            self.assertFalse([call for call in self.calls() if call.startswith(("pr edit", "pr close"))])
+        with self.subTest("a git that can't say"):
+            self.again()
+            real = loop.Loop.git
+
+            def no_fetch(runner, *args, cwd=None):
+                return (1, "") if "fetch" in args else real(runner, *args, cwd=cwd)
+
+            with mock.patch.object(loop.Loop, "git", no_fetch):
+                self.go()
+            self.assert_blocked("git couldn't say")
+            self.assertEqual((self.started_steps(), self.measured()), ([], []))
+
+    def test_a_checkout_from_before_the_base_moved_is_measured_at_the_base_as_it_is_now(self):
+        self.cfg["max_tries"] = 1
+        self.checkout()
+        other = Path(self.tmp.name) / "other"  # a push this clone hasn't fetched
+        git(self.tmp.name, "clone", "-q", str(self.origin), str(other))
+        git(other, "config", "user.email", "t@example.test")
+        git(other, "config", "user.name", "Test")
+        tip = self.commit(other, "newer.txt", "on the base")
+        git(other, "push", "-q", "origin", "main")
+        self.assertNotEqual(self.sha("origin/main"), tip)
+        self.go()
+        self.assertEqual([entry["head"] for entry in self.measured()], [tip] * 3)
+        self.assert_back_at(tip)
+
+    def test_setup_runs_again_when_a_checkout_is_moved_to_the_base_as_it_is_now(self):
+        # What an earlier base's setup installed isn't what the base that's measured asks for.
+        heads = self.state / "setup-heads"
+        self.cfg.update(max_tries=1, setup_command="git rev-parse HEAD >> {}".format(heads.as_posix()))
+        self.checkout()
+        old = self.sha("origin/main")
+        self.go()
+        self.assertEqual(heads.read_text(encoding="utf-8").split(), [old])  # nothing moved, so once
+        self.on_base({"newer.txt": "x"})
+        tip = self.sha("origin/main")
+        self.go()
+        self.assertEqual(heads.read_text(encoding="utf-8").split(), [old, tip])
+        self.assertEqual([entry["head"] for entry in self.measured()], [old] * 3 + [tip] * 3)
+
+    # -- keeping and undoing a try (T012) -----------------------------------------------------
+
+    def test_only_a_better_try_is_kept_and_the_tree_is_clean_after_the_rest(self):
+        self.cfg["max_tries"] = 5
+        # Tests that leave a file and change a tracked one: neither is measured, and neither reaches a commit.
+        self.cfg["test_command"] = "echo x >> README.md; touch left-by-tests.txt; test -f feature.txt"
+        self.measures(10, 10, 10, 8, 9, 8, "size: big", 7)
+        self.plans = [{"build-writes": "try-{}.txt".format(n)} for n in range(1, 6)]
+        self.go()
+        self.assertEqual(self.whys(), ["", "not better", "not better", "unreadable", ""])
+        self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try).", "Loop: issue #12, round 5 (try)."])
+        self.assertEqual(self.changed(), ["feature.txt", "try-1.txt", "try-5.txt"])
+        self.assertEqual({entry["left"] for entry in self.measured()}, {""})
+        first, last = self.sha("loop/issue-12~1"), self.sha("loop/issue-12")
+        # Each try starts clean at the last kept commit, so the kept one outlives the undone ones after it.
+        self.assertEqual(self.before, [(self.sha("origin/main"), "")] + [(first, "")] * 4)
+        self.assertEqual([self.sha(entry["head"] + "^") for entry in self.measured()[4:]], [first] * 4)
+        self.assert_back_at(last)
+        # Kept commits stay on this machine until a run ends in a pull request.
+        self.assertEqual(git(self.origin, "branch", "--list", "loop/*").stdout, "")
+        self.assertFalse([call for call in self.calls() if call.startswith("pr create")])
+
+    def test_a_higher_metric_keeps_the_higher_value(self):
+        self.cfg["max_tries"] = 2
+        self.metric["direction"] = "higher"
+        self.measures(10, 10, 10, 9, 11)
+        self.plans = [{"build-writes": ""}, {"build-writes": ""}]
+        self.go()
+        self.assertEqual(self.whys(), ["not better", ""])
+
+    def test_the_body_command_never_runs(self):
+        self.cfg["max_tries"] = 1
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": ""}]
+        ran_it = self.state / "body-command-ran"
+        command = "touch {}".format(ran_it.as_posix())
+        self.ask(section="## Metric\n\n`size`\n\nMeasure it with `{0}`.\n\n```json\n{{\"command\": \"{0}\"}}\n```\n".format(
+            command), more="## Verification\n\n`{}`\n".format(command))
+        with mock.patch.object(loop.Loop, "own_command", autospec=True, side_effect=loop.Loop.own_command) as ran:
+            self.go()
+        self.assertEqual(self.whys(), [""])
+        self.assertFalse(ran_it.exists())
+        self.assertEqual({call.args[1] for call in ran.call_args_list},
+                         {self.metric["command"], self.cfg["test_command"]})
+
+    def test_a_better_try_whose_tests_fail_is_undone(self):
+        self.cfg.update(max_tries=1, test_command="echo TESTS-MARKER; test ! -f bad.txt")
+        self.measures(10, 10, 10, 1)
+        self.plans = [{"build-writes": "bad.txt"}]
+        self.go()
+        self.assertEqual(self.whys(), ["tests failed"])
+        self.assertEqual(len(self.measured()), 3)  # nothing to measure once the tests fail
+        self.assertIn("TESTS-MARKER", (self.folder / "test-output.txt").read_text(encoding="utf-8"))
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_failed_or_timed_out_measurement_is_undone(self):
+        self.cfg["max_tries"] = 2
+        self.metric["timeout_seconds"] = 5
+        self.measures(10, 10, 10, {"say": "size: 5", "code": 3}, {"say": "size: 5", "sleep": 30})
+        self.plans = [{"build-writes": ""}, {"build-writes": ""}]
+        self.go()
+        self.assertEqual(self.whys(), ["measurement failed", "timed out"])
+        self.assertEqual([row[1] for row in self.results()[2:]], ["", ""])
+        self.assertEqual(self.before, [(self.sha("origin/main"), "")] * 2)
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_try_that_commits_for_itself_is_one_commit_or_none(self):
+        self.cfg.update(max_tries=2, generate_command="echo made > generated.txt")
+        self.measures(10, 10, 10, 8, 12)
+        self.plans = [{"build-writes": "!git add -A && git commit -q -m mine\nextra.txt"},
+                      {"build-writes": "!echo more >> extra.txt && git add -A && git commit -q -m mine"}]
+        self.go()
+        self.assertEqual(self.whys(), ["", "not better"])
+        self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try)."])
+        self.assertEqual(self.changed(), ["extra.txt", "feature.txt", "generated.txt"])
+        self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_a_hook_an_agent_writes_never_runs_on_a_commit_or_a_restore(self):
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        self.cfg["max_tries"] = 2
+        self.measures(10, 10, 10, 8, 12)
+        ran_it, hooks = self.state / "hooks-ran", self.state / "hooks"
+        hooks.mkdir()
+        # git runs the first two for a commit, and the third whenever a commit, a reset or a symbolic-ref sets a ref.
+        for name, code in (("pre-commit", 1), ("commit-msg", 1), ("reference-transaction", 0)):
+            (hooks / name).write_text("#!/bin/sh\necho {} >> '{}'\nexit {}\n".format(name, ran_it.as_posix(), code),
+                                      encoding="utf-8")
+            (hooks / name).chmod(0o755)
+        self.plans = [{"build-writes": "!mkdir -p .githooks && cp -p '{}'/* .githooks/".format(hooks.as_posix())},
+                      {"build-writes": "other.txt"}]
+        self.go()
+        self.assertFalse(ran_it.exists(), ran_it.read_text(encoding="utf-8") if ran_it.exists() else "")
+        self.assertEqual(self.whys(), ["", "not better"])  # kept with its hooks, so the second try has them all along
+        self.assertIn(".githooks/pre-commit", self.changed())
+        self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_another_issues_branch_and_checkout_are_left_alone(self):
+        self.cfg["max_tries"] = 2
+        self.measures(10, 10, 10, 8, 12)
+        beside = self.checkout(13)
+        thirteen = self.commit(beside, "beside.txt", "Loop: issue #13, round 1.")
+        (beside / "unsaved.txt").write_text("a person's", encoding="utf-8")
+        git(self.work, "checkout", "-q", "-b", "loop/issue-14")
+        fourteen = self.commit(self.work, "other.txt", "Loop: issue #14, round 1.")
+        git(self.work, "checkout", "-q", "main")
+        # Each try's agent leaves its checkout on issue 14's branch, where a reset would move that branch.
+        self.plans = [{"build-writes": "!git checkout -q -f loop/issue-14\nfeature.txt"}] * 2
+        self.go()
+        self.assertEqual(self.whys(), ["", "not better"])
+        self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try)."])
+        self.assertEqual((self.sha("loop/issue-13"), self.sha("loop/issue-14")), (thirteen, fourteen))
+        self.assertEqual(git(beside, "status", "--porcelain").stdout, "?? unsaved.txt\n")
+        self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_a_ctrl_c_part_way_through_a_try_leaves_the_last_kept_commit(self):
+        self.measures(10, 10, 10, 8, 7)
+        self.plans = [{"build-writes": "one.txt"}, {"build-writes": "two.txt"}]
+        real, tests = loop.Loop.own_command, []
+
+        def interrupted(runner, command, tree, **kwargs):
+            if command == self.cfg["test_command"]:
+                tests.append(self.sha("HEAD", tree))
+                if len(tests) == 2:  # the second try is committed, and nothing has measured it
+                    (Path(tree) / "half.txt").write_text("x", encoding="utf-8")
+                    runner.interrupted.set()
+                    return 1, ""
+            return real(runner, command, tree, **kwargs)
+
+        with mock.patch.object(loop.Loop, "own_command", interrupted):
+            self.go()
+        self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try)."])
+        self.assertNotEqual(tests[1], self.sha("loop/issue-12"))
+        self.assert_back_at(self.sha("loop/issue-12"))
+        self.assertEqual(self.whys(), [""])
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+
+    def test_git_files_tampered_with_part_way_through_a_try_are_left_for_a_person(self):
+        self.cfg["max_tries"] = 2
+        restored, real = [], loop.Loop.put_back
+
+        def put_back(runner, tree, branch, sha):
+            restored.append(sha)
+            return real(runner, tree, branch, sha)
+
+        def tampers(runner, which, prompt, cwd, **kwargs):
+            (Path(cwd) / "half.txt").write_text("x", encoding="utf-8")
+            raise loop.GitTampered("the build agent", [".git/config"])
+
+        with mock.patch.object(loop.Loop, "put_back", put_back), mock.patch.object(loop.Loop, "agent", tampers):
+            self.go()
+        self.assert_blocked()
+        self.assertEqual(len(restored), 4)  # the base's four, and none once the git files were tampered with
+        self.assertTrue((self.tree / "half.txt").exists())
+        self.assertEqual((len(self.prompts), self.whys()), (1, []))
+
+    def test_a_checkout_that_cannot_be_put_back_ends_the_run(self):
+        # git clean leaves a repository of its own where it is, so the checkout isn't what was committed.
+        self.cfg["test_command"] = ("git init -q nested && git -C nested -c user.name=t -c user.email=t@example.test "
+                                    "commit -q --allow-empty -m x && test -f feature.txt")
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": ""}]
+        self.go()
+        self.assert_blocked("couldn't be put back")
+        self.assertEqual(self.whys(), ["measurement failed"])
+        self.assertEqual(len(self.measured()), 3)
+
+    # -- what a try may not change (T014) -------------------------------------------------------
+
+    def test_a_try_that_changes_a_protected_path_is_undone(self):
+        self.on_base({"bench/run.py": "1", "bench2/run.py": "1", "docs/spec.md": "1", "size.py": (
+            "import runpy, sys\nsys.argv = ['size.py', {!r}]\nrunpy.run_path({!r}, run_name='__main__')\n".format(
+                str(self.state), str(self.meter)))})
+        self.metric.update(command=stand_ins.command_line(sys.executable, "size.py"), protect=["bench/"])
+        self.ask(more="## Scope\n\n**In:** `feature.txt`\n**Out:** `docs/spec.md`\n")
+        self.measures(10, 10, 10, 8)
+        protected = ("bench/run.py", "bench/new.py", "Bench/other.py", "-bench/run.py", "bench/run.py>moved.py",
+                     "size.py", "docs/spec.md")
+        self.plans = [{"build-writes": path} for path in protected + ("bench2/run.py",)]
+        self.cfg["max_tries"] = len(self.plans)
+        self.go()
+        self.assertEqual(self.whys(), ["protected"] * len(protected) + [""])
+        self.assertEqual(len(self.measured()), 4)  # none of the others was tested or measured
+        self.assertEqual(self.changed(), ["bench2/run.py", "feature.txt"])
+        self.assertIn("Never touch: bench, size.py, docs/spec.md\n", self.prompts[0])
+        self.assertIn("Files you may change: feature.txt\n", self.prompts[0])
+
+    # What makes git status, git add and git reset pass over a tracked file, whatever is in it.
+    HIDES = ("git update-index --skip-worktree bench/run.py", "git update-index --assume-unchanged bench/run.py",
+             "git update-index --skip-worktree bench/run.py && git update-index --assume-unchanged bench/run.py")
+
+    def bench(self):
+        """A base with a protected bench/run.py in it."""
+        self.on_base({"bench/run.py": "1"})
+        self.metric["protect"] = ["bench"]
+
+    def assert_bench_is_the_bases(self):
+        self.assertEqual((self.tree / "bench" / "run.py").read_text(encoding="utf-8"), "1")
+        flags = git(self.tree, "ls-files", "-v").stdout.splitlines()
+        self.assertIn("H bench/run.py", flags)
+        self.assertEqual([line for line in flags if not line.startswith("H ")], [])
+
+    def test_a_protected_path_hidden_from_git_is_still_seen_and_put_back(self):
+        self.bench()
+        # The last leaves only feature.txt for git add to stage, unless the loop turns the sparse checkout off.
+        hides = self.HIDES + ("git sparse-checkout set --no-cone /README.md /feature.txt",)
+        self.plans = [{"build-writes": "!{}\nbench/run.py".format(hide)} for hide in hides]
+        self.cfg["max_tries"] = len(self.plans)
+        self.go()
+        self.assertEqual(self.whys(), ["protected"] * len(hides))
+        self.assertEqual(len(self.measured()), 3)
+        self.assert_bench_is_the_bases()
+        self.assert_back_at(self.sha("origin/main"))
+
+    def test_a_file_hidden_from_git_outside_the_staged_check_is_put_back_too(self):
+        # A build that fails is undone before its changes are staged, and the tests run after they were checked.
+        for hide in self.HIDES + ("git sparse-checkout set --no-cone /README.md",):
+            def fails(runner, which, prompt, cwd, hide=hide, **kwargs):
+                subprocess.run(hide, shell=True, check=True, cwd=str(cwd), capture_output=True)
+                (Path(cwd) / "bench").mkdir(exist_ok=True)  # a sparse checkout takes the folder with the file
+                (Path(cwd) / "bench" / "run.py").write_text("changed", encoding="utf-8")
+                return 1, ""
+
+            with self.subTest("the build", hide=hide):
+                self.again()
+                self.bench()
+                self.cfg["max_tries"] = 1
+                with mock.patch.object(loop.Loop, "agent", fails):
+                    self.go()
+                self.assertEqual(self.whys(), ["build failed"])
+                self.assert_bench_is_the_bases()
+                self.assert_back_at(self.sha("origin/main"))
+            with self.subTest("the tests", hide=hide):
+                self.again()
+                self.bench()
+                self.cfg.update(max_tries=1, test_command=hide + " && mkdir -p bench && echo changed > bench/run.py")
+                self.measures(10, 10, 10, 8)
+                self.plans = [{"build-writes": ""}]
+                self.go()
+                self.assertEqual(self.whys(), [""])
+                self.assertEqual(self.changed(), ["feature.txt"])
+                self.assert_bench_is_the_bases()
+                self.assert_back_at(self.sha("loop/issue-12"))
+
+    def test_a_file_that_stays_hidden_from_git_ends_the_run(self):
+        self.bench()
+        self.plans = [{"build-writes": "!{}\nbench/run.py".format(self.HIDES[0])}]
+        real = loop.Loop.sh
+
+        def clears_nothing(runner, cmd, *args, **kwargs):
+            return (0, "") if "--no-skip-worktree" in cmd else real(runner, cmd, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "sh", clears_nothing):
+            self.go()
+        self.assert_blocked("hidden from git")
+        self.assertEqual((self.whys(), len(self.measured())), (["build failed"], 3))
+
+    def test_a_try_that_changes_company_or_a_lockfile_is_undone_and_the_next_one_runs(self):
+        for allowed in (False, True):
+            with self.subTest(allow_lockfile_changes=allowed):
+                self.again()
+                self.cfg.update(max_tries=2, allow_lockfile_changes=allowed)
+                self.measures(10, 10, 10, 8)
+                self.plans = [{"build-writes": "+company/notes.md"}, {"build-writes": "package-lock.json"}]
+                self.go()
+                self.assertEqual(self.whys(), ["protected", "" if allowed else "lockfile"])
+                self.assertEqual(self.changed(), ["feature.txt", "package-lock.json"] if allowed else [])
+
+    # -- the record (T015) ------------------------------------------------------------------------
+
+    def test_every_try_is_a_row_and_a_try_line_the_base_first(self):
+        self.cfg["max_tries"] = 3
+        self.measures(12, 10, 11, 8, 9)
+        self.plans = [{"build-writes": "", "build-says": "SUMMARY: Shrank\tthe index"},
+                      {"build-writes": "", "build-says": "SUMMARY: Tried again"}, {"build-noop": ""}]
+        self.go()
+        self.assertEqual(self.results(), [
+            loop.RESULTS_HEADER.split("\t"),
+            ["base", "11.0", "yes", "", "", "median of 12.0, 10.0, 11.0"],
+            ["1", "8.0", "yes", "", "0.25", "Shrank the index"],
+            ["2", "9.0", "no", "not better", "0.25", "Tried again"],
+            ["3", "", "no", "no change", "0.25", ""]])
+        self.assertEqual([line.split(" ", 1)[1] for line in self.lines() if line.split()[2] == "TRY"], [
+            "#12 TRY base value 11.0 (median of 12.0, 10.0, 11.0)",
+            "#12 TRY try 1 value 8.0 kept cost $0.25",
+            "#12 TRY try 2 value 9.0 undone (not better) cost $0.25",
+            "#12 TRY try 3 value none undone (no change) cost $0.25"])
+        self.assertNotIn("Shrank", "\n".join(self.raw_lines()))
+        self.assertNotIn("Try 1", self.prompts[0])
+        self.assertNotIn("Try base", self.prompts[2])
+        self.assertIn("Try 1: 8.0, kept. Shrank the index", self.prompts[2])
+        self.assertIn("Try 2: 9.0, not kept (not better). Tried again", self.prompts[2])
+        self.assertIn("best value so far is 8.0", self.prompts[2])
+
+    # -- where a run stops (T016) -------------------------------------------------------------------
+
+    def test_a_run_stops_at_the_first_of_its_limits(self):
+        with self.subTest("max_tries, 30 with no other limit"):
+            self.go()
+            row = self.assert_blocked("reached max_tries, 30", "30 tries, 0 kept")
+            self.assertEqual(len(self.results()), 32)
+            self.assertEqual((row["round"], row["max_rounds"]), (30, 30))
+        with self.subTest("max_issue_cost_usd over every try"):
+            self.again()
+            self.cfg["max_issue_cost_usd"] = 1  # each try costs $0.25, and the run stops once it's over
+            self.measures(10, 10, 10, 8)
+            self.plans = [{"build-writes": ""}]
+            self.go()
+            row = self.assert_blocked("over max_issue_cost_usd $1.00", "from 10.0 at the base to 8.0 at best",
+                                      "5 tries, 1 kept", "not pushed")
+            self.assertTrue(loop.OVER_BUDGET_NOTE.match(row["note"]), row["note"])  # run-one's exit 3
+            self.assertEqual(len(self.whys()), 5)
+            self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try)."])
+        with self.subTest("--for, between tries"):
+            self.again()
+            with mock.patch.object(loop.Loop, "expired", lambda runner: len(self.results()) >= 4):
+                self.go()
+            self.assert_blocked("--for's time is up")
+            self.assertEqual(len(self.whys()), 2)
+        with self.subTest("a STOP file"):
+            self.again()
+            real = loop.Loop.metric_try
+
+            def then_stop(runner, *args):
+                (self.work / ".loop" / "STOP").write_text("", encoding="utf-8")
+                return real(runner, *args)
+
+            with mock.patch.object(loop.Loop, "metric_try", then_stop):
+                self.go()
+            row = self.status()["issues"][0]
+            self.assertEqual((row["state"], row["note"]), ("stopped", "stopped before try 2"))
+            self.assertEqual(len(self.whys()), 1)
+            self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+
+    def test_an_agent_that_fails_is_a_try_and_one_that_cannot_run_ends_the_run(self):
+        for code, tries, said in ((1, 2, "reached max_tries, 2"), (124, 2, "reached max_tries, 2"),
+                                  (127, 1, "couldn't run (agent exit 127)"),
+                                  (loop.REFUSED, 1, "couldn't run (agent exit 125)"),
+                                  (loop.OVER_BUDGET, 1, "went over max_issue_tokens 1,000")):
+            with self.subTest(code=code):
+                self.again()
+                self.cfg.update(max_tries=2, max_issue_tokens=1000)
+
+                def half_done(runner, which, prompt, cwd, **kwargs):
+                    (Path(cwd) / "half.txt").write_text("x", encoding="utf-8")
+                    return code, "SUMMARY: half of it"
+
+                with mock.patch.object(loop.Loop, "agent", half_done):
+                    self.go()
+                row = self.assert_blocked(said)
+                self.assertEqual(len(self.whys()), tries)
+                self.assertEqual({row[2] for row in self.results()[2:]}, {"no"})
+                self.assertEqual(bool(loop.OVER_BUDGET_NOTE.match(row["note"])), code == loop.OVER_BUDGET)
+                self.assertEqual(len(self.measured()), 3)
+                self.assert_back_at(self.sha("origin/main"))
 
 
 class TestMetricPartsReview(ReviewFixture, unittest.TestCase):

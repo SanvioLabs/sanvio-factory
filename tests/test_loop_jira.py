@@ -17,12 +17,15 @@ import check_setup  # noqa: E402 (needs scripts/ on the path first)
 import jira  # noqa: E402 (same reason)
 import loop  # noqa: E402 (same reason)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stand_ins  # noqa: E402 (same reason)
 import test_loop  # noqa: E402 (its project fixture, fake gh and stand-in agent)
 import test_loop_azure  # noqa: E402 (its project start fixture)
 from fake_jira import DONE, doc, para  # noqa: E402 (same reason)
 from test_jira import CLOUD, SENTINEL, OnJira, coloured  # noqa: E402 (same reason)
 
 SETTINGS = {"cloud_id": CLOUD, "project": "SHOP"}
+METRIC = doc({"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Metric"}]},
+             para({"type": "text", "text": "size", "marks": [{"type": "code"}]}))
 
 
 class Tracker(OnJira):
@@ -458,6 +461,21 @@ class EndToEnd(test_loop.TestProject):
 
     def said(self, key):
         return [jira.Reader().markdown(sent) for sent in self.jira.comments.get(key, [])]
+
+    def test_a_metric_try_is_named_by_the_key(self):
+        meter = Path(self.tmp.name) / "measure.py"
+        meter.write_text("from pathlib import Path\nprint('size:', 1 if Path('smaller.txt').exists() else 5)\n",
+                         encoding="utf-8")
+        cfg = json.loads((self.harness / "loop.json").read_text(encoding="utf-8"))
+        cfg["projects"]["app"].update(max_tries=1, metrics={"size": {
+            "command": stand_ins.command_line(sys.executable, meter), "direction": "lower", "pattern": r"size: (\S+)"}})
+        self.harness_config(cfg)
+        (self.state / "build-writes").write_text("smaller.txt", encoding="utf-8")
+        self.jira.add("SHOP-12", "Make it small", METRIC, ["loop-ready"])
+        self.go()
+        said = test_loop.git(self.trees / "app" / "issue-12", "log", "-1", "--format=%s").stdout.strip()
+        self.assertEqual(said, "Loop: issue SHOP-12, round 1 (try).", self.log())
+        self.assertNotIn("#12", self.log() + "".join(self.said("SHOP-12")))
 
     def test_an_issue_becomes_a_pull_request_that_carries_its_key(self):
         self.jira.add("SHOP-12", "Add retry", doc(para("Retry twice.")), ["loop-ready", "team-a"])

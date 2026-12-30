@@ -54,6 +54,20 @@ Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py
 
 **Do:** nothing, unless a project's issues are in Jira. Then follow that section and run `python3 scripts/check_setup.py`.
 
+## 2026-12-29: The loop can work an issue that improves a metric
+
+An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.
+
+A run stops at `max_tries`, a budget, `--for` or a `STOP` file. It doesn't open a pull request yet: at a limit the issue is blocked with a comment saying what was kept, and the kept commits stay on the machine that ran it. The loop refuses a metric `loop.json` doesn't declare, a build agent with no guard, such as codex, and an empty `test_command`. It also refuses an issue whose branch has an open pull request or commits of its own, so close the pull request, remove the checkout and delete the branch before you put one back. An issue without the section is built as before.
+
+**Needs:** 2026-12-29: The parts the loop will use to improve a metric; 2026-12-29: A loop.json can declare metrics
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing, unless you want to try it. Then declare a metric in `loop.json`, list in its `protect` whatever the number depends on, such as the tests and the benchmark's inputs, and name the metric in backticks under `## Metric` in the issue.
+
 ## 2026-12-29: The parts the loop will use to improve a metric
 
 [`scripts/loop.py`](scripts/loop.py) has the parts a later release will use to work an issue that improves a metric. They read the metric an issue's `## Metric` section names and the number its command prints, take the median of the first measurements, decide whether a try beats the best value by more than `min_change`, and write a try's row in the record and the next try's prompt. That prompt gives each earlier try's value, whether it was kept and a one-line summary, never its diff. Nothing calls them yet: no issue uses a metric, and the loop works as it did.
