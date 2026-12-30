@@ -152,6 +152,7 @@ class Boards:
         self.threads, self.policies, self.fail = {}, {}, {}
         self.denied, self.drop_evaluation = set(), None  # permission bits the identity lacks; one left unanswered
         self.edit_denied = False
+        self.needs_work_item = True  # False for a project whose issues are in another tracker (SPEC-014)
         self.project_id, self.repo_id, self.next_pr = "p-guid", "r-guid", 100
         self.states = dict(self.STATES)
         for name, fn in (("wiql", self.wiql), ("work_items", self.work_items), ("work_item", self.work_item),
@@ -297,7 +298,7 @@ class Boards:
 
     def create_pull_request(self, call):
         body = call["body"] or {}
-        if not body.get("workItemRefs"):
+        if self.needs_work_item and not body.get("workItemRefs"):
             return 400, {"message": "the fake refuses a pull request linked to no work item"}, {}
         # Azure Repos counts a description in UTF-16 code units, so a character past U+FFFF counts twice
         # (measured 2026-12-21: 4,000 code points with one emoji were refused as over 4000 characters).

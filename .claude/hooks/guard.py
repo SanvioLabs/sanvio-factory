@@ -304,6 +304,7 @@ ADO_LOOKUPS = frozenset({
 
 ADO_PACKAGE = re.compile(r"^@azure-devops/mcp(@[^\s]+)?$")
 ADO_SOURCE = re.compile(r"^Azure DevOps:\s*([^/\s]+)/(.+)$")
+JIRA_SOURCE = re.compile(r"^Jira:\s*([^/\s]+)/(.+)$")
 ADO_WIKI_URL = re.compile(r"^https://dev\.azure\.com/([^/]+)/([^/]+)/_wiki/")
 # What a browser's url parser, which the server uses, changes before it reads a path: a space, tab, newline
 # or other control character (dropped or trimmed), a backslash (read as /), and an encoded dot, slash or
@@ -339,6 +340,18 @@ def ado_organisation(root=None):
 def ado_cleared(organisation, root=None):
     """The casefolded projects of organisation that company/DATA.md clears: a row whose Source is
     `Azure DevOps: <organisation>/<project>` and whose Cleared for this tool cell is yes. root as above."""
+    return cleared_projects(ADO_SOURCE, organisation, root)
+
+
+def jira_cleared(cloud_id, root=None):
+    """The casefolded project keys of the Jira site cloud_id that company/DATA.md clears: a row whose Source is
+    `Jira: <cloud_id>/<PROJECT>`, read as ado_cleared() reads its own. The loop asks before it takes anything."""
+    return cleared_projects(JIRA_SOURCE, cloud_id, root)
+
+
+def cleared_projects(source, owner, root=None):
+    """The casefolded projects of owner in company/DATA.md's rows whose Source matches source, (owner)/(project), and
+    whose Cleared for this tool cell is yes. root is the factory's, unless a caller names another."""
     try:
         with open(os.path.join(root or ROOT, "company", "DATA.md"), encoding="utf-8") as handle:
             lines = handle.read().splitlines()
@@ -353,9 +366,9 @@ def ado_cleared(organisation, root=None):
         if column is None:
             column = next((n for n, cell in enumerate(cells) if cell.lower().startswith("cleared")), None)
             continue
-        found = ADO_SOURCE.match(cells[0]) if cells else None
+        found = source.match(cells[0]) if cells else None
         if (found and column < len(cells) and cells[column].lower() == "yes"
-                and found.group(1).casefold() == organisation.casefold()):
+                and found.group(1).casefold() == owner.casefold()):
             cleared.add(found.group(2).strip().casefold())
     return cleared
 

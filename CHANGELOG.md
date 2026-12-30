@@ -48,7 +48,7 @@ In metric mode, the loop now names each path a try may not change on its agent's
 
 **Needs:** 2026-12-29: The loop can work an issue that improves a metric
 
-**Controls:** AC-5, AU-9
+**Controls:** AC-5
 
 Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py), [`scripts/loop.py`](scripts/loop.py), the guards' tests and [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
 
@@ -65,6 +65,28 @@ In metric mode, a try could write a file git ignores, or change an installed one
 Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
 
 **Do:** make each metric's `command` build any ignored output it reads, such as a bundle in `dist/`. What `generate_command` or the tests left there is gone before the number is measured. If an ordinary build has already run in an issue's checkout, remove the checkout before you work the issue for a metric, or the files that build left count as setup's.
+
+## 2026-12-29: A large spec becomes one ticket per phase
+
+Ask to "create tickets for this spec" and [`steering/tickets.md`](steering/tickets.md) now says how to split it: one ticket when the spec fits one pull request, otherwise one per phase, linked by what each one needs, under a parent. They go to the tracker the project's `loop.json` entry names, GitHub or Jira, and only after a person has seen the drafts. `create-ticket` and `review-ticket` said a spec gets one parent issue however big it is, and now say the same as the steering file.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`steering/tickets.md`](steering/tickets.md), [`skills/create-ticket/SKILL.md`](skills/create-ticket/SKILL.md), [`skills/create-ticket/SPEC.md`](skills/create-ticket/SPEC.md), [`skills/review-ticket/SKILL.md`](skills/review-ticket/SKILL.md), [`skills/review-ticket/SPEC.md`](skills/review-ticket/SPEC.md), [`skills/review-ticket/STANDARD.md`](skills/review-ticket/STANDARD.md).
+
+**Do:** nothing.
+
+## 2026-12-29: The loop can take a project's issues from Jira
+
+A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
+
+It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It has built one small issue on a live Jira site, with the code on GitHub. Azure Repos has only been tested against a fake, so try one small issue first.
+
+Nothing changes for a project on GitHub or Azure Boards.
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/`](docs/specs/014-jira-tracker/), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py), [`tests/fake_jira.py`](tests/fake_jira.py).
+
+**Do:** nothing, unless a project's issues are in Jira. Then follow that section and run `python3 scripts/check_setup.py`.
 
 ## 2026-12-29: The loop can work an issue that improves a metric
 
