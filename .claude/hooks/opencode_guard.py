@@ -35,6 +35,9 @@ guard.py holds a caller project's claude build. It also refuses a write, from a 
 data and cache folders: a session that wrote one there could choose the next session's permissions and plugins.
 The loop also turns OpenCode's project config off for its sessions, so this is the second of two locks.
 
+For a metric-mode try the loop also names each of the metric's protected paths after a --protect, and a write to one,
+or to anything under it, is refused as guard.py refuses it (#1180).
+
 Anything this file can't read or check is refused.
 """
 import json
@@ -70,19 +73,19 @@ ACTIONS = {"read": "read", "write": "edit", "edit": "edit", "glob": "glob", "gre
 def arguments(args):
     """(guard.py's own arguments, the --shell patterns) from this file's command line. Raises ValueError for anything
     else, so main() refuses every call rather than hold to nothing."""
-    confine, shell = [], []
+    own, shell = [], []
     rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag not in ("--confine", "--shell") or not rest or not rest[0].strip():
-            raise ValueError("opencode_guard.py takes only --confine <folder> and --shell <pattern>")
+        if flag not in ("--confine", "--protect", "--shell") or not rest or not rest[0].strip():
+            raise ValueError("opencode_guard.py takes only --confine <folder>, --protect <path> and --shell <pattern>")
         value = rest.pop(0)
-        if flag == "--confine":
-            confine += [flag, value]
+        if flag in ("--confine", "--protect"):
+            own += [flag, value]
         else:
             re.compile(value)
             shell.append(value)
-    return confine, shell
+    return own, shell
 
 
 def as_claude(event):
@@ -154,10 +157,10 @@ def shell_refused(event, patterns):
     return None
 
 
-def verdict(event, held=None, shell=()):
+def verdict(event, held=None, shell=(), protect=()):
     """(refused, reason): whether the OpenCode call event may run, and why not, held to the folders in held when it
-    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell. Raises when guard.py
-    didn't load."""
+    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell, with no write to a path
+    in protect. Raises when guard.py didn't load."""
     if guard is None:
         raise RuntimeError("guard.py didn't load")
     try:
@@ -172,7 +175,7 @@ def verdict(event, held=None, shell=()):
             why = shell_refused(event, shell)
             if why:
                 return True, why
-        decided = guard.decide(call, held)
+        decided = guard.decide(call, held, protect=protect)
         if decided is None or decided[0] == "allow":
             continue
         if decided[0] == "update":  # the plugin can't change the input, so the call doesn't run changed or not
@@ -187,8 +190,9 @@ def main():
         event = json.load(sys.stdin)
         tool = str(event.get("tool") or tool)[:40] if isinstance(event, dict) else tool
         # Before the event is checked: a command line it can't read refuses every call rather than hold to nothing.
-        confine, shell = arguments(sys.argv[1:])
-        refused, reason = verdict(event, guard.confined_folders(confine), shell)
+        own, shell = arguments(sys.argv[1:])
+        held, _, protect = guard.hook_args(own)
+        refused, reason = verdict(event, held, shell, protect)
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
     if refused:

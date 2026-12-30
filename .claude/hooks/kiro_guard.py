@@ -24,6 +24,9 @@ write lands in the clone's .git, and a shell command naming a path outside them 
 reach anywhere your user can, so without this a build could write your shell's start-up files or read your home
 folder. Run by hand with no --confine, nothing is held.
 
+For a metric-mode try it also names each of the metric's protected paths after a --protect, and a write to one, or to
+anything under it, is refused as guard.py refuses it (#1180).
+
 It also refuses a write, from a file tool or the shell, to a .kiro/agents, .kiro/settings or .kiro/hooks folder, or
 anywhere under ~/.kiro: Kiro takes an agent from the session's own .kiro/agents/ ahead of the loop's, so a build
 that wrote one there could choose the next session's tools and hooks.
@@ -132,9 +135,10 @@ def kiro_control(event):
     return None
 
 
-def verdict(event, held=None):
+def verdict(event, held=None, protect=()):
     """(refused, reason): whether the Kiro call event may run, and why not, held to the folders in held when it
-    names any, as guard.py holds a caller's build. Raises when guard.py didn't load."""
+    names any, as guard.py holds a caller's build, with no write to a path in protect. Raises when guard.py didn't
+    load."""
     if guard is None:
         raise RuntimeError("guard.py didn't load")
     try:
@@ -145,7 +149,7 @@ def verdict(event, held=None):
         named = kiro_control(call)
         if named:
             return True, KIRO_REFUSED.format(named)
-        decided = guard.decide(call, held)
+        decided = guard.decide(call, held, protect=protect)
         if decided is None or decided[0] == "allow":
             continue
         if decided[0] == "update":  # Kiro can't take a changed input, so the call doesn't run changed or not
@@ -160,7 +164,8 @@ def main():
         event = json.load(sys.stdin)
         tool = str(event.get("tool_name") or tool) if isinstance(event, dict) else tool
         # Before the event is checked: a command line it can't read refuses every call rather than hold to nothing.
-        refused, reason = verdict(event, guard.confined_folders(sys.argv[1:]))
+        held, _, protect = guard.hook_args(sys.argv[1:])
+        refused, reason = verdict(event, held, protect)
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
     if refused:

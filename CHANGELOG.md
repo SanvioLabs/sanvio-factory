@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: Every guard refuses a metric try's writes to protected paths
+
+In metric mode, the loop now names each path a try may not change on its agent's guard command, after a `--protect`. The Claude, Kiro, OpenCode, Copilot and Goose guards refuse a file tool's write to one, or to anything under it, before it happens. Links are resolved and letter case is ignored, so `Bench/` counts as `bench/`. Reading a protected path is still allowed. A shell command's write isn't refused by this rule: the loop undoes a try whose diff touches a protected path, as before. An issue without a metric is built as before.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric
+
+**Controls:** AC-5, AU-9
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py), [`scripts/loop.py`](scripts/loop.py), the guards' tests and [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-29: A file git ignores can't change a metric try's number
 
 In metric mode, a try could write a file git ignores, or change an installed one, and raise its number with something that never reaches its commit. Now the loop copies what git doesn't track once setup has run, and puts it back after each measurement, before each try is measured and after each try. What setup installed, such as `node_modules/` or `.venv/`, stays, and a file that didn't change isn't touched. The copies are in `.loop/issue-N/ignored`, readable only by you, and are deleted when the run ends. They hold whatever setup wrote, a `.env` included. If the loop is killed partway, they stay until that issue's next metric run or until its folder is removed.
