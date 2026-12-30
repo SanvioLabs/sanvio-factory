@@ -554,7 +554,10 @@ SECRET_ENV = names.SECRET_ENV  # one copy, in names.py, which usage_scrub.py rea
 DEPENDS_ON = re.compile(r"(?im)^\s*depends on\b.*$")
 # The same line in a Jira description, where it can be bold, quoted, a heading, or an item of any kind of list.
 JIRA_DEPENDS_ON = re.compile(r"(?im)^(?:[ \t*_>#|-]|\d{1,9}[.)]|\[[ x]\])*depends on\b.*$")
-NOT_JIRA_PROJECTS = {"AES", "CVE", "GMT", "ISO", "PEP", "RFC", "SHA", "TLS", "UTC", "UTF"}  # UTF-8 isn't an issue
+# UTF-8 on a Depends on line isn't an issue. Only names no Jira project is likely to have: a name left out blocks the
+# issue and says why, and a real project's named here would be built before what it waits on.
+NOT_JIRA_PROJECTS = {"AES", "CVE", "ECMA", "GMT", "HTTP", "IEEE", "IPV", "ISO", "MD", "OAUTH", "PEP", "RFC", "SHA",
+                     "TLS", "UTC", "UTF", "WCAG"}
 JIRA_KEY = re.compile(r"(?<![A-Za-z0-9_-])[A-Z][A-Z0-9_]+-[1-9][0-9]*(?![0-9])")  # a key on one, in a link's url too
 DEPENDS_HERE = re.compile(r"(?<![\w./-])#(\d+)")  # this repo's #N on a Depends on line
 DEPENDS_THERE = re.compile(r"(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)")  # another repo's owner/repo#N on one
@@ -7669,6 +7672,10 @@ class AzureTracker(AzureSide):
         return None
 
 
+class NeverMet(Exception):
+    """An issue waits on something the loop can never see finished, so it's blocked and told why, not left waiting."""
+
+
 class JiraTracker:
     """One Jira Cloud project as the loop's tracker (SPEC-014): its issues, their labels, comments and "is blocked by"
     links. SHOP-123 is issue 123 to the loop, so its branch is loop/issue-123, and an issue from another project is
@@ -7700,6 +7707,8 @@ class JiraTracker:
     def answer(self, fn):
         try:
             return 0, fn()
+        except NeverMet as err:
+            return 2, str(err)
         except self.jira.JiraError as err:
             return 1, "jira: {}".format(err)
         except (AttributeError, KeyError, TypeError, ValueError) as err:  # an answer in a shape Jira doesn't document
@@ -7847,8 +7856,9 @@ class JiraTracker:
                          or key.split("-")[0] not in NOT_JIRA_PROJECTS]
             away = [key for key in dict.fromkeys(keys) if self.number({"key": key}) is None]
             if away:
-                raise self.jira.JiraError("{} waits on {}, outside {}, which the loop can't follow. Take that off once "
-                                          "it's done".format(self.key(number), ", ".join(away)[:100], self.project))
+                raise NeverMet("it waits on {}, which looks like an issue outside {}, and the loop can't follow one "
+                               "there. Take it off once it's done. If it isn't an issue, write it without the dash"
+                               .format(", ".join(away)[:100], self.project))
             return "\n".join(str(n) for n in sorted({self.number({"key": key}) for key in keys}))
         return self.answer(read)
 
@@ -11750,13 +11760,16 @@ class Loop:
                 blockers = reads[shared]
             else:
                 code, out = self.tracker.blocked_by(n)
+                if code == 2:
+                    raise NeverMet(out)
                 if code != 0:
                     raise LookupError(out)
                 blockers = frozenset(int(w) for w in out.split() if w.isdigit())
                 if reads is not None:
                     reads[shared] = blockers
             # The text's own lines each time: the body the ready list gave can differ from the one read() gets.
-            return sorted(blockers.union(depends_on(text)))
+            # Not on Jira, where blocked_by() has read them by whole key: a #45 there is GitHub's own.
+            return sorted(blockers.union(() if isinstance(self.tracker, JiraTracker) else depends_on(text)))
 
         def merged(n, repo=None):
             """Whether a merged change closed n the last time it was closed, not a hand.
@@ -11880,13 +11893,19 @@ class Loop:
             seen, todo = set(follow), [(d, d) for d in follow]
             while todo:
                 start, n = todo.pop()
-                for m in needs(n, read(n).get("body")):
+                try:
+                    further = needs(n, read(n).get("body"))
+                except NeverMet:
+                    continue  # that one's own to be told about, and nothing outside the project comes back here
+                for m in further:
                     if m == number:
                         return "block", "{} depends back on {}".format(self.ref(start), self.ref(number))
                     if m not in seen:
                         seen.add(m)
                         if is_open(read(m)):
                             todo.append((start, m))
+        except NeverMet as err:
+            return "block", str(err)
         except (LookupError, ValueError) as err:
             return "error", str(err)
         return ("wait", waits) if waits else ("ok", [])

@@ -1511,7 +1511,7 @@ as a user of its own. The factory's container isn't set up for Jira yet.
 - **Dependencies** are "is blocked by" links and `Depends on SHOP-12` lines. One
   is met when that issue's status is in Jira's Done category and a pull request
   with its key in the title was merged into `base`. One in another Jira project
-  holds the issue until you take the link off.
+  blocks the issue, with a comment saying to take it off once it's done.
 - **An epic** is never built. Label the issues in it. Nor is an issue in a Jira
   service project, where the loop's comments would reach the customer.
 - **Several repos on one Jira project** each need a `ready_label` of their own,
