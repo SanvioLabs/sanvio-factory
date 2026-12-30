@@ -228,7 +228,7 @@ and local_timings. local_timings reads one history.jsonl: the factory's own .loo
 --history-project, else the one history_paths() finds for that folder under .loop/projects/. The name only picks
 among the files found there, so it never becomes part of a path. A run counts when the date of its `started` is
 from --since to --until, both included. runs is how many did. stages has SHAPE, BUILD, VALIDATE and SCALE from
-step_seconds, and validate_parts tests, app, evaluate and review from validate_seconds, each with runs (how many
+step_seconds, and validate_parts tests, app, evaluate, review and security from validate_seconds, each with runs (how many
 had a whole number of seconds for it), sum_minutes, median_minutes and p90_minutes, to 1 decimal and null when
 runs is 0. A part is never added into VALIDATE: VALIDATE is the step's own time. repeats counts the rounds after
 the first: a run of N rounds, N its `rounds`, repeats max(N-1, 0) times, and each repeat goes under one of
@@ -314,7 +314,7 @@ SPEND_FIELDS = {"skills": "skill_spend", "agents": "agent_spend", "commands": "c
 OUTCOMES = ("pr", "blocked", "stopped", "skipped")  # the states a run ends in; see record_run in loop.py
 NO_RULE = "no rule"  # loop_rules' row for a run whose history line names no model rule
 STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")  # the loop's steps stage_times takes medians of
-VALIDATE_PARTS = ("tests", "app", "evaluate", "review")  # VALIDATE's parts, a history line's validate_seconds keys
+VALIDATE_PARTS = ("tests", "app", "evaluate", "review", "security")  # VALIDATE's parts, a history line's validate_seconds keys
 STAGE_PR_FIELDS = "number,headRefName,author,createdAt,mergedAt,reviews"
 SLOWEST_AT = 3  # how many a stage's median needs behind it before it can be named slowest
 LAST_REVIEW = Path("usage") / "last-review"  # under names.state_dir(), written by usage_report.py --review
