@@ -237,6 +237,21 @@ the harness root as above. Name the tmux session after the project,
      requests are named by their url, and `POLICY` lines name each branch
      policy that holds one back. A person completes it.
    - `review` and `grade` don't take a project on Azure Repos yet.
+7. **A project whose entry sets `"tracker": "jira"`** takes Jira issues, and
+   opens its pull requests where its `origin` is ([`HOW-IT-WORKS.md`](../../HOW-IT-WORKS.md), *On a
+   project whose issues are in Jira*). What changes in the jobs above:
+   - **Putting one on the loop:** read the issue through the session's Jira
+     connector, or ask the person to paste it, and show its description
+     verbatim. Then ask the person to add the project's ready label in Jira:
+     its `loop.json` says which, since repos that share a Jira project each
+     have their own. A connector changes an issue only on a yes to that call.
+   - **Starting it:** `python3 scripts/check_setup.py` first. Its `jira loop`
+     line says what `run` would refuse. The person starts it in their own
+     terminal, since the sign-in goes on that command. Never ask for the token.
+   - **Stopping it:** the person takes the ready label off each working issue
+     in Jira, then `loop.py stop --project projects/<name>`.
+   - **What it did:** the log names each issue by its key. After a merge, a
+     person moves the issue: the loop never changes a status.
 
 ## Say what it did
 

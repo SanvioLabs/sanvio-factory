@@ -42,6 +42,18 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: The loop can take a project's issues from Jira
+
+A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
+
+It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It hasn't run on a live Jira site yet: try it on one small issue.
+
+Nothing changes for a project on GitHub or Azure Boards.
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/`](docs/specs/014-jira-tracker/), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py), [`tests/fake_jira.py`](tests/fake_jira.py).
+
+**Do:** nothing, unless a project's issues are in Jira. Then follow that section and run `python3 scripts/check_setup.py`.
+
 ## 2026-12-29: The parts the loop will use to improve a metric
 
 [`scripts/loop.py`](scripts/loop.py) has the parts a later release will use to work an issue that improves a metric. They read the metric an issue's `## Metric` section names and the number its command prints, take the median of the first measurements, decide whether a try beats the best value by more than `min_change`, and write a try's row in the record and the next try's prompt. That prompt gives each earlier try's value, whether it was kept and a one-line summary, never its diff. Nothing calls them yet: no issue uses a metric, and the loop works as it did.

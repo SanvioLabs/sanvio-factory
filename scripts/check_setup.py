@@ -706,6 +706,78 @@ def check_azure_devops_loop(root, which=azure_devops.on_path, projects_seen=proj
             "reachable".format(len(found), "" if len(found) == 1 else "s", profile), None)
 
 
+def jira_client(settings):
+    """A client for the site a project's settings name, on the sign-in in this environment."""
+    import jira  # noqa: E402 (beside this file: the loop's Jira client)
+    email, token = jira.credentials()
+    return jira.Client(settings["cloud_id"], email, token)
+
+
+# What an account the loop signs in to Jira as has no use for (SPEC-014 SEC-004), by Jira's own permission keys.
+JIRA_NEEDS = (("BROWSE_PROJECTS", "see its issues"), ("EDIT_ISSUES", "change labels"), ("ADD_COMMENTS", "comment"))
+JIRA_BEYOND = (("ADMINISTER", "administer the site"), ("ADMINISTER_PROJECTS", "administer the project"),
+               ("DELETE_ISSUES", "delete issues"))
+
+
+def check_jira_loop(root, client=jira_client):
+    """For each project under projects/ whose entry sets a tracker (SPEC-014): what the loop would refuse at start,
+    from loop.py's own jira_problems(), then the sign-in, and whether its account can do what the loop needs there and
+    no more. Asks Jira who it is and what it may do, and reads no issue."""
+    import loop  # noqa: E402 (beside this file: one copy of what's refused)
+    import jira  # noqa: E402 (beside this file)
+    folders = sorted(f for f in (Path(root) / "projects").glob("*") if (f / ".git").exists())
+    said, fixes, found = [], [], 0
+
+    def problem(line, fix):
+        said.append(line)
+        if fix not in fixes:
+            fixes.append(fix)
+
+    if loop.top_level_tracker(root):
+        problem("tracker or jira is at the top level of the factory's loop.json, where nothing reads it",
+                'Move them into the project\'s entry under "projects".')
+    for folder in folders:
+        try:
+            cfg = loop.load_project_config(root, folder)
+            if not cfg.get("tracker"):
+                continue
+            found += 1
+            problems = loop.jira_problems(root, folder)
+        except (OSError, ValueError, AttributeError) as err:  # a file that isn't JSON, or JSON that isn't an object
+            problem("projects/{}: its loop.json or the factory's can't be read ({})".format(
+                folder.name, type(err).__name__), "Make each loop.json a JSON object, then run this check again.")
+            continue
+        for why in problems:
+            problem("projects/{}: {}".format(folder.name, why),
+                    "HOW-IT-WORKS.md, On a project whose issues are in Jira, has each setting.")
+        if problems:
+            continue
+        key, api = cfg["jira"]["project"], client(cfg["jira"])
+        try:
+            api.call("myself")
+            held = (api.call("permissions", query={"projectKey": key, "permissions": ",".join(
+                name for name, _ in JIRA_NEEDS + JIRA_BEYOND)}) or {}).get("permissions") or {}
+        except jira.JiraError as err:
+            problem("projects/{}: couldn't use the Jira sign-in: {}".format(folder.name, err),
+                    "Check cloud_id, the project's key and the API token, which lasts a year at most.")
+            continue
+        has = {name for name, value in held.items() if isinstance(value, dict) and value.get("havePermission") is True}
+        lacks = [does for name, does in JIRA_NEEDS if name not in has]
+        beyond = [does for name, does in JIRA_BEYOND if name in has]
+        if lacks:
+            problem("projects/{}: the Jira account can't {} in {}".format(folder.name, " or ".join(lacks), key),
+                    "Have a Jira admin let the account browse the project, edit issues and add comments.")
+        if beyond:
+            problem("projects/{}: the Jira account can also {}".format(folder.name, " and ".join(beyond)),
+                    "Use an account that can only browse the project, edit issues and add comments.")
+    if said:
+        return ("WARN", "jira loop: " + "; ".join(said), " ".join(fixes))
+    if not found:
+        return ("PASS", "jira loop: no project under projects/ takes its issues from Jira", None)
+    return ("PASS", "jira loop: {} project{} on Jira, each cleared and signed in".format(
+        found, "" if found == 1 else "s"), None)
+
+
 def check_old_names(root, environ=None):
     """The names this repo had before Sanvio Factory, still in use. Nothing reads them now."""
     said, fixes = [], []
@@ -893,7 +965,7 @@ def check_mods(root, which=shutil.which):
 def run(root, home=None):
     return [check_python(), check_hook_python(root), check_hooks(root), check_links(root), check_gate(root),
             check_company(root), check_shadowed_skills(root, home), check_security_levels(root),
-            check_mcp(root), check_azure_devops(root), check_azure_devops_loop(root), check_mods(root),
+            check_mcp(root), check_azure_devops(root), check_azure_devops_loop(root), check_jira_loop(root), check_mods(root),
             check_remote(root), check_old_names(root)]
 
 
