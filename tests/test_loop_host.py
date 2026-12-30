@@ -212,7 +212,7 @@ class NoGhOutsideTheHost(unittest.TestCase):
 # SPEC-013: the operations GitHubHost and AzureHost had before the split, each now on exactly one side.
 TRACKER_OPS = {"labels", "login", "list_ready", "read_issue", "issue", "blocked_by", "closing_commits",
                "closed_by", "comment", "add_label", "remove_label", "issue_state", "issue_labels"}
-CODE_HOST_OPS = {"login", "repo_privacy", "fork_repo", "merged_prs", "open_prs", "create_pr", "pr_comment",
+CODE_HOST_OPS = {"login", "repo_privacy", "fork_repo", "merged_prs", "merged_naming", "open_prs", "create_pr", "pr_comment",
                  "pr_state", "pr_closed", "pr_tidy", "pr_update", "add_pr_label", "remove_pr_label",
                  "review_comments", "comment_kinds", "edit_comment", "post_comment", "open_pulls", "pull", "pr_head",
                  "pr_merge_state", "merge", "named_runs", "check_runs", "statuses", "changed_files"}
@@ -234,9 +234,9 @@ class TestAdapterOperations(unittest.TestCase):
     PAIRS = (("GitHubTracker", "GitHubCodeHost", set(), set()),
              ("AzureTracker", "AzureCodeHost", AZURE_TRACKER_ONLY, AZURE_CODE_HOST_ONLY))
 
-    def test_the_two_lists_hold_38_operations_and_share_only_login(self):
+    def test_the_two_lists_hold_39_operations_and_share_only_login(self):
         self.assertEqual(TRACKER_OPS & CODE_HOST_OPS, {"login"})
-        self.assertEqual(len(TRACKER_OPS | CODE_HOST_OPS), 38)
+        self.assertEqual(len(TRACKER_OPS | CODE_HOST_OPS), 39)
 
     def test_each_side_has_its_operations_and_none_of_the_others(self):
         for tracker, code_host, tracker_only, code_host_only in self.PAIRS:
@@ -248,6 +248,11 @@ class TestAdapterOperations(unittest.TestCase):
                 found = public_ops(getattr(loop, code_host))
                 self.assertEqual((CODE_HOST_OPS | code_host_only) - found, set())
                 self.assertEqual(found & ((TRACKER_OPS - {"login"}) | tracker_only), set())
+
+    def test_jira_has_every_tracker_operation_and_no_code_hosts(self):
+        found = public_ops(loop.JiraTracker)  # SPEC-014: a tracker with no code host of its own
+        self.assertEqual((TRACKER_OPS | AZURE_TRACKER_ONLY) - found, set())
+        self.assertEqual(found & (CODE_HOST_OPS - {"login"}), set())
 
     def test_the_one_host_classes_are_gone(self):
         self.assertFalse(hasattr(loop, "GitHubHost"))

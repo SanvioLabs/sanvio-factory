@@ -76,6 +76,14 @@ permissions are the boundary, and the guard is a second layer. The guard asks
 the person before an agent changes `company/DATA.md` or `.mcp.json`, since
 either one widens what the connector reads, and refuses the loop.
 
+The loop can take a project's issues from Jira Cloud
+([`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md), *On a project whose issues are in Jira*). It needs a row in Approved
+tools for Atlassian, and a `company/DATA.md` row per Jira project, Source
+`Jira: <cloud_id>/<PROJECT>`, Cleared `yes`, with the customer's written
+agreement when the project is a customer's. It refuses to start without that
+row. Its script reads issues, changes its two labels and comments. The agents
+aren't given its sign-in, but they run as the same user, so nothing walls it off.
+
 ## On by default
 
 Five plugins come switched on in [`.claude/settings.json`](../.claude/settings.json). NIST SP 800-53 CM-7
