@@ -56,6 +56,18 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scrip
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.14.0.
 
+## 2026-12-29: The loop can take a project's issues from Jira
+
+A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
+
+It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It has built one small issue on a live Jira site, with the code on GitHub. Azure Repos has only been tested against a fake, so try one small issue first.
+
+Nothing changes for a project on GitHub or Azure Boards.
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/`](docs/specs/014-jira-tracker/), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py), [`tests/fake_jira.py`](tests/fake_jira.py).
+
+**Do:** nothing, unless a project's issues are in Jira. Then follow that section and run `python3 scripts/check_setup.py`.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.
