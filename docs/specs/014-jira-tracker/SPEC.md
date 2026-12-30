@@ -1,8 +1,8 @@
 ---
 id: SPEC-014
-status: draft
+status: ready
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-29
 owner: Pat
 ---
 
@@ -83,9 +83,14 @@ Affected:
 | REQ-006 | Ubiquitous | Every log line, status note and comment that names a Jira issue shall name it by its full key. |
 | REQ-007 | Unwanted Behavior | If the Jira tracker is set without the settings it needs, or the code host isn't one the loop supports, then `run`, `review` and `review --pr` shall stop with one `ERROR` line naming what's missing, and take nothing. |
 | REQ-008 | Ubiquitous | The Jira client shall make only the calls on its own list, as `azure_devops.Client` does (SPEC-011). |
-| REQ-009 | | Open: how the loop reads a Jira issue's dependencies (Q5) |
-| REQ-010 | | Open: how the loop learns an issue it waits on is done, given it never changes status itself (Q6) |
-| REQ-011 | | Open: how an issue's description reaches the agents (Q8) |
+| REQ-009 | Ubiquitous | An issue's dependencies shall be its Jira "is blocked by" links and the `Depends on` lines in its description, each naming an issue by its full key. (Q5, Pat, 2026-12-29) |
+| REQ-010 | Ubiquitous | An issue the loop waits on shall count as done only when its status is in Jira's Done category and a pull request whose title carries its key was merged into `base`. (Q6, Pat, 2026-12-29) |
+| REQ-011 | Ubiquitous | An issue's description shall reach the agents as Markdown, with a line in brackets wherever it holds something Markdown can't show. (Q8, Pat, 2026-12-29) |
+| REQ-012 | Unwanted Behavior | If two of the factory's projects map to one Jira project with the same ready label, then `run` and `run-one` shall refuse to start and name both, since both would build the issue. |
+| REQ-013 | Unwanted Behavior | If an issue's description holds text its Jira page doesn't show a person, then the loop shall block it and say why, as on Azure Boards. |
+| REQ-014 | Unwanted Behavior | If an issue is an epic, is in a Jira service project, or the sign-in can't change its labels, then the loop shall leave it untaken and log one line. |
+| REQ-016 | Ubiquitous | A Jira project's ready and blocked labels shall come from its entry in the factory's `loop.json`, never the project's own, since someone who can push to the repo may have no access to the Jira project. |
+| REQ-015 | Ubiquitous | Nothing the loop writes to the code host for a Jira issue shall name it as `#N`, or close an issue there: `#N` is another item on the code host. |
 
 ## Acceptance Criteria
 
@@ -97,7 +102,12 @@ Affected:
 | AC-004 | REQ-007 | Each missing setting, and an unsupported code host, stops `run`, `review` and `review --pr` with one `ERROR` line and no call to either side | A test per case |
 | AC-005 | REQ-008 | A call not on the client's list is refused before it's sent | A test against a fake Jira that refuses anything off the list |
 | AC-006 | REQ-001 | A project's own `loop.json` that sets `tracker` is refused | A test |
-| AC-007 | REQ-009, REQ-010, REQ-011 | Open until those requirements are written | |
+| AC-007 | REQ-009, REQ-010 | An issue waits on an open blocker named by a link and by a line, is blocked by one that's Done with no merged pull request, and is taken once both hold | A test against a fake Jira |
+| AC-008 | REQ-011, REQ-013 | Each kind of content Jira documents comes through as Markdown or as a line saying it isn't shown, and white text blocks the issue | Tests on documents |
+| AC-009 | REQ-012 | Two projects on one Jira project with one label are refused by name, and run with a label each | A test |
+| AC-010 | REQ-014 | An epic, and an issue the sign-in can't edit, are each left with one line and the next issue is taken | A test |
+| AC-011 | REQ-015, REQ-006 | The pull request's title and body, the commits, the log and the comments of an end-to-end run hold the full key and no `#N` or `Closes` | The end-to-end test |
+| AC-012 | REQ-001, REQ-004, REQ-005 | One real issue goes from ready to a pull request on a live Jira Cloud project | By hand, recorded in TASKS.md |
 
 ## Forbidden Shortcuts
 
@@ -107,6 +117,7 @@ Affected:
 | FS-002 | Keying on the number part without checking the project key, so `OTHER-123` lands on issue 123's branch and folder | REQ-002, REQ-003 |
 | FS-003 | Turning a key into a number any other way, such as a hash | REQ-002 |
 | FS-004 | Tests against a fake Jira that accepts any call, so a call off the list, or one that changes a status, passes | REQ-004, REQ-008 |
+| FS-005 | Counting a mention of a key in a pull request's body as that issue's work having merged | REQ-010 |
 
 ## Security Requirements
 
@@ -166,16 +177,21 @@ None identified for this spec. The agents' prompts don't change; only where the 
   only, as [`examples/azure-devops/`](../../../examples/azure-devops/) does for Azure DevOps.
 - Bitbucket and GitLab as code hosts, unless Q1 makes one the customer's.
 - A loop project spanning several Jira projects (Q3 ruled one).
+- Jira Data Center and Atlassian Government Cloud (Q7).
+- Following a dependency into another Jira project, or into another repo's pull requests: the loop waits, or
+  blocks the issue, and says how to clear it.
+- Caller mode on a Jira project: who accepted a work order is read from GitHub's label events.
+- The container's settings for Jira.
 
 ## Open Questions
 
-- [ ] Q1. Where is the customer's code: GitHub, Bitbucket or somewhere else? If it isn't GitHub or Azure Repos, a code host joins this work. (ask: Pat, from the customer)
-- [ ] Q2. Should the loop work the customer's Jira queue unattended at all, or should a person copy their issues to GitHub? The second needs no adapter. (ask: Pat, with the customer)
+- [x] Q1. On a code host the loop already supports, GitHub or Azure Repos. No new code host joins this work. (Pat, 2026-12-29)
+- [x] Q2. The loop works the Jira queue as it works GitHub's. Whether a customer's queue is worked unattended is that customer's written approval to give (PRIV-002), not this spec's. (Pat, 2026-12-29)
 - [x] Q3. One loop project maps to one Jira project, keyed on the number part of the key, refusing other project keys. (Pat, 2026-12-12)
 - [x] Q4. Labels only mark ready and blocked; the loop never changes an issue's status. (Pat, 2026-12-12)
-- [ ] Q5. Are Jira's "is blocked by" links the dependencies, in place of `Depends on #N`, or alongside it? (ask: Pat)
-- [ ] Q6. The loop never changes status, so how does it learn that an issue it waits on is done: its status category, or the pull request that names it having merged? (ask: Pat)
-- [ ] Q7. Jira Cloud or Data Center? A service account's API token, or OAuth? (ask: Pat, with the customer's Jira admin)
-- [ ] Q8. An issue's description is in Atlassian's document format. Is it turned into Markdown for the agents, and what's lost: tables, mentions, attachments? (ask: Pat)
-- [ ] Q9. Is Atlassian an approved system in [`steering/data-and-tools.md`](../../../steering/data-and-tools.md)'s table on a commercial plan, and where is the customer's approval recorded? (ask: Pat)
+- [x] Q5. Both: Jira's "is blocked by" links and `Depends on` lines, as on Azure Boards. (Pat, 2026-12-29)
+- [x] Q6. Both: its status is in the Done category, and a pull request carrying its key merged into `base`. (Pat, 2026-12-29)
+- [x] Q7. Jira Cloud. An Atlassian API token, best a service account's, given to the loop in its environment. (Pat, 2026-12-29)
+- [x] Q8. Into Markdown. What can't be shown leaves a line in brackets saying so. (Pat, 2026-12-29)
+- [x] Q9. Each factory records it: a row in its own `company/DATA.md`, Cleared `yes`, which the loop requires (PRIV-002). (Pat, 2026-12-29)
 - [x] Q10. A `tracker` key in the factory's `loop.json` project entry, never a project's own. (Pat, 2026-12-12)
