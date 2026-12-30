@@ -4290,13 +4290,14 @@ SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc",
                      "~/.docker", "~/.gnupg", "~/.config/gcloud", "~/.azure"]
 
 
-def guard_hook_settings(root, held=None, factory=False):
+def guard_hook_settings(root, held=None, factory=False, protect=()):
     """--settings for a claude build agent in a project's checkout, which holds none of the harness's
     hooks: the harness's guard.py before each tool call, by its absolute path, with the matcher
     .claude/settings.json gives it. Another agent, such as codex, has nowhere to put it. held, a caller's
     folders from held_to(), goes on the hook's command line, each after a --confine; without it the
     command is as it always was. factory puts the root after --factory, for a factory issue's agent: the
-    root's own guard then knows the factory's place from this, not from the worktree the agent writes (#1033)."""
+    root's own guard then knows the factory's place from this, not from the worktree the agent writes (#1033).
+    protect, a metric-mode try's protected paths, goes there too, each after a --protect (SPEC-019, SEC-002)."""
     matcher = ""  # matches every tool, should settings.json not say
     try:
         settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -4313,6 +4314,8 @@ def guard_hook_settings(root, held=None, factory=False):
         command += " --confine " + shlex.quote(folder)
     if factory:
         command += " --factory " + shlex.quote(str(root.absolute()))
+    for path in protect:
+        command += " --protect " + shlex.quote(path)
     hook = {"type": "command", "command": command, "timeout": 10}
     return json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}})
 
@@ -10216,11 +10219,15 @@ class Loop:
         return "tester_agent" if self.role_cfg().get("tester_agent") else "agent"
 
     def agent(self, which, prompt, cwd, untrusted=False, confine=False, stderr=True, number=None,
-              step="", round_no=0, extra=(), tools=None):
+              step="", round_no=0, extra=(), tools=None, protect=()):
         """Run a fresh agent session. Returns (exit code, what it said).
 
         extra goes at the end of the command argv() gives, as the evaluator's --mcp-config and --allowedTools do
         (#757). Empty, the command is as it always was.
+
+        protect, for a metric-mode try's build, is the absolute paths its file tools may not write to or under, each
+        named on its guard's command line after a --protect, whichever engine it is (SPEC-019, SEC-002). Empty, the
+        guard's command is as it always was.
 
         tools goes to argv(), for confined()'s --tools value: the evaluator's "" gives it no built-in tools
         (#788). None, a held command keeps UNTRUSTED_CLAUDE's.
@@ -10257,7 +10264,8 @@ class Loop:
             if isinstance(marks, str):
                 self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
                 return REFUSED, marks
-        cmd, why = self.argv(which, untrusted, confine, folders=folders, checkout=cwd, tools=tools, marks=marks)
+        cmd, why = self.argv(which, untrusted, confine, folders=folders, checkout=cwd, tools=tools, marks=marks,
+                             protect=protect)
         if cmd is None:
             self.drop_marks(marks)
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
@@ -10265,7 +10273,7 @@ class Loop:
         cmd = cmd + list(extra)
         # A named opencode's config and guard (#960). An opencode command line is run as it's written, as any is.
         name = named(self.role_cfg()[which])[0]
-        env = self.opencode_env(which, folders) if name == "opencode" else None
+        env = self.opencode_env(which, folders, protect) if name == "opencode" else None
         home = None
         if name == "copilot":
             # Its home folder, with the guard's hook, for this one session (#985), and the prompt as -p's argument,
@@ -10275,14 +10283,14 @@ class Loop:
                 return REFUSED, "{} is copilot, and the prompt is over the {:,} bytes it can take".format(
                     which, COPILOT_PROMPT_MAX)
             home = tempfile.mkdtemp(prefix="sanvio-factory-copilot-")
-            env = self.copilot_env(which, folders, home)
+            env = self.copilot_env(which, folders, home, protect)
             # One argument, --prompt=..., so a prompt that starts with a dash isn't read as a flag.
             cmd = cmd + ["--usage-output-file", os.path.join(home, "usage.json"), "--prompt=" + prompt]
             prompt = ""
         if name == "goose":
             # Its home folder, with the guard's plugin, for this one session (#987).
             home = tempfile.mkdtemp(prefix="sanvio-factory-goose-")
-            env = self.goose_env(which, folders, home)
+            env = self.goose_env(which, folders, home, protect)
         try:
             return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env)
         finally:
@@ -10371,7 +10379,8 @@ class Loop:
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
-    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None, marks=None):
+    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None, marks=None,
+             protect=()):
         """(the command agent() runs for which, None), or (None, why it won't run it). See agent().
 
         folders is what held_to() gives: a caller's claude build or tester agent needs it, and is refused
@@ -10387,6 +10396,9 @@ class Loop:
         marks, for a caller's claude build or tester, puts marks.marker in its sandbox's denyRead and nothing
         else, so end_sandbox() can find what its shell leaves running (#852). Reading the sibling stays allowed,
         and neither goes in the permissions.deny rules.
+
+        protect is agent()'s, for the guard command of a claude or kiro build. The other engines' guards take it
+        from their environment (opencode_env(), copilot_env(), goose_env()).
         """
         roles = self.role_cfg()
         cmd, why = command(roles, which)
@@ -10412,7 +10424,7 @@ class Loop:
                     which)
             if not folders:
                 return None, "{} is kiro, and nothing says which worktree to hold it to".format(which)
-            agent, why = self.kiro_agent(which, folders)
+            agent, why = self.kiro_agent(which, folders, protect)
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
@@ -10467,11 +10479,11 @@ class Loop:
                 return None, "{} is a caller's build, and nothing says which worktree to hold it to".format(which)
             own = not self.caller()
             if self.project:
-                settings.update(json.loads(self.guard_settings(folders if self.caller() else None)))
+                settings.update(json.loads(self.guard_settings(folders if self.caller() else None, protect=protect)))
             elif own:
                 # #1033: the factory's own issue. Its worktree's guard finds the factory from files the agent can
                 # write, so the root's own guard runs too, told the root on its command line.
-                settings.update(json.loads(self.guard_settings(factory=True)))
+                settings.update(json.loads(self.guard_settings(factory=True, protect=protect)))
             if own:
                 # #1033: Claude Code's deny rules keep Read, Grep, Glob and Edit out of the factory's private folders
                 # whatever a guard says, for a factory issue and a project's alike. A caller gets caller_denied()'s.
@@ -10506,16 +10518,16 @@ class Loop:
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
 
-    def kiro_agent(self, which, folders):
+    def kiro_agent(self, which, folders, protect=()):
         """(the name of a Kiro agent for one named kiro build or tester session, None), or (None, why it can't be
         written). The agent is a file in KIRO_AGENTS that agent() removes once the session ends (drop_kiro_agent()).
 
         Its tools are KIRO_BUILD_TOOLS, each trusted, so a session with nobody to ask runs them, and every call goes
         first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree
-        and the clone's .git, each after a --confine, as a caller's claude build is. A build gets Kiro's shell too,
-        for the commands kiro_shell_patterns() names: git rm, and the test command with builder_runs_tests. Kiro
-        refuses any other command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
-        Kiro would otherwise take in.
+        and the clone's .git, each after a --confine, as a caller's claude build is, and to protect's paths, each
+        after a --protect. A build gets Kiro's shell too, for the commands kiro_shell_patterns() names: git rm, and
+        the test command with builder_runs_tests. Kiro refuses any other command in a session with nobody to ask, as
+        `claude -p` does. No MCP server, and not the mcp.json files Kiro would otherwise take in.
 
         Its name is new for each session and can't be guessed: Kiro takes a same-named agent from the session's own
         .kiro/agents/ ahead of this folder, without --trust-workspace, so a checkout naming a fixed one could put its
@@ -10548,7 +10560,8 @@ class Loop:
             # start it exits 2 too, and the timeout is guard.py's own.
             "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {}{} || exit 2".format(
                 shlex.quote(sys.executable), shlex.quote(str(guard)),
-                "".join(" --confine " + shlex.quote(folder) for folder in folders))}]},
+                "".join(" {} {}".format(flag, shlex.quote(path)) for flag, paths in (
+                    ("--confine", folders), ("--protect", protect)) for path in paths))}]},
         }
         try:
             KIRO_AGENTS.mkdir(parents=True, exist_ok=True)
@@ -10571,7 +10584,7 @@ class Loop:
                 return "the factory has no {} to hold it".format(path.relative_to(self.root.absolute()).as_posix())
         return None
 
-    def opencode_env(self, which, folders):
+    def opencode_env(self, which, folders, protect=()):
         """What a named opencode build or tester session's environment gets on top of the agents' own (#960):
         OPENCODE_FLAGS, and its config in OPENCODE_CONFIG_CONTENT. opencode_session_env() drops any other OPENCODE_
         setting first, so none from your environment reaches it.
@@ -10593,6 +10606,8 @@ class Loop:
         args = []
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         for pattern in shell:
             args += ["--shell", pattern]
         permission = {"*": "deny", "read": "ask", "edit": "ask", "glob": "ask", "grep": "ask"}
@@ -10629,7 +10644,7 @@ class Loop:
             return "the factory has no .claude/hooks/goose_guard.py to hold it"
         return None
 
-    def goose_env(self, which, folders, home):
+    def goose_env(self, which, folders, home, protect=()):
         """What a named goose build or tester session's environment gets on top of the agents' own (#987), with home,
         a folder of its own, as its Goose home: GOOSE_FLAGS, GOOSE_PATH_ROOT, and the provider and model.
         opencode_session_env() drops any other GOOSE_ setting first, so none from your environment reaches it.
@@ -10644,6 +10659,8 @@ class Loop:
         args = [sys.executable, str(hooks / "goose_guard.py")]
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         shell = list(GOOSE_READ_SHELL)
         if which == "agent":  # a tester's shell reads and nothing else
             shell += kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
@@ -10657,7 +10674,7 @@ class Loop:
         # Goose ignores a GOOSE_PATH_ROOT that isn't absolute, and would then load your own config and plugins.
         return dict(GOOSE_FLAGS, GOOSE_PATH_ROOT=os.path.abspath(home), GOOSE_PROVIDER="ollama", GOOSE_MODEL=model)
 
-    def copilot_env(self, which, folders, home):
+    def copilot_env(self, which, folders, home, protect=()):
         """What a named copilot build or tester session's environment gets on top of the agents' own (#985), with
         home, a folder of its own, as its Copilot home: COPILOT_FLAGS and COPILOT_HOME. opencode_session_env() drops
         any other COPILOT_ setting first, so none from your environment reaches it.
@@ -10675,6 +10692,8 @@ class Loop:
         args = [sys.executable, str(hooks / "copilot_guard.py")]
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         shell = [COPILOT_MKDIR]
         if which == "agent":  # a tester's shell makes folders and nothing else
             shell += kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
@@ -10700,9 +10719,9 @@ class Loop:
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
 
-    def guard_settings(self, held=None, factory=False):
+    def guard_settings(self, held=None, factory=False, protect=()):
         """guard_hook_settings() for this factory's root."""
-        return guard_hook_settings(self.root, held, factory)
+        return guard_hook_settings(self.root, held, factory, protect)
 
     def plugin_settings(self, checkout=None):
         """The plugin keys for a claude agent's --settings (#743): no plugins or skills synced from claude.ai, and,
@@ -13231,7 +13250,11 @@ class Loop:
             entry["why"] = why
             return None, stop
 
-        code, said = self.agent("agent", prompt, tree, number=number, step="build", round_no=try_no)
+        # The guard refuses its file tools a protected path; what its shell changes there is found once it's staged.
+        # Whole paths, since an engine can run its guard in another folder.
+        top = os.path.realpath(str(tree))
+        code, said = self.agent("agent", prompt, tree, number=number, step="build", round_no=try_no,
+                                protect=[os.path.join(top, path) for path in protected])
         entry["summary"] = summary_line(said)
         if code == OVER_BUDGET:
             self.log("BUDGET", "build round {} stopped at {:,} tokens".format(try_no, self.run_tokens(number)), number)

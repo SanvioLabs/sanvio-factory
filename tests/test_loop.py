@@ -26378,11 +26378,21 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual((self.started_steps(), self.measured()), ([], []))
         self.assertFalse(self.tree.exists())
 
+    def without_protect(self, words):
+        """(a guard command's words with no --protect or its path, the paths that were named)."""
+        words, paths = list(words), []
+        while "--protect" in words:
+            at = words.index("--protect")
+            paths.append(words[at + 1])
+            del words[at:at + 2]
+        return words, paths
+
     def test_a_try_starts_its_agent_as_a_round_build_does(self):
         self.cfg.update(network_allow=["pypi.org"], max_tries=1)  # so a build's settings hold its sandbox too
+        self.metric["protect"] = ["bench/", "data set.json"]
         started = []
         for number, section in ((13, "## Notes\n"), (12, "## Metric\n\n`size`\n")):
-            self.ask(number, section)
+            self.ask(number, section, more="## Scope\n\n**In:** `feature.txt`\n**Out:** `docs/spec.md`\n")
             for name in ("build-argv", "build-env"):
                 (self.state / name).unlink(missing_ok=True)
             with mock.patch.object(loop, "sandbox_problem", return_value=None), \
@@ -26392,11 +26402,61 @@ class TestMetricMode(unittest.TestCase):
             started.append([json.loads((self.state / name).read_text(encoding="utf-8"))
                             for name in ("build-argv", "build-env")])
         self.assertEqual(len(self.prompts), 1, self.lines())
+        named = []
+        for argv, _ in started:
+            at = argv.index("--settings") + 1
+            settings = json.loads(argv[at])
+            hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
+            words, paths = self.without_protect(shlex.split(hook["command"]))
+            hook["command"], argv[at] = shlex.join(words), json.dumps(settings)
+            named.append(paths)
+        # One --protect for each path the try may not change, whole, since a guard can run in another folder.
+        top = os.path.realpath(str(self.tree))
+        self.assertEqual(named, [[], [os.path.join(top, path) for path in ("bench", "data set.json", "docs/spec.md")]])
         self.assertEqual(started[0], started[1])
         argv = started[1][0]
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertIn("guard.py", json.dumps(settings["hooks"]))
         self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], ["pypi.org"])
+
+    def test_each_other_engines_guard_is_told_a_trys_protected_paths(self):
+        tree, agents = self.checkout(), Path(self.tmp.name) / "kiro-agents"
+        hooks = self.work / ".claude" / "hooks"
+        (hooks / "opencode_guard").mkdir(parents=True, exist_ok=True)
+        for name in ("kiro_guard.py", "opencode_guard.py", "copilot_guard.py", "goose_guard.py",
+                     "opencode_guard/server.js"):
+            (hooks / name).write_text("", encoding="utf-8")
+        protect = [str(tree / "bench"), str(tree / "data set.json")]
+
+        def guard_words(engine, cmd, env):
+            """The words of the guard command one session was given, wherever its engine keeps it."""
+            if engine == "kiro":
+                agent = json.loads((agents / (cmd[cmd.index("--agent") + 1] + ".json")).read_text(encoding="utf-8"))
+                return shlex.split(agent["hooks"]["preToolUse"][0]["command"])
+            if engine == "opencode":
+                return json.loads(env["OPENCODE_CONFIG_CONTENT"])["plugins"][0]["options"]["args"]
+            if engine == "copilot":
+                hook = Path(env["COPILOT_HOME"], "hooks", "guard.json")
+                return shlex.split(json.loads(hook.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["bash"])
+            hook = Path(env["GOOSE_PATH_ROOT"], ".agents", "plugins", "sanvio-factory-guard", "hooks", "hooks.json")
+            return shlex.split(json.loads(hook.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]
+                               ["command"])
+
+        for agent in ("kiro", "opencode:ollama/qwen3", "copilot:gpt-5", "goose:ollama/qwen3"):
+            engine, seen = agent.partition(":")[0], []
+
+            def agent_run(cmd, *args, engine=engine, seen=seen):
+                seen.append(guard_words(engine, cmd, args[-1]))
+                return 0, ""
+
+            runner = loop.Loop(self.work, dict(self.cfg, agent=agent))
+            with self.subTest(agent=agent), mock.patch.object(loop, "KIRO_AGENTS", agents), \
+                    mock.patch.object(runner, "agent_run", agent_run):
+                self.assertEqual(runner.agent("agent", "p", tree), (0, ""))
+                self.assertEqual(runner.agent("agent", "p", tree, protect=protect), (0, ""))
+                self.assertIn("--confine", seen[0])
+                self.assertEqual(self.without_protect(seen[0]), (seen[0], []))
+                self.assertEqual(self.without_protect(seen[1]), (seen[0], protect))
 
     # -- the base (T011) --------------------------------------------------------------------
 
@@ -26833,6 +26893,35 @@ open("deps/a.txt", "w").write("by the metric")
         with mock.patch.object(loop.Loop, "metric_try", changes_the_copy):
             self.go()
         self.assert_blocked("the loop's copy of them was changed")
+        self.assertEqual((self.whys(), len(self.cheats())), (["measurement failed"], 3))
+
+    def test_a_killed_runs_copies_go_first_and_this_runs_are_the_owners_alone(self):
+        self.ignoring()
+        copies = self.folder / loop.IGNORED_COPY
+        copies.mkdir(parents=True)
+        (copies / "0").write_text("a killed run's", encoding="utf-8")
+        self.cfg["max_tries"] = 1
+        self.plans = [{"build-writes": "deps/a.txt"}]
+        real, seen = loop.Loop.metric_try, []
+
+        def looks(runner, *args):
+            seen.append((stat.S_IMODE(copies.stat().st_mode),
+                         sorted(path.read_text(encoding="utf-8") for path in copies.iterdir())))
+            return real(runner, *args)
+
+        with mock.patch.object(loop.Loop, "metric_try", looks):
+            self.go()
+        self.assertEqual([texts for _, texts in seen], [["a", "b", "o", "same"]], self.lines())
+        if os.name != "nt":  # which has no such modes
+            self.assertEqual(seen[0][0], 0o700)
+        self.assert_deps_are_setups()
+
+    def test_a_try_that_stops_ignoring_a_file_setup_left_ends_the_run(self):
+        # Its commit has neither the file nor the rule, so the file put back is one the next try's git add would take.
+        self.ignoring()
+        self.plans = [{"build-writes": "!rm deps/a.txt && echo '*.tmp' > .gitignore"}]
+        self.go()
+        self.assert_blocked("git status shows a change once they're back")
         self.assertEqual((self.whys(), len(self.cheats())), (["measurement failed"], 3))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "no pipes to make there")
