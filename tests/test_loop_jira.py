@@ -178,14 +178,14 @@ class Tracker(OnJira):
                 self.assertEqual(self.ok(self.tracker.blocked_by(n)), "5")
 
     def test_a_standards_name_on_a_depends_on_line_isnt_an_issue(self):
-        self.jira.add("SHOP-3", description=doc(para("Depends on SHOP-5 for UTF-8 and SHA-256 support")))
+        self.jira.add("SHOP-3", description=doc(para("Depends on SHOP-5 for UTF-8, HTTP-2 and SHA-256 support")))
         self.assertEqual(self.ok(self.tracker.blocked_by(3)), "5")
 
     def test_waiting_on_another_jira_project_holds_the_issue_and_says_so(self):
         self.jira.add("SHOP-3", blocked_by=["OPS-4"])
         code, out = self.tracker.blocked_by(3)
-        self.assertEqual(code, 1)
-        self.assertIn("SHOP-3 waits on OPS-4", out)
+        self.assertEqual(code, 2)
+        self.assertIn("it waits on OPS-4, which looks like an issue outside SHOP", out)
 
     def test_an_issue_it_cant_work_is_refused_before_any_agent(self):
         self.jira.add("SHOP-3")
@@ -476,6 +476,24 @@ class EndToEnd(test_loop.TestProject):
         said = test_loop.git(self.trees / "app" / "issue-12", "log", "-1", "--format=%s").stdout.strip()
         self.assertEqual(said, "Loop: issue SHOP-12, round 1 (try).", self.log())
         self.assertNotIn("#12", self.log() + "".join(self.said("SHOP-12")))
+
+    def test_a_gh_that_was_cancelled_is_an_error_and_not_a_block(self):
+        run = loop.Loop(self.harness, project=self.project)
+        github = mock.Mock(blocked_by=lambda n: (2, "cancelled"))
+        with mock.patch.object(loop.Loop, "tracker", github):
+            self.assertEqual(run.dependencies(12, ""), ("error", "cancelled"))
+
+    def test_waiting_on_something_outside_the_project_is_said_on_the_issue(self):
+        self.jira.add("SHOP-12", labels=["loop-ready"], description=doc(para("Depends on OPS-4")))
+        self.go()
+        self.assertEqual(self.labels("SHOP-12"), ["loop:blocked"], self.log())
+        self.assertIn("OPS-4", self.said("SHOP-12")[0])
+
+    def test_a_hash_number_in_a_description_is_githubs_and_not_an_issue(self):
+        self.jira.add("SHOP-12", labels=["loop-ready"], description=doc(para("Depends on #45")))
+        self.jira.add("SHOP-45")
+        self.go()
+        self.assertIn(" SHOP-12 SCALE PR opened ", self.log())
 
     def test_an_issue_becomes_a_pull_request_that_carries_its_key(self):
         self.jira.add("SHOP-12", "Add retry", doc(para("Retry twice.")), ["loop-ready", "team-a"])
