@@ -148,6 +148,8 @@ class Client:
 # Atlassian Document Format, what Jira keeps rich text in, to Markdown and back.
 
 WHITE = (255, 255, 255)
+INK = (0x17, 0x2b, 0x4d)  # the colour of text nobody has coloured
+PANELS = {"info": "#deebff", "note": "#eae6ff", "success": "#e3fcef", "warning": "#fffae6", "error": "#ffebe6"}
 LEAST_CONTRAST = 1.1  # text closer than this to what's behind it is hidden. Pale yellow (#fff0b3) on white is 1.14
 DEEPEST = 40  # levels of nesting read. Jira's editor allows a handful
 LANGUAGE = re.compile(r"[A-Za-z0-9+#.-]{1,30}")
@@ -225,6 +227,10 @@ class Reader:
         return [n for n in held if isinstance(n, dict)] if isinstance(held, list) else []
 
     @staticmethod
+    def kind(node):
+        return node["type"] if isinstance(node.get("type"), str) else None
+
+    @staticmethod
     def attrs(node):
         return node["attrs"] if isinstance(node.get("attrs"), dict) else {}
 
@@ -236,7 +242,7 @@ class Reader:
         return "\n\n".join(text for text in (self.block(node, backed) for node in nodes) if text.strip())
 
     def block(self, node, backed):
-        kind, attrs, inside = node.get("type"), self.attrs(node), self.content(node)
+        kind, attrs, inside = self.kind(node), self.attrs(node), self.content(node)
         if kind in ("paragraph", "caption"):
             return self.inline(inside, backed)
         if kind == "heading":
@@ -249,6 +255,8 @@ class Reader:
             language = str(attrs.get("language") or "")
             return "{}{}\n{}\n{}".format(fence, language if LANGUAGE.fullmatch(language) else "", code, fence)
         if kind in ("blockquote", "panel"):
+            if kind == "panel":
+                backed = colour(attrs.get("panelColor") or PANELS.get(str(attrs.get("panelType")), "white"))
             return "\n".join(("> " + line).rstrip() for line in self.blocks(inside, backed).split("\n"))
         if kind == "rule":
             return "---"
@@ -317,13 +325,17 @@ class Reader:
         return "".join(self.span(node, backed) for node in nodes)
 
     def span(self, node, backed):
-        kind, attrs = node.get("type"), self.attrs(node)
+        kind, attrs = self.kind(node), self.attrs(node)
         if kind == "text":
             return self.text(node, backed)
         if kind == "hardBreak":
             return "\n"
-        if kind in ("mention", "emoji"):
-            return " ".join(str(attrs.get("text") or attrs.get("shortName") or "").split())
+        if kind == "mention":
+            return " ".join(str(attrs.get("text") or "").split())[:80]
+        if kind == "emoji":  # the page draws it from its name, so words in its text aren't on the page
+            text, name = str(attrs.get("text") or ""), str(attrs.get("shortName") or "")
+            return text if re.fullmatch(r"[^\w\s]{1,12}", text) else \
+                name if re.fullmatch(r":[\w+~-]{1,60}:", name) else "[emoji]"
         if kind == "placeholder":  # a template's hint, which the page shows only while it's edited
             return "[an unfilled placeholder]"
         if kind == "status":
@@ -347,11 +359,10 @@ class Reader:
         if not body:
             return text
         behind = colour(marks["backgroundColor"].get("color")) if "backgroundColor" in marks else backed
-        if "textColor" in marks:
-            ink = colour(marks["textColor"].get("color"))
-            # A colour this can't read could be anything, so it counts as hidden.
-            if ink is None or behind is None or contrast(ink, behind) < LEAST_CONTRAST:
-                self.hides = True
+        ink = colour(marks["textColor"].get("color")) if "textColor" in marks else INK
+        # A colour this can't read could be anything, so it counts as hidden.
+        if ink is None or behind is None or contrast(ink, behind) < LEAST_CONTRAST:
+            self.hides = True
         lead, tail = text[:len(text) - len(text.lstrip())], text[len(text.rstrip()):]
         if "code" in marks:
             body = "`` {} ``".format(body) if "`" in body else "`{}`".format(body)
@@ -359,7 +370,9 @@ class Reader:
             if mark in marks:
                 body = sign + body + sign
         href = (marks.get("link") or {}).get("href")
-        if href and href != body:
+        if href and not re.fullmatch(r"[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*", str(href)):
+            self.hides = True  # the page shows a link's text and not where it goes, and this isn't an address
+        elif href and href != body:
             body = "[{}]({})".format(body, href)
         return lead + body + tail
 

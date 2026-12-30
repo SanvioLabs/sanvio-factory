@@ -88,7 +88,8 @@ Affected:
 | REQ-011 | Ubiquitous | An issue's description shall reach the agents as Markdown, with a line in brackets wherever it holds something Markdown can't show. (Q8, Pat, 2026-12-29) |
 | REQ-012 | Unwanted Behavior | If two of the factory's projects map to one Jira project with the same ready label, then `run` and `run-one` shall refuse to start and name both, since both would build the issue. |
 | REQ-013 | Unwanted Behavior | If an issue's description holds text its Jira page doesn't show a person, then the loop shall block it and say why, as on Azure Boards. |
-| REQ-014 | Unwanted Behavior | If an issue is an epic, or the sign-in can't change its labels, then the loop shall leave it untaken and log one line. |
+| REQ-014 | Unwanted Behavior | If an issue is an epic, is in a Jira service project, or the sign-in can't change its labels, then the loop shall leave it untaken and log one line. |
+| REQ-016 | Ubiquitous | A Jira project's ready and blocked labels shall come from its entry in the factory's `loop.json`, never the project's own, since someone who can push to the repo may have no access to the Jira project. |
 | REQ-015 | Ubiquitous | Nothing the loop writes to the code host for a Jira issue shall name it as `#N`, or close an issue there: `#N` is another item on the code host. |
 
 ## Acceptance Criteria

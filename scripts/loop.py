@@ -551,7 +551,9 @@ CLOSED_BY_QUERY = """query($owner: String!, $name: String!, $n: Int!) {
 # out of both. It isn't a sandbox: on a Mac, Loop.own_command runs the test, generate and setup commands in one.
 SECRET_ENV = names.SECRET_ENV  # one copy, in names.py, which usage_scrub.py reads too
 DEPENDS_ON = re.compile(r"(?im)^\s*depends on\b.*$")
-JIRA_DEPENDS_ON = re.compile(r"(?im)^[\s*_>-]*depends on\b.*$")  # the same line in a Jira description, bold or a bullet
+# The same line in a Jira description, where it can be bold, quoted, a heading, or an item of any kind of list.
+JIRA_DEPENDS_ON = re.compile(r"(?im)^(?:[ \t*_>#|-]|\d{1,9}[.)]|\[[ x]\])*depends on\b.*$")
+NOT_JIRA_PROJECTS = {"AES", "CVE", "GMT", "ISO", "PEP", "RFC", "SHA", "TLS", "UTC", "UTF"}  # UTF-8 isn't an issue
 JIRA_KEY = re.compile(r"(?<![A-Za-z0-9_-])[A-Z][A-Z0-9_]+-[1-9][0-9]*(?![0-9])")  # a key on one, in a link's url too
 DEPENDS_HERE = re.compile(r"(?<![\w./-])#(\d+)")  # this repo's #N on a Depends on line
 DEPENDS_THERE = re.compile(r"(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)")  # another repo's owner/repo#N on one
@@ -1641,6 +1643,9 @@ MACHINE_KEYS = frozenset(DEFAULTS) - set(PROJECT_KEYS) | {"allow_lockfile_change
 # context connector is one company's, and the top level reaches every project the factory works (SPEC-008 SEC-004).
 # So is a Jira project, and the factory's own loop stays on GitHub (SPEC-014 REQ-001).
 ENTRY_ONLY_KEYS = ("context_connector", "context_allow", "tracker", "jira")
+# The project keys a project on Jira takes from its entry too: the ready label is what picks an issue, and someone who
+# can push to the clone may have no access to the Jira project (SPEC-014).
+JIRA_LABEL_KEYS = ("ready_label", "blocked_label")
 # The project keys a caller project takes from the factory's loop.json instead of its own: which label submits
 # work and which one stops it are this factory's to decide, and so are the commands the loop runs on this machine,
 # how long they may take, and base, which git is handed as an argument (#596). A caller can push to its own
@@ -1663,7 +1668,9 @@ def load_project_config(root, project):
 
     A caller project is the exception for CALLER_KEYS: those come from the factory's top level, then its entry,
     and the project's own loop.json is never read for them. Where neither names test_command, it's None, and
-    caller_config_problem() refuses the run: the default tests this repo, not the caller's."""
+    caller_config_problem() refuses the run: the default tests this repo, not the caller's.
+
+    A project whose entry sets a tracker takes JIRA_LABEL_KEYS from that entry too, or the default."""
     cfg = dict(DEFAULTS)
     path = Path(root) / "loop.json"
     harness = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -1676,7 +1683,8 @@ def load_project_config(root, project):
     cfg.update(entry)
     path = Path(project) / "loop.json"
     own = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    cfg.update({k: v for k, v in own.items() if k in PROJECT_KEYS and not (caller and k in CALLER_KEYS)})
+    cfg.update({k: v for k, v in own.items() if k in PROJECT_KEYS and not (caller and k in CALLER_KEYS)
+                and not (entry.get("tracker") and k in JIRA_LABEL_KEYS)})
     if caller and "test_command" not in entry and "test_command" not in harness:
         cfg["test_command"] = None
     return cfg
@@ -1883,6 +1891,15 @@ def jira_problems(root, project):
         return [why]
     problems = []
     cloud_id, key = cfg["jira"]["cloud_id"], cfg["jira"]["project"]
+    try:
+        own = json.loads((Path(project) / "loop.json").read_text(encoding="utf-8"))
+    except OSError:
+        own = {}
+    set_there = [name for name in JIRA_LABEL_KEYS if name in own]
+    if set_there:
+        problems.append("its own loop.json sets {}, and on Jira the labels are the factory's to choose: move {} to the "
+                        "project's entry in the factory's loop.json".format(
+                            " and ".join(set_there), "it" if len(set_there) == 1 else "them"))
     for name in ("ready_label", "blocked_label"):
         why = jira.label_problem(cfg.get(name))
         if why:
@@ -1910,12 +1927,13 @@ def jira_problems(root, project):
             other = load_project_config(root, folder)
         except (OSError, ValueError, AttributeError):
             continue  # its own run is refused for that
-        if other.get("tracker") != "jira" or other.get("jira") != cfg["jira"]:
+        there = other.get("jira") if isinstance(other.get("jira"), dict) else {}
+        if other.get("tracker") != "jira" or (there.get("cloud_id"), there.get("project")) != (cloud_id, key):
             continue
         ready = str(other.get("ready_label")).casefold()
         if ready == str(cfg.get("ready_label")).casefold():
             problems.append('projects/{} takes the same Jira project\'s "{}" issues, so both would build each one: '
-                            "give each a ready_label of its own in its loop.json".format(name, cfg["ready_label"]))
+                            "give each a ready_label of its own in its entry".format(name, cfg["ready_label"]))
         elif ready == str(cfg.get("blocked_label")).casefold():
             problems.append('its blocked_label is the ready_label of projects/{}, so a blocked issue would be built '
                             "there".format(name))
@@ -1986,7 +2004,8 @@ def project_root(path, root=None):
                       '"projects": {{"{}": {{...}}}}'.format(", ".join(machine), folder.name))
     for name, entry in entries.items():
         # A caller's entry also names its labels and commands, which its own loop.json can't.
-        other = sorted(set(entry) - MACHINE_KEYS - (set(CALLER_KEYS) if is_caller(harness, entry) else set()))
+        other = sorted(set(entry) - MACHINE_KEYS - (set(CALLER_KEYS) if is_caller(harness, entry) else set())
+                       - (set(JIRA_LABEL_KEYS) if entry.get("tracker") else set()))
         if other:
             return refuse('"projects" in the factory\'s loop.json sets {} for {}; a project\'s own loop.json '
                           'sets those'.format(", ".join(other), name))
@@ -7618,6 +7637,8 @@ class JiraTracker:
             return 0, fn()
         except self.jira.JiraError as err:
             return 1, "jira: {}".format(err)
+        except (AttributeError, KeyError, TypeError, ValueError) as err:  # an answer in a shape Jira doesn't document
+            return 1, "jira: an answer the loop can't read ({})".format(type(err).__name__)
 
     # -- reading ----------------------------------------------------------
 
@@ -7659,7 +7680,7 @@ class JiraTracker:
         fields, reader = self.fields(raw), self.jira.Reader()
         body = reader.markdown(fields.get("description"))
         whole = " ".join(str(fields.get("summary") or "").split())
-        summary = re.sub(r"#(?=\w)", "# ", re.sub(r"https?://\S+", "(link)", whole))
+        summary = re.sub(r"(?i)(#|\bGH-)(?=\w)", r"\1 ", re.sub(r"https?://\S+", "(link)", whole))
         if len(summary) > self.TITLE_MOST:
             summary = summary[:self.TITLE_MOST - 1].rstrip() + "\u2026"
         if summary != whole:
@@ -7757,7 +7778,8 @@ class JiraTracker:
                     keys.append(str(link["inwardIssue"].get("key") or ""))
             body = self.jira.Reader().markdown(self.fields(raw).get("description"))
             for line in JIRA_DEPENDS_ON.findall(body):
-                keys += JIRA_KEY.findall(line)
+                keys += [key for key in JIRA_KEY.findall(line) if self.number({"key": key}) is not None
+                         or key.split("-")[0] not in NOT_JIRA_PROJECTS]
             away = [key for key in dict.fromkeys(keys) if self.number({"key": key}) is None]
             if away:
                 raise self.jira.JiraError("{} waits on {}, outside {}, which the loop can't follow. Take that off once "
@@ -7824,13 +7846,16 @@ class JiraTracker:
             {"name": label} for label in self.named(self.one(number, ("labels",)))]}))
 
     def can_take(self, number, label):
-        """None, or why the loop can't take this issue (REQ-014): it's an epic, or the sign-in can't change its labels
-        or comment on it. Asked of each issue before any agent starts, since a site can restrict one issue. A yes is
+        """None, or why the loop can't take this issue (REQ-014): it's an epic, or a service project's, where a comment
+        goes to the customer who asked, or the sign-in can't change its labels or comment on it. Asked of each issue before any agent starts, since a site can restrict one issue. A yes is
         kept for the run; a no is asked again at the next poll."""
         if number in self.takeable:
             return None
         try:
-            kind = self.fields(self.one(number, ("issuetype",))).get("issuetype") or {}
+            fields = self.fields(self.one(number, ("issuetype", "project")))
+            kind = fields.get("issuetype") or {}
+            if (fields.get("project") or {}).get("projectTypeKey") == "service_desk":
+                return "it's in a Jira service project, where the loop's comments would reach the customer who asked"
             level = kind.get("hierarchyLevel")
             if isinstance(level, int) and level > 0:
                 return "it's an epic. Put {} on the issues in it instead".format(label)
@@ -12105,7 +12130,7 @@ class Loop:
         """Ask claim_command whether this machine may take the issue (#869): None to go ahead, or why not, which
         one CLAIM line in loop.log says. Empty asks nothing. Not hold() or self.claims, this machine's Scope lock.
 
-        It runs as `<command> OWNER/NAME N`, as argv and never through a shell, in the factory's folder, with
+        It runs as `<command> OWNER/NAME N`, N being the whole key of a Jira issue, as argv and never through a shell, in the factory's folder, with
         nothing on stdin and the agents' environment. Its output is never logged: a claim store's reply can name
         hosts or tokens. A repo the loop can't name refuses, since taking the issue anyway is the double pickup
         the claim is there to stop."""
@@ -12117,7 +12142,7 @@ class Loop:
             reason = "claim refused: could not name the repo, so claim_command didn't run"
         else:
             try:
-                done = subprocess.run(split_command(command) + [repo, str(number)], cwd=str(self.root),
+                done = subprocess.run(split_command(command) + [repo, self.ref(number).lstrip("#")], cwd=str(self.root),
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAIM_TIMEOUT,
                                       env=env_for_agents(os.environ, self.cfg.get("agent_env") or ()))
             except subprocess.TimeoutExpired:

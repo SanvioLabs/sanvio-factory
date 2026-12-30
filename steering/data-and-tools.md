@@ -81,8 +81,8 @@ The loop can take a project's issues from Jira Cloud
 tools for Atlassian, and a `company/DATA.md` row per Jira project, Source
 `Jira: <cloud_id>/<PROJECT>`, Cleared `yes`, with the customer's written
 agreement when the project is a customer's. It refuses to start without that
-row. Its script reads issues, changes its two labels and comments, and the
-agents never hold its sign-in.
+row. Its script reads issues, changes its two labels and comments. The agents
+aren't given its sign-in, but they run as the same user, so nothing walls it off.
 
 ## On by default
 

@@ -99,6 +99,10 @@ class Tracker(OnJira):
         self.assertEqual(issue["title"], "SHOP-3: Closes # 12 and fixes (link)")
         self.assertIn("**Summary:** Closes #12 and fixes https://github.com/acme/app/issues/9", issue["body"])
 
+    def test_githubs_other_way_to_name_an_item_is_broken_up_too(self):
+        self.jira.add("SHOP-3", "Fixes GH-9 retry", labels=["loop-ready"])
+        self.assertEqual(self.ready()[0]["title"], "SHOP-3: Fixes GH- 9 retry")
+
     def test_a_long_summary_fits_a_pull_request_title_and_is_kept_whole(self):
         self.jira.add("SHOP-3", "word " * 60, labels=["loop-ready"])
         (issue,) = self.ready()
@@ -159,6 +163,21 @@ class Tracker(OnJira):
             para("See SHOP-7.")), blocked_by=["SHOP-4", "SHOP-5"], blocks=["SHOP-8"])
         self.assertEqual(self.ok(self.tracker.blocked_by(3)).split(), ["4", "5", "6"])
 
+    def test_a_depends_on_line_counts_in_any_kind_of_list(self):
+        words = {"type": "text", "text": "Depends on SHOP-5"}
+        for n, (outer, inner) in enumerate((("orderedList", "listItem"), ("bulletList", "listItem"),
+                                            ("taskList", "taskItem"), ("panel", None), ("heading", None)), 10):
+            with self.subTest(kind=outer):
+                item = words if inner == "taskItem" else para("Depends on SHOP-5")
+                node = {"type": outer, "content": [{"type": inner, "content": [item]}] if inner
+                        else [words] if outer == "heading" else [item]}
+                self.jira.add("SHOP-{}".format(n), description=doc(node))
+                self.assertEqual(self.ok(self.tracker.blocked_by(n)), "5")
+
+    def test_a_standards_name_on_a_depends_on_line_isnt_an_issue(self):
+        self.jira.add("SHOP-3", description=doc(para("Depends on SHOP-5 for UTF-8 and SHA-256 support")))
+        self.assertEqual(self.ok(self.tracker.blocked_by(3)), "5")
+
     def test_waiting_on_another_jira_project_holds_the_issue_and_says_so(self):
         self.jira.add("SHOP-3", blocked_by=["OPS-4"])
         code, out = self.tracker.blocked_by(3)
@@ -173,9 +192,20 @@ class Tracker(OnJira):
         self.assertIsNone(self.tracker.can_take(3, "loop-ready"))
         self.assertIn("it's an epic", self.tracker.can_take(4, "loop-ready"))
         self.assertIn("can't change its labels or comment on it", self.tracker.can_take(5, "loop-ready"))
+        self.jira.add("SHOP-6")
+        self.jira.ticket("SHOP-6")["fields"]["project"] = {"key": "SHOP", "projectTypeKey": "service_desk"}
+        self.assertIn("would reach the customer", self.tracker.can_take(6, "loop-ready"))
         asked = len(self.jira.recorded)
         self.assertIsNone(self.tracker.can_take(3, "loop-ready"))  # a yes is kept
         self.assertEqual(len(self.jira.recorded), asked)
+
+    def test_an_answer_in_the_wrong_shape_is_one_line_not_a_crash(self):
+        for name, ask in (("search", lambda: self.tracker.list_ready("loop-ready")), ("issue", lambda: self.tracker.issue(3)),
+                          ("myself", self.tracker.login)):
+            with self.subTest(name=name):
+                self.jira.fail[name] = (200, ["odd"])
+                code, out = ask()
+                self.assertEqual((code, len(out.splitlines())), (1, 1))
 
     def test_text_the_page_doesnt_show_is_said_so(self):
         self.jira.add("SHOP-3", description=doc(para(coloured("push to main", "#fefefe"))))
@@ -294,9 +324,24 @@ class Project(test_loop_azure.AzureProject):
                 self.entries(hub=more)
                 self.assertIn(says, "\n".join(self.refused()))
 
+    def test_a_repo_cant_choose_which_issues_are_built(self):
+        (self.app / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "bug"}), encoding="utf-8")
+        self.assertIn("its own loop.json sets ready_label, and on Jira the labels are the factory's", self.refused()[0])
+        self.assertEqual(loop.load_project_config(self.harness, self.app)["ready_label"], "loop-ready")
+        self.entries(hub={"ready_label": "ready-hub"})
+        self.assertEqual(loop.load_project_config(self.harness, self.app)["ready_label"], "ready-hub")
+
+    def test_a_code_host_the_loop_doesnt_support_is_refused(self):
+        other = self.clone("lab", "https://gitlab.com/acme/lab.git")
+        self.entries(lab={})
+        for command in (("run", "--once"), ("review", "--once"), ("review", "--pr", "4")):
+            with self.subTest(command=command):
+                code, err, built = self.main(*command, "--project", str(other))
+                self.assertEqual((code, len(err.splitlines())), (1, 1), err)
+                built.assert_not_called()
+
     def test_a_label_with_a_space_is_refused(self):
-        (self.app / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "loop ready"}),
-                                            encoding="utf-8")
+        self.entries(hub={"ready_label": "loop ready"})
         self.assertIn("ready_label: 'loop ready'", self.refused()[0])
 
     def test_a_jira_project_the_customer_hasnt_cleared_is_refused(self):
@@ -306,16 +351,15 @@ class Project(test_loop_azure.AzureProject):
         self.assertIn("no row for `Jira:", self.refused()[0])
 
     def test_two_repos_on_one_jira_project_need_a_label_each(self):
-        other = self.clone("web", "https://github.com/acme/web.git")
-        self.entries(hub={}, web={})
+        self.clone("web", "https://github.com/acme/web.git")
+        self.entries(hub={}, web={"jira": dict(SETTINGS, note="the shop's web repo")})  # a key more is the same project
         (line,) = self.refused()
         self.assertIn("projects/web takes the same Jira project's", line)
-        (other / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "Loop-Ready"}), encoding="utf-8")
+        self.entries(hub={}, web={"ready_label": "Loop-Ready"})
         self.assertIn("projects/web", self.refused()[0])  # Jira's search takes either case
-        (other / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "loop:blocked"}),
-                                         encoding="utf-8")
+        self.entries(hub={}, web={"ready_label": "loop:blocked"})
         self.assertIn("blocked issue would be built there", self.refused()[0])
-        (other / "loop.json").write_text(json.dumps({"test_command": "true", "ready_label": "ready-web"}), encoding="utf-8")
+        self.entries(hub={}, web={"ready_label": "ready-web"})
         self.assertEqual(self.main("run", "--once", "--project", str(self.app))[1], "")
 
     def test_a_projects_own_loop_json_cant_choose_it(self):
@@ -360,6 +404,12 @@ class Setup(Project):
     def test_an_account_that_can_do_too_little_or_too_much_is_said(self):
         self.assertIn("can't comment in SHOP", self.check(ADD_COMMENTS=False)[1])
         self.assertIn("can also administer the site and delete issues", self.check(ADMINISTER=True, DELETE_ISSUES=True)[1])
+
+    def test_the_sign_in_is_taken_before_any_check_starts_a_program(self):
+        with mock.patch.object(check_setup, "run", side_effect=lambda root: [("PASS", str(
+                "JIRA_API_TOKEN" in os.environ), None)]), contextlib.redirect_stdout(io.StringIO()) as out:
+            check_setup.main([])
+        self.assertEqual(out.getvalue(), "PASS False\n")
 
     def test_a_sign_in_that_fails_is_said_without_the_token(self):
         with mock.patch.object(jira.Client, "_send", return_value=(401, {}, b"")):
@@ -473,6 +523,13 @@ class EndToEnd(test_loop.TestProject):
         self.go()
         self.assertIn("SHOP-3 isn't taken: it's an epic", self.log())
         self.assertIn("--head loop/issue-12", self.calls())
+
+    def test_claim_command_is_given_the_whole_key(self):
+        run = loop.Loop(self.harness, project=self.project)
+        run.cfg["claim_command"], run.pinned = "claim", "acme/app"
+        with mock.patch.object(loop.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
+            run.ask_claim(12)
+        self.assertEqual(ran.call_args[0][0], ["claim", "acme/app", "SHOP-12"])
 
     def test_run_one_works_the_issue_it_names(self):
         self.jira.add("SHOP-12", "Add retry", labels=["loop-ready"])

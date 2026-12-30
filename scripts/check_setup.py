@@ -972,6 +972,9 @@ def run(root, home=None):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args(argv)
+    if "JIRA_API_TOKEN" in os.environ:  # out of the environment before a check starts git or a hook (SPEC-014)
+        import jira  # noqa: E402 (beside this file)
+        jira.credentials()
     results = run(ROOT)
     for status, line, fix in results:
         print("{} {}".format(status, line))

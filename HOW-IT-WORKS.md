@@ -400,7 +400,8 @@ the round starts from the pull request's branch, so it blocks rather than drop
 that commit: push it to the pull request's branch, or reset the branch to drop
 it, then relabel. A stopped tester's commit also blocks a relabel, because a
 new tester can't add to unfinished tests: finish them in that commit and
-reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. A
+reword its message to `Loop: issue #N, round 0 (tests).` (a Jira issue's key in
+place of `#N`), or drop it. A
 stopped planner, plan check, step-back, reviewer or evaluator blocks the issue
 with the same `used N tokens this run` reason, and its edits are thrown away,
 as a reader's always are. Nothing it said is used as a plan, a verdict or a
@@ -933,7 +934,7 @@ issue when it is put back on the loop. The comment on the issue names the
 paths and says to put the dependency and its lockfile on `base` yourself and
 drop the agent's commit (reset the branch to `origin/<base>`), or to set that
 key. If git can't list those commits, the issue is blocked too, with no tests.
-The commits are recognised by the `Loop: issue #N, round` line in their
+The commits are recognised by the `Loop: issue #N, round` line (`issue SHOP-N` on Jira) in their
 message, so a commit the agent makes itself, without that line, isn't counted.
 A lockfile you commit on the branch yourself isn't counted either. Any value
 but `true` or `false` is an `ERROR` when `run` starts, and no issue is taken.
@@ -1486,27 +1487,35 @@ try it on one small issue first. Set it in the project's entry in the factory's
 
 **Who can edit an issue in that Jira project can run code on the machine the
 loop runs on.** The loop builds what a labelled issue asks for and runs its
-tests before a person looks. On GitHub only people with triage rights can add a
+tests before a person looks. With `auto_merge` on, it can reach `base` before one
+does. On GitHub only people with triage rights can add a
 label. Jira has no such right: anyone who can edit an issue can label it or
 change its text. Use a project only people you trust can edit, and run the loop
-in a container or as a user of its own.
+as a user of its own. The factory's container isn't set up for Jira yet.
 
 - **Ready and blocked** are the two labels, added and removed as on GitHub.
   Jira's labels can't have a space. The loop never changes an issue's status.
+  Set `ready_label` and `blocked_label` in the project's entry in the factory's
+  `loop.json`, not in the project's own, so someone who can only push to the
+  repo can't choose which issues are built.
 - **SHOP-123 is issue 123** in its branch, `loop/issue-123`, and its folder.
-  Everywhere else it's named by its whole key, and the pull request's title
-  starts with it, so Jira's GitHub app can link it. If the repo had a loop on
+  The log, the commits, the comments and the pull request name it by its whole
+  key, `claim_command` is given it, and the pull request's title starts with it,
+  so Jira's GitHub app can link it. The mods show the number alone. If the repo had a loop on
   GitHub issues before, clear its old `loop/issue-N` branches first.
 - **The body** is the Description, as Markdown. What Markdown can't show, such
-  as an attachment, leaves a line in brackets. Comments aren't read. White or
-  very faint text, or characters that show as nothing, block the issue.
+  as an attachment, leaves a line in brackets. Comments aren't read. Text the
+  colour of what's behind it, a link that isn't an address, or characters that
+  show as nothing block the issue. That catches the plain ways to hide text, not
+  every one.
 - **Dependencies** are "is blocked by" links and `Depends on SHOP-12` lines. One
   is met when that issue's status is in Jira's Done category and a pull request
   with its key in the title was merged into `base`. One in another Jira project
   holds the issue until you take the link off.
-- **An epic** is never built. Label the issues in it.
+- **An epic** is never built. Label the issues in it. Nor is an issue in a Jira
+  service project, where the loop's comments would reach the customer.
 - **Several repos on one Jira project** each need a `ready_label` of their own,
-  such as `loop-ready-app`, in their own `loop.json`. The label is what says
+  such as `loop-ready-app`, in their entries. The label is what says
   which repo an issue is for. `run` refuses two that share one. Put only one of
   them on an issue: with two, both repos build it.
 
@@ -1520,7 +1529,8 @@ keychain, and give it to one command, so nothing else in that terminal gets it:
 
 The loop takes both out of its environment before it starts anything, so your
 agents, tests and hooks aren't given them. That isn't a wall: an agent runs as
-the same user, so it could read what that user can. The token goes only to
+the same user, so it could run that keychain command itself, or read what the
+loop was started with through `ps` or `/proc`. The token goes only to
 `api.atlassian.com`, in a header, and every request is one of a fixed list,
 which has nothing that moves, creates or deletes an issue.
 
@@ -1528,7 +1538,8 @@ which has nothing that moves, creates or deletes an issue.
 the sign-in, usable settings, or a [`company/DATA.md`](company/DATA.md) row for
 `Jira: <cloud_id>/<PROJECT>` with Cleared `yes`: the customer approves sending
 its issues to a model, in writing, first. They refuse caller mode too.
-`python3 scripts/check_setup.py` checks all of it, and what the account may do.
+`python3 scripts/check_setup.py`, given the same two variables, checks all of it
+and what the account may do.
 
 **On a project on Azure Repos.** A project whose `origin` is on Azure Repos
 (`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
