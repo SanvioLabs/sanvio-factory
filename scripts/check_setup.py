@@ -707,7 +707,7 @@ def check_azure_devops_loop(root, which=azure_devops.on_path, projects_seen=proj
 
 
 def jira_client(settings):
-    """A client for the site a project's settings name, on the sign-in in this environment."""
+    """A client for the site a project's settings name, on the sign-in main() took."""
     import jira  # noqa: E402 (beside this file: the loop's Jira client)
     email, token = jira.credentials()
     return jira.Client(settings["cloud_id"], email, token)
@@ -717,6 +717,18 @@ def jira_client(settings):
 JIRA_NEEDS = (("BROWSE_PROJECTS", "see its issues"), ("EDIT_ISSUES", "change labels"), ("ADD_COMMENTS", "comment"))
 JIRA_BEYOND = (("ADMINISTER", "administer the site"), ("ADMINISTER_PROJECTS", "administer the project"),
                ("DELETE_ISSUES", "delete issues"))
+
+
+def any_on_jira(root):
+    """Whether a project under projects/ takes its issues from Jira, so there's a use for a token."""
+    import loop  # noqa: E402 (beside this file)
+    for folder in (Path(root) / "projects").glob("*"):
+        try:
+            if (folder / ".git").exists() and loop.load_project_config(root, folder).get("tracker") == "jira":
+                return True
+        except (OSError, ValueError, AttributeError):  # check_jira_loop() says so
+            continue
+    return False
 
 
 def check_jira_loop(root, client=jira_client):
@@ -972,9 +984,16 @@ def run(root, home=None):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args(argv)
-    if "JIRA_API_TOKEN" in os.environ:  # out of the environment before a check starts git or a hook (SPEC-014)
+    if "JIRA_EMAIL" in os.environ or "JIRA_API_TOKEN" in os.environ:
+        # Off the environment and stdin before a check starts git or a hook (SPEC-014).
         import jira  # noqa: E402 (beside this file)
-        jira.credentials()
+        given = "JIRA_EMAIL" in os.environ
+        jira.clear_environment()
+        pipe = jira.private_stdin() if given else None
+        if given and any_on_jira(ROOT):
+            jira.read_token(pipe)
+        elif pipe is not None:
+            os.close(pipe)
     results = run(ROOT)
     for status, line, fix in results:
         print("{} {}".format(status, line))
