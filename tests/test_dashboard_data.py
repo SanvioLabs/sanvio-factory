@@ -1080,7 +1080,8 @@ class StageTimes(Factory):
             "tests": {"median_minutes": 4.0, "issues": 3},
             "app": {"median_minutes": None, "issues": 0},
             "evaluate": {"median_minutes": None, "issues": 0},
-            "review": {"median_minutes": 10.0, "issues": 3}})
+            "review": {"median_minutes": 10.0, "issues": 3},
+            "security": {"median_minutes": None, "issues": 0}})
         self.assertEqual(found["loop_steps"], before)
 
     def test_no_run_history_leaves_the_pull_requests_filled(self):
