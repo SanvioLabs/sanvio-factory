@@ -26408,7 +26408,8 @@ class TestMetricMode(unittest.TestCase):
             settings = json.loads(argv[at])
             hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
             words, paths = self.without_protect(shlex.split(hook["command"]))
-            hook["command"], argv[at] = shlex.join(words), json.dumps(settings)
+            hook["command"] = shlex.join(words)
+            argv[at] = json.dumps(settings)  # after the line above, so it holds the command without --protect
             named.append(paths)
         # One --protect for each path the try may not change, whole, since a guard can run in another folder.
         top = os.path.realpath(str(self.tree))
