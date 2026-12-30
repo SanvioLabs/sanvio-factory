@@ -46,7 +46,7 @@ be stale.
 - **A round's build, keep or throw away.** `git reset -q --hard <before>` and
   `git clean -fdq` with `NO_HOOKS` (the bug-diagnosis path in `process()`) is
   how a try is undone. A kept try commits the way a round does, hooks off, with
-  its own `Loop: issue #N, try K.` line.
+  its own `Loop: issue #N, round K (try).` line.
 - **A file the build may not change.** The tester's files check
   (`git diff --name-only <sha> HEAD -- <files>`) is the pattern for the
   protected paths check after each try.
