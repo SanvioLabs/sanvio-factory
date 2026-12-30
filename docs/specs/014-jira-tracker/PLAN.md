@@ -24,14 +24,14 @@ updated: 2026-12-29
 
 | Part | Where | What |
 |---|---|---|
-| Client and documents | `scripts/jira.py` (new) | `Client` with `CALLS`, `credentials()`, `Reader` (document to Markdown), `document()` (comment to document), `settings_problem()` |
-| Tracker | `scripts/loop.py`, `JiraTracker` | The 13 operations and `can_take()` |
+| Client and documents | [`scripts/jira.py`](../../../scripts/jira.py) (new) | `Client` with `CALLS`, `credentials()`, `Reader` (document to Markdown), `document()` (comment to document), `settings_problem()` |
+| Tracker | [`scripts/loop.py`](../../../scripts/loop.py), `JiraTracker` | The 13 operations and `can_take()` |
 | Settings | `tracker` and `jira` in `DEFAULTS`, both in `ENTRY_ONLY_KEYS` | `{"tracker": "jira", "jira": {"cloud_id": "...", "project": "SHOP"}}` in a project's entry |
 | Start checks | `jira_problems()`, called by `main()` | Settings, sign-in variables, the `company/DATA.md` row, caller mode, a shared label |
 | Naming | `issue_ref(cfg, number)` and `Loop.ref()` | `#12` on GitHub and Azure Boards, `SHOP-12` on Jira |
 | Merged work | `merged_naming(base, key)` on both code hosts (new operation) | Pull requests merged into `base` whose title carries the key |
-| Clearance | `jira_cleared()` in `.claude/hooks/guard.py` | A row whose Source is `Jira: <cloud_id>/<PROJECT>`, Cleared `yes` |
-| Setup | `check_jira_loop()` in `scripts/check_setup.py` | What `run` would refuse, then the sign-in and its permissions |
+| Clearance | `jira_cleared()` in [`.claude/hooks/guard.py`](../../../.claude/hooks/guard.py) | A row whose Source is `Jira: <cloud_id>/<PROJECT>`, Cleared `yes` |
+| Setup | `check_jira_loop()` in [`scripts/check_setup.py`](../../../scripts/check_setup.py) | What `run` would refuse, then the sign-in and its permissions |
 
 A tracker and code host from different vendors is new here in two places. `create_pr()` on Azure Repos links a work
 item, so for a Jira issue it opens without one. `whoami()` already asks each side for its own login.

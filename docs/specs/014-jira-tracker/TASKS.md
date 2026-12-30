@@ -9,11 +9,11 @@ updated: 2026-12-29
 
 Execution state for this spec. A fresh session resumes from the checkboxes here.
 
-- [x] T001 `scripts/jira.py`: the client, the sign-in, the document reader and writer, and `tests/fake_jira.py`
+- [x] T001 [`scripts/jira.py`](../../../scripts/jira.py): the client, the sign-in, the document reader and writer, and [`tests/fake_jira.py`](../../../tests/fake_jira.py)
   - Requirements: REQ-008, REQ-011, REQ-013, SEC-001, NFR-001, FS-004
   - Depends on: None
   - Verification: `python3 -m unittest tests.test_jira`
-- [x] T002 `JiraTracker` and `merged_naming()`, with the operation lists in `tests/test_loop_host.py`
+- [x] T002 `JiraTracker` and `merged_naming()`, with the operation lists in [`tests/test_loop_host.py`](../../../tests/test_loop_host.py)
   - Requirements: REQ-002, REQ-003, REQ-004, REQ-009, REQ-010, REQ-014, FS-002, FS-005
   - Depends on: T001
   - Verification: `python3 -m unittest tests.test_loop_jira.Tracker tests.test_loop_host`
