@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: The factory floor shows a metric issue's try and best value
+
+While the loop works an issue that improves a metric, factory-floor's List and Crew views show `try 3 of 30, best 8` in place of the round. The try is the one under way. Any other issue shows its round as before. The issue's row in `.loop/status.json` has a new `metric` object with the metric's `name`, its `base` and `best` values, and `tries`, `kept` and `max_tries`. It's written once the base is measured and again after each try, and `tries` counts only the finished ones.
+
+`python3 scripts/dashboard_data.py --json` lists each metric issue's tries and best value under `metrics` in `loop_throughput`. Those issues no longer count in its `rounds` or `more_than_one_round`, since a try isn't rework, so the factory dashboard's "Took more than one round" leaves them out. The dashboard pane doesn't show the tries or the best value. `loop_history` still counts a metric run's tries as rounds.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric; 2026-12-19: Workflow facets from a declared list
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), factory-floor's [`hooks/logic.ts`](examples/mods/factory-floor/hooks/logic.ts), [`hooks/crew-logic.ts`](examples/mods/factory-floor/hooks/crew-logic.ts), [`types/index.d.ts`](examples/mods/factory-floor/types/index.d.ts), [`README.md`](examples/mods/factory-floor/README.md), [`plugin.json`](examples/mods/factory-floor/.claude-plugin/plugin.json) and its tests, [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), `CHANGELOG.md`.
+
+**Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.14.0.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.

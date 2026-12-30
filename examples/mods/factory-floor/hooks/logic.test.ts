@@ -172,6 +172,17 @@ group('the status file', () => {
     expect(parseStatus('[1, 2]')?.issues).toEqual([])
     expect(parseStatus('{"issues": [{"title": "no number"}, 7]}')?.issues).toEqual([])
   })
+  test("a metric issue's values read back, and any the pane can't use leave the row to its round", () => {
+    const metric = { name: 'size', base: 10, best: 8, tries: 1, kept: 1, max_tries: 30 }
+    const read = (value: unknown) => parseStatus(JSON.stringify({ issues: [{ ...ROW, metric: value }] }))!.issues[0]!
+    expect(read(metric).metric).toEqual(metric)
+    expect(read({ ...metric, best: 0 }).metric?.best).toBe(0)
+    expect(read({ ...metric, best: -2 }).metric?.best).toBe(-2)
+    for (const bad of [null, 'size', 7, [8, 30], {}, { ...metric, best: '8' }, { ...metric, best: null }, { ...metric, max_tries: undefined }]) {
+      expect('metric' in read(bad)).toBe(false)
+      expect(describe(read(bad), true).head.text).toBe('build, round 2 of 5')
+    }
+  })
 })
 
 group('the headline', () => {
@@ -318,6 +329,16 @@ group('an issue', () => {
     const { head, detail } = describe(ROW, true)
     expect(head).toEqual({ tone: 'now', text: 'build, round 2 of 5' })
     expect(detail).toBe('tests failed (1), review FIX')
+  })
+  test('improving a metric: the try under way and the best value, in place of the round', () => {
+    const metric = { name: 'size', base: 10, best: 8, tries: 2, kept: 1, max_tries: 30 }
+    const text = (over: Partial<Row>) => describe({ ...ROW, round: 3, max_rounds: 30, ...over }, true).head.text
+    expect(text({ metric })).toBe('build, try 3 of 30, best 8')
+    expect(text({ metric, step: 'VALIDATE' })).toBe('validate, try 3 of 30, best 8')
+    expect(text({ metric: { ...metric, best: 0 } })).toBe('build, try 3 of 30, best 0')
+    expect(text({ metric: { ...metric, best: -1.5 } })).toBe('build, try 3 of 30, best -1.5')
+    expect(text({ metric, round: 0 })).toBe('build')
+    expect(text({})).toBe('build, round 3 of 30')
   })
   test('shape has no round yet', () => {
     expect(describe({ ...ROW, step: 'SHAPE', round: 0, tests: null, review: null }, true)).toEqual({

@@ -31,6 +31,10 @@ export type Row = {
   // When the current step began, as loop.py writes it, or null once the row has left working. There
   // only when the loop that wrote the row records it.
   step_started?: string | null
+  // An issue that improves a metric: its value at the base and at best, the tries finished and kept, and
+  // the most it may take. round is then the try under way. Unset for any other issue, and for one whose
+  // best or max_tries isn't a number.
+  metric?: { name: string; base: number; best: number; tries: number; kept: number; max_tries: number }
 }
 
 export type Status = {

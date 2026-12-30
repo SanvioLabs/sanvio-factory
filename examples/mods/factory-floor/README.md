@@ -130,7 +130,7 @@ it.
 | **Watch it** | On a Mac, opens a new Terminal window attached to that session, read-only: you see the loop work and can't type into it. Close the window and the loop keeps running. If the window can't open, it copies the read-only attach command instead. It shows only while the loop runs in tmux on macOS |
 | The loop picker | Above the tabs when there's more than one loop. In the terminal, VS Code and Claude Desktop it's a dropdown: the factory's own loop and each project with a `.loop/projects/<name>/status.json`, the loops working a job first, and beside it a line counting the loops running a job and the live loops with ready issues waiting, the one on screen included (`● 2 running · 3 queued`). Pick one to show that loop, on its busiest tab. A loop working a job shows `● ` before its name and how many jobs it's on after it, one included: `● app (1)`, `● app (2)`. A loop on no job, or with no live lock, shows its name alone. A project that has never run isn't listed. It can list other machines' loops too: see [Other machines](#other-machines). With more than one loop, its first option is **All loops**, every loop's working issues on one Active tab: see [All loops](#all-loops). The mobile app draws no dropdown, so it shows a button for each loop instead, the factory's then the projects' by name, and pressing one shows that loop |
 | **Queue** | Ready issues the loop will take next, lowest first. One that depends on an open issue says **waiting on** and which |
-| **Active** | Issues being worked: what each is on, named as `.loop/loop.log` names the step (shape, test, build, validate, scale), with the round. One left part way by a run that stopped shows where it was left. In tmux, **Watch** opens a read-only Terminal window on that issue's own `issue-N` window, or copies its attach command when it can't. tmux has one current window per session, so it also switches any other window attached to the session, **Watch it**'s included |
+| **Active** | Issues being worked: what each is on, named as `.loop/loop.log` names the step (shape, test, build, validate, scale), with the round. An issue that improves a metric shows its try and the best value so far instead: `build, try 3 of 30, best 8`. The try is the one under way, so it's one more than the tries finished. One left part way by a run that stopped shows where it was left. In tmux, **Watch** opens a read-only Terminal window on that issue's own `issue-N` window, or copies its attach command when it can't. tmux has one current window per session, so it also switches any other window attached to the session, **Watch it**'s included |
 | **Finished** | Issues that reached an end in the last 24 hours: a pull request, blocked, stopped or skipped. Older ones drop off; `.loop/status.json` still has them |
 | Under an issue | The last round's test and review results, and why it was blocked |
 | **Open pull request** | Opens the issue's pull request in the browser. It copies the link instead when the link isn't an `https://` link or no browser opens |
@@ -223,7 +223,9 @@ is working there and dim otherwise. A terminal pane under 56 columns cuts each
 name to fit before the next, `disco` and `valid` at 42. Each lane has a line of words,
 `#<n> <title> · <step's words>, round <r> · <model>`, with the round left off at 0
 and the model the issue's latest agent run used, named as the List names it
-(`opus-5-5`), left off when `.loop/status.json` has none. Then comes
+(`opus-5-5`), left off when `.loop/status.json` has none. An issue that improves
+a metric has `try <r> of <most tries>, best <value>` in place of the round, as
+on the List. Then comes
 the rail, lit up to the figure and dotted beyond it. Under it, one row gives
 how long the issue has spent at each step, and one what each step cost and how
 many tokens it used, from `.loop/issue-N/usage.json`. A dash means none yet.

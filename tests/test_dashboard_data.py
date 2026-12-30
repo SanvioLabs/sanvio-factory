@@ -381,6 +381,30 @@ class Throughput(Factory):
             "rounds": {"app/issue-3": 1, "issue-7": 2, "issue-9": 3, "issue-12": 1},
             "more_than_one_round": 2})
 
+    def test_a_metric_row_reports_its_tries_and_best(self):
+        def metric(**over):
+            return dict({"name": "size", "base": 10.0, "best": 8.5, "tries": 3, "kept": 1, "max_tries": 30}, **over)
+
+        write(self.root, ".loop/status.json", {"issues": [
+            {"number": 12, "state": "working", "round": 4, "metric": metric()},
+            {"number": 13, "state": "working", "round": 1, "metric": metric(best=0, tries=0)},  # 0 is a value
+            {"number": 7, "state": "pr", "round": 2, "metric": None},
+            {"number": 9, "state": "blocked", "round": 3}]})
+        # A project's issue with the metric row's number is another issue.
+        write(self.root, ".loop/projects/app/status.json", {"issues": [{"number": 12, "state": "pr", "round": 1}]})
+        self.assertEqual(self.build()["loop_throughput"], {
+            "issues": 5, "by_state": {"working": 2, "pr": 2, "blocked": 1},
+            "rounds": {"app/issue-12": 1, "issue-7": 2, "issue-9": 3}, "more_than_one_round": 2,
+            "metrics": {"issue-12": {"tries": 3, "best": 8.5}, "issue-13": {"tries": 0, "best": 0}}})
+        # One that can't be read counts as an ordinary row.
+        for bad in ("size", [3, 8.5], {}, metric(best=None), metric(best="8.5"), metric(tries=True)):
+            with self.subTest(bad=bad):
+                write(self.root, ".loop/status.json", {"issues": [
+                    {"number": 12, "state": "working", "round": 4, "metric": bad}]})
+                found = self.build()["loop_throughput"]
+                self.assertNotIn("metrics", found)
+                self.assertEqual((found["rounds"]["issue-12"], found["more_than_one_round"]), (4, 1))
+
 
 class Activity(Factory):
     def test_counts_by_name_rule_and_asks_since_the_date(self):

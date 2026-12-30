@@ -26525,6 +26525,36 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(git(self.origin, "branch", "--list", "loop/*").stdout, "")
         self.assertFalse([call for call in self.calls() if call.startswith("pr create")])
 
+    def test_the_status_row_holds_the_metrics_tries_and_best_after_each_try(self):
+        self.cfg["max_tries"] = 2
+        self.ask(13, "## Notes\n")  # an ordinary issue, whose row stays in the file
+        self.go()
+        self.ask()
+        self.measures(10, 10, 10, 8, 9)
+        self.plans = [{"build-writes": "try-{}.txt".format(n)} for n in (1, 2)]
+        seen, patched = [], loop.metric_prompt
+
+        def metric_prompt(*args, **kwargs):  # called as each try starts: what a reader of status.json sees then
+            seen.append(self.status()["issues"][0])
+            return patched(*args, **kwargs)
+
+        with mock.patch.object(loop, "metric_prompt", metric_prompt):
+            self.go()
+        self.assertEqual(self.whys(), ["", "not better"])
+        rows = {row["number"]: row for row in self.status()["issues"]}
+        after_base = {"name": "size", "base": 10, "best": 10, "tries": 0, "kept": 0, "max_tries": 2}
+        after_kept = dict(after_base, best=8, tries=1, kept=1)
+        self.assertEqual([row["metric"] for row in seen], [after_base, after_kept])
+        self.assertEqual([row["round"] for row in seen], [1, 2])  # the try under way, one past those finished
+        self.assertEqual((rows[12]["state"], rows[12]["metric"]), ("blocked", dict(after_kept, tries=2)))
+        self.assertIsNone(rows[13]["metric"])
+
+        # Picked up again, for a metric nobody declared: the last run's values don't stay on the row.
+        self.ask(section="## Metric\n\n`speed`\n")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["number"], row["state"], row["metric"]), (12, "blocked", None))
+
     def test_a_higher_metric_keeps_the_higher_value(self):
         self.cfg["max_tries"] = 2
         self.metric["direction"] = "higher"

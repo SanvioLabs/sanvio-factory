@@ -12313,7 +12313,7 @@ class Loop:
             prior = next((r.get("state") for r in self.status["issues"] if r.get("number") == number), None)
         self.mark(number, title=issue["title"], step="SHAPE", state="working", round=0,
                   tests=None, review=None, pr=None, note="", max_rounds=self.cfg["max_rounds"],
-                  started=started, window=self.windows.get(number),
+                  started=started, window=self.windows.get(number), metric=None,
                   ready_at=issue.get("ready_at"), first_seen=first_seen, held_seconds=held, pr_opened_at=None)
 
         # An issue with a ## Metric section improves that metric, in metric_run(), in place of the plan and the rounds
@@ -12892,8 +12892,9 @@ class Loop:
         """Work an issue that improves the metric name (SPEC-019): measure the base three times and take the median,
         then try one change after another, keeping each that beats the best value and passes the tests as a commit on
         branch, and undoing every other, until a limit. The loop decides each from exit codes, the value and git,
-        never from what an agent says. results.tsv in folder holds the base, then a row per try. A run ends as a
-        block, which takes the ready label off, with the kept commits local and unpushed."""
+        never from what an agent says. results.tsv in folder holds the base, then a row per try, and the status row's
+        metric the best value and the counts so far, both written once the base is in and after each try. A run ends as
+        a block, which takes the ready label off, with the kept commits local and unpushed."""
         number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
         # The base as it is now: an issue put back can have a checkout from before it moved. Nothing here is lost,
         # since left_edits() found the checkout clean and metric_branch_problem() found no commit of its own.
@@ -12931,14 +12932,21 @@ class Loop:
         measured = "median of {}".format(", ".join(str(value) for value in values))
         rows = [{"try": "base", "value": base, "kept": True, "why": None, "cost": None, "summary": measured}]
         tries = []  # each try's row, which is what the next try's prompt shows
+        max_tries = self.cfg.get("max_tries", DEFAULTS["max_tries"])
+
+        def progress():
+            """The status row's metric: where the run has got to, counting only the tries that finished."""
+            return {"name": name, "base": base, "best": best, "tries": len(tries),
+                    "kept": sum(1 for row in tries if row["kept"]), "max_tries": max_tries}
 
         def record():
             write_unfollowed(folder / "results.tsv", "".join(
                 line + "\n" for line in [RESULTS_HEADER] + [results_row(row) for row in rows + tries]))
+            self.mark(number, metric=progress())
 
         def end(why):
             """Block with why first, as run-one reads a budget's, then where the run got to."""
-            kept = sum(1 for row in tries if row["kept"])
+            kept = progress()["kept"]
             self.block(number, "{}. The metric {} went from {} at the base to {} at best, in {} {}, {} kept. {}".format(
                 why, marked(name), base, best, len(tries), "try" if len(tries) == 1 else "tries", kept,
                 "The kept commits are on {} on the machine that ran it, not pushed".format(branch) if kept
@@ -12949,7 +12957,6 @@ class Loop:
 
         record()
         self.log("TRY", "base value {} ({})".format(base, measured), number)
-        max_tries = self.cfg.get("max_tries", DEFAULTS["max_tries"])
         while True:
             try_no = len(tries) + 1
             if self.stopped():
