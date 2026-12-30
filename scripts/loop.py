@@ -447,7 +447,8 @@ UNTRUSTED_CLAUDE = ["--restricted", "--strict-mcp-config", "--tools", "Read,Grep
 # What agent() returns when it won't start a reader it can't confine on someone else's files.
 REFUSED = 125
 # What stream() returns when it stopped a streaming claude agent of an issue (#871: planner, plan check,
-# step-back, tester, build, reviewer, security reviewer, evaluator or retro) because the issue went over max_issue_tokens.
+# step-back, tester, build, reviewer, security reviewer, evaluator or retro) because the issue went over
+# max_issue_tokens.
 # Past 255, so no exit status an agent gives itself is taken for it.
 OVER_BUDGET = 1000
 # A reviewer's exit codes that get no retry on green tests (#1047): it timed out (124), was refused (125, REFUSED),
@@ -4972,7 +4973,8 @@ def diagnosis_steps(plan, last_code=None, bug=False, fresh=False, test_command="
 
 
 def build_prompt(number, plan, review="", tests="", rules="", generate="", fixed=(), test_command="",
-                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context="", tested=True, security=""):
+                 last_code=None, bug=False, fresh=False, evaluation="", step_back="", context="", tested=True,
+                 security=""):
     """Everything goes in the prompt: an agent in a worktree can't read the loop's own folder.
 
     fixed is the files a separate agent's tests are in, when one wrote them first. test_command is set
@@ -6110,7 +6112,8 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
         decisions = "## Decisions\n\n{}\n\n".format(decisions_text) if decisions_text else ""
         stepped = "## Step back\n\n{}\n\n".format(step_back_text) if step_back_text else ""
         return "{}## Review\n\n{}\n\n{}{}{}{}<details><summary>Plan</summary>\n\n{}\n\n</details>\n".format(
-            head, review_text, security_text + looked_up + reversed_text + checked_text, stepped, evaluated, decisions, plan_text)
+            head, review_text, security_text + looked_up + reversed_text + checked_text, stepped, evaluated, decisions,
+            plan_text)
 
     over = len(body()) - PR_BODY_CAP
     if over > 0 and plan is not None:
@@ -8215,8 +8218,8 @@ class Loop:
                 self.sink("history", number)
 
     def add_part(self, number, name, seconds):
-        """Add a part of VALIDATE's seconds (tests, app, evaluate, review or security) to this run's totals, as soon as the part
-        ends, so a round that stops partway still counts the parts it reached."""
+        """Add a part of VALIDATE's seconds (tests, app, evaluate, review or security) to this run's totals, as soon as
+        the part ends, so a round that stops partway still counts the parts it reached."""
         parts = self.rounds.setdefault(number, {}).setdefault("validate_seconds", {})
         parts[name] = parts.get(name, 0.0) + max(0.0, seconds)
 
@@ -11133,8 +11136,8 @@ class Loop:
         return self.over_tokens(number) or "went over max_issue_tokens {:,}".format(budget(self.cfg)[0])
 
     def budget_stop(self, number, step, round_no):
-        """Block the issue after stream() stopped a reader (planner, reviewer, security reviewer or evaluator) over max_issue_tokens:
-        a BUDGET line, then the block. Nothing it said is kept, and no verdict is recorded."""
+        """Block the issue after stream() stopped a reader (planner, reviewer, security reviewer or evaluator) over
+        max_issue_tokens: a BUDGET line, then the block. Nothing it said is kept, and no verdict is recorded."""
         self.log("BUDGET", "{} round {} stopped at {:,} tokens".format(step, round_no, self.run_tokens(number)), number)
         return self.block(number, self.budget_reason(number))
 
@@ -12849,7 +12852,8 @@ class Loop:
                 if secure is None:
                     return None
                 if secure != "PASS":
-                    problems.append("round {}: the security review found something to fix, in security.md".format(round_no))
+                    problems.append("round {}: the security review found something to fix, in security.md".format(
+                        round_no))
                     continue
             if passed:
                 return self.scale(issue, branch, round_no, problems, fixed, reviewed=reviewed)
@@ -13322,7 +13326,8 @@ class Loop:
 
     def review_once(self, tree, number, round_no, prompt, stepped, step="review"):
         """Run the round's reviewer once on prompt and return (exit code, what it said): the review, and its one
-        retry (#1047). step is "security" for the security review, which the same agent does. stepped is the step-up the round picked (#826), for this run alone. Its time goes to VALIDATE's
+        retry (#1047). step is "security" for the security review, which the same agent does.
+        stepped is the step-up the round picked (#826), for this run alone. Its time goes to VALIDATE's
         review part, and whatever it changed in the worktree is thrown away."""
         started = clock()
         self.picked.step_up = stepped
