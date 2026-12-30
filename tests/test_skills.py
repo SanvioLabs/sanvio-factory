@@ -281,6 +281,24 @@ class Skills(unittest.TestCase):
         for word in ("working", "pull request", "tmux kill-session"):
             self.assertIn(word, stop)
 
+    def test_loop_control_reports_a_metric_run_that_kept_nothing(self):
+        # Wording only. The files a no-gain run doesn't write can be an earlier run's, so it names the ones to read.
+        did = " ".join(self.section(self.loop_control(), "Say what it did").split())
+        ended = did[did.index("- how it ended:"):did.index("- how many rounds")]
+        for state in ("a pull request", "blocked", "stopped", "skipped", "`no-gain`"):
+            self.assertIn(state, ended)
+        self.assertIn("**No gain:**", did)
+        no_gain = did[did.index("**No gain:**"):]
+        for words in ("`.loop/issue-<N>/results.tsv`", "`note`", "an earlier run's", "didn't add `loop:blocked`"):
+            self.assertIn(words, no_gain)
+
+    def test_standup_keeps_a_metric_run_that_kept_nothing(self):
+        text = " ".join((ROOT / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8").split())
+        gather = text[text.index("2. **Gather from the loop.**"):text.index("**Gather from the workflows.**")]
+        self.assertIn("whose `state` is `pr`, `blocked` or `no-gain`", gather)
+        on_you = text[text.index("- **On you:**"):text.index("- **Waiting on someone:**")]
+        self.assertIn("`no-gain`", on_you)
+
     def test_loop_control_project_gh_commands_name_the_repo(self):
         project = self.section(self.loop_control(), "A project under projects/")
         for command in re.findall(r"gh issue[^`]*", " ".join(project.split())):

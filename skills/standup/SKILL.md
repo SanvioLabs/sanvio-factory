@@ -50,10 +50,13 @@ Where an answer implies a change, it gives the command and the person runs it.
    gh api "search/issues?q=is:issue+is:open+assignee:@me&per_page=1" --jq .total_count
    ```
 2. **Gather from the loop.** If `.loop/status.json` exists, read its `issues`.
-   Keep the ones whose `state` is `pr` or `blocked` and whose `updated` time is
-   within the last 24 hours. A `pr` is a pull request the loop opened and won't
-   merge. A `blocked` issue has its `note`. If the file is missing, skip this
-   source and say so in step 4.
+   Keep the ones whose `state` is `pr`, `blocked` or `no-gain` and whose
+   `updated` time is within the last 24 hours. A `pr` is a pull request the loop
+   opened and won't merge. A `blocked` issue has its `note`. A `no-gain` issue is
+   a metric run that kept no try: no pull request, the ready label off, and why
+   it stopped in its `note`. It waits for the person to change the ticket or the
+   limit and put the ready label back, or to close it. If the file is missing,
+   skip this source and say so in step 4.
 
    **Gather from the workflows.** Run
    `python3 scripts/workflow_runs.py held --json` for the changes the daily run
@@ -114,8 +117,8 @@ Where an answer implies a change, it gives the command and the person runs it.
    - **On you:** reviews requested of them, their own pull requests that are
      failing, have changes requested, are still drafts, or have passing or no
      checks and are either approved or need no review (ready to merge), issues assigned
-     to them, loop issues that are `blocked` or whose `pr` is waiting for their
-     review and merge, workflow changes and workflow runs waiting for their
+     to them, loop issues that are `blocked` or `no-gain` or whose `pr` is waiting
+     for their review and merge, workflow changes and workflow runs waiting for their
      answer, emails to answer, today's meetings.
    - **Waiting on someone:** their own pull requests that are not drafts, have
      no failing checks and are either waiting on a review (`REVIEW_REQUIRED`) or
