@@ -72,7 +72,7 @@ record the choice under `## Assumptions`.
 
 | The work is | Then |
 |---|---|
-| Large enough that its requirements need reviewing and tracing | Write a spec first, then one parent issue pointing at it that references requirement IDs and never copies them |
+| Large enough that its requirements need reviewing and tracing | Write a spec first, then one ticket if it fits one pull request, or one per phase under a parent. They reference requirement IDs and never copy them. See [the standard](../review-ticket/STANDARD.md) |
 | A question, not a build | A spike. Its deliverable is a decision, never shipped behaviour |
 | More than one independently deliverable outcome | Several tickets, in dependency order. See *Splitting* |
 | One outcome | One ticket |
