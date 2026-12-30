@@ -42,6 +42,22 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-29: A metric run ends in one reviewed pull request that never auto-merges
+
+When a metric run reaches `max_tries`, a budget or the end of `--for` with at least one kept try, the reviewer now reads the kept tries' whole diff once, and the loop opens one pull request with a commit per kept try. Its description has the metric, the base, the best value and a table of every try, and the review's verdict and findings. A FIX undoes nothing, and neither does a reviewer that fails or is stopped: the pull request says there's no verdict. The review runs even when a budget ended the run, so it can go a little over that budget.
+
+`auto_merge` never merges that pull request. It carries the label the new `metric_label` setting names, `loop-metric` by default, and a hidden line in its description that holds it even where the label couldn't be added. The review watcher now reads each pull request's labels and description just before it merges one, and holds any it can't read.
+
+A run that kept no try opens nothing. It comments the table on the issue, takes the ready label off and ends as `no-gain`, a new state in `.loop/status.json` and `.loop/history.jsonl`. `run-one` exits 1 for it. Three readers don't know that state yet: the dashboard doesn't count such a run among its outcomes, and `factory-floor` and the usage heartbeat can show its issue as still in progress. A fault, such as an agent that can't run, still blocks the issue with any kept commits on the machine that ran it, and a `STOP` file works as before.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric; 2026-12-29: The parts the loop will use to improve a metric
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), `CHANGELOG.md`.
+
+**Do:** if you use metrics, create the label in each repo the loop works them in: `gh label create loop-metric --description "Opened by a metric run; a person merges it"`. Without it the pull request is still held, and `loop.log` has an `ERROR` line saying the label wasn't added.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.
