@@ -1178,7 +1178,7 @@ to start, with one `ERROR` line and before it takes any issue, when:
 **Whether the change is safe to merge.** `security_review` is on unless
 `loop.json` sets it to `false`. Once a round's tests, review and any evaluator
 pass, a fresh agent follows [`agents/security-reviewer.md`](agents/security-reviewer.md) on the issue's
-diff. It runs last, so a round that failed anything else never pays for it.
+ticket and diff. It runs last, so a round that failed anything else never pays for it.
 
 - **A Critical or High finding** sends the round back to the build with the
   report. It counts towards `max_rounds`, `max_issue_tokens` and

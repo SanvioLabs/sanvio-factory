@@ -44,7 +44,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 ## 2026-12-29: The loop runs the security reviewer before each pull request
 
-Once an issue's tests, review and any evaluator pass, the loop runs [`agents/security-reviewer.md`](agents/security-reviewer.md) on its diff. A Critical or High finding goes back to the build for another round. Anything smaller is listed in the pull request, one short line each, and the full report stays in `.loop/issue-N/security.md`. A review that doesn't finish runs once more, then blocks the issue, so no pull request opens without one.
+Once an issue's tests, review and any evaluator pass, the loop runs [`agents/security-reviewer.md`](agents/security-reviewer.md) on its diff, with the ticket, which often says who will call the code. A Critical or High finding goes back to the build for another round. Anything smaller is listed in the pull request, one short line each, and the full report stays in `.loop/issue-N/security.md`. A review that doesn't finish runs once more, then blocks the issue, so no pull request opens without one.
 
 It's on by default and costs one more agent on each issue. It has no shell, so it runs no dependency audit. Metric mode doesn't run it. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Whether the change is safe to merge*) has the detail.
 

@@ -25879,6 +25879,9 @@ class TestSecurityReview(unittest.TestCase):
         self.assertIn("+++ b/feature.txt", prompt)
         self.assertNotIn("Plan: add feature.txt.", prompt)
         self.assertIn("no shell", prompt)
+        ticket = (self.folder / "ticket.md").read_text(encoding="utf-8").strip()  # it says who will call the code
+        self.assertTrue(ticket)
+        self.assertIn("TICKET:\n" + ticket + "\n", prompt)
         self.assertEqual(self.prompt("security")[-1], "\n")
         self.assertEqual(json.loads((self.state / "security-argv").read_text()),
                          json.loads((self.state / "review-argv").read_text()))
