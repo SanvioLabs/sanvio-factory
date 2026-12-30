@@ -1358,6 +1358,12 @@ if "stream-json" in sys.argv and os.path.exists(os.path.join(state, "session-" +
     real.flush()
 with open(os.path.join(state, "agents-started"), "a") as f:
     f.write(" ".join(sys.argv[1:] + [step]) + "\\n")
+if "stream-json" in sys.argv and os.path.exists(os.path.join(state, "tokens-" + step)):
+    # As claude's assistant event: 100 tokens the loop counts while this step still runs. It comes after the line
+    # above, since the loop may kill this step as soon as it reads the event.
+    real.write(json.dumps({"type": "assistant", "message": {"id": "m1", "content": [],
+                                                            "usage": {"input_tokens": 100}}}) + "\\n")
+    real.flush()
 # Each step's last prompt, and its words whole, as plan-prompt and plan-argv.
 open(os.path.join(state, step + "-prompt"), "w").write(prompt)
 open(os.path.join(state, step + "-catalog-token"), "w").write(os.environ.get("CATALOG_TOKEN", "<unset>"))
@@ -27093,13 +27099,13 @@ class TestMetricMode(unittest.TestCase):
     def test_a_reviewer_that_fails_or_is_stopped_still_opens_a_pull_request_that_says_there_is_no_verdict(self):
         real = loop.Loop.agent
 
-        def stopped(runner, which, prompt, cwd, **kwargs):
+        def timed_out(runner, which, prompt, cwd, **kwargs):
             if kwargs.get("step") == "review":
-                return loop.OVER_BUDGET, "VERDICT: PASS"
+                return 124, "VERDICT: PASS"
             return real(runner, which, prompt, cwd, **kwargs)
 
         for name, agent, said in (("fails", real, "didn't finish (exit 3)"),
-                                  ("stopped", stopped, "was stopped over max_issue_tokens")):
+                                  ("times out", timed_out, "didn't finish (exit 124)")):
             with self.subTest(name):
                 self.again()
                 self.two_kept()
@@ -27221,6 +27227,41 @@ class TestMetricMode(unittest.TestCase):
         self.assert_opened("The run stopped: went over max_issue_tokens 100,000.", "VERDICT: PASS")
         self.assertEqual(self.on_origin(), [self.ONE])
         self.assertEqual(self.changed(), ["feature.txt", "one.txt"])
+
+    def over_its_tokens(self):
+        """A run whose first try is kept and takes it over max_issue_tokens, with a reviewer that reports tokens as it
+        works, which is when stream() stops an agent."""
+        self.cfg.update(max_tries=5, max_issue_tokens=150)  # the build reports its 200 once it has ended
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": "one.txt"}]
+        (self.state / "tokens-review").write_text("", encoding="utf-8")
+
+    def test_a_run_over_its_token_budget_still_gets_its_one_review(self):
+        self.over_its_tokens()
+        self.go()
+        self.assertEqual(self.started_steps(), ["build", "review"])
+        row, body = self.assert_opened(
+            "The run stopped: used 200 tokens this run, over max_issue_tokens 150.", "VERDICT: PASS")
+        self.assertNotIn("No verdict", body)
+        self.assertEqual(row["review"], "PASS")
+        self.assertEqual(self.on_origin(), [self.ONE])
+
+    def test_only_the_metric_review_is_uncapped(self):
+        self.over_its_tokens()
+        (self.state / "tokens-plan").write_text("", encoding="utf-8")
+        real, codes = loop.Loop.scale, []
+
+        def scale(runner, *args, **kwargs):
+            # The issue's next agent on this thread, once its review is done.
+            codes.append(runner.agent("reader_agent", "You are planning", self.tree, confine=True, number=12,
+                                      step="plan")[0])
+            return real(runner, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "scale", scale):
+            self.go()
+        self.assertEqual(codes, [loop.OVER_BUDGET], self.lines())
+        self.assertEqual(self.started_steps(), ["build", "review", "plan"])
+        self.assert_opened("VERDICT: PASS")
 
     def test_a_final_diff_git_cannot_read_blocks_and_keeps_the_commits_here(self):
         self.two_kept()

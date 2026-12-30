@@ -10772,7 +10772,8 @@ class Loop:
         nothing more is read.
         What its events counted is recorded as its usage, with no cost, and the return is (OVER_BUDGET, what it had
         said). An agent other than claude, and a run with no number (a review of someone else's pull request, with
-        no run to charge), always runs to its end.
+        no run to charge), always runs to its end. So does a metric run's one review, whose tokens are recorded but
+        never stop it: metric_finish() sets picked.uncapped for it.
 
         The model is the one claude's init event names, which the log shows ahead of the first tool
         call and the status row takes. Without one, it's the model cfg[which] names, or None.
@@ -10879,7 +10880,8 @@ class Loop:
         answered = False
         stray = []  # stream-json: lines that weren't JSON, the reply when no result event comes
         # The budget's watch. base is read once: only one agent of an issue runs at a time.
-        limit = budget(self.cfg)[0] if (streaming or opencode) and number is not None else None
+        capped = number is not None and not getattr(self.picked, "uncapped", None)
+        limit = budget(self.cfg)[0] if (streaming or opencode) and capped else None
         base = self.run_tokens(number) if limit else 0
         messages = {}  # message id, or a key of its own for an event with none -> its latest token counts
         stopped = False
@@ -13213,8 +13215,10 @@ class Loop:
     def metric_finish(self, issue, tree, branch, last, tests, found, folder):
         """End a metric run at a limit (SPEC-019, REQ-005 and REQ-013). With a kept try, the reviewer reads the kept
         tries' whole diff once, and one pull request opens with its verdict and findings, whatever they are: a FIX, or
-        a reviewer that failed or was stopped, undoes nothing. last is the last kept commit, and tests what the tests
-        printed on it. It runs over a budget too, or a run that ended on one would never reach a person."""
+        a reviewer that failed or timed out, undoes nothing. last is the last kept commit, and tests what the tests
+        printed on it. The review runs over a budget too, or a run that ended on one would never reach a person, and
+        with no token cap, so what the run already spent can't stop it: only a reviewer that fails or times out
+        leaves no verdict."""
         number, round_no = issue["number"], len(found["rows"]) - 1
         if not any(row["kept"] for row in found["rows"][1:]):
             return self.metric_no_gain(number, branch, found)
@@ -13230,15 +13234,16 @@ class Loop:
                                self.rules, self.cfg.get("generate_command", ""),
                                context=self.context_text(number), files=self.changed_files(base, tree))
         self.step_up(tree, number)
-        code, review = self.review_once(tree, number, round_no, prompt, self.picked.step_up)
+        self.picked.uncapped = True  # stream() reads it: a run already over max_issue_tokens would stop it at once
+        try:
+            code, review = self.review_once(tree, number, round_no, prompt, self.picked.step_up)
+        finally:
+            self.picked.uncapped = None  # this review alone: the thread's next agent is capped again
         verdict = parse_verdict(review) if code == 0 else None
-        if code == OVER_BUDGET:
-            self.log("BUDGET", "review round {} stopped at {:,} tokens".format(round_no, self.run_tokens(number)),
-                     number)
         if verdict is None:
             # In the loop's own words: what a reviewer that didn't finish said is neither a verdict nor safe to post.
-            review = "**No verdict.** The reviewer {}, so nobody has judged this change.".format(
-                "was stopped over max_issue_tokens" if code == OVER_BUDGET else "didn't finish (exit {})".format(code))
+            review = ("**No verdict.** The reviewer didn't finish (exit {}), so nobody has judged this "
+                      "change.").format(code)
         write_unfollowed(folder / "review.md", review)
         self.log("VALIDATE", "round {} tests passed review {}".format(round_no, verdict or "no verdict"), number)
         self.mark(number, review=verdict)
