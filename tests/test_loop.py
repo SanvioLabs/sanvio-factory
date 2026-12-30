@@ -25904,6 +25904,23 @@ class TestSecurityReview(unittest.TestCase):
         self.assertTrue(self.opened())
         self.assertNotIn("SQL built", self.calls())
 
+    def test_a_finding_outlasts_a_round_that_fails_something_else(self):
+        self.cfg["max_rounds"] = 3
+        self.says(self.FOUND, self.FINE)
+        prompts, real = [], loop.build_prompt
+
+        def build(*args, **kwargs):
+            prompts.append(real(*args, **kwargs))
+            if len(prompts) == 2:  # this round's review fails, so its security review doesn't run
+                (self.state / "fix-once").write_text("", encoding="utf-8")
+            return prompts[-1]
+        with mock.patch.object(loop, "build_prompt", side_effect=build):
+            self.go()
+        self.assertEqual(self.started_steps(), ["plan", "build", "review", "security", "build", "review", "build",
+                                                "review", "security"])
+        self.assertEqual(["SQL built from input" in one for one in prompts], [False, True, True])
+        self.assertTrue(self.opened())
+
     def test_a_finding_on_the_last_round_blocks_and_says_nothing_of_what_it_is(self):
         self.cfg["max_rounds"] = 1
         self.says(self.FOUND)
