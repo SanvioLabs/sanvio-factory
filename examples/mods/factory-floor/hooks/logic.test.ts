@@ -141,7 +141,7 @@ group('the loop buttons', () => {
     expect(loopButtonLabel(app(null, true))).toBe('app')
     expect(loopButtonLabel(app(status(two, undefined, true), false, false, true))).toBe('app')
     expect(loopButtonLabel(app(status(two, undefined, true), false))).toBe('app')
-    for (const ended of ['pr', 'blocked', 'stopped', 'skipped']) {
+    for (const ended of ['pr', 'blocked', 'stopped', 'skipped', 'no-gain']) {
       expect(loopButtonLabel(app(status([{ ...ROW, state: ended }]), true))).toBe('app')
     }
   })
@@ -351,6 +351,10 @@ group('an issue', () => {
     expect(blocked.head.tone).toBe('fail')
     expect(blocked.detail).toBe('tests failed (1), review FIX. still failing after 5 rounds')
   })
+  test('a metric run that kept nothing says so, with what ended it', () => {
+    expect(describe({ ...ROW, state: 'no-gain', step: 'SCALE', tests: null, review: null, note: 'reached max_tries, 2' }, true))
+      .toEqual({ head: { tone: 'quiet', text: 'no gain' }, detail: 'reached max_tries, 2' })
+  })
   test('working with no loop running was left part way', () => {
     expect(describe(ROW, false).head).toEqual({ tone: 'fail', text: 'left at build' })
   })
@@ -364,6 +368,7 @@ group('what to tell the person', () => {
     expect(changes(after, after)).toEqual([])
     expect(changes(null, after)).toEqual([])
     expect(changes(before, status([{ ...ROW, round: 3 }]))).toEqual([])
+    expect(changes(before, status([{ ...ROW, state: 'no-gain' }]))).toEqual(['Loop: #12 ended with no gain'])
   })
   test('waiting leaves out the issue being worked on', () => {
     expect(waiting(status([ROW])).map(q => q.number)).toEqual([15])
@@ -400,6 +405,11 @@ group('the tabs', () => {
     ]
     expect(lists(status(rows), NOW).finished.map(r => r.number)).toEqual([1, 2])
     expect(NOW - Date.parse('2026-10-13T12:00:00')).toBe(FINISHED_MS)
+  })
+  test('a metric run that kept nothing is finished, not active', () => {
+    const l = lists(status([ended(3, 'no-gain', '2026-10-14T09:00:00')]), NOW)
+    expect(l.finished.map(r => r.number)).toEqual([3])
+    expect(l.active).toEqual([])
   })
   test('active is what is being worked; queue leaves it out', () => {
     const l = lists(status([ROW, ended(3, 'pr', '2026-10-14T09:00:00')]), NOW)
@@ -447,6 +457,7 @@ group('the dot', () => {
     expect(dot({ ...ROW, state: 'pr' }, true)).toEqual({ tone: 'pass', isPulsing: false })
     expect(dot({ ...ROW, state: 'blocked' }, true)).toEqual({ tone: 'fail', isPulsing: false })
     expect(dot({ ...ROW, state: 'skipped' }, true)).toEqual({ tone: 'quiet', isPulsing: false })
+    expect(dot({ ...ROW, state: 'no-gain' }, true)).toEqual({ tone: 'quiet', isPulsing: false })
   })
   test('the pane redraws fast only while a dot pulses', () => {
     expect(isPulsing(seen(status([ROW]), true))).toBe(true)
@@ -491,6 +502,7 @@ group('the clock', () => {
     const done = { ...ROW, state: 'pr', started: local(START), updated: local(START + 18 * 60_000), tokens: 840_000, cost_usd: 3.4 }
     expect(clock(done, true, at)).toBe('started 14:22 · took 18m 00s · 840k tokens · ~$3.40')
     expect(clock({ ...run, state: 'blocked', tokens: 840_000 }, false, at)).toBe('started 14:22 · 840k tokens')
+    expect(clock({ ...done, state: 'no-gain' }, true, at)).toBe('started 14:22 · took 18m 00s · 840k tokens · ~$3.40')
   })
   test('a token count rounds to the unit it is read in', () => {
     expect(usage({ ...ROW, tokens: 999 })).toBe('999 tokens')
