@@ -1,6 +1,6 @@
 // The board's decisions and drawings as plain functions, so they can be tested without a session.
 import type { CrewSpend as Spend, Row, Seen } from '../types'
-import { ALL, clip, has, loopValue, modelName } from './logic'
+import { ALL, clip, has, loopValue, modelName, tryText } from './logic'
 
 // How a loop is read, and how the picker and the focus work, are the List's: logic.ts holds the one
 // copy of each, and these are its own functions, passed on for crew.tsx and its tests.
@@ -35,9 +35,10 @@ export function roundText(round: number): string {
   return round > 0 ? `round ${round}` : ''
 }
 
-// A lane's step words: build, round 2. The word alone at round 0.
+// A lane's step words: build, round 2, or build, try 3 of 30, best 8 for an issue that improves a metric.
+// The word alone at round 0.
 export function stepLine(row: Row): string {
-  return [word(row.step), roundText(row.round)].filter(Boolean).join(', ')
+  return [word(row.step), tryText(row) || roundText(row.round)].filter(Boolean).join(', ')
 }
 
 // What the pane says when nothing is being built, which a walk-out holds back.

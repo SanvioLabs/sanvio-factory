@@ -200,8 +200,24 @@ function timeFields(r: Record<string, unknown>): Pick<Row, 'step_seconds' | 'ste
   return out
 }
 
+// A row's metric, only when its best value and its most tries are numbers, which is what a view shows of
+// it. A best of 0 or less is a value like any other.
+function metricField(r: Record<string, unknown>): Pick<Row, 'metric'> {
+  const raw = r.metric
+  if (!raw || typeof raw !== 'object') return {}
+  const m = raw as Record<string, unknown>
+  if (!Number.isFinite(m.best) || !Number.isFinite(m.max_tries)) return {}
+  return { metric: { name: str(m.name), base: num(m.base), best: num(m.best), tries: num(m.tries), kept: num(m.kept), max_tries: num(m.max_tries) } }
+}
+
+// What a metric issue shows in place of its round: the try under way, which is the row's round, and the
+// best value so far. Blank before the first try, and for an issue with no metric.
+export function tryText(row: Row): string {
+  return row.metric && row.round > 0 ? `try ${row.round} of ${row.metric.max_tries}, best ${row.metric.best}` : ''
+}
+
 // The status file, or null when there's none or it can't be read. A row without a number is dropped.
-// Both views read it here: the List draws every field, the Crew its step, round, times and run fields.
+// Both views read it here: the List draws every field, the Crew its step, round, times, metric and run fields.
 export function parseStatus(text: string | null): Status | null {
   if (!text) return null
   let raw: unknown
@@ -240,6 +256,7 @@ export function parseStatus(text: string | null): Status | null {
       cost_usd: positive(r.cost_usd),
       model: orNull(r.model) ?? undefined,
       ...timeFields(r),
+      ...metricField(r),
     }))
   return {
     running: data.running === true, updated: orNull(data.updated), tmux: orNull(data.tmux),
@@ -407,8 +424,8 @@ export function describe(row: Row, isRunning: boolean): { head: Line; detail: st
     head = { tone: 'fail', text: `left at ${STEPS[row.step] ?? 'an unknown step'}` }
   } else {
     const step = STEPS[row.step] ?? (row.step.toLowerCase() || 'discover')
-    const round = row.round > 0 ? `, round ${row.round}${row.max_rounds ? ` of ${row.max_rounds}` : ''}` : ''
-    head = { tone: 'now', text: step + round }
+    const round = row.round > 0 ? `round ${row.round}${row.max_rounds ? ` of ${row.max_rounds}` : ''}` : ''
+    head = { tone: 'now', text: [step, tryText(row) || round].filter(Boolean).join(', ') }
   }
   const results = [row.tests && `tests ${row.tests}`, row.review && `review ${row.review}`].filter(Boolean).join(', ')
   const detail = [results, row.state === 'pr' ? '' : row.note].filter(Boolean).join('. ')
