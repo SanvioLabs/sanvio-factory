@@ -53,8 +53,9 @@ company keeps its definitions, definitions only and never data, and shows the
 same ticket worked with and without it. The loop can look terms up through it
 before it plans.
 
-The rules, skills and gates work in Claude Code, Codex, Kiro and Gemini CLI.
-The guard, the mods and [`bin/factory`](bin/factory) need Claude Code.
+The rules, skills and gates work in Claude Code, Codex, Kiro, Gemini CLI and
+OpenCode. The guard runs in Claude Code and OpenCode. The mods and
+[`bin/factory`](bin/factory) need Claude Code.
 
 At the Humanbulb talk on 15 October 2026? [The slides are here](https://github.com/SanvioLabs/sanvio-factory/releases/tag/talk-humanbulb-2026-10-15),
 as a PDF, a PowerPoint and an offline web page.
@@ -300,6 +301,7 @@ file and the others point at it:
 | Claude Code | [`CLAUDE.md`](CLAUDE.md) | `@AGENTS.md`, plus one warning for a session started in the wrong folder |
 | Kiro | [`.kiro/steering/`](.kiro/steering/) | Symlinks to [`AGENTS.md`](AGENTS.md) and the steering files it loads every session |
 | Gemini CLI | [`GEMINI.md`](GEMINI.md) | `@AGENTS.md`, which loads the steering files it imports |
+| OpenCode | [`AGENTS.md`](AGENTS.md), [`opencode.json`](opencode.json) | The real file, plus the steering files it loads every session, which OpenCode doesn't load from the `@` lines |
 
 Skills and agents work the same way: the real file lives in [`skills/`](skills/) or
 [`agents/`](agents/), and [`AGENTS.md`](AGENTS.md) names it so every tool can find it. Claude Code also
@@ -358,7 +360,7 @@ every day.
 |---|---|---|
 | Steering | [`steering/`](steering/) | Standing guidance, one topic per file: how the agent operates and replies, what data may go to which tool, writing, new-project setup, building and testing, deploying, gates, and model choice. Three load every session; the rest when their moment comes. Light versions of what a working harness runs on, to edit into yours |
 | A company record | `company/` | Who the agent works for: what you sell, how you sound, what you won't do, and where your data lives. `/orientation` interviews you for it. Gitignored, so it never reaches a public repo by accident; a private copy can share it with `git add -f company/` |
-| Guards inside the agent | [`.claude/settings.json`](.claude/settings.json), [`.claude/hooks/`](.claude/hooks/) | Claude Code runs `guard.py` before every tool call: it refuses credential files (env files, keys, keystores, cloud and cluster config) to reads and searches, asks you before any connector tool whose name doesn't say it's a plain read, and holds the security reviewer's shell to read-only audits. A Kiro build the loop starts gets the same rules through `kiro_guard.py`, an OpenCode build through `opencode_guard.py`, a Copilot build through `copilot_guard.py`, and a Goose build through `goose_guard.py`. A session-start check says out loud when the git hook is off |
+| Guards inside the agent | [`.claude/settings.json`](.claude/settings.json), [`.claude/hooks/`](.claude/hooks/) | Claude Code runs `guard.py` before every tool call: it refuses credential files (env files, keys, keystores, cloud and cluster config) to reads and searches, asks you before any connector tool whose name doesn't say it's a plain read, and holds the security reviewer's shell to read-only audits. A Kiro build the loop starts gets the same rules through `kiro_guard.py`, an OpenCode build through `opencode_guard.py`, a Copilot build through `copilot_guard.py`, and a Goose build through `goose_guard.py`. An OpenCode session you start yourself gets them through [`.opencode/plugins/factory-guard/`](.opencode/plugins/factory-guard/). A session-start check says out loud when the git hook is off |
 | Your repos, inside it | [`projects/`](projects/) | Clone your code repos here and start the agent from the harness root, so every repo works under the same rules, skills and guards. [`projects/README.md`](projects/README.md) has the catch we measured: start inside a project and the hooks and skills don't load |
 | Review skills | [`skills/review-pr/`](skills/review-pr/), [`skills/review-tests/`](skills/review-tests/), [`skills/repo-audit/`](skills/repo-audit/) | A PR review that runs the tests and ranks findings by cost, a test review that breaks the code on purpose, in a scratch copy, to see which tests notice, and a repo audit, from Stelliad, that checks a whole repo against the baseline its phase needs and says which gaps block it |
 | Specs and tickets | [`skills/create-spec/`](skills/create-spec/), [`plan-spec/`](skills/plan-spec/), [`implement-spec/`](skills/implement-spec/), [`review-spec/`](skills/review-spec/), [`recover-spec/`](skills/recover-spec/), [`create-ticket/`](skills/create-ticket/), [`review-ticket/`](skills/review-ticket/) | `create-spec`, `plan-spec`, `implement-spec` and `review-spec` take a feature from idea to spec in [`docs/specs/`](docs/specs/), to plan, to code one tested task at a time, then review it. [`recover-spec`](skills/recover-spec/) writes the spec for code that already runs without one. `create-ticket` and `review-ticket` write and grade issues, and [`skills/loop-control/`](skills/loop-control/) puts a ready one on the loop. They came from Stelliad at a pinned commit, each with its licence, alongside `test-first`, `verify-done` and `run-gates` |
@@ -379,8 +381,18 @@ every day.
 [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) explains what's running underneath: where the loops are, how
 context is kept separate, and how little of it is code.
 
-The in-agent guards are Claude Code only. Codex, Kiro and Gemini CLI have their
-own hook systems; the git hook is the check all four share.
+In a session you start yourself, the in-agent guard runs in Claude Code and
+OpenCode. Codex, Kiro and Gemini CLI have their own hook systems. The git hook
+is the check all five share.
+
+**In OpenCode, start at the factory root.** Below it, the guard still runs but the
+steering files aren't loaded. What `guard.py` asks you about in Claude Code,
+OpenCode asks you too, and it also asks before any connector's tool and any
+change to its own settings. `opencode run` has nobody to ask, so there those are
+refused, and `--auto` says yes to them for you. If the guard can't load, OpenCode
+asks before every call. The usage log, the session retro and the keep-going hook
+don't run in OpenCode. Checked on OpenCode 2.5.1, on a Mac. On Windows the guard needs Git's
+`sh` on your PATH, and without it every call is refused.
 
 **Where something new goes.** A rule, a fact about your company, a check:
 each has one home, and a second copy drifts. [`skills/learn/`](skills/learn/) picks the home

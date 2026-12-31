@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests"""
+import json
 import os
 import re
 import subprocess
@@ -33,6 +34,10 @@ class Steering(unittest.TestCase):
             if os.name == "nt" and not link.is_symlink():
                 self.skipTest("this Windows clone has no symlinks (core.symlinks off); check_setup.py says so")
             self.assertEqual(link.resolve(), (ROOT / "steering" / name).resolve(), name)
+
+    def test_opencode_loads_the_same_files_claude_code_imports(self):
+        config = json.loads((ROOT / "opencode.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["instructions"], IMPORT.findall(AGENTS))
 
     def test_gemini_loads_the_same_files_claude_code_imports(self):
         gemini = ROOT / "GEMINI.md"
