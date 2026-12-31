@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-30: The loop takes its Jira token through a pipe
+
+The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/SPEC.md`](docs/specs/014-jira-tracker/SPEC.md), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py).
+
+**Do:** if a project's issues are in Jira, start its loop with the command in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*. The old one is refused. The factory's container gives its loops no input, so a Jira project can't run there. Otherwise nothing.
+
 ## 2026-12-29: A metric run ends in one reviewed pull request that never auto-merges
 
 When a metric run reaches `max_tries`, a budget or the end of `--for` with at least one kept try, the reviewer now reads the kept tries' whole diff once, and the loop opens one pull request with a commit per kept try. Its description has the metric, the base, the best value and a table of every try, and the review's verdict and findings. A FIX undoes nothing, and neither does a reviewer that fails or times out: the pull request says there's no verdict. The review runs even when a budget ended the run, and it has no token cap, so it can take the run further over `max_issue_tokens`. Only `agent_timeout` stops it.
@@ -57,16 +67,6 @@ A run that kept no try opens nothing. It comments the table on the issue, takes 
 Files: [`scripts/loop.py`](scripts/loop.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`skills/standup/SKILL.md`](skills/standup/SKILL.md), [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-floor/hooks/logic.ts`](examples/mods/factory-floor/hooks/logic.ts), [`examples/mods/factory-floor/hooks/logic.test.ts`](examples/mods/factory-floor/hooks/logic.test.ts), [`examples/mods/factory-floor/.claude-plugin/plugin.json`](examples/mods/factory-floor/.claude-plugin/plugin.json) (version 0.13.2), [`examples/mods/factory-floor/README.md`](examples/mods/factory-floor/README.md), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/queries/health-failures-per-day.sql`](examples/usage-store/queries/health-failures-per-day.sql), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), [`tests/test_send_usage.py`](tests/test_send_usage.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.2. If you use metrics, create the label in each repo the loop works them in: `gh label create loop-metric --description "Opened by a metric run; a person merges it"`. Without it the pull request is still held, and `loop.log` has an `ERROR` line saying the label wasn't added.
-
-## 2026-12-30: The loop takes its Jira token through a pipe
-
-The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
-
-**Needs:** 2026-12-29: The loop can take a project's issues from Jira
-
-Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/SPEC.md`](docs/specs/014-jira-tracker/SPEC.md), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py).
-
-**Do:** if a project's issues are in Jira, start its loop with the command in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*. The old one is refused. The factory's container gives its loops no input, so a Jira project can't run there. Otherwise nothing.
 
 ## 2026-12-29: The loop runs the security reviewer before each pull request
 
