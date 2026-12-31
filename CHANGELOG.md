@@ -42,7 +42,6 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-<<<<<<< HEAD
 ## 2026-12-31: The guard and the rules in an OpenCode session
 
 Start [OpenCode](https://opencode.ai) in your factory and it now works by the same rules as Claude Code. Before, it skipped the steering files, and nothing stopped a shell command such as `cat .env`. [`opencode.json`](opencode.json) loads the steering files, and a plugin puts every tool call to `guard.py` first. It asks you before a connector's tool runs or OpenCode's own settings change. If the plugin can't load, OpenCode asks before every call. The loop's OpenCode builds don't change.
@@ -52,7 +51,7 @@ Start [OpenCode](https://opencode.ai) in your factory and it now works by the sa
 Files: [`opencode.json`](opencode.json), [`.opencode/plugins/factory-guard/`](.opencode/plugins/factory-guard/), [`.claude/hooks/opencode_session.py`](.claude/hooks/opencode_session.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`tests/test_opencode_session.py`](tests/test_opencode_session.py), [`tests/test_steering.py`](tests/test_steering.py).
 
 **Do:** nothing, unless you use OpenCode. Then restart it (`opencode service restart`) and start it at the factory root. If you have your own [`opencode.json`](opencode.json) there, copy in the `instructions` and `permissions` lines.
-=======
+
 ## 2026-12-30: The factory floor shows a metric issue's try and best value
 
 While the loop works an issue that improves a metric, factory-floor's List and Crew views show `try 3 of 30, best 8` in place of the round. The try is the one under way. Any other issue shows its round as before. The issue's row in `.loop/status.json` has a new `metric` object with the metric's `name`, its `base` and `best` values, and `tries`, `kept` and `max_tries`. It's written once the base is measured and again after each try, and `tries` counts only the finished ones.
@@ -66,7 +65,6 @@ While the loop works an issue that improves a metric, factory-floor's List and C
 Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), factory-floor's [`hooks/logic.ts`](examples/mods/factory-floor/hooks/logic.ts), [`hooks/crew-logic.ts`](examples/mods/factory-floor/hooks/crew-logic.ts), [`types/index.d.ts`](examples/mods/factory-floor/types/index.d.ts), [`README.md`](examples/mods/factory-floor/README.md), [`plugin.json`](examples/mods/factory-floor/.claude-plugin/plugin.json) and its tests, [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), `CHANGELOG.md`.
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.14.0.
->>>>>>> origin/staging
 
 ## 2026-12-30: A blocked issue's comment can't quote the security report
 
