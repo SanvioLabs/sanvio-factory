@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-30: A blocked issue's comment can't quote the security report
+
+After the security review sent a round back, the next build was given its report, attack steps included. If that build then got blocked, the comment on the issue quoted the end of the build's reply, which could repeat them, on a public repo for anyone to read. The comment now leaves that reply out and says where it is, in `.loop/issue-N/agent.log`. A build that was given no security report has its reply quoted as before.
+
+**Needs:** 2026-12-29: The loop runs the security reviewer before each pull request
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py).
+
+**Do:** nothing.
+
 ## 2026-12-30: The loop takes its Jira token through a pipe
 
 The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
@@ -67,6 +77,30 @@ A run that kept no try opens nothing. It comments the table on the issue, takes 
 Files: [`scripts/loop.py`](scripts/loop.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`skills/standup/SKILL.md`](skills/standup/SKILL.md), [`scripts/send_usage.py`](scripts/send_usage.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-floor/hooks/logic.ts`](examples/mods/factory-floor/hooks/logic.ts), [`examples/mods/factory-floor/hooks/logic.test.ts`](examples/mods/factory-floor/hooks/logic.test.ts), [`examples/mods/factory-floor/.claude-plugin/plugin.json`](examples/mods/factory-floor/.claude-plugin/plugin.json) (version 0.13.2), [`examples/mods/factory-floor/README.md`](examples/mods/factory-floor/README.md), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`examples/usage-store/render.py`](examples/usage-store/render.py), [`examples/usage-store/queries/health-failures-per-day.sql`](examples/usage-store/queries/health-failures-per-day.sql), [`examples/usage-store/grafana/dashboards/health.json`](examples/usage-store/grafana/dashboards/health.json), [`examples/usage-store/README.md`](examples/usage-store/README.md), [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_loop_host.py`](tests/test_loop_host.py), [`tests/test_send_usage.py`](tests/test_send_usage.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), [`tests/test_skills.py`](tests/test_skills.py), `CHANGELOG.md`.
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.2. If you use metrics, create the label in each repo the loop works them in: `gh label create loop-metric --description "Opened by a metric run; a person merges it"`. Without it the pull request is still held, and `loop.log` has an `ERROR` line saying the label wasn't added.
+
+## 2026-12-29: Every guard refuses a metric try's writes to protected paths
+
+In metric mode, the loop now names each path a try may not change on its agent's guard command, after a `--protect`. The Claude, Kiro, OpenCode, Copilot and Goose guards refuse a file tool's write to one, or to anything under it, before it happens. Links are resolved and letter case is ignored, so `Bench/` counts as `bench/`. Reading a protected path is still allowed. A shell command's write isn't refused by this rule: the loop undoes a try whose diff touches a protected path, as before. An issue without a metric is built as before.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric
+
+**Controls:** AC-5
+
+Files: [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), [`.claude/hooks/goose_guard.py`](.claude/hooks/goose_guard.py), [`scripts/loop.py`](scripts/loop.py), the guards' tests and [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
+## 2026-12-29: A file git ignores can't change a metric try's number
+
+In metric mode, a try could write a file git ignores, or change an installed one, and raise its number with something that never reaches its commit. Now the loop copies what git doesn't track once setup has run, and puts it back after each measurement, before each try is measured and after each try. What setup installed, such as `node_modules/` or `.venv/`, stays, and a file that didn't change isn't touched. The copies are in `.loop/issue-N/ignored`, readable only by you, and are deleted when the run ends. They hold whatever setup wrote, a `.env` included. If the loop is killed partway, they stay until that issue's next metric run or until its folder is removed.
+
+**Needs:** 2026-12-29: The loop can work an issue that improves a metric
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** make each metric's `command` build any ignored output it reads, such as a bundle in `dist/`. What `generate_command` or the tests left there is gone before the number is measured. If an ordinary build has already run in an issue's checkout, remove the checkout before you work the issue for a metric, or the files that build left count as setup's.
 
 ## 2026-12-29: The loop runs the security reviewer before each pull request
 
@@ -662,6 +696,7 @@ its patch. With these fixes, cases 01, 07, 10, 11 and 12 passed 2 runs out
 of 2, and case 14 passed 3 out of 3.
 
 **Do:** nothing.
+
 ## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
 
 On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
@@ -939,6 +974,7 @@ Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/revi
 **Do:** run `python3 scripts/eval_agents.py examples/ci/evals-planted --save`
 once. It spends model tokens. Any failing case names a rule the skill still
 misses.
+
 ## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
 
 A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.

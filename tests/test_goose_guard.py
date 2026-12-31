@@ -185,6 +185,56 @@ class Held(unittest.TestCase):
             self.assertEqual(decision, "block", broken)
             self.assertIn("couldn't read this", why)
 
+    def test_protect_refuses_a_write_to_a_protected_path(self):
+        # What scripts/loop.py names for a metric-mode try (SPEC-019 SEC-002): bench/ a folder, size.py a file.
+        for name in ("bench", "bench2", "src"):
+            os.mkdir(os.path.join(self.tree, name))
+        protect = [os.path.join(self.tree, "bench"), os.path.join(self.tree, "size.py")]
+
+        def write(path):
+            return event("write", path=path, content="")
+
+        def edit(path):
+            return event("edit", path=path, before="a", after="b")
+
+        def verdict(call, **protected):
+            return goose_guard.verdict(dict(call, working_dir=self.tree), self.held, SHELL, **protected)
+
+        paths = ["size.py", os.path.join(self.tree, "size.py"), "SIZE.py", "bench/run.py", "bench/new/case.py",
+                 "Bench/new.py", "src/../bench/run.py"]
+        if os.name != "nt":  # making a link there needs a right a test may not have
+            os.symlink(protect[0], os.path.join(self.tree, "src", "way-in"))
+            paths.append("src/way-in/run.py")
+        for call in (write, edit):
+            for path in paths:
+                with self.subTest(call=call.__name__, path=path):
+                    refused, why = verdict(call(path), protect=protect)
+                    self.assertTrue(refused)
+                    self.assertIn("protected", why)
+                    self.assertFalse(verdict(call(path))[0])  # as before, with no --protect
+            for path in ("bench2/run.py", "src/app.py", "src/bench/run.py"):
+                self.assertFalse(verdict(call(path), protect=protect)[0], path)
+        self.assertFalse(verdict(event("shell", command="cat bench/run.py"), protect=protect)[0])
+
+        def run(args, path):  # from another folder than the worktree, as Goose runs its hook
+            done = subprocess.run([sys.executable, str(HOOKS / "goose_guard.py"), *args], capture_output=True,
+                                  text=True, cwd=NO_REPO, timeout=30,
+                                  input=json.dumps(dict(write(path), working_dir=self.tree)), encoding="utf-8")
+            self.assertEqual(done.returncode, 0)
+            decision, why = answer(done.stdout)
+            return decision == "block", why
+
+        flags = ["--confine", self.tree, "--protect", protect[0], "--protect", protect[1]]
+        for path in ("bench/run.py", "size.py"):
+            refused, why = run(flags, path)
+            self.assertTrue(refused)
+            self.assertIn("protected", why)
+        self.assertFalse(run(flags, "src/app.py")[0])
+        for broken in (["--protect"], ["--protect", " "]):
+            refused, why = run(flags + broken, "src/app.py")
+            self.assertTrue(refused)
+            self.assertIn("couldn't read this", why)
+
 
 class Main(unittest.TestCase):
     """The guard as Goose runs it: one line of JSON on stdout and exit 0, always. Goose takes empty output from a hook
