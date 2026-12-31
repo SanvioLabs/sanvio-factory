@@ -69,6 +69,60 @@ class Guard(unittest.TestCase):
         # A file tool checks the path once resolved too, so a one-character name is refused there.
         self.assertDenied(call("Read", file_path="a.key"))
 
+    def test_protect_refuses_a_write_to_a_protected_path(self):
+        # What scripts/loop.py names for a metric-mode try (SPEC-019 SEC-002): bench/ a folder, size.py a file.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, interactive_env(), clear=True):
+            tree = Path(os.path.realpath(tmp))
+            for name in ("bench/run.py", "bench2/run.py", "src/app.py", "size.py"):
+                (tree / name).parent.mkdir(exist_ok=True)
+                (tree / name).write_text("x", encoding="utf-8")
+            flags = ["--protect", str(tree / "bench"), "--protect", str(tree / "size.py")]
+            protect = guard.hook_args(flags)[2]
+
+            def event(tool, path):
+                key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+                return {"tool_name": tool, "tool_input": {key: path}, "cwd": str(tree)}
+
+            refused = ["size.py", str(tree / "size.py"), "SIZE.py", "bench", "bench/run.py", "bench/new/case.py",
+                       "Bench/new.py", "src/../bench/run.py"]
+            if os.name != "nt":  # making a link there needs a right a test may not have
+                (tree / "src" / "way-in").symlink_to(tree / "bench")
+                (tree / "src" / "same.py").symlink_to(tree / "size.py")
+                refused += ["src/way-in/run.py", "src/same.py"]
+                # A protected path that is itself a link protects where it leads.
+                self.assertEqual(guard.hook_args(["--protect", str(tree / "src" / "way-in")])[2], protect[:1])
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                for path in refused:
+                    with self.subTest(tool=tool, path=path):
+                        verdict = guard.decide(event(tool, path), protect=protect)
+                        self.assertDenied(verdict)
+                        self.assertIn("protected", verdict[1])
+                        self.assertIsNone(guard.decide(event(tool, path)))  # as before, with no --protect
+                for path in ("bench2/run.py", "src/app.py", "src/bench/run.py", "size.py.md"):
+                    with self.subTest(tool=tool, path=path):
+                        self.assertIsNone(guard.decide(event(tool, path), protect=protect))
+            self.assertIsNone(guard.decide(event("Read", "bench/run.py"), protect=protect))
+            # Refused, not put to a person, where the guard would otherwise ask.
+            asked = event("Edit", ".sanvio/factory-floor/machines.json")
+            self.assertEqual(guard.decide(asked)[0], "ask")
+            self.assertDenied(guard.decide(asked, protect=[str(tree / ".sanvio")]))
+
+            def hook(args, path, **env):
+                done = subprocess.run([sys.executable, str(HOOKS / "guard.py")] + args, capture_output=True, text=True,
+                                      input=json.dumps(event("Write", path)), env=dict(os.environ, **env),
+                                      timeout=30, encoding="utf-8", cwd=NO_REPO)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout.strip() else None
+
+            for path in ("bench/run.py", "size.py"):
+                out = hook(flags, path)
+                self.assertEqual(out["permissionDecision"], "deny")
+                self.assertIn("protected", out["permissionDecisionReason"])
+            self.assertIsNone(hook(flags, "src/app.py"))
+            out = hook(flags + ["--protect"], "src/app.py", SANVIO_UNATTENDED="1")
+            self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]),
+                             ("deny", guard.UNATTENDED_UNCHECKED))
+
     def test_on_windows_a_backslashed_path_to_a_credential_is_refused(self):
         with mock.patch.object(guard, "on_windows", return_value=True):
             self.assertDenied(call("Bash", command=r"type C:\Users\me\repo\.env"))
@@ -1380,11 +1434,15 @@ class LoopAgentPrivate(unittest.TestCase):
 
     def test_the_hook_takes_one_factory_beside_any_confine_and_nothing_else(self):
         real = os.path.realpath
-        self.assertEqual(guard.hook_args(["--factory", str(self.root)]), (None, real(str(self.root))))
+        self.assertEqual(guard.hook_args(["--factory", str(self.root)]), (None, real(str(self.root)), []))
         self.assertEqual(guard.hook_args(["--confine", str(self.tree), "--factory", str(self.root)]),
-                         ([real(str(self.tree))], real(str(self.root))))
-        self.assertEqual(guard.hook_args([]), (None, None))
-        for args in (["--factory"], ["--factory", " "], ["--factory", "a", "--factory", "b"], ["--root", "a"]):
+                         ([real(str(self.tree))], real(str(self.root)), []))
+        self.assertEqual(guard.hook_args(["--protect", str(self.tree / "a"), "--factory", str(self.root),
+                                          "--protect", str(self.tree / "b")]),
+                         (None, real(str(self.root)), [real(str(self.tree / "a")), real(str(self.tree / "b"))]))
+        self.assertEqual(guard.hook_args([]), (None, None, []))
+        for args in (["--factory"], ["--factory", " "], ["--factory", "a", "--factory", "b"], ["--root", "a"],
+                     ["--protect"], ["--protect", ""], ["--protect", " "], ["--protect", "a", "--protect"]):
             with self.assertRaises(ValueError, msg=args):
                 guard.hook_args(args)
 

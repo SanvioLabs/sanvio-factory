@@ -593,6 +593,7 @@ NEVER_LOOSENS = "The project's own AGENTS.md or CLAUDE.md adds to these rules an
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null")  # for a git command that could run a hook the branch carries
 NOT_SPARSE = ("-c", "core.sparseCheckout=false")  # for one that has to see or write every file of a commit
 SETUP_DONE = "loop-setup-done"  # in a worktree's own git folder, once setup_command succeeded there
+IGNORED_COPY = "ignored"  # in an issue's state folder while metric mode runs: save_ignored()'s copies
 # For each git the company checks run (#1022): no refs/replace entry swaps a commit that adds a company/ record for
 # one that doesn't, in what they read. The push sends the real objects whatever replace refs say.
 NO_REPLACE = ("-c", "core.useReplaceRefs=false")
@@ -4342,19 +4343,93 @@ def write_unfollowed(path, text):
         raise
 
 
+# One path git doesn't track, as save_ignored() found it: what it is, its mode and modified time, a link's target, and
+# a file's SHA-256 and the loop's copy of it.
+SavedPath = collections.namedtuple("SavedPath", "kind mode mtime target digest copy")
+
+
+def path_kind(found):
+    """What an lstat found: "dir", "file" or "link", or "other" for anything else, such as a pipe. A junction, Windows'
+    link to a folder, is other, though lstat calls it a folder."""
+    if getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1):
+        return "other"
+    return ("dir" if stat.S_ISDIR(found.st_mode) else "file" if stat.S_ISREG(found.st_mode)
+            else "link" if stat.S_ISLNK(found.st_mode) else "other")
+
+
+def let_in(folder, rights=0o700):
+    """Give folder's owner rights to it where they're missing, as a package cache's read-only folders are. A link isn't
+    followed."""
+    found = os.lstat(folder)
+    if path_kind(found) == "dir" and found.st_mode & rights != rights:
+        os.chmod(folder, stat.S_IMODE(found.st_mode) | rights)
+
+
+def walk_unfollowed(top, path):
+    """(path, its lstat) for path and everything under it, each a path below top written with /, a folder before what's
+    in it, and links given but never followed."""
+    waiting = [path]
+    while waiting:
+        here = waiting.pop()
+        full = os.path.join(top, here)
+        found = os.lstat(full)
+        yield here, found
+        if path_kind(found) == "dir":
+            let_in(full, 0o500)
+            waiting.extend(here + "/" + name for name in os.listdir(full))
+
+
+def remove_one(path, kind):
+    """Delete path, a path_kind() of kind: a folder only once it's empty, and a link, never what it leads to."""
+    let_in(os.path.dirname(path))
+    if kind == "dir":
+        return os.rmdir(path)
+    if kind == "file" and on_windows():
+        os.chmod(path, stat.S_IWRITE)  # a read-only file can't be deleted there
+    os.unlink(path)
+
+
+def copy_bytes(source, copy=None):
+    """The SHA-256 of a plain file's bytes, also written to copy where it's given, a new file only its owner can read.
+    Neither is followed where it's a link, and a pipe isn't waited on."""
+    flags = os.O_RDONLY
+    for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):  # Windows has only the last
+        flags |= getattr(os, flag, 0)
+    digest = hashlib.sha256()
+    with open(os.open(source, flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "a file was replaced while it was read")
+        new = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        with open(os.open(copy, new, 0o600), "wb") if copy else contextlib.nullcontext() as out:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+                if out:
+                    out.write(chunk)
+    return digest.hexdigest()
+
+
+def has_bytes(path, digest):
+    """Whether path is a plain file with this SHA-256. One that can't be read isn't."""
+    try:
+        return copy_bytes(path) == digest
+    except OSError:
+        return False
+
+
 # The home folder's credential folders, unreadable from a sandboxed shell. Checked live on macOS on 2026-11-11:
 # a script opening a file under a denyRead folder got PermissionError.
 SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.kube",
                      "~/.docker", "~/.gnupg", "~/.config/gcloud", "~/.azure"]
 
 
-def guard_hook_settings(root, held=None, factory=False):
+def guard_hook_settings(root, held=None, factory=False, protect=()):
     """--settings for a claude build agent in a project's checkout, which holds none of the harness's
     hooks: the harness's guard.py before each tool call, by its absolute path, with the matcher
     .claude/settings.json gives it. Another agent, such as codex, has nowhere to put it. held, a caller's
     folders from held_to(), goes on the hook's command line, each after a --confine; without it the
     command is as it always was. factory puts the root after --factory, for a factory issue's agent: the
-    root's own guard then knows the factory's place from this, not from the worktree the agent writes (#1033)."""
+    root's own guard then knows the factory's place from this, not from the worktree the agent writes (#1033).
+    protect, a metric-mode try's protected paths, goes there too, each after a --protect (SPEC-019, SEC-002)."""
     matcher = ""  # matches every tool, should settings.json not say
     try:
         settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -4371,6 +4446,8 @@ def guard_hook_settings(root, held=None, factory=False):
         command += " --confine " + shlex.quote(folder)
     if factory:
         command += " --factory " + shlex.quote(str(root.absolute()))
+    for path in protect:
+        command += " --protect " + shlex.quote(path)
     hook = {"type": "command", "command": command, "timeout": 10}
     return json.dumps({"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}})
 
@@ -10685,11 +10762,15 @@ class Loop:
         return "tester_agent" if self.role_cfg().get("tester_agent") else "agent"
 
     def agent(self, which, prompt, cwd, untrusted=False, confine=False, stderr=True, number=None,
-              step="", round_no=0, extra=(), tools=None):
+              step="", round_no=0, extra=(), tools=None, protect=()):
         """Run a fresh agent session. Returns (exit code, what it said).
 
         extra goes at the end of the command argv() gives, as the evaluator's --mcp-config and --allowedTools do
         (#757). Empty, the command is as it always was.
+
+        protect, for a metric-mode try's build, is the absolute paths its file tools may not write to or under, each
+        named on its guard's command line after a --protect, whichever engine it is (SPEC-019, SEC-002). Empty, the
+        guard's command is as it always was.
 
         tools goes to argv(), for confined()'s --tools value: the evaluator's "" gives it no built-in tools
         (#788). None, a held command keeps UNTRUSTED_CLAUDE's.
@@ -10726,7 +10807,8 @@ class Loop:
             if isinstance(marks, str):
                 self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
                 return REFUSED, marks
-        cmd, why = self.argv(which, untrusted, confine, folders=folders, checkout=cwd, tools=tools, marks=marks)
+        cmd, why = self.argv(which, untrusted, confine, folders=folders, checkout=cwd, tools=tools, marks=marks,
+                             protect=protect)
         if cmd is None:
             self.drop_marks(marks)
             self.record_usage(number, step, round_no, None, configured_model(self.role_cfg(), which))
@@ -10734,7 +10816,7 @@ class Loop:
         cmd = cmd + list(extra)
         # A named opencode's config and guard (#960). An opencode command line is run as it's written, as any is.
         name = named(self.role_cfg()[which])[0]
-        env = self.opencode_env(which, folders) if name == "opencode" else None
+        env = self.opencode_env(which, folders, protect) if name == "opencode" else None
         home = None
         if name == "copilot":
             # Its home folder, with the guard's hook, for this one session (#985), and the prompt as -p's argument,
@@ -10744,14 +10826,14 @@ class Loop:
                 return REFUSED, "{} is copilot, and the prompt is over the {:,} bytes it can take".format(
                     which, COPILOT_PROMPT_MAX)
             home = tempfile.mkdtemp(prefix="sanvio-factory-copilot-")
-            env = self.copilot_env(which, folders, home)
+            env = self.copilot_env(which, folders, home, protect)
             # One argument, --prompt=..., so a prompt that starts with a dash isn't read as a flag.
             cmd = cmd + ["--usage-output-file", os.path.join(home, "usage.json"), "--prompt=" + prompt]
             prompt = ""
         if name == "goose":
             # Its home folder, with the guard's plugin, for this one session (#987).
             home = tempfile.mkdtemp(prefix="sanvio-factory-goose-")
-            env = self.goose_env(which, folders, home)
+            env = self.goose_env(which, folders, home, protect)
         try:
             return self.agent_run(cmd, which, prompt, cwd, builder, marks, stderr, number, step, round_no, env)
         finally:
@@ -10840,7 +10922,8 @@ class Loop:
             return None
         return [os.path.realpath(str(cwd)), os.path.realpath(str(self.repo / ".git"))]
 
-    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None, marks=None):
+    def argv(self, which, untrusted=False, confine=False, folders=None, checkout=None, tools=None, marks=None,
+             protect=()):
         """(the command agent() runs for which, None), or (None, why it won't run it). See agent().
 
         folders is what held_to() gives: a caller's claude build or tester agent needs it, and is refused
@@ -10856,6 +10939,9 @@ class Loop:
         marks, for a caller's claude build or tester, puts marks.marker in its sandbox's denyRead and nothing
         else, so end_sandbox() can find what its shell leaves running (#852). Reading the sibling stays allowed,
         and neither goes in the permissions.deny rules.
+
+        protect is agent()'s, for the guard command of a claude or kiro build. The other engines' guards take it
+        from their environment (opencode_env(), copilot_env(), goose_env()).
         """
         roles = self.role_cfg()
         cmd, why = command(roles, which)
@@ -10881,7 +10967,7 @@ class Loop:
                     which)
             if not folders:
                 return None, "{} is kiro, and nothing says which worktree to hold it to".format(which)
-            agent, why = self.kiro_agent(which, folders)
+            agent, why = self.kiro_agent(which, folders, protect)
             if agent is None:
                 return None, why
             return cmd + ["--agent", agent], None
@@ -10936,11 +11022,11 @@ class Loop:
                 return None, "{} is a caller's build, and nothing says which worktree to hold it to".format(which)
             own = not self.caller()
             if self.project:
-                settings.update(json.loads(self.guard_settings(folders if self.caller() else None)))
+                settings.update(json.loads(self.guard_settings(folders if self.caller() else None, protect=protect)))
             elif own:
                 # #1033: the factory's own issue. Its worktree's guard finds the factory from files the agent can
                 # write, so the root's own guard runs too, told the root on its command line.
-                settings.update(json.loads(self.guard_settings(factory=True)))
+                settings.update(json.loads(self.guard_settings(factory=True, protect=protect)))
             if own:
                 # #1033: Claude Code's deny rules keep Read, Grep, Glob and Edit out of the factory's private folders
                 # whatever a guard says, for a factory issue and a project's alike. A caller gets caller_denied()'s.
@@ -10975,16 +11061,16 @@ class Loop:
             cmd = cmd + ["--allowedTools", "Bash({}:*)".format(self.cfg["test_command"].strip())]
         return cmd, None
 
-    def kiro_agent(self, which, folders):
+    def kiro_agent(self, which, folders, protect=()):
         """(the name of a Kiro agent for one named kiro build or tester session, None), or (None, why it can't be
         written). The agent is a file in KIRO_AGENTS that agent() removes once the session ends (drop_kiro_agent()).
 
         Its tools are KIRO_BUILD_TOOLS, each trusted, so a session with nobody to ask runs them, and every call goes
         first to .claude/hooks/kiro_guard.py, which puts it to guard.py's rules, held to folders, held_to()'s worktree
-        and the clone's .git, each after a --confine, as a caller's claude build is. A build gets Kiro's shell too,
-        for the commands kiro_shell_patterns() names: git rm, and the test command with builder_runs_tests. Kiro
-        refuses any other command in a session with nobody to ask, as `claude -p` does. No MCP server, and not the mcp.json files
-        Kiro would otherwise take in.
+        and the clone's .git, each after a --confine, as a caller's claude build is, and to protect's paths, each
+        after a --protect. A build gets Kiro's shell too, for the commands kiro_shell_patterns() names: git rm, and
+        the test command with builder_runs_tests. Kiro refuses any other command in a session with nobody to ask, as
+        `claude -p` does. No MCP server, and not the mcp.json files Kiro would otherwise take in.
 
         Its name is new for each session and can't be guessed: Kiro takes a same-named agent from the session's own
         .kiro/agents/ ahead of this folder, without --trust-workspace, so a checkout naming a fixed one could put its
@@ -11017,7 +11103,8 @@ class Loop:
             # start it exits 2 too, and the timeout is guard.py's own.
             "hooks": {"preToolUse": [{"matcher": "*", "timeout_ms": 10000, "command": "{} {}{} || exit 2".format(
                 shlex.quote(sys.executable), shlex.quote(str(guard)),
-                "".join(" --confine " + shlex.quote(folder) for folder in folders))}]},
+                "".join(" {} {}".format(flag, shlex.quote(path)) for flag, paths in (
+                    ("--confine", folders), ("--protect", protect)) for path in paths))}]},
         }
         try:
             KIRO_AGENTS.mkdir(parents=True, exist_ok=True)
@@ -11040,7 +11127,7 @@ class Loop:
                 return "the factory has no {} to hold it".format(path.relative_to(self.root.absolute()).as_posix())
         return None
 
-    def opencode_env(self, which, folders):
+    def opencode_env(self, which, folders, protect=()):
         """What a named opencode build or tester session's environment gets on top of the agents' own (#960):
         OPENCODE_FLAGS, and its config in OPENCODE_CONFIG_CONTENT. opencode_session_env() drops any other OPENCODE_
         setting first, so none from your environment reaches it.
@@ -11062,6 +11149,8 @@ class Loop:
         args = []
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         for pattern in shell:
             args += ["--shell", pattern]
         permission = {"*": "deny", "read": "ask", "edit": "ask", "glob": "ask", "grep": "ask"}
@@ -11098,7 +11187,7 @@ class Loop:
             return "the factory has no .claude/hooks/goose_guard.py to hold it"
         return None
 
-    def goose_env(self, which, folders, home):
+    def goose_env(self, which, folders, home, protect=()):
         """What a named goose build or tester session's environment gets on top of the agents' own (#987), with home,
         a folder of its own, as its Goose home: GOOSE_FLAGS, GOOSE_PATH_ROOT, and the provider and model.
         opencode_session_env() drops any other GOOSE_ setting first, so none from your environment reaches it.
@@ -11113,6 +11202,8 @@ class Loop:
         args = [sys.executable, str(hooks / "goose_guard.py")]
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         shell = list(GOOSE_READ_SHELL)
         if which == "agent":  # a tester's shell reads and nothing else
             shell += kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
@@ -11126,7 +11217,7 @@ class Loop:
         # Goose ignores a GOOSE_PATH_ROOT that isn't absolute, and would then load your own config and plugins.
         return dict(GOOSE_FLAGS, GOOSE_PATH_ROOT=os.path.abspath(home), GOOSE_PROVIDER="ollama", GOOSE_MODEL=model)
 
-    def copilot_env(self, which, folders, home):
+    def copilot_env(self, which, folders, home, protect=()):
         """What a named copilot build or tester session's environment gets on top of the agents' own (#985), with
         home, a folder of its own, as its Copilot home: COPILOT_FLAGS and COPILOT_HOME. opencode_session_env() drops
         any other COPILOT_ setting first, so none from your environment reaches it.
@@ -11144,6 +11235,8 @@ class Loop:
         args = [sys.executable, str(hooks / "copilot_guard.py")]
         for folder in folders:
             args += ["--confine", folder]
+        for path in protect:
+            args += ["--protect", path]
         shell = [COPILOT_MKDIR]
         if which == "agent":  # a tester's shell makes folders and nothing else
             shell += kiro_shell_patterns(self.cfg["test_command"] if self.builder_runs_tests() else None)
@@ -11169,9 +11262,9 @@ class Loop:
         """Whether the build agent may run test_command itself. Only true turns it on."""
         return self.cfg.get("builder_runs_tests") is True and bool(str(self.cfg.get("test_command", "")).strip())
 
-    def guard_settings(self, held=None, factory=False):
+    def guard_settings(self, held=None, factory=False, protect=()):
         """guard_hook_settings() for this factory's root."""
-        return guard_hook_settings(self.root, held, factory)
+        return guard_hook_settings(self.root, held, factory, protect)
 
     def plugin_settings(self, checkout=None):
         """The plugin keys for a claude agent's --settings (#743): no plugins or skills synced from claude.ai, and,
@@ -13450,6 +13543,147 @@ class Loop:
                    "that commit".format(sha[:12])
         return None
 
+    def untracked(self, tree):
+        """(every path in tree git doesn't track, None), or ([], why they couldn't be listed): the ignored ones too,
+        whatever any ignore rule says, with a folder that holds nothing tracked as one path. git's own list leaves out
+        a .git in a folder that holds tracked files, and what's in a submodule, whose commit is all git keeps of it, so
+        both are added here."""
+        git = ["git", *NO_HOOKS, "ls-files", "-z"]
+        code, out = self.sh([*git, "--others", "--directory"], cwd=tree, stderr=False)
+        if code == 0:
+            code, staged = self.sh([*git, "--stage"], cwd=tree, stderr=False)
+        if code != 0:
+            return [], "git couldn't list them (git exit {})".format(code)
+        found = [path.rstrip("/") for path in out.split("\0") if path]
+        if any("\ufffd" in path or path in ("", ".") for path in found):
+            return [], "git listed one whose name can't be read"
+        folders = set()
+        for entry in staged.split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("160000 ") and is_folder(Path(tree, path)):
+                found.extend(path + "/" + name for name in os.listdir(str(Path(tree, path))))
+            parent = path.rpartition("/")[0]
+            while parent and parent not in folders:
+                folders.add(parent)
+                parent = parent.rpartition("/")[0]
+        found.extend(folder + "/.git" for folder in sorted(folders) if os.path.lexists(str(Path(tree, folder, ".git"))))
+        return list(dict.fromkeys(found)), None
+
+    def drop_ignored(self, folder):
+        """Delete save_ignored()'s copies from folder: whether they're gone."""
+        try:
+            if os.path.lexists(str(folder / IGNORED_COPY)):
+                for path, found in reversed(list(walk_unfollowed(str(folder), IGNORED_COPY))):
+                    remove_one(os.path.join(str(folder), path), path_kind(found))
+        except OSError as err:
+            self.log("WARN", "metric mode's copies of the checkout's ignored files couldn't be deleted from {}: "
+                             "{}".format(folder / IGNORED_COPY, err.strerror or "an error"))
+            return False
+        return True
+
+    def save_ignored(self, tree, folder):
+        """({path: SavedPath} for every path in tree git doesn't track, None), or (None, why not), for the caller to
+        block on (SPEC-019, FS-001): what setup installed, before any try, for restore_ignored() to put back. Each
+        file's bytes are copied into folder, where only this user can read them until drop_ignored() deletes them. The
+        SHA-256 of each stays in memory, so a copy something changed is never put back."""
+        refused, saved = "the files git ignores in the checkout couldn't be copied: {}", {}
+        if not self.drop_ignored(folder):  # a run that was killed left some
+            return None, refused.format("an earlier run's copies couldn't be deleted")
+        try:
+            os.mkdir(str(folder / IGNORED_COPY), 0o700)
+            paths, why = self.untracked(tree)
+            if why:
+                return None, refused.format(why)
+            for top in paths:
+                for path, found in walk_unfollowed(str(tree), top):
+                    full, kind = os.path.join(str(tree), path), path_kind(found)
+                    if kind == "other":
+                        return None, refused.format("one isn't a file, a folder or a link")
+                    copy = str(folder / IGNORED_COPY / str(len(saved))) if kind == "file" else None
+                    saved[path] = SavedPath(kind, stat.S_IMODE(found.st_mode), found.st_mtime_ns,
+                                            os.readlink(full) if kind == "link" else None,
+                                            copy_bytes(full, copy) if copy else None, copy)
+        except OSError as err:
+            return None, refused.format(err.strerror or "an error")  # never its path, which the issue would show
+        return saved, None
+
+    def restore_ignored(self, tree, saved):
+        """Put every path in tree that git doesn't track back to what save_ignored() found, once put_back() has put
+        back what git does: None, or why not, for the caller to block on. So a file git ignores that a try, its tests
+        or a measurement left or changed reaches no later measurement, and what setup installed stays (SPEC-019,
+        FS-001). A file that's as it was is left where it is: its bytes are compared, since its times can be set.
+        A path the commit tracks, or has a file or a link above, is the commit's, and nothing is written there."""
+        refused, top = "the files git ignores in the checkout couldn't be put back: {}", str(tree)
+        real = {"": True}  # for each folder looked at, whether it's one in tree itself
+
+        def is_real(path):
+            """Whether path is a folder in tree, made if it's gone, with no link at it or above it."""
+            if path not in real:
+                full = os.path.join(top, path)
+                real[path] = is_real(path.rpartition("/")[0])
+                if real[path]:
+                    if not os.path.lexists(full):
+                        let_in(os.path.dirname(full))
+                        os.mkdir(full)
+                    real[path] = path_kind(os.lstat(full)) == "dir"
+            return real[path]
+
+        try:
+            paths, why = self.untracked(tree)
+            if why:
+                return refused.format(why)
+            now = {path: path_kind(found) for start in paths for path, found in walk_unfollowed(top, start)}
+            above = set()  # the folders a saved path is in, which stay even where the commit has nothing left in them
+            for path in saved:
+                parent = path.rpartition("/")[0]
+                while parent and parent not in above:
+                    above.add(parent)
+                    parent = parent.rpartition("/")[0]
+            # What wasn't there goes first, a folder after what's in it: until then a link could stand where a folder
+            # was, and on a Mac a name in another case could answer for one that's gone.
+            for path in reversed(list(now)):
+                if now[path] != (saved[path].kind if path in saved else "dir" if path in above else None):
+                    remove_one(os.path.join(top, path), now.pop(path))
+            for path, was in saved.items():
+                full = os.path.join(top, path)
+                if was.kind == "dir":
+                    is_real(path)
+                    continue
+                if not is_real(path.rpartition("/")[0]) or (path not in now and os.path.lexists(full)):
+                    continue  # the commit's own
+                if path in now and (os.readlink(full) != was.target if was.kind == "link"
+                                    else not has_bytes(full, was.digest)):
+                    remove_one(full, now.pop(path))  # never written in place: a package store can share the file
+                if path not in now:
+                    let_in(os.path.dirname(full))
+                    if was.kind == "link":
+                        os.symlink(was.target, full, os.path.isdir(os.path.join(os.path.dirname(full), was.target)))
+                    elif copy_bytes(was.copy, full) != was.digest:
+                        os.unlink(full)
+                        return refused.format("the loop's copy of them was changed")
+                if was.kind == "file":
+                    found = os.lstat(full)
+                    if found.st_mtime_ns != was.mtime:  # a build tool goes by it, so an old output has to look old
+                        os.utime(full, ns=(was.mtime, was.mtime))
+                    if stat.S_IMODE(found.st_mode) != was.mode:
+                        os.chmod(full, was.mode)
+            for path, was in reversed(list(saved.items())):  # last, since a read-only folder takes no new file
+                full = os.path.join(top, path)
+                if was.kind == "dir" and is_real(path) and stat.S_IMODE(os.lstat(full).st_mode) != was.mode:
+                    os.chmod(full, was.mode)
+        except OSError as err:
+            return refused.format(err.strerror or "an error")
+        # A kept try can stop ignoring one of them, and the next try's git add would then commit it.
+        code, left = self.sh(["git", *NO_HOOKS, "status", "--porcelain", "--untracked-files=all"], cwd=tree,
+                             stderr=False)
+        if code != 0 or left.strip():
+            return refused.format("git status shows a change once they're back, as when a try stops ignoring one")
+        return None
+
+    def back_to(self, tree, branch, sha, saved):
+        """put_back(), and only once that worked, restore_ignored(): None, or the first one's why."""
+        return self.put_back(tree, branch, sha) or self.restore_ignored(tree, saved)
+
     def measure(self, metric, tree, folder):
         """Run a metric's command once in tree, as test_command runs but with the metric's own timeout: (its value,
         None, None), or (None, a try's reason, the same in words). What it printed is kept in metric-output.txt, on
@@ -13473,7 +13707,7 @@ class Loop:
         branch, and undoing every other, until a limit. The loop decides each from exit codes, the value and git,
         never from what an agent says. results.tsv in folder holds the base, then a row per try. A run ends as a
         block, which takes the ready label off, with the kept commits local and unpushed."""
-        number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
+        number = issue["number"]
         # The base as it is now: an issue put back can have a checkout from before it moved. Nothing here is lost,
         # since left_edits() found the checkout clean and metric_branch_problem() found no commit of its own.
         code, tip = self.sh(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/{}^{{commit}}".format(
@@ -13493,12 +13727,32 @@ class Loop:
                 (Path(gitdir.strip()) / SETUP_DONE).unlink(missing_ok=True)
             if not self.setup(number, tree):
                 return None
+        try:
+            saved, why = self.save_ignored(tree, folder)
+            if why:
+                return self.block(number, "{}, so nothing was measured".format(why), fix=look)
+            return self.metric_tries(issue, tree, branch, name, folder, last, saved)
+        finally:
+            self.drop_ignored(folder)
+
+    def metric_tries(self, issue, tree, branch, name, folder, last, saved):
+        """The rest of metric_run(), once the checkout is at last, the base, and saved holds what git ignores there:
+        the base's three measurements, then the tries. After each of them the checkout goes back to its last kept
+        commit and to saved."""
+        number, metric, body = issue["number"], self.cfg["metrics"][name], issue.get("body")
+        look = "look at the checkout on the machine that ran it"
         # Worked out from the base, so no try has a say in what's protected.
         protected, may_change = protected_paths(metric, body, tree), scope_paths(body)
         values = []
         for _ in range(3):
-            value, failed, detail = self.measure(metric, tree, folder)
-            why = self.put_back(tree, branch, last)
+            try:
+                value, failed, detail = self.measure(metric, tree, folder)
+            except GitTampered:
+                raise  # no more git runs in this project until a person has looked
+            except BaseException:  # a Ctrl-C among them: what the command left would be taken for setup's next time
+                self.back_to(tree, branch, last, saved)
+                raise
+            why = self.back_to(tree, branch, last, saved)
             if failed:
                 return self.block(number, "the base of the metric {} couldn't be measured: {}. What it printed is in "
                                           ".loop/issue-{}/metric-output.txt".format(marked(name), detail, number),
@@ -13544,12 +13798,13 @@ class Loop:
             prompt = metric_prompt(number, name, metric, best, may_change, protected, tries,
                                    self.rules, self.ref(number)) + context_note(self.context_text(number))
             try:
-                sha, stop = self.metric_try(number, tree, branch, metric, protected, prompt, last, best, entry, folder)
-                why = self.put_back(tree, branch, sha or last)
+                sha, stop = self.metric_try(number, tree, branch, metric, protected, prompt, last, best, entry, folder,
+                                            saved)
+                why = self.back_to(tree, branch, sha or last, saved)
             except GitTampered:
                 raise  # no more git runs in this project until a person has looked
             except BaseException:  # a Ctrl-C among them: a try nobody finished measuring isn't left on the branch
-                self.put_back(tree, branch, last)
+                self.back_to(tree, branch, last, saved)
                 raise
             if sha:
                 last, best, entry["kept"] = sha, entry["value"], True
@@ -13564,17 +13819,21 @@ class Loop:
             if stop or why:
                 return end(stop or why)
 
-    def metric_try(self, number, tree, branch, metric, protected, prompt, last, best, entry, folder):
+    def metric_try(self, number, tree, branch, metric, protected, prompt, last, best, entry, folder, saved):
         """One try on top of last: a build, its commit, the tests and one measurement. Returns (its commit, None) when
         it's to be kept, else (None, why the run can't go on, or None when the next try may start), with entry's why
-        set. entry's value and summary are filled in as they come. metric_run() puts the checkout back after it."""
+        set. entry's value and summary are filled in as they come. metric_tries() puts the checkout back after it."""
         try_no = entry["try"]
 
         def undone(why, stop=None):
             entry["why"] = why
             return None, stop
 
-        code, said = self.agent("agent", prompt, tree, number=number, step="build", round_no=try_no)
+        # The guard refuses its file tools a protected path; what its shell changes there is found once it's staged.
+        # Whole paths, since an engine can run its guard in another folder.
+        top = os.path.realpath(str(tree))
+        code, said = self.agent("agent", prompt, tree, number=number, step="build", round_no=try_no,
+                                protect=[os.path.join(top, path) for path in protected])
         entry["summary"] = summary_line(said)
         if code == OVER_BUDGET:
             self.log("BUDGET", "build round {} stopped at {:,} tokens".format(try_no, self.run_tokens(number)), number)
@@ -13637,8 +13896,8 @@ class Loop:
         write_unfollowed(folder / "test-output.txt", out[-OUTPUT_CAP:])
         if code != 0:
             return undone("tests failed")
-        # What's measured is the commit, with nothing the tests left beside it.
-        why = self.put_back(tree, branch, sha)
+        # What's measured is the commit, with nothing the try or its tests left beside it, ignored files included.
+        why = self.back_to(tree, branch, sha, saved)
         if why:
             return undone("measurement failed", why)
         entry["value"], failed, _ = self.measure(metric, tree, folder)
