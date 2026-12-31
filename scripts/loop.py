@@ -273,7 +273,7 @@ DEFAULTS = {
     # choose where work comes from (SPEC-014).
     "tracker": "",
     # With tracker "jira": {"cloud_id": "...", "project": "SHOP"}, the site's cloud ID and the project's key. The
-    # sign-in is JIRA_EMAIL and JIRA_API_TOKEN in the loop's environment, never here. Set beside tracker.
+    # sign-in is JIRA_EMAIL in the loop's environment and an API token piped in, never here. Set beside tracker.
     "jira": {},
     "blocked_label": "loop:blocked",
     "max_rounds": 5,
@@ -1918,10 +1918,9 @@ def jira_problems(root, project):
         why = jira.label_problem(cfg.get(name))
         if why:
             problems.append("{}: {}".format(name, why))
-    missing = [name for name, value in zip((jira.EMAIL, jira.TOKEN), jira.credentials()) if not value]
-    if missing:
-        problems.append("{} {} set where the loop starts, so it can't sign in to Jira".format(
-            " and ".join(missing), "isn't" if len(missing) == 1 else "aren't"))
+    why = jira.sign_in_problem()
+    if why:
+        problems.append(why)
     cleared = getattr(factory_guard(), "jira_cleared", None)
     if cleared is None:
         problems.append("the factory's .claude/hooks/guard.py can't be loaded, so company/DATA.md can't be read")
@@ -16333,19 +16332,26 @@ def build_parser():
 
 
 def take_jira_sign_in():
-    """Move JIRA_EMAIL and JIRA_API_TOKEN out of this process's environment, so nothing it starts is given them
-    (SPEC-014 SEC-002)."""
-    if "JIRA_EMAIL" in os.environ or "JIRA_API_TOKEN" in os.environ:
+    """Take JIRA_EMAIL and JIRA_API_TOKEN out of this process's environment, so nothing it starts is given them
+    (SPEC-014 SEC-002). True when there was an email, so a token may be piped in to go with it."""
+    given = "JIRA_EMAIL" in os.environ
+    if given or "JIRA_API_TOKEN" in os.environ:
         try:
             import jira
-            jira.credentials()
+            jira.clear_environment()
         except ImportError:  # a copy of loop.py without it works no Jira project
             os.environ.pop("JIRA_API_TOKEN", None)
+            return False
+    return given
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    take_jira_sign_in()  # before anything below starts git
+    # Both before anything below starts git, which would be given what's in the environment and on stdin.
+    pipe = None
+    if take_jira_sign_in() and args.project is not None and args.command in ("run", "run-one", "review"):
+        import jira
+        pipe = jira.private_stdin()
 
     project = None
     if args.project is not None:
@@ -16365,9 +16371,17 @@ def main(argv=None):
             if problems:
                 return 1
         if args.command in ("run", "run-one", "review"):
+            entry = load_project_config(ROOT, project)
+            if entry.get("tracker") == "jira" and not top_level_tracker(ROOT):
+                import jira
+                if jira.settings_problem(entry.get("jira")) is None:
+                    jira.read_token(pipe)
+                    pipe = None
+            if pipe is not None:
+                os.close(pipe)  # a project whose issues are on GitHub needs no token
             problems = ['"tracker" and "jira" are read from the project\'s entry under "projects" in the factory\'s '
                         "loop.json, never its top level: move them there"] if top_level_tracker(ROOT) else \
-                jira_problems(ROOT, project) if load_project_config(ROOT, project).get("tracker") else []
+                jira_problems(ROOT, project) if entry.get("tracker") else []
             for why in problems:
                 refuse_project(args.project, why)
             if problems:

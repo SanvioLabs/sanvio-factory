@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-30: The loop takes its Jira token through a pipe
+
+The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/SPEC.md`](docs/specs/014-jira-tracker/SPEC.md), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py).
+
+**Do:** if a project's issues are in Jira, start its loop with the command in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*. The old one is refused. The factory's container gives its loops no input, so a Jira project can't run there. Otherwise nothing.
+
 ## 2026-12-29: The loop runs the security reviewer before each pull request
 
 Once an issue's tests, review and any evaluator pass, the loop runs [`agents/security-reviewer.md`](agents/security-reviewer.md) on its diff, with the ticket, which often says who will call the code. A Critical or High finding goes back to the build for another round. Anything smaller is listed in the pull request, one short line each, and the full report stays in `.loop/issue-N/security.md`. A review that doesn't finish runs once more, then blocks the issue, so no pull request opens without one.
