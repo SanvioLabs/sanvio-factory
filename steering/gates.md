@@ -47,7 +47,8 @@ Five rules for placing a check:
   action runs (a key read, an email sent), a gate on the result is too late.
   That's the guard's job. In Codex, and in a Kiro session you start yourself,
   there's no guard, so the earliest enforced point is the hook, and the rule in
-  [`AGENTS.md`](../AGENTS.md) carries the rest. A Kiro, OpenCode, Copilot or Goose build the loop starts is
+  [`AGENTS.md`](../AGENTS.md) carries the rest. An OpenCode session you start runs the guard's
+  rules through [`opencode_session.py`](../.claude/hooks/opencode_session.py). A Kiro, OpenCode, Copilot or Goose build the loop starts is
   the exception: it runs the guard's rules through [`kiro_guard.py`](../.claude/hooks/kiro_guard.py),
   [`opencode_guard.py`](../.claude/hooks/opencode_guard.py), [`copilot_guard.py`](../.claude/hooks/copilot_guard.py)
   or [`goose_guard.py`](../.claude/hooks/goose_guard.py).

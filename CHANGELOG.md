@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-31: The guard and the rules in an OpenCode session
+
+Start [OpenCode](https://opencode.ai) in your factory and it now works by the same rules as Claude Code. Before, it skipped the steering files, and nothing stopped a shell command such as `cat .env`. [`opencode.json`](opencode.json) loads the steering files, and a plugin puts every tool call to `guard.py` first. It asks you before a connector's tool runs or OpenCode's own settings change. If the plugin can't load, OpenCode asks before every call. The loop's OpenCode builds don't change.
+
+**Needs:** 2026-12-11: OpenCode builds in the loop
+
+Files: [`opencode.json`](opencode.json), [`.opencode/plugins/factory-guard/`](.opencode/plugins/factory-guard/), [`.claude/hooks/opencode_session.py`](.claude/hooks/opencode_session.py), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`steering/gates.md`](steering/gates.md), [`tests/test_opencode_session.py`](tests/test_opencode_session.py), [`tests/test_steering.py`](tests/test_steering.py).
+
+**Do:** nothing, unless you use OpenCode. Then restart it (`opencode service restart`) and start it at the factory root. If you have your own `opencode.json` there, copy in the `instructions` and `permissions` lines.
+
 ## 2026-12-30: A blocked issue's comment can't quote the security report
 
 After the security review sent a round back, the next build was given its report, attack steps included. If that build then got blocked, the comment on the issue quoted the end of the build's reply, which could repeat them, on a public repo for anyone to read. The comment now leaves that reply out and says where it is, in `.loop/issue-N/agent.log`. A build that was given no security report has its reply quoted as before.
