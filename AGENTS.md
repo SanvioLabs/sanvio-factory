@@ -129,7 +129,8 @@ If a commit is blocked, fix what it names. Never commit with `--no-verify`.
 
 In Claude Code, [`.claude/hooks/guard.py`](.claude/hooks/guard.py) also runs before every tool call: it
 refuses credential files and asks the human before any connector changes
-something. A Kiro build the loop starts gets the same rules through
+something. An OpenCode session gets the same rules through
+[`.claude/hooks/opencode_session.py`](.claude/hooks/opencode_session.py). A Kiro build the loop starts gets the same rules through
 [`.claude/hooks/kiro_guard.py`](.claude/hooks/kiro_guard.py), an OpenCode build through
 [`.claude/hooks/opencode_guard.py`](.claude/hooks/opencode_guard.py), a Copilot build through
 [`.claude/hooks/copilot_guard.py`](.claude/hooks/copilot_guard.py), and a Goose build through
