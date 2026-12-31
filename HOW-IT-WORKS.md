@@ -1544,10 +1544,16 @@ as a user of its own. The factory's container isn't set up for Jira yet.
 It signs in with an Atlassian API token, best a service account's that can only
 browse the project, edit issues and add comments. Create the token with the
 scopes `read:jira-work`, `write:jira-work` and `read:jira-user`, keep it in a
-keychain, and give it to one command, so nothing else in that terminal gets it:
+keychain, and pipe it to the loop, with the account's email set for that one
+command. Do it in your own terminal, so the token never goes into a conversation:
 
-    JIRA_EMAIL="loop@example.com" JIRA_API_TOKEN="$(security find-generic-password -s jira-loop -w)" \
+    security find-generic-password -s jira-loop -w | JIRA_EMAIL="loop@example.com" \
       python3 scripts/loop.py run --project projects/app
+
+Without the pipe it asks for the token, and nothing shows as you type; on
+Windows it doesn't ask, so pipe it. Anywhere else, such as a pipeline, pipe it
+from the secret store's own command the same way. A token in the environment is
+refused, since other programs running as you can read a process's environment.
 
 On a Mac, run these two lines one at a time to save it. Copy the token after
 the first line is waiting, then paste it and press Return; nothing shows. Don't
@@ -1560,10 +1566,10 @@ says nothing, and Jira then refuses the token with `HTTP 401`.
 It has to be a token made with *Create API token with scopes*. The address the
 loop calls refuses the other kind.
 
-The loop takes both out of its environment before it starts anything, so your
-agents, tests and hooks aren't given them. That isn't a wall: an agent runs as
-the same user, so it could run that keychain command itself, or read what the
-loop was started with through `ps` or `/proc`. The token goes only to
+The loop takes both off its environment and its input before it starts
+anything, so your agents, tests and hooks aren't given them. That isn't a wall:
+an agent runs as the same user, so it could run that keychain command itself.
+The token is held in memory and goes only to
 `api.atlassian.com`, in a header, and every request is one of a fixed list,
 which has nothing that moves, creates or deletes an issue.
 
@@ -1571,8 +1577,8 @@ which has nothing that moves, creates or deletes an issue.
 the sign-in, usable settings, or a [`company/DATA.md`](company/DATA.md) row for
 `Jira: <cloud_id>/<PROJECT>` with Cleared `yes`: the customer approves sending
 its issues to a model, in writing, first. They refuse caller mode too.
-`python3 scripts/check_setup.py`, given the same two variables, checks all of it
-and what the account may do.
+`python3 scripts/check_setup.py`, given the email and the token the same way,
+checks all of it and what the account may do.
 
 **On a project on Azure Repos.** A project whose `origin` is on Azure Repos
 (`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
