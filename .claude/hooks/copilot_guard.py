@@ -30,6 +30,9 @@ Copilot home folder, the session's own included: a session that wrote one there 
 hooks. The loop never trusts the worktree, so Copilot doesn't load a repository's hooks anyway; this is the second
 of two locks.
 
+For a metric-mode try the loop also names each of the metric's protected paths after a --protect, and a write to one,
+or to anything under it, is refused as guard.py refuses it (#1180).
+
 Measured on Copilot CLI 1.0.125: a hook that exits non-zero denies the call, but one that times out, or prints
 nothing or something that isn't JSON, lets the call fall through to Copilot's own permission rules, and those let a
 read inside the session's folder run. So this file answers within its own deadline, well inside the hook's
@@ -70,19 +73,19 @@ TOOLS = ("Read", "Write", "Edit", "Bash", "Grep", "Glob")
 def arguments(args):
     """(guard.py's own arguments, the --shell patterns) from this file's command line. Raises ValueError for anything
     else, so main() refuses every call rather than hold to nothing."""
-    confine, shell = [], []
+    own, shell = [], []
     rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag not in ("--confine", "--shell") or not rest or not rest[0].strip():
-            raise ValueError("copilot_guard.py takes only --confine <folder> and --shell <pattern>")
+        if flag not in ("--confine", "--protect", "--shell") or not rest or not rest[0].strip():
+            raise ValueError("copilot_guard.py takes only --confine <folder>, --protect <path> and --shell <pattern>")
         value = rest.pop(0)
-        if flag == "--confine":
-            confine += [flag, value]
+        if flag in ("--confine", "--protect"):
+            own += [flag, value]
         else:
             re.compile(value)
             shell.append(value)
-    return confine, shell
+    return own, shell
 
 
 def as_claude(event):
@@ -154,10 +157,10 @@ def shell_refused(command, patterns):
     return None
 
 
-def verdict(event, held=None, shell=()):
+def verdict(event, held=None, shell=(), protect=()):
     """(refused, reason): whether the Copilot call event may run, and why not, held to the folders in held when it
-    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell. Raises when guard.py
-    didn't load."""
+    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell, with no write to a path
+    in protect. Raises when guard.py didn't load."""
     if guard is None:
         raise RuntimeError("guard.py didn't load")
     try:
@@ -171,7 +174,7 @@ def verdict(event, held=None, shell=()):
         why = shell_refused(call["tool_input"]["command"], shell)
         if why:
             return True, why
-    decided = guard.decide(call, held)
+    decided = guard.decide(call, held, protect=protect)
     if decided is None or decided[0] == "allow":
         return False, ""
     if decided[0] == "update":  # Copilot can't run the input changed, so the call doesn't run changed or not
@@ -215,8 +218,9 @@ def main():
         event = json.load(sys.stdin)
         tool = str(event.get("tool_name") or tool)[:40] if isinstance(event, dict) else tool
         # Before the event is checked: a command line it can't read refuses every call rather than hold to nothing.
-        confine, shell = arguments(sys.argv[1:])
-        refused, reason = verdict(event, guard.confined_folders(confine), shell)
+        own, shell = arguments(sys.argv[1:])
+        held, _, protect = guard.hook_args(own)
+        refused, reason = verdict(event, held, shell, protect)
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
     stop()

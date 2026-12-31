@@ -171,6 +171,54 @@ class Held(unittest.TestCase):
         self.assertEqual(broken.returncode, 2)
         self.assertIn("couldn't read this", broken.stderr)
 
+    def test_protect_refuses_a_write_to_a_protected_path(self):
+        # What scripts/loop.py names for a metric-mode try (SPEC-019 SEC-002): bench/ a folder, size.py a file.
+        for name in ("bench", "bench2", "src"):
+            os.mkdir(os.path.join(self.tree, name))
+        protect = [os.path.join(self.tree, "bench"), os.path.join(self.tree, "size.py")]
+
+        def write(path):
+            return event("write", command="create", path=path, content="")
+
+        def edit(path):
+            return event("write", command="strReplace", path=path, oldStr="a", newStr="b")
+
+        def verdict(call, **protected):
+            return kiro_guard.verdict(dict(call, cwd=self.tree), self.held, **protected)
+
+        paths = ["size.py", os.path.join(self.tree, "size.py"), "SIZE.py", "bench/run.py", "bench/new/case.py",
+                 "Bench/new.py", "src/../bench/run.py"]
+        if os.name != "nt":  # making a link there needs a right a test may not have
+            os.symlink(protect[0], os.path.join(self.tree, "src", "way-in"))
+            paths.append("src/way-in/run.py")
+        for call in (write, edit):
+            for path in paths:
+                with self.subTest(call=call.__name__, path=path):
+                    refused, why = verdict(call(path), protect=protect)
+                    self.assertTrue(refused)
+                    self.assertIn("protected", why)
+                    self.assertFalse(verdict(call(path))[0])  # as before, with no --protect
+            for path in ("bench2/run.py", "src/app.py", "src/bench/run.py"):
+                self.assertFalse(verdict(call(path), protect=protect)[0], path)
+        self.assertFalse(verdict(read("bench/run.py"), protect=protect)[0])
+
+        def run(args, path):
+            done = subprocess.run([sys.executable, str(HOOKS / "kiro_guard.py"), *args], capture_output=True,
+                                  text=True, cwd=NO_REPO, timeout=30,
+                                  input=json.dumps(dict(write(path), cwd=self.tree)), encoding="utf-8")
+            return done.returncode == 2, done.stderr
+
+        flags = ["--confine", self.tree, "--protect", protect[0], "--protect", protect[1]]
+        for path in ("bench/run.py", "size.py"):
+            refused, why = run(flags, path)
+            self.assertTrue(refused)
+            self.assertIn("protected", why)
+        self.assertFalse(run(flags, "src/app.py")[0])
+        for broken in (["--protect"], ["--protect", " "]):
+            refused, why = run(flags + broken, "src/app.py")
+            self.assertTrue(refused)
+            self.assertIn("couldn't read this", why)
+
 
 class Main(unittest.TestCase):
     """The hook as Kiro runs it: exit 2 and the reason on stderr refuses, anything it can't read refuses too."""

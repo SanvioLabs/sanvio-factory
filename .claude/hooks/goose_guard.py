@@ -27,6 +27,9 @@ finds plugins and plugin settings (.agents and .config/goose, in any folder) or 
 own included: Goose loads those from the session's folder with no trust step, and a plugin there can switch this hook
 off or run commands of its own. The loop refuses a worktree that holds either, so this is the second of two locks.
 
+For a metric-mode try the loop also names each of the metric's protected paths after a --protect, and a write to one,
+or to anything under it, is refused as guard.py refuses it (#1180).
+
 Goose refuses a call when this hook fails, times out or prints something it can't read, with on_failure: block. This
 file answers within its own deadline anyway, and anything it can't read or check is refused.
 """
@@ -64,19 +67,19 @@ TOOLS = ("shell", "write", "edit", "tree")
 def arguments(args):
     """(guard.py's own arguments, the --shell patterns) from this file's command line. Raises ValueError for anything
     else, so main() refuses every call rather than hold to nothing."""
-    confine, shell = [], []
+    own, shell = [], []
     rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag not in ("--confine", "--shell") or not rest or not rest[0].strip():
-            raise ValueError("goose_guard.py takes only --confine <folder> and --shell <pattern>")
+        if flag not in ("--confine", "--protect", "--shell") or not rest or not rest[0].strip():
+            raise ValueError("goose_guard.py takes only --confine <folder>, --protect <path> and --shell <pattern>")
         value = rest.pop(0)
-        if flag == "--confine":
-            confine += [flag, value]
+        if flag in ("--confine", "--protect"):
+            own += [flag, value]
         else:
             re.compile(value)
             shell.append(value)
-    return confine, shell
+    return own, shell
 
 
 def as_claude(event):
@@ -144,10 +147,10 @@ def shell_refused(command, patterns):
     return None
 
 
-def verdict(event, held=None, shell=()):
+def verdict(event, held=None, shell=(), protect=()):
     """(refused, reason): whether the Goose call event may run, and why not, held to the folders in held when it
-    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell. Raises when guard.py
-    didn't load."""
+    names any, as guard.py holds a caller's build, and a shell call to the patterns in shell, with no write to a path
+    in protect. Raises when guard.py didn't load."""
     if guard is None:
         raise RuntimeError("guard.py didn't load")
     try:
@@ -161,7 +164,7 @@ def verdict(event, held=None, shell=()):
         why = shell_refused(call["tool_input"]["command"], shell)
         if why:
             return True, why
-    decided = guard.decide(call, held)
+    decided = guard.decide(call, held, protect=protect)
     if decided is None or decided[0] == "allow":
         return False, ""
     if decided[0] == "update":  # Goose can't run the input changed, so the call doesn't run changed or not
@@ -203,8 +206,9 @@ def main():
         event = json.load(sys.stdin)
         tool = str(event.get("tool_name") or tool)[:40] if isinstance(event, dict) else tool
         # Before the event is checked: a command line it can't read refuses every call rather than hold to nothing.
-        confine, shell = arguments(sys.argv[1:])
-        refused, reason = verdict(event, guard.confined_folders(confine), shell)
+        own, shell = arguments(sys.argv[1:])
+        held, _, protect = guard.hook_args(own)
+        refused, reason = verdict(event, held, shell, protect)
     except Exception:
         refused, reason = True, UNREADABLE.format(tool)
     stop()

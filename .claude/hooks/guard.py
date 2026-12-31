@@ -3,7 +3,7 @@
 
 From Sanvio Factory by Sanvio Labs, MIT: https://github.com/SanvioLabs/sanvio-factory
 
-Wired in .claude/settings.json as a PreToolUse hook. Seven jobs:
+Wired in .claude/settings.json as a PreToolUse hook. Eight jobs:
 
 1. Credentials stay unread. A Read, Edit or Write on a credential file, a Grep
    whose path or glob names one (or a .ssh, .aws, .gnupg or .kube folder) or
@@ -70,6 +70,13 @@ Wired in .claude/settings.json as a PreToolUse hook. Seven jobs:
    build names them all the time. The worktree's own files are read as
    before. Only a claude build or tester loads this hook; a codex agent,
    or any other command line, runs without it.
+
+8. A metric-mode try writes to none of its metric's protected paths (#1180).
+   scripts/loop.py names each one after a --protect on this hook's command
+   line. A file tool's write to one, or to anything under it, is refused and
+   never put to a person, with links resolved and in any letter case. Reading
+   them is allowed. A shell command's write isn't seen here: the loop undoes a
+   try whose diff touches one. With no --protect, nothing here changes.
 
 A call this hook can't check, because its input is unreadable or the hook has a bug, goes through with a
 warning in a person's session. In a headless run, and in an agent scripts/loop.py started, nobody reads the
@@ -1021,6 +1028,8 @@ CONFINED_LINKED = ("{} has another hard link, which can be a file outside the wo
                    "with more than one: write a new file instead.")
 CONFINED_GIT_SHELL = ("{} is the clone's git settings or hooks, which the loop's own git reads outside any sandbox. "
                       "A held build's shell doesn't name them.")
+PROTECTED = ("{} is one of this metric's protected paths, or inside one. A try never changes what its number is "
+             "measured with. Improve the number by changing other files.")
 # What a held build's shell may still name outside its folders: system and tool install paths it reads to run
 # at all, temp, and the device files a command writes to. Each a folder with all it holds, or a file. Nothing
 # here holds a project, a token or the factory's data. The home folder only through the tool homes below it.
@@ -1046,28 +1055,31 @@ HOME_VAR = re.compile(r"\$\{?HOME\}?(?![A-Za-z0-9_])")
 
 
 def hook_args(args):
-    """(held, factory) from this hook's command line, each folder resolved.
+    """(held, factory, protect) from this hook's command line, each path resolved.
 
     held is the folders named each after a --confine, or None when it names none. scripts/loop.py puts them in
     the hook command of a caller project's build and tester agents: the issue's worktree and the clone's .git
     (SPEC-003 REQ-008). factory is the folder after --factory, or None: scripts/loop.py names the factory's clone
     there for a factory issue's build and tester, whose worktree is theirs to write, so the guard doesn't take the
-    factory's place from it (#1033). The command line, not the environment, since an env block in the caller's
-    own settings could change a variable (#597). Any other argument, a flag without a folder, or a second
+    factory's place from it (#1033). protect is the paths named each after a --protect, [] when it names none:
+    what a metric-mode try may not write (#1180). The command line, not the environment, since an env block in the
+    caller's own settings could change a variable (#597). Any other argument, a flag without a path, or a second
     --factory is a ValueError: main() then refuses every call in a loop agent rather than hold it to nothing."""
-    folders, factory = [], None
+    folders, factory, protect = [], None, []
     rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag not in ("--confine", "--factory") or not rest or not rest[0].strip() or (
+        if flag not in ("--confine", "--factory", "--protect") or not rest or not rest[0].strip() or (
                 flag == "--factory" and factory is not None):
-            raise ValueError("guard.py takes only --confine <folder>, and --factory <folder> once")
-        folder = os.path.realpath(os.path.expanduser(rest.pop(0)))
+            raise ValueError("guard.py takes only --confine <folder>, --protect <path>, and --factory <folder> once")
+        path = os.path.realpath(os.path.expanduser(rest.pop(0)))
         if flag == "--factory":
-            factory = folder
+            factory = path
+        elif flag == "--protect":
+            protect.append(path)
         else:
-            folders.append(folder)
-    return folders or None, factory
+            folders.append(path)
+    return folders or None, factory, protect
 
 
 def confined_folders(args):
@@ -1324,8 +1336,9 @@ def persons_verdict(headless, cwd, ask, deny):
     return ("ask", ask)
 
 
-def decide(event, held=None, factory=None):
-    """(decision, reason) for one tool call, or None to let it through untouched. held and factory are hook_args()'s."""
+def decide(event, held=None, factory=None, protect=()):
+    """(decision, reason) for one tool call, or None to let it through untouched. held, factory and protect are
+    hook_args()'s."""
     tool = event.get("tool_name", "")
     data = event.get("tool_input") or {}
     headless = is_headless()
@@ -1358,6 +1371,9 @@ def decide(event, held=None, factory=None):
 
     if tool in FILE_TOOLS and tool != "Read":
         path = data.get("file_path") or data.get("notebook_path") or ""
+        # Before any rule that asks a person: nobody is watching a try. Casefolded: on a Mac's disk Bench/ is bench/.
+        if path and protect and within(resolved(path, cwd).casefold(), [kept.casefold() for kept in protect]):
+            return ("deny", PROTECTED.format(path))
         if path and LOG_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
             return ("deny", LOGS_ARE_READ_ONLY.format(path))
         if path and MACHINES_FILE.search(os.path.normpath(path).replace(os.sep, "/")):
@@ -1486,9 +1502,9 @@ def main():
     event = None
     factory = None
     try:
-        held, factory = hook_args(sys.argv[1:])
+        held, factory, protect = hook_args(sys.argv[1:])
         event = json.load(sys.stdin)
-        verdict = decide(event, held, factory)
+        verdict = decide(event, held, factory, protect)
         if verdict is None and headless_rewrite(event) is not None:
             verdict = ("update", headless_rewrite(event))
     except Exception:
