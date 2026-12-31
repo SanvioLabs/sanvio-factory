@@ -682,14 +682,14 @@ config names, answers first. The plugin answers *allow* only when
 That puts each call to `guard.py`'s rules, held to the issue's worktree and the
 clone's `.git` as a Kiro build is, and holds a shell call to `git rm` with
 plain arguments or the test command, matched whole, so `git rm a && curl ...`
-and `git rm $(...)` are refused. It also refuses a write to an `.opencode`
-folder or an `opencode.json` or `opencode.jsonc` file, in any case, and
+and `git rm $(...)` are refused. It also refuses a write to an [`.opencode`](.opencode)
+folder or an [`opencode.json`](opencode.json) or `opencode.jsonc` file, in any case, and
 anywhere under OpenCode's own config, data and cache folders. The plugin
 answers *deny* on anything it can't check, and never throws: a throw from that
 hook was measured to hang the run. So a guard that fails to load leaves every
 call refused, not open. The session also gets
 `OPENCODE_DISABLE_PROJECT_CONFIG=1`, since without it a checkout's own
-`opencode.json` or `.opencode/` folder overrides the loop's permissions and
+[`opencode.json`](opencode.json) or [`.opencode/`](.opencode/) folder overrides the loop's permissions and
 loads its own plugins, which run outside every check. It gets
 `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_FREE_MODELS` and
 `OPENCODE_DISABLE_CLAUDE_CODE` too, the last so it doesn't read
