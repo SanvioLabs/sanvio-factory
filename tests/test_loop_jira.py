@@ -21,7 +21,7 @@ import stand_ins  # noqa: E402 (same reason)
 import test_loop  # noqa: E402 (its project fixture, fake gh and stand-in agent)
 import test_loop_azure  # noqa: E402 (its project start fixture)
 from fake_jira import DONE, doc, para  # noqa: E402 (same reason)
-from test_jira import CLOUD, SENTINEL, OnJira, coloured  # noqa: E402 (same reason)
+from test_jira import CLOUD, SENTINEL, OnJira, coloured, piped  # noqa: E402 (same reason)
 
 SETTINGS = {"cloud_id": CLOUD, "project": "SHOP"}
 METRIC = doc({"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Metric"}]},
@@ -279,12 +279,20 @@ class Project(test_loop_azure.AzureProject):
     def setUp(self):
         super().setUp()
         for patch in (mock.patch.dict(jira._kept, clear=True),
-                      mock.patch.dict(os.environ, {"JIRA_EMAIL": "loop@shop.example", "JIRA_API_TOKEN": SENTINEL}),
+                      mock.patch.dict(os.environ, {"JIRA_EMAIL": "loop@shop.example"}),
+                      mock.patch.object(jira, "private_stdin", side_effect=lambda: self.pipe()),
                       mock.patch.object(loop, "factory_guard", side_effect=loop.factory_guard)):
             patch.start()
             self.addCleanup(patch.stop)
         self.app = self.clone("hub", "https://github.com/acme/hub.git")
         self.entries(hub={})
+
+    token = SENTINEL
+
+    def pipe(self):
+        """Stands in for what's piped to the loop, so no test touches this process's own stdin."""
+        self.piped = piped(self.token.encode() + b"\n")
+        return self.piped
 
     def entries(self, top=None, **projects):
         self.harness_config(dict(top or {}, projects={name: dict({"tracker": "jira", "jira": SETTINGS}, **more)
@@ -311,13 +319,37 @@ class Project(test_loop_azure.AzureProject):
         self.assertEqual(run.ref(12), "SHOP-12")
 
     def test_each_thing_missing_is_one_line_for_every_command(self):
-        jira._kept.clear()
-        for name in ("JIRA_EMAIL", "JIRA_API_TOKEN"):
-            os.environ.pop(name)
-        for command in (("run", "--once"), ("run-one", "--issue", "3"), ("review", "--once"), ("review", "--pr", "4")):
-            with self.subTest(command=command):
-                (line,) = self.refused(*command)
-                self.assertIn("JIRA_EMAIL and JIRA_API_TOKEN aren't set", line)
+        for given, says in (({"JIRA_EMAIL": "loop@shop.example"}, "no Jira API token was piped in"),
+                            ({"JIRA_EMAIL": "loop@shop.example", "JIRA_API_TOKEN": SENTINEL}, "is set in the environment"),
+                            ({}, "JIRA_EMAIL isn't set")):
+            self.token = "" if len(given) == 1 else SENTINEL
+            for command in (("run", "--once"), ("run-one", "--issue", "3"), ("review", "--once"), ("review", "--pr", "4")):
+                jira._kept.clear()
+                os.environ.pop("JIRA_EMAIL", None)
+                os.environ.update(given)
+                with self.subTest(command=command, says=says):
+                    (line,) = self.refused(*command)
+                    self.assertIn(says, line)
+
+    def test_a_project_on_github_runs_whatever_jira_sign_in_is_there_and_reads_none(self):
+        self.harness_config({"projects": {"hub": {}}})
+        os.environ["JIRA_API_TOKEN"] = SENTINEL
+        with mock.patch.object(jira, "read_token") as read:
+            _, err, built = self.main("run", "--once", "--project", str(self.app))
+        self.assertEqual(err, "")
+        built.assert_called_once()
+        read.assert_not_called()
+        self.assertRaises(OSError, os.fstat, self.piped)
+        self.assertNotIn("JIRA_API_TOKEN", os.environ)
+
+    def test_stop_and_grade_ask_for_no_token(self):
+        for command in (["stop"], ["grade", "4", "--verdict", "ready"]):
+            with self.subTest(command=command), mock.patch.object(jira, "read_token") as read, \
+                    mock.patch.object(jira, "private_stdin") as private, contextlib.redirect_stdout(io.StringIO()):
+                os.environ["JIRA_EMAIL"] = "loop@shop.example"
+                self.main(*command, "--project", str(self.app))
+                read.assert_not_called()
+                private.assert_not_called()
 
     def test_settings_it_cant_use_are_refused(self):
         for more, says in (({"jira": {}}, "cloud_id"), ({"jira": {"cloud_id": CLOUD, "project": "shop"}}, "cloud_id"),
@@ -380,6 +412,10 @@ class Project(test_loop_azure.AzureProject):
 class Setup(Project):
     """T005: check_setup.py's jira loop line."""
 
+    def setUp(self):
+        super().setUp()
+        jira._kept.update({jira.EMAIL: "loop@shop.example", jira.TOKEN: SENTINEL})  # as main() leaves it
+
     def check(self, **held):
         client = mock.Mock()
         client.call.side_effect = lambda name, **kw: {"accountId": "x"} if name == "myself" else {"permissions": {
@@ -409,10 +445,18 @@ class Setup(Project):
         self.assertIn("can also administer the site and delete issues", self.check(ADMINISTER=True, DELETE_ISSUES=True)[1])
 
     def test_the_sign_in_is_taken_before_any_check_starts_a_program(self):
-        with mock.patch.object(check_setup, "run", side_effect=lambda root: [("PASS", str(
-                "JIRA_API_TOKEN" in os.environ), None)]), contextlib.redirect_stdout(io.StringIO()) as out:
-            check_setup.main([])
-        self.assertEqual(out.getvalue(), "PASS False\n")
+        for on_jira, token in ((True, SENTINEL), (False, None)):  # with nothing on Jira there's no use for one
+            jira._kept.clear()
+            os.environ["JIRA_EMAIL"] = "loop@shop.example"
+            if not on_jira:
+                self.harness_config({})
+            with self.subTest(on_jira=on_jira), mock.patch.object(check_setup, "ROOT", self.harness), \
+                    mock.patch.object(check_setup, "run", side_effect=lambda root: [("PASS", str(
+                        ("JIRA_EMAIL" in os.environ, jira.credentials()[1] == token)), None)]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                check_setup.main([])
+                self.assertEqual(out.getvalue(), "PASS (False, True)\n")
+                self.assertRaises(OSError, os.fstat, self.piped)
 
     def test_a_sign_in_that_fails_is_said_without_the_token(self):
         with mock.patch.object(jira.Client, "_send", return_value=(401, {}, b"")):
@@ -437,7 +481,7 @@ class EndToEnd(test_loop.TestProject):
     def setUp(self):
         super().setUp()
         OnJira.setUp(self)
-        patch = mock.patch.dict(os.environ, {"JIRA_EMAIL": "loop@shop.example", "JIRA_API_TOKEN": SENTINEL})
+        patch = mock.patch.dict(jira._kept, {jira.EMAIL: "loop@shop.example", jira.TOKEN: SENTINEL})
         patch.start()
         self.addCleanup(patch.stop)
         (self.state / "issues.json").write_text("[]", encoding="utf-8")

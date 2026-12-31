@@ -191,7 +191,7 @@ None identified for this spec. The agents' prompts don't change; only where the 
 - [x] Q4. Labels only mark ready and blocked; the loop never changes an issue's status. (Pat, 2026-12-12)
 - [x] Q5. Both: Jira's "is blocked by" links and `Depends on` lines, as on Azure Boards. (Pat, 2026-12-29)
 - [x] Q6. Both: its status is in the Done category, and a pull request carrying its key merged into `base`. (Pat, 2026-12-29)
-- [x] Q7. Jira Cloud. An Atlassian API token, best a service account's, given to the loop in its environment. (Pat, 2026-12-29)
+- [x] Q7. Jira Cloud. An Atlassian API token, best a service account's, given to the loop in its environment. (Pat, 2026-12-29) Changed 2026-12-30: the token is piped in or typed, and one in the environment is refused, since another program running as the same user can read it there. The account's email stays in the environment. (Pat)
 - [x] Q8. Into Markdown. What can't be shown leaves a line in brackets saying so. (Pat, 2026-12-29)
 - [x] Q9. Each factory records it: a row in its own `company/DATA.md`, Cleared `yes`, which the loop requires (PRIV-002). (Pat, 2026-12-29)
 - [x] Q10. A `tracker` key in the factory's `loop.json` project entry, never a project's own. (Pat, 2026-12-12)

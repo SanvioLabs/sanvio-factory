@@ -42,6 +42,16 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-30: The loop takes its Jira token through a pipe
+
+The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/SPEC.md`](docs/specs/014-jira-tracker/SPEC.md), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py).
+
+**Do:** if a project's issues are in Jira, start its loop with the command in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*. The old one is refused. The factory's container gives its loops no input, so a Jira project can't run there. Otherwise nothing.
+
 ## 2026-12-29: Every guard refuses a metric try's writes to protected paths
 
 In metric mode, the loop now names each path a try may not change on its agent's guard command, after a `--protect`. The Claude, Kiro, OpenCode, Copilot and Goose guards refuse a file tool's write to one, or to anything under it, before it happens. Links are resolved and letter case is ignored, so `Bench/` counts as `bench/`. Reading a protected path is still allowed. A shell command's write isn't refused by this rule: the loop undoes a try whose diff touches a protected path, as before. An issue without a metric is built as before.
@@ -660,6 +670,7 @@ its patch. With these fixes, cases 01, 07, 10, 11 and 12 passed 2 runs out
 of 2, and case 14 passed 3 out of 3.
 
 **Do:** nothing.
+
 ## 2026-12-21: The loop opens pull requests on Azure Repos with an emoji in a long description
 
 On a project on Azure Repos, [`scripts/loop.py`](scripts/loop.py) now cuts a pull request's description to 4,000 UTF-16 code units, which is how Azure Repos counts it, rather than 4,000 characters. A description over the limit that kept a character past U+FFFF, such as the 🟢 the loop writes, was refused with HTTP 400, and the issue blocked with `could not open the pull request`. A tag change that finds the work item's revision moved since it read it (HTTP 412) now reads it again and works the tags out afresh, up to three times. Azure Repos links a pushed commit that mentions the work item a moment after the push, which moved the revision under the block's first change and left the item with both `loop-ready` and `loop:blocked`. A change made in between is still never overwritten. Found by the factory container's first Azure DevOps run.
@@ -937,6 +948,7 @@ Files: [`examples/ci/evals-planted/`](examples/ci/evals-planted/), [`skills/revi
 **Do:** run `python3 scripts/eval_agents.py examples/ci/evals-planted --save`
 once. It spends model tokens. Any failing case names a rule the skill still
 misses.
+
 ## 2026-12-16: A reviewer that fails to run on green tests no longer costs a rebuild
 
 A reviewer that exited non-zero counted as FIX, so a round whose tests had passed went back to the build. Now, when the tests pass and the reviewer fails, [`scripts/loop.py`](scripts/loop.py) runs it once more with the same prompt and the same reviewer, a stepped-up one included, if the branch is still on the commit it read and nothing was left in the worktree. A retry that exits 0 is the round's review. A second failure, a first one that timed out, was refused, couldn't start or wasn't found, or a branch that changed under it, blocks the issue with the round and the exit code, never the reviewer's output, and writes no `review.md` and no verdict. A stop file before the retry stops the run, and a run over its budget blocks. When the tests failed, a failed review still counts as FIX.
