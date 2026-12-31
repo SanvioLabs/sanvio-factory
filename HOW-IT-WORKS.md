@@ -532,6 +532,8 @@ caller project still has to set one. Tests stay on by default.
 | `on_fail` | `{}` | The roles an issue moves up to after a failed round: an object with one or more of `agent`, `tester_agent`, `reader_agent`, `review_agent` and `step_back_agent`, each named as in `model_rules`. A rule in `model_rules` can carry its own `on_fail`, which must name one role at least, and this top-level one applies only to an issue no rule matched: a matched rule without one never moves up. After a round whose tests failed or whose review said FIX, the next round and every one after it run on those roles, once per run, and a role it leaves out keeps the model it had. An app that didn't answer or an evaluator's FIX doesn't count, and a failed last round moves nothing, as no round is left. `loop.log` gets a `STEPUP` line, such as `round 2 on on_fail after round 1 tests failed: agent=claude-opus-5-5`, and the issue's `.loop/history.jsonl` line gains `stepped_up_at`, the round that first ran on them, or `null`, beside `models`, the models the run ended on. One that can't be used stops `run` before it takes an issue, with one `ERROR` line naming the rule or `on_fail`. Empty means no issue moves up. Set like `model_rules`, never in a project's own `loop.json` |
 | `test_paths` | `["tests/**"]` | Globs for the files the tester may write. `*` stays within a folder and `**` crosses folders. For a project, set it in the factory's `projects` entry |
 | `base`, `max_rounds` | `main`, `5` | Where branches start, and rounds before giving up |
+| `metrics` | `{}` | The numbers an issue can ask the loop to improve, by name (see *Metric mode* below). Each is an object with a `command` that prints the number, a `direction` (`lower` or `higher` is better) and a `pattern`, a regular expression whose first group captures the number (the last match counts). Optional: `timeout_seconds` (300), `min_change` (0) and `protect`, a list of files and folders (not globs) no try may change. A project's own `loop.json` sets it; a caller project's comes from the factory's. A malformed one stops `run` before it takes an issue |
+| `max_tries` | `30` | The most tries a metric run makes, a whole number above 0. Only the factory's `loop.json` sets it, at the top level or in the project's `projects` entry. A project's own `loop.json` never sets it |
 | `builder_runs_tests` | `false` | Only `true` turns it on, and only for a `claude` build agent. The build agent may then run `test_command`, and nothing else new, inside its round, and is asked to fix what fails before it finishes. The loop still runs the tests after it and the reviewer still reads them. Measured on a local model, it took fewer rounds and about a quarter less time for the same scores |
 | `max_workers` | `1` | How many issues it works at once. Each runs its own agent sessions, so usage grows with it |
 | `max_issue_tokens` | `0` | Tokens one run of an issue may use before it's blocked. `0` means no budget. *A token budget* above has the detail |
@@ -1193,8 +1195,9 @@ ticket and diff. It runs last, so a round that failed anything else never pays f
 It costs one more agent on each issue, and one more on each round it sends
 back. `review_agent` runs it when that's set, or `reader_agent`, with read tools
 and no shell. **So it runs no dependency audit:** it reads what a lockfile
-change says, and can't look a package up. Metric mode doesn't run it, since it
-opens no pull request. Only the factory's own `loop.json` can turn it off, at
+change says, and can't look a package up. Metric mode doesn't run it, though it
+opens a pull request, so get a security review of a metric run's pull request
+before you merge it. Only the factory's own `loop.json` can turn it off, at
 the top level or in a project's entry, never the project's.
 
 **Whether the app does what the issue asks.** With `app_browser_command` set,
@@ -1436,6 +1439,51 @@ issue a reader that isn't claude skips that issue's lookup.
 the project's to choose, and a round below it fails like any other test
 failure. A coverage pass shows which lines ran, not that a test would catch
 a change to them; [`skills/review-tests/`](skills/review-tests/) checks that.
+
+**Metric mode.** The loop can also improve one number, such as a bundle's size,
+by trying one small change after another. It's off until you declare a metric
+under `metrics` in `loop.json`:
+
+    {"metrics": {"bundle": {"command": "python3 bench/size.py", "direction": "lower", "pattern": "size: (\\d+)", "protect": ["bench/", "tests/"]}}}
+
+An issue asks for it with a `## Metric` section that names the metric
+([`steering/tickets.md`](steering/tickets.md) has how to write one). The command
+always comes from `loop.json`, never from the issue. An issue without a
+`## Metric` section is built as usual. Metric mode needs a `test_command` and a
+build agent the guard can hold (`claude`, `kiro`, `opencode`, `copilot` or
+`goose`, so not codex). The loop blocks an issue that names a metric you haven't
+declared, or that it can't work for either of those reasons.
+
+The loop measures the base three times and takes the median. Each try is then
+one change, kept as a commit on `loop/issue-N` only if the tests pass and the
+number beats the best so far by more than `min_change`. Every other try is undone.
+Before each measurement the loop puts the files git ignores back as they were,
+so `command` has to build any ignored output it reads.
+
+No try may change these:
+
+- what the metric lists in `protect`
+- the script `command` runs, when that script is the command's first word or a
+  file given to an interpreter, as in `python3 bench/size.py`. Behind `make`,
+  `npm run` or `python3 -m` the loop can't tell which files do the measuring, so
+  list them in `protect`
+- the paths the issue's Scope names under **Out:**
+- `company/` in the factory's own repo, and a lockfile unless
+  `allow_lockfile_changes` is true
+
+The build agent's guard refuses a file tool that writes to one of the first
+three. A change its shell makes there shows in the diff, and the try is undone.
+
+A run stops at `max_tries`, a budget, `--for` or a `STOP` file. At any of these
+but `STOP`, the kept tries get one review together and one pull request, which
+opens whatever the review says. On GitHub it's labelled `loop-metric`, so create
+that label in each repo first:
+`gh label create loop-metric --description "Opened by a metric run; a person merges it"`.
+A person merges it: `auto_merge` never merges a metric run's pull request. If no
+try was kept, the loop opens no pull request, comments the record on the issue
+and takes `loop-ready` off (`no-gain`). After a `STOP` or a fault, kept tries
+stay on the machine that ran it, not pushed. `.loop/issue-N/results.tsv` has a
+row for the base and each try.
 
 **On a project under [`projects/`](projects/).** Run it from the harness root with
 `--project`, on `run`, `review` and `stop`:
