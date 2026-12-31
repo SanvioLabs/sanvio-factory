@@ -921,6 +921,10 @@ export const SAMPLE: Doc = {
         "issues": 0,
         "median_minutes": null
       },
+      "security": {
+        "issues": 0,
+        "median_minutes": null
+      },
       "tests": {
         "issues": 0,
         "median_minutes": null

@@ -58,6 +58,38 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`skills/loop-control/SKILL.md`](sk
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.13.2. If you use metrics, create the label in each repo the loop works them in: `gh label create loop-metric --description "Opened by a metric run; a person merges it"`. Without it the pull request is still held, and `loop.log` has an `ERROR` line saying the label wasn't added.
 
+## 2026-12-29: The loop runs the security reviewer before each pull request
+
+Once an issue's tests, review and any evaluator pass, the loop runs [`agents/security-reviewer.md`](agents/security-reviewer.md) on its diff, with the ticket, which often says who will call the code. A Critical or High finding goes back to the build for another round. Anything smaller is listed in the pull request, one short line each, and the full report stays in `.loop/issue-N/security.md`. A review that doesn't finish runs once more, then blocks the issue, so no pull request opens without one.
+
+It's on by default and costs one more agent on each issue. It has no shell, so it runs no dependency audit. Metric mode doesn't run it. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) (*Whether the change is safe to merge*) has the detail.
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), [`examples/mods/factory-dashboard/hooks/sample.ts`](examples/mods/factory-dashboard/hooks/sample.ts), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py).
+
+**Do:** restart a running loop to pick it up. To keep a loop as it was, set `"security_review": false` in the factory's `loop.json`, at the top level or in a project's entry.
+
+## 2026-12-29: A large spec becomes one ticket per phase
+
+Ask to "create tickets for this spec" and [`steering/tickets.md`](steering/tickets.md) now says how to split it: one ticket when the spec fits one pull request, otherwise one per phase, linked by what each one needs, under a parent. They go to the tracker the project's `loop.json` entry names, GitHub or Jira, and only after a person has seen the drafts. `create-ticket` and `review-ticket` said a spec gets one parent issue however big it is, and now say the same as the steering file.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`steering/tickets.md`](steering/tickets.md), [`skills/create-ticket/SKILL.md`](skills/create-ticket/SKILL.md), [`skills/create-ticket/SPEC.md`](skills/create-ticket/SPEC.md), [`skills/review-ticket/SKILL.md`](skills/review-ticket/SKILL.md), [`skills/review-ticket/SPEC.md`](skills/review-ticket/SPEC.md), [`skills/review-ticket/STANDARD.md`](skills/review-ticket/STANDARD.md).
+
+**Do:** nothing.
+
+## 2026-12-29: The loop can take a project's issues from Jira
+
+A project whose issues are in Jira Cloud, and whose code is on GitHub or Azure Repos, can run on the loop. Its entry in the factory's `loop.json` sets `"tracker": "jira"` with the site's cloud ID and the project's key. The loop takes the issues that carry the ready label, builds each one, and opens a pull request whose title starts with the issue's key. It changes its own two labels and comments, and never an issue's status. An issue waits until each one it's blocked by is done and its pull request is merged.
+
+It needs an Atlassian API token in the loop's environment, and a [`company/DATA.md`](company/DATA.md) row that clears the Jira project. Anyone who can edit an issue in that Jira project can have code run where the loop runs, so read [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*, first. It has built one small issue on a live Jira site, with the code on GitHub. Azure Repos has only been tested against a fake, so try one small issue first.
+
+Nothing changes for a project on GitHub or Azure Boards.
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`.claude/hooks/guard.py`](.claude/hooks/guard.py), [`skills/loop-control/SKILL.md`](skills/loop-control/SKILL.md), [`steering/data-and-tools.md`](steering/data-and-tools.md), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/`](docs/specs/014-jira-tracker/), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py), [`tests/fake_jira.py`](tests/fake_jira.py).
+
+**Do:** nothing, unless a project's issues are in Jira. Then follow that section and run `python3 scripts/check_setup.py`.
+
 ## 2026-12-29: The loop can work an issue that improves a metric
 
 An issue with a `## Metric` section naming a metric from `loop.json` now goes to metric mode. The loop measures the base three times and takes the median. Then it makes one small change at a time, up to `max_tries`, and keeps a change only when the tests pass and the number improves by more than `min_change`. Each kept try is a commit on `loop/issue-N`, and every other one is undone. So is a try that changes a path in the metric's `protect`, the measurement's own script, a path the ticket's Scope names under **Out:**, `company/` in the factory's own repo, or a lockfile unless `allow_lockfile_changes` is true. `.loop/issue-N/results.tsv` has a row for the base and each try, and `loop.log` a `TRY` line.

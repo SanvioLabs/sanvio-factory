@@ -90,7 +90,7 @@ resulting title, the boundary, and the dependency order.
 What it doesn't do: split tightly coupled work to make pieces smaller, or split
 one feature horizontally into frontend, backend and database tickets that
 can't be verified alone. Work big enough to need decomposition usually needs a
-spec and one parent issue instead.
+spec first, then one ticket or one per phase.
 
 ## The fixtures
 

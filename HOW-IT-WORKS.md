@@ -108,7 +108,7 @@ the next. Nothing runs until you start it, and `run` never merges.
 | Discover | The next open issue labelled `loop-ready` that isn't assigned to someone else, skipping one still waiting on an open dependency until it closes. A dependency counts as met when a merged change closes it; one closed by hand blocks the issue, with a comment saying why. On a `base` that isn't the default branch, a merged pull request into `base` whose body closes the dependency counts. Only the 200 most recently opened pull requests merged into `base` are read, so an older dependency is refused until someone takes the `Depends on` line out | `ticket.md` |
 | Shape | First a reader checks the ticket against itself and the repository, and a ticket with two statements that can't both hold stops for a person, with no plan written. A fresh agent then writes the smallest plan that would count, plus the check that proves it. A reader then checks the plan against itself, and a plan that still contradicts itself after one replan stops for a person. With `step_back` on, a second reader then steps back from the plan before the first build, and once more after two FIX reviews in a row | `ticket-check.md`, `plan.md`, `plan-check.md`, and `step-back.md` with `step_back` on |
 | Build | A fresh agent makes the change in a git worktree, outside your clone (`~/.sanvio-loop/`). Once the pull request is merged or closed, the loop removes the worktree and its branch while it's idle, unless the worktree has changes or the branch has commits the pull request doesn't. A pull request someone rebased or amended is still tidied, as long as the branch is still the commit the loop pushed. While it's idle the loop also merges the base into an open pull request whose only conflict is in [`CHANGELOG.md`](CHANGELOG.md). An `UPDATE` line says how that went: `merged <base>, kept both CHANGELOG.md entries` means it pushed the merge, and `kept: <why>` means it pushed nothing, with the reason, such as a conflict in another file or failing tests. It tries each commit of the base once per issue, and the tests' output goes to `.loop/issue-<N>/update-output.txt` | the commit |
-| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. Every round it also writes a `CONFLICT:` line quoting any two statements in the plan that disagree. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts | `test-output.txt`, `diff.patch`, `review.md` |
+| Validate | The script runs your test command. A second fresh agent reads the diff and the output and says PASS or FIX. Every round it also writes a `CONFLICT:` line quoting any two statements in the plan that disagree. From round 2 it also gets its own review of the round before, and writes a `REVERSES:` line naming any finding of that review it now contradicts. Once everything passes, a third fresh agent reads the diff for security | `test-output.txt`, `diff.patch`, `review.md`, `security.md` |
 | Scale | On PASS, and if the issue is still open, it opens a pull request that says `Closes #N`, the files changed, the tests (the passed, failed and skipped counts read from each unittest, `node --test` and pytest summary in the output, then the last test lines), the review in full and the plan (collapsed), and comments the link on the issue. A blocked issue gets a comment saying why. It writes what went wrong into `.loop/lessons.md`, in the shape [`skills/learn/`](skills/learn/) reads, then takes the next issue | the pull request |
 
 Build and Validate repeat up to five rounds. After that the issue is labelled
@@ -122,7 +122,8 @@ the issue: the tests and the review would only repeat. A pass needs the tests to
 grades its own work.
 
 **A fresh start's first build gets no earlier run's notes.** Each round's build
-gets the last review, test output and evaluator's report from `.loop/issue-N/`.
+gets the last review, test output, security review and evaluator's report from
+`.loop/issue-N/`.
 When the issue has no open pull request and its branch has nothing ahead of the
 base, any already there are about work the branch doesn't have. The loop leaves
 them out of the first build, and out of the build after a bug's diagnosis was
@@ -400,7 +401,8 @@ the round starts from the pull request's branch, so it blocks rather than drop
 that commit: push it to the pull request's branch, or reset the branch to drop
 it, then relabel. A stopped tester's commit also blocks a relabel, because a
 new tester can't add to unfinished tests: finish them in that commit and
-reword its message to `Loop: issue #N, round 0 (tests).`, or drop it. A
+reword its message to `Loop: issue #N, round 0 (tests).` (a Jira issue's key in
+place of `#N`), or drop it. A
 stopped planner, plan check, step-back, reviewer or evaluator blocks the issue
 with the same `used N tokens this run` reason, and its edits are thrown away,
 as a reader's always are. Nothing it said is used as a plan, a verdict or a
@@ -508,6 +510,7 @@ caller project still has to set one. Tests stay on by default.
 | `agent` | `claude -p --permission-mode acceptEdits` | The command that builds, or a name: `claude`, `codex` or `kiro`, with `:<model>` if you like, such as `kiro:amazon-ergo`, or `opencode:<provider>/<model>`, or `copilot:<model>`, or `goose:ollama/<model>`. `ollama` can't build: it has no tools to edit files with. The prompt arrives on stdin, so any other command line works the same way. *A Kiro build*, *An OpenCode build*, *A Copilot build* and *A Goose build* below have what each gets |
 | `reader_agent` | `claude -p` | The command that plans and reviews, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`, which build only. It's told not to edit, and anything it edits is thrown away. Held to read tools in the checkout when it's `claude`; for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
 | `review_agent` | empty | The command that reviews, when it's set, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` reviews. Held to read tools the same way, and for `review`, and in a caller project, it has to be `claude` or `ollama:<model>` |
+| `security_review` | `true` | Whether [`agents/security-reviewer.md`](agents/security-reviewer.md) reads each issue's diff after everything else passes, before its pull request opens. `false` turns it off, and `run` refuses anything but `true` or `false`. A project's own `loop.json` can't set it |
 | `step_back` | `false` | Only `true` turns it on. After Shape and before the first build, a second reader steps back from the plan, answers five questions in `step-back.md` and says PROCEED or REPLAN; a REPLAN plans once more. Once a run, it also steps back after two FIX reviews in a row and says CONTINUE or REPLAN. *The loop* above has how. `run` refuses any value but `true` or `false` with one `ERROR` line. Off, the loop runs as before and each `.loop/history.jsonl` line's `step_back` is `[]`. Only the factory's `loop.json` or its `projects` entry sets it, never a project's own |
 | `step_back_agent` | empty | The command that steps back, or a name: `claude`, `codex` or `ollama:<model>`, never `kiro`, `opencode`, `copilot` or `goose`. Empty means `reader_agent` does. A rule in `model_rules`, or an `on_fail`, can set it for the issues it matches. Held to read tools the same way, and in a caller project it has to be `claude` or `ollama:<model>`. `run` refuses one that can't run, such as `ollama` with no model, with one `ERROR` line. Set like `step_back` |
 | `test_command` | `python3 -m unittest discover -s tests` | Run by the script, in the worktree. The loop counts a run as passed only when the command exits 0, so if a project's suite already fails before any change, keep those tests out of the command, or out of a script it runs, and name each one with its reason. For a first run, narrow it: see *First run: narrow `test_command`* above this table. Empty (`""`) runs no tests, and every round passes on the review alone, marked untested: see *Or skip the tests* there. A run the loop stops at `test_timeout` (1800 seconds unless set) blocks the issue once: after the tester's run, its tests aren't committed and no build starts, and in VALIDATE the round isn't reviewed or built again. The block names the step, the limit and the file in `.loop/issue-N/` that keeps what the run printed before it was stopped. A command that exits 124 itself counts as failed tests, as before |
@@ -891,7 +894,7 @@ To give a ticket a new dependency, add it yourself first:
   repo's merged pull requests aren't searched for it. Either one waits while
   it's open. A repo the loop's token can't read blocks the ticket, with a
   comment naming the repo. Written `repo #N`, with a space, it's still this
-  repo's `#N`. On Azure Boards, `owner/repo#N` isn't read.
+  repo's `#N`. On Azure Boards and Jira, `owner/repo#N` isn't read.
 - On GitHub, each look through the queue reads an issue that several tickets
   depend on once, and uses that answer for all of them. A read that failed, or
   found no such issue, is tried again for the next ticket. Nothing is kept after
@@ -933,7 +936,7 @@ issue when it is put back on the loop. The comment on the issue names the
 paths and says to put the dependency and its lockfile on `base` yourself and
 drop the agent's commit (reset the branch to `origin/<base>`), or to set that
 key. If git can't list those commits, the issue is blocked too, with no tests.
-The commits are recognised by the `Loop: issue #N, round` line in their
+The commits are recognised by the `Loop: issue #N, round` line (`issue SHOP-N` on Jira) in their
 message, so a commit the agent makes itself, without that line, isn't counted.
 A lockfile you commit on the branch yourself isn't counted either. Any value
 but `true` or `false` is an `ERROR` when `run` starts, and no issue is taken.
@@ -1171,6 +1174,26 @@ to start, with one `ERROR` line and before it takes any issue, when:
 - a caller project sets `app_command`.
 
 `review` never starts the app.
+
+**Whether the change is safe to merge.** `security_review` is on unless
+`loop.json` sets it to `false`. Once a round's tests, review and any evaluator
+pass, a fresh agent follows [`agents/security-reviewer.md`](agents/security-reviewer.md) on the issue's
+ticket and diff. It runs last, so a round that failed anything else never pays for it.
+
+- **A Critical or High finding** sends the round back to the build with the
+  report. It counts towards `max_rounds`, `max_issue_tokens` and
+  `max_issue_cost_usd` like any other round.
+- **Anything smaller** is listed in the pull request, one short line each. The
+  full report can hold attack steps, so it stays in `.loop/issue-N/security.md`.
+- **A review that fails or gives no verdict** runs once more, then blocks the
+  issue. No pull request opens without it.
+
+It costs one more agent on each issue, and one more on each round it sends
+back. `review_agent` runs it when that's set, or `reader_agent`, with read tools
+and no shell. **So it runs no dependency audit:** it reads what a lockfile
+change says, and can't look a package up. Metric mode doesn't run it, since it
+opens no pull request. Only the factory's own `loop.json` can turn it off, at
+the top level or in a project's entry, never the project's.
 
 **Whether the app does what the issue asks.** With `app_browser_command` set,
 an evaluator checks each line of the issue's `## Acceptance Criteria` in the
@@ -1467,9 +1490,89 @@ tracker and its pull requests through a code host, two separate parts
 github.com, Azure Boards and Azure Repos, over one sign-in, for one on Azure
 Repos. When `run`, `run-one`, `review` or `review --pr` starts on a project that
 isn't GitHub's on both sides, one `HOSTS` line names them, as
-`tracker azure-devops, code host azure-devops`. There's nothing to set. The split
-is what lets a tracker with no code host of its own, such as Jira, be added
-later ([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)).
+`tracker azure-devops, code host azure-devops`. There's nothing to set, unless
+the project's issues are in Jira.
+
+**On a project whose issues are in Jira.** Jira Cloud holds the issues and the
+code stays where `origin` is, on GitHub or Azure Repos
+([SPEC-014](docs/specs/014-jira-tracker/SPEC.md)). It has built one small issue on a live Jira
+site, with the code on GitHub, so try it on one of yours first. Set it in the project's entry in the factory's
+`loop.json`, never at the top level or in the project's own:
+
+    {"projects": {"app": {"tracker": "jira", "jira": {
+        "cloud_id": "11111111-2222-3333-4444-555555555555", "project": "SHOP"}}}}
+
+| Key | Default | What it does |
+|---|---|---|
+| `tracker` | `""` | `"jira"` takes the project's issues from Jira. Empty takes them from its code host |
+| `jira` | `{}` | `cloud_id` is your site's ID, which `https://<your site>.atlassian.net/_edge/tenant_info` shows. `project` is the letters before the number in an issue's key, in capitals |
+
+**Who can edit an issue in that Jira project can run code on the machine the
+loop runs on.** The loop builds what a labelled issue asks for and runs its
+tests before a person looks. With `auto_merge` on, it can reach `base` before one
+does. On GitHub only people with triage rights can add a
+label. Jira has no such right: anyone who can edit an issue can label it or
+change its text. Use a project only people you trust can edit, and run the loop
+as a user of its own. The factory's container isn't set up for Jira yet.
+
+- **Ready and blocked** are the two labels, added and removed as on GitHub.
+  Jira's labels can't have a space. The loop never changes an issue's status.
+  Set `ready_label` and `blocked_label` in the project's entry in the factory's
+  `loop.json`, not in the project's own, so someone who can only push to the
+  repo can't choose which issues are built.
+- **SHOP-123 is issue 123** in its branch, `loop/issue-123`, and its folder.
+  The log, the commits, the comments and the pull request name it by its whole
+  key, `claim_command` is given it, and the pull request's title starts with it,
+  so Jira's GitHub app can link it. The mods show the number alone. If the repo had a loop on
+  GitHub issues before, clear its old `loop/issue-N` branches first.
+- **The body** is the Description, as Markdown. What Markdown can't show, such
+  as an attachment, leaves a line in brackets. Comments aren't read. Text the
+  colour of what's behind it, a link that isn't an address, or characters that
+  show as nothing block the issue. That catches the plain ways to hide text, not
+  every one.
+- **Dependencies** are "is blocked by" links and `Depends on SHOP-12` lines. One
+  is met when that issue's status is in Jira's Done category and a pull request
+  with its key in the title was merged into `base`. One in another Jira project
+  blocks the issue, with a comment saying to take it off once it's done.
+- **An epic** is never built. Label the issues in it. Nor is an issue in a Jira
+  service project, where the loop's comments would reach the customer.
+- **Several repos on one Jira project** each need a `ready_label` of their own,
+  such as `loop-ready-app`, in their entries. The label is what says
+  which repo an issue is for. `run` refuses two that share one. Put only one of
+  them on an issue: with two, both repos build it.
+
+It signs in with an Atlassian API token, best a service account's that can only
+browse the project, edit issues and add comments. Create the token with the
+scopes `read:jira-work`, `write:jira-work` and `read:jira-user`, keep it in a
+keychain, and give it to one command, so nothing else in that terminal gets it:
+
+    JIRA_EMAIL="loop@example.com" JIRA_API_TOKEN="$(security find-generic-password -s jira-loop -w)" \
+      python3 scripts/loop.py run --project projects/app
+
+On a Mac, run these two lines one at a time to save it. Copy the token after
+the first line is waiting, then paste it and press Return; nothing shows. Don't
+type it at the prompt `security` gives by itself: that keeps 128 characters,
+says nothing, and Jira then refuses the token with `HTTP 401`.
+
+    read -rs JIRA_TOKEN
+    printf 'add-generic-password -U -s jira-loop -a %s -w %s\n' "$USER" "$JIRA_TOKEN" | security -i; unset JIRA_TOKEN
+
+It has to be a token made with *Create API token with scopes*. The address the
+loop calls refuses the other kind.
+
+The loop takes both out of its environment before it starts anything, so your
+agents, tests and hooks aren't given them. That isn't a wall: an agent runs as
+the same user, so it could run that keychain command itself, or read what the
+loop was started with through `ps` or `/proc`. The token goes only to
+`api.atlassian.com`, in a header, and every request is one of a fixed list,
+which has nothing that moves, creates or deletes an issue.
+
+`run`, `run-one` and `review` refuse to start, one `ERROR` line each, without
+the sign-in, usable settings, or a [`company/DATA.md`](company/DATA.md) row for
+`Jira: <cloud_id>/<PROJECT>` with Cleared `yes`: the customer approves sending
+its issues to a model, in writing, first. They refuse caller mode too.
+`python3 scripts/check_setup.py`, given the same two variables, checks all of it
+and what the account may do.
 
 **On a project on Azure Repos.** A project whose `origin` is on Azure Repos
 (`dev.azure.com`, or the older `visualstudio.com`) runs the same way, with
@@ -2266,7 +2369,7 @@ python3 scripts/dashboard_data.py --json --local-timings --history-project NAME 
 ```
 
 Each prints, for SHAPE, BUILD, VALIDATE and SCALE and for VALIDATE's parts
-(tests, app, evaluate and review), the runs, total, median and 90th
+(tests, app, evaluate, review and security), the runs, total, median and 90th
 percentile in minutes. A part is never added into VALIDATE. Each also prints
 the rounds repeated, by what sent them round: tests failed, a review FIX, or
 unknown, for a replan or a line that doesn't say. A window with no runs prints
