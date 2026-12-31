@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-31: A metric run's pull request gets a security review
+
+With `security_review` on, as it is by default, the loop now runs the security reviewer on a metric run's kept tries, once, after the code review and on the same diff. The pull request has a **Security review** section with its verdict and findings, one short line each. The full report stays in `.loop/issue-N/security.md`. A Critical or High finding undoes nothing and still opens the pull request, which `auto_merge` never merges, so a person reads the findings first. A security review that doesn't finish runs once more, unless it timed out. If there's still no verdict, the pull request opens and says so.
+
+It costs one more agent on each metric run that kept a try, or two when the first doesn't finish. It runs even when a budget ended the run, and with no token cap, so it can take the run further over `max_issue_tokens` or `max_issue_cost_usd`. Only `agent_timeout` stops it. An ordinary issue's security review works as before.
+
+**Needs:** 2026-12-29: A metric run ends in one reviewed pull request that never auto-merges; 2026-12-29: The loop runs the security reviewer before each pull request; 2026-12-31: How to turn on metric mode and write a ticket for it
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-31: The guard and the rules in an OpenCode session
 
 Start [OpenCode](https://opencode.ai) in your factory and it now works by the same rules as Claude Code. Before, it skipped the steering files, and nothing stopped a shell command such as `cat .env`. [`opencode.json`](opencode.json) loads the steering files, and a plugin puts every tool call to `guard.py` first. It asks you before a connector's tool runs or OpenCode's own settings change. If the plugin can't load, OpenCode asks before every call. The loop's OpenCode builds don't change.

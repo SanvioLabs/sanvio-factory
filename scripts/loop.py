@@ -134,8 +134,8 @@ DEFAULTS = {
     "review_agent": "",
     # Whether agents/security-reviewer.md reads each issue's diff once the tests, the review and any evaluator pass, as
     # the last check before its pull request opens. The review's agent runs it, held to read tools. A Critical or
-    # High finding goes back to the build for another round. A machine key: a clone can't turn it off. Not in metric
-    # mode, which opens no pull request.
+    # High finding goes back to the build for another round. A machine key: a clone can't turn it off. In metric mode it
+    # reads the kept tries' whole diff once, and the pull request opens whatever it says.
     "security_review": True,
     # Rules that choose an issue's agents from its labels, once, when a worker picks it up (#825): a list of
     # objects, each with a name, labels, every one of which must be on the issue, and any of agent, tester_agent,
@@ -6355,7 +6355,9 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
     metric is a metric run's account of itself, as went() takes it (SPEC-019), or None for a built issue: with one,
     rounds counts its tries, METRIC_MARKER is a line near the top that nothing cuts, and the metric, its base, its
     best and the record of its tries stand where the Decisions and the plan would. Its verdict, when it has one, leads
-    the review. Over PR_BODY_CAP the record is cut first, never under RECORD_FLOOR, then the review.
+    the review. Its security is what Loop.security_review() returned, or None or missing while that's off: a FIX leads
+    the security review's section, and "no verdict" is all that section says. Over PR_BODY_CAP the record is cut first,
+    never under RECORD_FLOOR, then the review.
     """
     def missing(name):
         return "`{}` wasn't there.".format(name)
@@ -6409,12 +6411,25 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
     # reversal_quotes() makes its own quotes safe to post.
     reversed_text = "## Reversed in review\n\n{}\n\n".format(
         "\n\n".join(reversal_quotes(n, entries) for n, entries in reversed)) if reversed else ""
-    security_text = "" if security is None else "## Security review\n\n{}\n\n".format(
-        "Passed, with nothing found." if not security else
-        "Passed. Nothing Critical or High. What it listed, in short; the full report is `.loop/issue-{}/security.md` on "
-        "the machine that ran the loop.\n\n{}".format(number, "\n".join(
-            "- {}: `{}` {}".format(severity, safe_to_post(place).replace("`", "'"), safe_to_post(what))
-            for severity, place, what in security[:SECURITY_LISTED])))
+    listed = ("What it listed, in short; the full report is `.loop/issue-{}/security.md` on the machine that ran the "
+              "loop.\n\n{}").format(number, "\n".join(
+                  "- {}: `{}` {}".format(severity, safe_to_post(place).replace("`", "'"), safe_to_post(what))
+                  for severity, place, what in security[:SECURITY_LISTED])) if security else ""
+    # Only a metric run's pull request opens on a FIX, or with no verdict (#1198).
+    secured = metric.get("security") if metric else None
+    if secured == "no verdict":
+        security_text = ("No security verdict was reached: the security reviewer didn't finish, so nobody has judged "
+                         "whether this change is secure.")
+    elif secured == "FIX":
+        security_text = "**Verdict: FIX.** " + (listed or (
+            "It listed no finding; the full report is `.loop/issue-{}/security.md` on the machine that ran the "
+            "loop.").format(number))
+    elif security is None:
+        security_text = ""
+    else:
+        security_text = "Passed. Nothing Critical or High. " + listed if listed else "Passed, with nothing found."
+    if security_text:
+        security_text = "## Security review\n\n{}\n\n".format(security_text)
     if security is not None and security_cut:
         security_text += ("The change was too long to send whole: the review was given its last {:,} characters and the "
                           "names of the other files, to open itself.\n\n").format(REVIEW_DIFF_CAP)
@@ -6430,7 +6445,7 @@ def pr_body(number, rounds, numstat, test_command, plan, review, tests, usage=No
                     "## Review\n\n{}{}\n\n{}").format(
                 head, table_row(("Metric", "Better", "Base", "Best")),
                 table_row((marked(metric["name"]), metric["direction"], metric["base"], metric["best"])),
-                metric["why"], record_text, verdict, review_text, looked_up)
+                metric["why"], record_text, verdict, review_text, security_text + looked_up)
         evaluated = "## Evaluation\n\n{}\n\n".format(evaluation_text) if evaluation_text else ""
         decisions = "## Decisions\n\n{}\n\n".format(decisions_text) if decisions_text else ""
         stepped = "## Step back\n\n{}\n\n".format(step_back_text) if step_back_text else ""
@@ -11408,8 +11423,8 @@ class Loop:
         nothing more is read.
         What its events counted is recorded as its usage, with no cost, and the return is (OVER_BUDGET, what it had
         said). An agent other than claude, and a run with no number (a review of someone else's pull request, with
-        no run to charge), always runs to its end. So does a metric run's one review, whose tokens are recorded but
-        never stop it: metric_finish() sets picked.uncapped for it.
+        no run to charge), always runs to its end. So do a metric run's code review and security review, whose tokens
+        are recorded but never stop them: metric_finish() sets picked.uncapped for both.
 
         The model is the one claude's init event names, which the log shows ahead of the first tool
         call and the status row takes. Without one, it's the model cfg[which] names, or None.
@@ -14058,11 +14073,12 @@ class Loop:
 
     def metric_finish(self, issue, tree, branch, last, tests, found, folder):
         """End a metric run at a limit (SPEC-019, REQ-005 and REQ-013). With a kept try, the reviewer reads the kept
-        tries' whole diff once, and one pull request opens with its verdict and findings, whatever they are: a FIX, or
-        a reviewer that failed or timed out, undoes nothing. last is the last kept commit, and tests what the tests
-        printed on it. The review runs over a budget too, or a run that ended on one would never reach a person, and
-        with no token cap, so what the run already spent can't stop it: only a reviewer that fails or times out
-        leaves no verdict."""
+        tries' whole diff once, then the security reviewer does with security_review on (#1198), and one pull request
+        opens with their verdicts and findings, whatever they are: a FIX, or a reviewer that failed or timed out,
+        undoes nothing. last is the last kept commit, and tests what the tests printed on it. Both reviews run over a
+        budget too, or a run that ended on one would never reach a person, and with no token cap, so what the run
+        already spent can't stop them: only a reviewer that doesn't finish leaves no verdict. A branch that moved under
+        either one still blocks, since nothing unreviewed is pushed."""
         number, round_no = issue["number"], len(found["rows"]) - 1
         if not any(row["kept"] for row in found["rows"][1:]):
             return self.metric_no_gain(number, branch, found)
@@ -14074,24 +14090,34 @@ class Loop:
             return self.metric_block(number, branch, "git couldn't read the kept tries' diff for the review (git exit "
                                                      "{})".format(code), found)
         write_unfollowed(folder / "diff.patch", diff[:OUTPUT_CAP])
+        files = self.changed_files(base, tree)
         prompt = review_prompt(metric_plan(number, issue.get("body"), found), diff, tests or "(no output)", 0,
                                self.rules, self.cfg.get("generate_command", ""),
-                               context=self.context_text(number), files=self.changed_files(base, tree))
+                               context=self.context_text(number), files=files)
+        security = None  # with security_review off, the pull request has no section for it
         self.step_up(tree, number)
         self.picked.uncapped = True  # stream() reads it: a run already over max_issue_tokens would stop it at once
         try:
             code, review = self.review_once(tree, number, round_no, prompt, self.picked.step_up)
+            verdict = parse_verdict(review) if code == 0 else None
+            if verdict is None:
+                # In the loop's own words: what a reviewer that didn't finish said is neither a verdict nor safe to
+                # post.
+                review = ("**No verdict.** The reviewer didn't finish (exit {}), so nobody has judged this "
+                          "change.").format(code)
+            # Kept before the security review starts, which can be stopped or block the issue.
+            write_unfollowed(folder / "review.md", review)
+            self.log("VALIDATE", "round {} tests passed review {}".format(round_no, verdict or "no verdict"), number)
+            self.mark(number, review=verdict)
+            self.halt_if_interrupted()  # a Ctrl-C that ended the review starts no other agent
+            if self.security_on():
+                security = self.security_review(tree, number, round_no, diff, files, folder, metric=True)
+                if security is None:
+                    return None
         finally:
-            self.picked.uncapped = None  # this review alone: the thread's next agent is capped again
-        verdict = parse_verdict(review) if code == 0 else None
-        if verdict is None:
-            # In the loop's own words: what a reviewer that didn't finish said is neither a verdict nor safe to post.
-            review = ("**No verdict.** The reviewer didn't finish (exit {}), so nobody has judged this "
-                      "change.").format(code)
-        write_unfollowed(folder / "review.md", review)
-        self.log("VALIDATE", "round {} tests passed review {}".format(round_no, verdict or "no verdict"), number)
-        self.mark(number, review=verdict)
-        return self.scale(issue, branch, round_no, [], reviewed=last, metric=dict(found, verdict=verdict))
+            self.picked.uncapped = None  # these reviews alone: the thread's next agent is capped again
+        return self.scale(issue, branch, round_no, [], reviewed=last,
+                          metric=dict(found, verdict=verdict, security=security))
 
     def tests_first(self, issue, plan, tree, folder):
         """Have a separate agent write failing tests and commit them, unless the branch already has that commit.
@@ -14287,17 +14313,21 @@ class Loop:
         that isn't true."""
         return self.cfg.get("security_review", DEFAULTS["security_review"]) is not False
 
-    def security_review(self, tree, number, round_no, diff, files, folder):
+    def security_review(self, tree, number, round_no, diff, files, folder, metric=False):
         """The security review of a round that passed everything else, and its one retry. PASS or FIX, with its
         report in folder/security.md and its findings kept for the pull request, or None once the issue was
         blocked or stopped. One that doesn't run or gives no verdict goes to a person: a rebuild wouldn't mend it,
-        and no pull request opens without it."""
+        and no pull request opens without it.
+
+        metric is for a metric run's kept tries, whose pull request opens whatever this says (#1198): blocking would
+        leave them on this machine. It runs over a budget, and one that doesn't finish, or a STOP file before its
+        retry, is "no verdict", with no report and no findings kept. A branch that moved under it still blocks."""
         prompt = security_prompt(diff, files, self.rules, plain_text(folder / "ticket.md") or "")
         head = self.git("rev-parse", "HEAD", cwd=tree)
         # Here and no sooner: a round that fails its tests or review leaves the last report for the next build.
         (folder / "security.md").unlink(missing_ok=True)
         for last in (False, True):
-            why = self.over_budget(number)
+            why = None if metric else self.over_budget(number)
             if why:
                 self.block(number, why)
                 return None
@@ -14314,6 +14344,9 @@ class Loop:
             if verdict:
                 break
             why = "exit {}".format(code) if code != 0 else "no VERDICT line"
+            if metric and (last or code in NO_REVIEW_RETRY or self.stopped()):
+                self.log("SECURITY", "round {} no verdict ({})".format(round_no, why), number)
+                return "no verdict"
             if last or code in NO_REVIEW_RETRY:
                 self.block(number, "the security review didn't finish in round {} ({}), so no pull request was "
                                    "opened".format(round_no, why))
@@ -14395,8 +14428,9 @@ class Loop:
     def scale(self, issue, branch, rounds, problems, fixed=(), reviewed=None, metric=None):
         """fixed is process()'s list of the tester's files, for the pull request to name. reviewed, a caller's
         commit the review read, has to be the branch's tip at the push (#640). metric is a metric run's account of
-        itself, as went() takes it, with its review's verdict, None when that gave none (SPEC-019): its pull request
-        has the record in place of a plan, carries metric_label, and promises no merge, whatever auto_merge says."""
+        itself, as went() takes it, with its review's verdict, None when that gave none (SPEC-019), and what
+        security_review() returned for it, None while that's off (#1198): its pull request has the record in place of a
+        plan, carries metric_label, and promises no merge, whatever auto_merge says."""
         number = issue["number"]
         self.halt_if_interrupted()
         self.mark(number, step="SCALE")
