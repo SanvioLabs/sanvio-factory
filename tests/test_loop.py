@@ -26010,6 +26010,20 @@ class TestSecurityReview(unittest.TestCase):
                 if not opens:
                     self.assertIn("the security review didn't finish", "".join(self.comments()))
 
+    def test_a_build_over_a_budget_still_blocks_before_it(self):
+        # Only a metric run's goes on over one. The plan, the build and the review report 200 tokens and $0.25 each.
+        for over, said in (({"max_issue_tokens": 500}, "used 600 tokens this run, over max_issue_tokens 500"),
+                           ({"max_issue_cost_usd": 0.6}, "spent $0.75 this run, over max_issue_cost_usd $0.60")):
+            with self.subTest(over=over):
+                self.tearDown()
+                self.setUp()
+                TestAPass.report_usage(self)
+                self.cfg.update(over)
+                self.go()
+                self.assertEqual(self.started_steps(), ["plan", "build", "review"])
+                self.assertFalse(self.opened())
+                self.assertIn(said, "".join(self.comments()))
+
     def test_it_doesnt_run_on_a_round_the_tests_or_the_review_failed(self):
         self.cfg["max_rounds"] = 1
         for name, setup in (("tests", lambda: self.cfg.update(test_command="false")),
@@ -26181,6 +26195,12 @@ class TestMetricParts(unittest.TestCase):
         self.assertIsNone(loop.metrics_problem(example))
         self.assertIn("An issue without a `## Metric` section is built as usual", flat(section))
         self.assertIn("`auto_merge` never merges a metric run's pull request", flat(section))
+        self.assertIn("With `security_review` on, they get one security review too", flat(section))
+        safe = flat(how.split("**Whether the change is safe to merge.**", 1)[1].split("\n**Whether the app", 1)[0])
+        self.assertNotIn("Metric mode doesn't run it", safe)
+        self.assertNotIn("get a security review of a metric run's", safe)
+        self.assertIn("In metric mode", safe)
+        self.assertIn("still opens the pull request", safe)
 
         self.assertIn("metric mode", read("README.md"))
         tickets = [flat(part) for part in read("steering/tickets.md").split("\n\n")]
@@ -27682,6 +27702,7 @@ open("deps/a.txt", "w").write("by the metric")
         self.assertEqual(merges, ["pr merge 1 --squash --match-head-commit " + self.sha("loop/issue-12")], line)
 
     def test_no_kept_try_comments_the_record_and_opens_nothing(self):
+        self.security()
         self.cfg["max_tries"] = 2
         self.measures(10, 10, 10, 12)
         self.plans = [{"build-writes": "", "build-says": "SUMMARY: Made it worse for @someone"}, {"build-noop": ""}]
@@ -27691,7 +27712,7 @@ open("deps/a.txt", "w").write("by the metric")
             "| 1 | 12.0 | no | not better | 0.25 | Made it worse for @\u200bsomeone |",
             "| 2 |  | no | no change | 0.25 |  |")
         self.assertEqual((row["note"], row["pr"], row["review"]), ("reached max_tries, 2", None, None))
-        self.assertEqual(self.started_steps(), ["build", "build"])  # there's nothing for a reviewer to read
+        self.assertEqual(self.started_steps(), ["build", "build"])  # there's nothing for either reviewer to read
         self.assert_back_at(self.sha("origin/main"))
         history = (self.work / ".loop" / "history.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(line)["outcome"] for line in history], ["no-gain"])
@@ -27852,21 +27873,187 @@ open("deps/a.txt", "w").write("by the metric")
         self.assertEqual(self.on_origin(), [self.ONE])
 
     def test_only_the_metric_review_is_uncapped(self):
-        self.over_its_tokens()
-        (self.state / "tokens-plan").write_text("", encoding="utf-8")
         real, codes = loop.Loop.scale, []
 
         def scale(runner, *args, **kwargs):
-            # The issue's next agent on this thread, once its review is done.
+            # The issue's next agent on this thread, once its reviews are done.
             codes.append(runner.agent("reader_agent", "You are planning", self.tree, confine=True, number=12,
                                       step="plan")[0])
             return real(runner, *args, **kwargs)
 
-        with mock.patch.object(loop.Loop, "scale", scale):
+        for on, reviews in ((False, ["review"]), (True, ["review", "security"])):
+            with self.subTest(security_review=on):
+                self.again()
+                self.over_its_tokens()
+                (self.state / "tokens-plan").write_text("", encoding="utf-8")
+                self.cfg["security_review"] = on
+                codes.clear()
+                with mock.patch.object(loop.Loop, "scale", scale):
+                    self.go()
+                self.assertEqual(codes, [loop.OVER_BUDGET], self.lines())
+                self.assertEqual(self.started_steps(), ["build"] + reviews + ["plan"])
+                self.assert_opened("VERDICT: PASS")
+
+    # -- the security review of its pull request (#1198) ----------------------------------------------
+
+    def security(self, *answers):
+        """Turn the security review on, which this module leaves off, with what each of its runs answers in turn."""
+        self.cfg["security_review"] = True
+        if answers:
+            (self.state / "security-says").write_text(json.dumps(answers), encoding="utf-8")
+
+    def security_section(self, body):
+        """What a pull request's description says under Security review."""
+        self.assertEqual(body.count("## Security review\n\n"), 1, body)
+        return body.split("## Security review\n\n", 1)[1].split("\n## ", 1)[0]
+
+    def at_security(self, act):
+        """The loop, with act called on the folder the security reviewer worked in as each of its runs ends."""
+        real = loop.Loop.agent
+
+        def agent(runner, which, prompt, cwd, **kwargs):
+            answer = real(runner, which, prompt, cwd, **kwargs)
+            if kwargs.get("step") == "security":
+                act(cwd)
+            return answer
+
+        return mock.patch.object(loop.Loop, "agent", agent)
+
+    def test_a_metric_run_gets_one_security_review_on_its_whole_diff(self):
+        self.two_kept()
+        self.security()
+        self.go()
+        self.assertEqual(self.started_steps(), ["build"] * 3 + ["review", "security"])
+        prompt = (self.state / "security-prompt").read_text(encoding="utf-8")
+        diff = (self.folder / "diff.patch").read_text(encoding="utf-8")
+        for text in ("+++ b/one.txt", "+++ b/three.txt"):
+            self.assertIn(text, diff)
+        self.assertNotIn("two.txt", prompt)  # the undone try's
+        self.assertIn(diff, prompt)
+        self.assertIn(diff, self.review_prompts()[0])  # the same one the code review read
+        _, body = self.assert_opened("VERDICT: PASS", "| security | ")
+        self.assertEqual(self.security_section(body).strip(), "Passed, with nothing found.")
+        self.assertLess(body.index("## Review\n"), body.index("## Security review\n"))
+
+    def test_a_run_over_its_token_budget_still_gets_its_security_review(self):
+        with self.subTest("max_issue_tokens"):
+            self.over_its_tokens()
+            (self.state / "tokens-security").write_text("", encoding="utf-8")  # so stream() would stop it if capped
+            self.security()
             self.go()
-        self.assertEqual(codes, [loop.OVER_BUDGET], self.lines())
-        self.assertEqual(self.started_steps(), ["build", "review", "plan"])
-        self.assert_opened("VERDICT: PASS")
+            self.assertEqual(self.started_steps(), ["build", "review", "security"])
+            _, body = self.assert_opened("The run stopped: used 200 tokens this run, over max_issue_tokens 150.")
+            self.assertIn("Passed", self.security_section(body))
+            self.assertEqual(self.on_origin(), [self.ONE])
+        with self.subTest("max_issue_cost_usd"):
+            self.again()
+            self.cfg.update(max_tries=5, max_issue_cost_usd=0.1)  # the first try costs $0.25
+            self.measures(10, 10, 10, 8)
+            self.plans = [{"build-writes": "one.txt"}]
+            self.security()
+            self.go()
+            self.assertEqual(self.started_steps(), ["build", "review", "security"])
+            _, body = self.assert_opened("over max_issue_cost_usd $0.10")
+            self.assertIn("Passed", self.security_section(body))
+
+    def test_a_security_fix_goes_on_the_pull_request_and_undoes_nothing(self):
+        for name, report, listed in (
+                ("a finding", TestSecurityReview.FOUND, "- High: `app.py:4` SQL built from input @\u200bsomeone"),
+                ("none listed", "**Verdict:** NOT-READY\n\nATTACK-STEP: send a quote.\nVERDICT: FIX",
+                 "It listed no finding")):
+            with self.subTest(name):
+                self.again()
+                self.two_kept()
+                self.security(report)
+                self.go()
+                self.assertEqual(self.started_steps(), ["build"] * 3 + ["review", "security"])  # nothing is rebuilt
+                row, body = self.assert_opened()
+                section = self.security_section(body)
+                self.assertTrue(section.startswith("**Verdict: FIX.**"), section)
+                self.assertIn(listed, section)
+                self.assertIn("`.loop/issue-12/security.md`", section)
+                self.assertNotIn("Passed", section)
+                self.assertEqual(row["review"], "PASS")  # the code review's own verdict stands
+                self.assertEqual(self.on_origin(), [self.ONE, self.THREE])
+                self.assert_back_at(self.sha("loop/issue-12"))
+                comment, = self.comments()
+                self.assertNotIn("ATTACK-STEP", body + comment + "\n".join(self.raw_lines()))
+                self.assertIn("ATTACK-STEP", (self.folder / "security.md").read_text(encoding="utf-8"))
+
+    def test_a_security_review_that_does_not_finish_still_opens_the_pull_request(self):
+        for name, answer, runs in (("crashes", [1, "REPORT-WORDS"], 2), ("times out", [124, "REPORT-WORDS"], 1),
+                                   ("gives no verdict", "FINDING: High | a.py:1 | REPORT-WORDS", 2)):
+            with self.subTest(name):
+                self.again()
+                self.two_kept()
+                self.security(answer)
+                self.folder.mkdir(parents=True)
+                (self.folder / "security.md").write_text("AN-EARLIER-RUNS\nVERDICT: PASS\n", encoding="utf-8")
+                self.go()
+                self.assertEqual(self.started_steps(), ["build"] * 3 + ["review"] + ["security"] * runs)
+                row, body = self.assert_opened()
+                section = self.security_section(body)
+                self.assertIn("No security verdict was reached", section)
+                self.assertIn("nobody has judged", section)
+                self.assertNotIn("Passed", section)
+                self.assertNotIn("REPORT-WORDS", body + "".join(self.comments()))
+                self.assertNotIn("AN-EARLIER-RUNS", body)
+                self.assertFalse((self.folder / "security.md").exists())  # an earlier run's isn't left as this one's
+                self.assertEqual(row["review"], "PASS")
+                self.assertEqual(self.on_origin(), [self.ONE, self.THREE])
+        with self.subTest("the retry finishes"):
+            self.again()
+            self.two_kept()
+            self.security([1, "crashed"], TestSecurityReview.FINE)
+            self.go()
+            self.assertEqual(self.started_steps()[-3:], ["review", "security", "security"])
+            _, body = self.assert_opened("- Low: `app.py:9` no rate limit, says @\u200bsomeone")
+            self.assertNotIn("No security verdict", body)
+
+    def test_a_stop_before_the_security_reviews_retry_opens_the_pull_request_without_it(self):
+        self.two_kept()
+        self.security([1, "crashed"])
+        with self.at_security(lambda cwd: (self.work / ".loop" / "STOP").write_text("", encoding="utf-8")):
+            self.go()
+        self.assertEqual(self.started_steps(), ["build"] * 3 + ["review", "security"])
+        _, body = self.assert_opened()
+        self.assertIn("No security verdict was reached", self.security_section(body))
+
+    def test_a_branch_moved_during_the_security_review_is_not_pushed(self):
+        self.two_kept()
+        self.security()
+        with self.at_security(lambda cwd: git(cwd, "commit", "--allow-empty", "-q", "-m", "moved")):
+            self.go()
+        self.assert_blocked("changed under the security review")
+        self.assertEqual((self.on_origin(), self.pull_requests()), ([], []))
+
+    def test_the_code_review_is_saved_before_the_security_review_starts(self):
+        self.two_kept()
+        self.security()
+        self.folder.mkdir(parents=True)
+        (self.folder / "review.md").write_text("AN-EARLIER-RUNS", encoding="utf-8")
+        real, saved = loop.Loop.security_review, []
+
+        def security_review(runner, *args, **kwargs):
+            saved.append((self.folder / "review.md").read_text(encoding="utf-8"))
+            return real(runner, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "security_review", security_review):
+            self.go()
+        self.assertEqual(len(saved), 1)
+        self.assertIn("VERDICT: PASS", saved[0])
+        self.assertNotIn("AN-EARLIER-RUNS", saved[0])
+
+    def test_with_security_review_off_a_metric_run_has_no_security_section(self):
+        self.two_kept()
+        self.cfg["security_review"] = False
+        self.folder.mkdir(parents=True)
+        (self.folder / "security.md").write_text("AN-EARLIER-RUNS", encoding="utf-8")  # from when it was on
+        self.go()
+        self.assertEqual(self.started_steps(), ["build"] * 3 + ["review"])
+        _, body = self.assert_opened("## Review\n\n**Verdict: PASS.**\n\nLooks right.\nVERDICT: PASS")
+        self.assertNotIn("security", body.lower())
+        self.assertNotIn("AN-EARLIER-RUNS", body)
 
     def test_a_final_diff_git_cannot_read_blocks_and_keeps_the_commits_here(self):
         self.two_kept()

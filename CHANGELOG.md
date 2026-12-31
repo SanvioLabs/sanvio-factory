@@ -42,6 +42,20 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
+## 2026-12-31: A metric run's pull request gets a security review
+
+With `security_review` on, as it is by default, the loop now runs the security reviewer on a metric run's kept tries, once, after the code review and on the same diff. The pull request has a **Security review** section with its verdict and findings, one short line each. The full report stays in `.loop/issue-N/security.md`. A Critical or High finding undoes nothing and still opens the pull request, which `auto_merge` never merges, so a person reads the findings first. A security review that doesn't finish runs once more, unless it timed out. If there's still no verdict, the pull request opens and says so.
+
+It costs one more agent on each metric run that kept a try, or two when the first doesn't finish. It runs even when a budget ended the run, and with no token cap, so it can take the run further over `max_issue_tokens` or `max_issue_cost_usd`. Only `agent_timeout` stops it. An ordinary issue's security review works as before.
+
+**Needs:** 2026-12-29: A metric run ends in one reviewed pull request that never auto-merges; 2026-12-29: The loop runs the security reviewer before each pull request; 2026-12-31: How to turn on metric mode and write a ticket for it
+
+**Controls:** AC-5
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py), `CHANGELOG.md`.
+
+**Do:** nothing.
+
 ## 2026-12-31: How to turn on metric mode and write a ticket for it
 
 The docs now describe metric mode, where the loop improves one number instead of building a ticket. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) explains it and has rows for `metrics` and `max_tries`, [`README.md`](README.md) mentions it, and [`steering/tickets.md`](steering/tickets.md) covers the `## Metric` section and the Scope **Out:** paths a try can't change. [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) also said a metric run opens no pull request. It opens one, with no security review from the loop.

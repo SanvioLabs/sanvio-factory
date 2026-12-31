@@ -1190,15 +1190,19 @@ ticket and diff. It runs last, so a round that failed anything else never pays f
   When a build that was given the report gets blocked, the issue's comment
   leaves out that build's reply too, and says where to read it.
 - **A review that fails or gives no verdict** runs once more, then blocks the
-  issue. No pull request opens without it.
+  issue. Outside metric mode, no pull request opens without it.
 
 It costs one more agent on each issue, and one more on each round it sends
 back. `review_agent` runs it when that's set, or `reader_agent`, with read tools
 and no shell. **So it runs no dependency audit:** it reads what a lockfile
-change says, and can't look a package up. Metric mode doesn't run it, though it
-opens a pull request, so get a security review of a metric run's pull request
-before you merge it. Only the factory's own `loop.json` can turn it off, at
-the top level or in a project's entry, never the project's.
+change says, and can't look a package up. Only the factory's own `loop.json` can
+turn it off, at the top level or in a project's entry, never the project's.
+
+In metric mode it runs once, on the kept tries' whole diff, even when a budget
+ended the run. Nothing goes back to the build and nothing is undone: a Critical
+or High finding still opens the pull request, with the findings under
+**Security review**. So does a review that times out, or gives no verdict after
+its retry, and that section then says none was reached. Read it before you merge.
 
 **Whether the app does what the issue asks.** With `app_browser_command` set,
 an evaluator checks each line of the issue's `## Acceptance Criteria` in the
@@ -1476,8 +1480,9 @@ three. A change its shell makes there shows in the diff, and the try is undone.
 
 A run stops at `max_tries`, a budget, `--for` or a `STOP` file. At any of these
 but `STOP`, the kept tries get one review together and one pull request, which
-opens whatever the review says. On GitHub it's labelled `loop-metric`, so create
-that label in each repo first:
+opens whatever the review says. With `security_review` on, they get one security
+review too, and what it found is on the pull request. On GitHub it's labelled
+`loop-metric`, so create that label in each repo first:
 `gh label create loop-metric --description "Opened by a metric run; a person merges it"`.
 A person merges it: `auto_merge` never merges a metric run's pull request. If no
 try was kept, the loop opens no pull request, comments the record on the issue
