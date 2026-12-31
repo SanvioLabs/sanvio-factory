@@ -26,6 +26,16 @@ Approval, on the same terms, and `create-ticket` writes them when they
 apply. The title starts with a verb and names the outcome: "Make `--issue N`
 exit when the issue is done", not "Loop bug".
 
+**A `## Metric` section** asks the loop to improve one number instead of
+building the ticket. It names one metric declared in `loop.json`, in backticks
+(the first backticked text counts), and never a command:
+[`HOW-IT-WORKS.md`](../HOW-IT-WORKS.md) (*Metric mode*) has how to declare one.
+The loop blocks an undeclared name, and builds an issue without the section as
+usual. In a metric ticket, the backticked paths under **Out:** are protected: a
+try that changes one is undone, so name what must not move. A bare folder name
+doesn't count, so write `bench/`, not `bench`. **In:** tells the agent what to
+change, but only the protected paths are enforced.
+
 Write a criterion as behaviour you can observe, and let the test prove it:
 "`run --issue 12` returns once #12 has a pull request, proved by a new test in
 [`tests/test_loop.py`](../tests/test_loop.py)", not "add `test_issue_exits`".
@@ -196,7 +206,10 @@ description, not the comments.
 - **Blocked:** stays open with `loop:blocked`. Fix the ticket (usually the
   acceptance criteria), take `loop:blocked` off, put `loop-ready` back. The loop picks
   up where it left off, on its old `loop/issue-N` branch. For a clean start,
-  delete that branch and its checkout under `~/.sanvio-loop/` first.
+  delete that branch and its checkout under `~/.sanvio-loop/` first. A metric
+  issue never picks up where it left off: if its branch has an open pull request
+  or commits, close the pull request, remove the checkout and delete the branch
+  before you put it back.
 - **Not doing it:** close it as not planned, with one line saying why.
 
 Never close an issue whose acceptance criteria haven't been checked.

@@ -31,7 +31,7 @@ import names  # noqa: E402 (same reason)
 import workflow_runs  # noqa: E402 (same reason)
 
 sys.path.append(str(Path(__file__).resolve().parent))  # last, so nothing here shadows a module in scripts/
-from test_changelog import problems  # noqa: E402 (the rule whats-new reads CHANGELOG.md by)
+from test_changelog import entries, problems  # noqa: E402 (the rules whats-new reads CHANGELOG.md by)
 sys.path.append(str(Path(__file__).resolve().parent))  # tests/, for stand_ins: last, so nothing shadows
 import stand_ins  # noqa: E402 (needs tests/ on the path first)
 
@@ -26158,6 +26158,45 @@ class TestMetricParts(unittest.TestCase):
                                   ({"max_tries": 5, "projects": {"app": {"max_tries": 7}}}, 7)):
             with self.subTest(harness=harness):
                 self.assertEqual(self.loaded(harness, {"max_tries": 900})["max_tries"], expected)
+
+    # -- what the docs say ---------------------------------------------------------
+
+    def test_the_docs_describe_metric_mode(self):
+        root = Path(__file__).resolve().parent.parent
+
+        def read(name):
+            return (root / name).read_text(encoding="utf-8")
+
+        def flat(text):
+            return " ".join(text.split())
+
+        how = read("HOW-IT-WORKS.md")
+        rows = {line.split("|")[1].strip(): line for line in how.splitlines() if line.startswith("| `")}
+        self.assertIn("`metrics`", rows)
+        self.assertIn("`max_tries`", rows)
+        self.assertIn("A project's own `loop.json` never sets it", rows["`max_tries`"])
+        section = how.split("**Metric mode.**", 1)[1].split("**On a project under", 1)[0]
+        example = json.loads(next(line for line in section.splitlines() if line.startswith('    {"metrics"')))
+        self.assertTrue(example["metrics"])
+        self.assertIsNone(loop.metrics_problem(example))
+        self.assertIn("An issue without a `## Metric` section is built as usual", flat(section))
+        self.assertIn("`auto_merge` never merges a metric run's pull request", flat(section))
+
+        self.assertIn("metric mode", read("README.md"))
+        tickets = [flat(part) for part in read("steering/tickets.md").split("\n\n")]
+        paragraph = next(part for part in tickets if part.startswith("**A `## Metric` section**"))
+        self.assertIn("**Out:**", paragraph)
+        self.assertIn("protected", paragraph)
+
+        log = entries(read("CHANGELOG.md"))
+        names = [name for _, name, _ in log]
+        above = log[:names.index("The factory floor shows a metric issue's try and best value")]
+        new = [body for _, name, body in above if "metric mode" in flat(name + " " + body)]
+        self.assertTrue(new, "no entry above the factory floor's metric one names metric mode")
+        self.assertNotIn("**Controls:**", new[-1])
+        do = flat(new[-1].split("**Do:**", 1)[1])
+        self.assertIn("`metrics`", do)
+        self.assertIn("`## Metric`", do)
 
     # -- what stops run --------------------------------------------------------------
 
