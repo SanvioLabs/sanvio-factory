@@ -40,15 +40,78 @@ class OnJira(unittest.TestCase):
         self.assertEqual(self.jira.refused, [], "the client made a call the fake doesn't serve")
 
 
+def piped(text):
+    """A pipe holding text, closed at the writer's end."""
+    read, write = os.pipe()
+    os.write(write, text)
+    os.close(write)
+    return read
+
+
 class SignIn(OnJira):
-    def test_nothing_started_after_it_is_read_is_given_it(self):
-        with mock.patch.dict(os.environ, {"JIRA_EMAIL": " loop@shop.example ", "JIRA_API_TOKEN": SENTINEL}):
-            loop.take_jira_sign_in()
+    def test_a_token_in_the_environment_is_taken_out_and_refused(self):
+        with mock.patch.dict(jira._kept, clear=True), \
+                mock.patch.dict(os.environ, {"JIRA_EMAIL": " loop@shop.example ", "JIRA_API_TOKEN": SENTINEL}):
+            jira.clear_environment()
             out = subprocess.run([sys.executable, "-c", "import os; print(dict(os.environ))"], capture_output=True,
                                  text=True, check=True).stdout
             self.assertNotIn(SENTINEL, out)
             self.assertNotIn("JIRA_EMAIL", out)
-            self.assertEqual(jira.credentials(), ("loop@shop.example", SENTINEL))
+            self.assertEqual(jira.credentials(), ("loop@shop.example", None))
+            self.assertIn("JIRA_API_TOKEN is set in the environment", jira.sign_in_problem())
+            self.assertNotIn(SENTINEL, jira.sign_in_problem() + repr(jira._kept))
+
+    def test_the_token_is_the_first_line_piped_in(self):
+        for text, want in ((SENTINEL.encode() + b"\n", SENTINEL), (b"  " + SENTINEL.encode() + b"\r\nmore\n", SENTINEL),
+                           (SENTINEL.encode(), SENTINEL), (b"\xef\xbb\xbf" + SENTINEL.encode() + b"\r\n", SENTINEL),
+                           (b"", None), (b"\n", None), (b"\xff\xfe\n", None)):
+            with self.subTest(text=text), mock.patch.dict(jira._kept, {jira.EMAIL: "loop@shop.example"}, clear=True):
+                pipe = piped(text)
+                jira.read_token(pipe)
+                self.assertEqual(jira.credentials()[1], want)
+                self.assertRaises(OSError, os.fstat, pipe)
+                self.assertEqual(jira.sign_in_problem() is None, want is not None)
+
+    def test_a_pipe_nothing_comes_down_isnt_waited_on_for_ever(self):
+        for sent in (b"", SENTINEL.encode()):  # nothing, or a line that never ends
+            read, write = os.pipe()
+            os.write(write, sent)
+            with self.subTest(sent=sent), mock.patch.object(jira, "TOKEN_WAIT", 0.1), \
+                    mock.patch.dict(jira._kept, {jira.EMAIL: "loop@shop.example"}, clear=True):
+                jira.read_token(read)
+                self.assertIsNone(jira.credentials()[1])
+                self.assertIn("no Jira API token was piped in", jira.sign_in_problem())
+            os.close(write)  # held open until here, as by a wrapper script. The reader ends, and closes its end
+
+    def test_it_is_asked_for_at_a_terminal_and_never_when_it_couldnt_be_used(self):
+        kept = {jira.EMAIL: "loop@shop.example"}
+        with mock.patch.object(jira.os, "isatty", return_value=True), \
+                mock.patch.object(jira.getpass, "getpass", return_value=SENTINEL) as ask:
+            for system, known, asked in (("posix", kept, True), ("nt", kept, False), ("posix", {}, False),
+                                         ("posix", dict(kept, **{jira.IN_ENVIRONMENT: True}), False)):
+                ask.reset_mock()
+                with self.subTest(system=system, known=known), mock.patch.object(jira.os, "name", system), \
+                        mock.patch.dict(jira._kept, known, clear=True):
+                    jira.read_token(None)
+                    self.assertEqual((ask.called, jira.credentials()[1]), (asked, SENTINEL if asked else None))
+
+    def test_one_that_couldnt_be_used_is_never_read(self):
+        with mock.patch.dict(jira._kept, clear=True):  # no email
+            pipe = piped(SENTINEL.encode())
+            jira.read_token(pipe)
+            self.assertIsNone(jira.credentials()[1])
+            self.assertRaises(OSError, os.fstat, pipe)
+            self.assertIn("JIRA_EMAIL isn't set", jira.sign_in_problem())
+
+    def test_nothing_the_loop_starts_can_read_it_off_stdin(self):
+        code = ("import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import jira; "
+                "jira.clear_environment(); pipe = jira.private_stdin(); "
+                "child = 'import os, sys; print(repr(sys.stdin.read()), os.path.exists(\"/dev/fd/%d\"))' % pipe; "
+                "print(subprocess.run([sys.executable, '-c', child], capture_output=True, text=True, "
+                "close_fds=False).stdout.strip()); jira.read_token(pipe); print(len(jira.credentials()[1]))")
+        out = subprocess.run([sys.executable, "-c", code, str(Path(loop.__file__).parent)], input=SENTINEL + "\n",
+                             env=dict(os.environ, JIRA_EMAIL="a@b.example"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.split("\n")[:2], ["'' False", str(len(SENTINEL))], out.stderr)
 
     def test_the_loop_takes_it_before_it_starts_anything(self):
         order = []
@@ -56,12 +119,6 @@ class SignIn(OnJira):
                 mock.patch.object(loop, "project_root", side_effect=lambda path: order.append("git")):
             self.assertEqual(loop.main(["run", "--project", "projects/app"]), 1)
         self.assertEqual(order, ["sign-in", "git"])
-
-    def test_one_that_isnt_set_is_none(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop("JIRA_EMAIL", None)
-            os.environ["JIRA_API_TOKEN"] = "  "
-            self.assertEqual(jira.credentials(), (None, None))
 
     def test_it_goes_in_one_header_to_atlassians_own_address(self):
         self.assertEqual(self.client.call("myself")["accountId"], "acct-me")

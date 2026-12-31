@@ -42,7 +42,7 @@ Write it whenever the review-pr skill's `Controls touched:` line isn't `none`. T
 
 **When a copy takes an entry, it keeps the entry's heading text in its own log**, in whatever format it uses.
 
-## 2026-12-29: The factory floor shows a metric issue's try and best value
+## 2026-12-30: The factory floor shows a metric issue's try and best value
 
 While the loop works an issue that improves a metric, factory-floor's List and Crew views show `try 3 of 30, best 8` in place of the round. The try is the one under way. Any other issue shows its round as before. The issue's row in `.loop/status.json` has a new `metric` object with the metric's `name`, its `base` and `best` values, and `tries`, `kept` and `max_tries`. It's written once the base is measured and again after each try, and `tries` counts only the finished ones.
 
@@ -55,6 +55,16 @@ While the loop works an issue that improves a metric, factory-floor's List and C
 Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scripts/dashboard_data.py), factory-floor's [`hooks/logic.ts`](examples/mods/factory-floor/hooks/logic.ts), [`hooks/crew-logic.ts`](examples/mods/factory-floor/hooks/crew-logic.ts), [`types/index.d.ts`](examples/mods/factory-floor/types/index.d.ts), [`README.md`](examples/mods/factory-floor/README.md), [`plugin.json`](examples/mods/factory-floor/.claude-plugin/plugin.json) and its tests, [`tests/test_loop.py`](tests/test_loop.py), [`tests/test_dashboard_data.py`](tests/test_dashboard_data.py), `CHANGELOG.md`.
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.14.0.
+
+## 2026-12-30: The loop takes its Jira token through a pipe
+
+The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.
+
+**Needs:** 2026-12-29: The loop can take a project's issues from Jira
+
+Files: [`scripts/jira.py`](scripts/jira.py), [`scripts/loop.py`](scripts/loop.py), [`scripts/check_setup.py`](scripts/check_setup.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`docs/specs/014-jira-tracker/SPEC.md`](docs/specs/014-jira-tracker/SPEC.md), [`tests/test_jira.py`](tests/test_jira.py), [`tests/test_loop_jira.py`](tests/test_loop_jira.py).
+
+**Do:** if a project's issues are in Jira, start its loop with the command in [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), *On a project whose issues are in Jira*. The old one is refused. The factory's container gives its loops no input, so a Jira project can't run there. Otherwise nothing.
 
 ## 2026-12-29: The loop runs the security reviewer before each pull request
 
