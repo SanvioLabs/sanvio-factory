@@ -56,6 +56,16 @@ Files: [`scripts/loop.py`](scripts/loop.py), [`scripts/dashboard_data.py`](scrip
 
 **Do:** run `/plugin update factory-floor@sanvio-factory`, or restart Claude Code, to get version 0.14.0.
 
+## 2026-12-30: A blocked issue's comment can't quote the security report
+
+After the security review sent a round back, the next build was given its report, attack steps included. If that build then got blocked, the comment on the issue quoted the end of the build's reply, which could repeat them, on a public repo for anyone to read. The comment now leaves that reply out and says where it is, in `.loop/issue-N/agent.log`. A build that was given no security report has its reply quoted as before.
+
+**Needs:** 2026-12-29: The loop runs the security reviewer before each pull request
+
+Files: [`scripts/loop.py`](scripts/loop.py), [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md), [`tests/test_loop.py`](tests/test_loop.py).
+
+**Do:** nothing.
+
 ## 2026-12-30: The loop takes its Jira token through a pipe
 
 The loop no longer takes `JIRA_API_TOKEN` from its environment, where another program running as you could read it. Pipe the token in, or type it when the loop asks, with `JIRA_EMAIL` set for that one command. A token in the environment is refused, with a line saying so. `check_setup.py` takes it the same way. Projects on GitHub or Azure Boards need no token and don't change.

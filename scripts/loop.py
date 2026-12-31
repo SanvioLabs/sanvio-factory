@@ -430,6 +430,10 @@ SCOPES = ("this task", "this repo", "every task")  # how far a finding reaches
 UNCLASSIFIED = "**Findings:** unclassified, the retro didn't finish\n"
 NO_SESSION_LOG = "**Evidence:** no session log\n"
 SAID_CAP = 2_000  # how much of the build agent's last reply a block comment quotes, from its end
+# Stands in for the reply of a build that was given a security report: it could quote the attack steps, and more people
+# read an issue than the machine that ran it.
+SAID_HELD = ("The build agent's last reply isn't shown here, because it was given a security report it could quote. It's in "
+             ".loop/issue-{}/agent.log on the machine that ran it.")
 DIRTY_CAP = 10  # how many paths a block names, of those setup left behind or an agent wrote where it shouldn't
 REVIEW_KEEP = 200  # pull requests kept in status.json, newest first
 STATUS_KEEP = 20  # issues kept in status.json, newest first, and every older one whose block hasn't reached GitHub
@@ -7026,6 +7030,7 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
 
     said, when given, is the build agent's reply. Its tail follows the reason as a quote, apart from
     it, with its mentions made harmless: the agent wrote it, and the issue's text shaped it.
+    SAID_HELD in its place says where the reply is, and none of it.
     usage, when given, is the issue's usage.json entries: one sentence says what the run used.
     reversal, when given, is (round, parse_reverses()'s entries) for a FIX that reversed an earlier finding
     (#893): reversal_quotes() quotes both findings and the comment asks a person which holds.
@@ -7050,7 +7055,9 @@ def block_comment(number, why, rounds, cfg, said=None, usage=None, reversal=None
             text += " Before it stopped it used {} tokens{}.".format(
                 "{:,}".format(tokens) if tokens is not None else "an unreported number of",
                 "" if cost is None else ", an estimated ${:,.2f} at API prices".format(cost))
-    if said and said.strip():
+    if said == SAID_HELD:
+        text += "\n\n" + SAID_HELD.format(number)
+    elif said and said.strip():
         quoted = "\n".join("> " + line for line in safe_to_post(said[-SAID_CAP:].strip()).splitlines())
         text += "\n\n{}\n\n{}".format(
             heading or "The build agent's last reply (its last {:,} characters):".format(SAID_CAP), quoted)
@@ -13021,6 +13028,7 @@ class Loop:
                                                           context=self.context_text(number), tested=self.tested(),
                                                           security=last_security, ref=self.ref(number)),
                                     tree, number=number, step="build", round_no=round_no)
+            postable = SAID_HELD if last_security.strip() else said  # what a block may put on the issue
             if code == OVER_BUDGET:
                 return self.stop_over_budget(number, tree, "build", round_no)
             if code != 0:
@@ -13035,10 +13043,10 @@ class Loop:
                     self.git(*NO_HOOKS, "reset", "-q", "--hard", before, cwd=tree)
                 self.git(*NO_HOOKS, "clean", "-fdq", cwd=tree)
                 if round_no == replanned:
-                    return self.block(number, "the plan's diagnosis didn't hold after one replan", said=said)
+                    return self.block(number, "the plan's diagnosis didn't hold after one replan", said=postable)
                 if (self.cfg.get("test_first") is True or self.cfg["max_rounds"] < 2
                         or self.over_budget(number)):
-                    return self.block(number, "the plan's diagnosis didn't hold in round 1", said=said)
+                    return self.block(number, "the plan's diagnosis didn't hold in round 1", said=postable)
                 self.mark(number, step="SHAPE")
                 rcode, replan = self.plan(issue, tree, review, replan=(plan, said), round_no=2)
                 if rcode == OVER_BUDGET:
@@ -13059,7 +13067,7 @@ class Loop:
                     self.log("GENERATE", "round {} exit {}".format(round_no, gcode), number)
             why = self.add_all(tree)
             if why:
-                return self.block(number, why, said=said)
+                return self.block(number, why, said=postable)
             if self.project is None:
                 # The factory's own issues: pre-commit refuses company/, and the commit below runs with hooks off.
                 try:
@@ -13096,44 +13104,44 @@ class Loop:
                 # A git that fails can't show the branch's lockfiles, so nothing goes on to tests.
                 return self.block(number, "could not list the loop's commits on loop/issue-{} (git exit {}), "
                                   "so lockfile changes could not be checked and no tests ran".format(number, lcode),
-                                  said=said)
+                                  said=postable)
             if lockpaths and self.cfg.get("allow_lockfile_changes") is not True:
                 return self.block(number, (
                     "the loop's commits on loop/issue-{} change {}, and the build agent may not change a "
                     "lockfile, so no tests ran. Put the dependency and its lockfile on {} yourself and drop "
                     "the agent's commit (reset the branch to origin/{}), or set "
                     '"allow_lockfile_changes": true in loop.json to let the loop pass them on'
-                ).format(number, ", ".join(lockpaths), self.cfg["base"], self.cfg["base"]), said=said)
+                ).format(number, ", ".join(lockpaths), self.cfg["base"], self.cfg["base"]), said=postable)
             if sha:
                 # --literal-pathspecs: a file the tester named with a * in it means that file alone.
                 fcode, fout = self.git("--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z",
                                        sha, "HEAD", "--", *fixed, cwd=tree)
                 if fcode != 0:
                     return self.block(number, "could not compare the tester's files on loop/issue-{} (git exit {}), "
-                                      "so no tests ran".format(number, fcode), said=said)
+                                      "so no tests ran".format(number, fcode), said=postable)
                 touched = [p for p in fout.split("\0") if p]
                 if touched:
                     return self.block(number, (
                         "the build changed or deleted the tester's files, so no tests ran: {}. "
                         "Reset the branch to drop that commit, then put the issue back"
-                    ).format(path_list(touched)), said=said)
+                    ).format(path_list(touched)), said=postable)
             # The whole branch against its base, so a resumed branch's earlier commits count.
             # A git that fails proves nothing.
             dcode, diff = self.git("diff", "origin/{}...HEAD".format(self.cfg["base"]), cwd=tree)
             # The review's list of what that diff changes, before the tests run and can touch anything (#1045).
             files = self.changed_files("origin/{}".format(self.cfg["base"]), tree) if dcode == 0 else None
             if dcode == 0 and not diff.strip():
-                return self.block(number, "the build made no change in round {}".format(round_no), said=said)
+                return self.block(number, "the build made no change in round {}".format(round_no), said=postable)
             if sha:
                 # The tests commit is always in that diff, so the check above can't see a build that did nothing.
                 # This one is only for that: the review still reads the whole branch.
                 ecode, built = self.git("diff", sha, "HEAD", cwd=tree)
                 if ecode == 0 and not built.strip():
-                    return self.block(number, "the build made no change in round {}".format(round_no), said=said)
+                    return self.block(number, "the build made no change in round {}".format(round_no), said=postable)
             # A later round that stages nothing has nothing new to test or review: the last round's
             # findings went unanswered, and running on would only repeat them up to max_rounds.
             if round_no > 1 and not changed:
-                return self.block(number, "the build added nothing in round {}".format(round_no), said=said)
+                return self.block(number, "the build added nothing in round {}".format(round_no), said=postable)
             self.mark(number, step="VALIDATE")
             # An earlier round's evaluator report is answered or stale by now: only this round's may reach a build.
             (folder / "evaluation.md").unlink(missing_ok=True)
@@ -13150,7 +13158,7 @@ class Loop:
                 self.add_part(number, "tests", clock() - tests_started)
                 # A caller's tests committed or moved the branch: what would be pushed isn't what was reviewed.
                 return self.block(number, "the tests moved loop/issue-{}'s HEAD from the commit the review "
-                                          "reads, so nothing was pushed".format(number), said=said)
+                                          "reads, so nothing was pushed".format(number), said=postable)
             if isinstance(tcode, Deadline):
                 # #1040: stopped at test_timeout, the tests said nothing of the build, and another round would only
                 # stop there again. Blocked once, before the register check, the review or another build.
@@ -13158,7 +13166,7 @@ class Loop:
                 self.add_part(number, "tests", clock() - tests_started)
                 write_unfollowed(folder / "test-output.txt", tout[-OUTPUT_CAP:])
                 return self.block(number, self.deadline_reason("VALIDATE round {}".format(round_no), "test-output.txt",
-                                                               number), said=said)
+                                                               number), said=postable)
             # A checkout with a register is held to it: the check's output goes after the tests', where the
             # saved file, the reviewer and the next build all read it, and a failing check fails the round. The
             # tests' own exit code stays when they failed too.
