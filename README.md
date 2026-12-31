@@ -391,7 +391,8 @@ OpenCode asks you too, and it also asks before any connector's tool and any
 change to its own settings. `opencode run` has nobody to ask, so there those are
 refused, and `--auto` says yes to them for you. If the guard can't load, OpenCode
 asks before every call. The usage log, the session retro and the keep-going hook
-don't run in OpenCode. Checked on OpenCode 2.5.1.
+don't run in OpenCode. Checked on OpenCode 2.5.1, on a Mac. On Windows the guard needs Git's
+`sh` on your PATH, and without it every call is refused.
 
 **Where something new goes.** A rule, a fact about your company, a check:
 each has one home, and a second copy drifts. [`skills/learn/`](skills/learn/) picks the home

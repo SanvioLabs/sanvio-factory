@@ -76,7 +76,8 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(effect("shell", command="ls"), "deny")
 
     def test_a_workdir_is_taken_from_the_sessions_folder(self):
-        for workdir, cwd in (("sub", os.path.join(NO_REPO, "sub")), (os.sep + "elsewhere", os.sep + "elsewhere")):
+        elsewhere = os.path.abspath(os.sep + "elsewhere")  # with a drive, on Windows
+        for workdir, cwd in (("sub", os.path.join(NO_REPO, "sub")), (elsewhere, elsewhere)):
             call = opencode_session.as_claude("shell", {"command": "ls", "workdir": workdir}, NO_REPO)[0]
             self.assertEqual(call["cwd"], cwd)
 
