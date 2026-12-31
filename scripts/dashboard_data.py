@@ -26,7 +26,10 @@
                      but has no day. first_run is the earliest day a run counted since --since
                      started, or null
     loop_throughput  the issues in .loop/status.json and each project's: how many are in each
-                     state, each one's round, and how many took more than one
+                     state, each one's round, and how many took more than one. An issue that improves
+                     a metric is in metrics instead, with its finished tries and best value, and in
+                     neither count of rounds: its tries aren't rework. metrics is there only when
+                     there is one
     activity         your usage log, .sanvio/usage/<you>.jsonl, since --since: skills, agents and
                      slash commands by name, guard refusals by rule, and how many times it asked.
                      log_off is how many sessions started with SANVIO_USAGE_LOG=off: each such
@@ -431,9 +434,17 @@ def loop_throughput(root):
         return missing(why)
     states = Counter(row["state"] if isinstance(row.get("state"), str) and row["state"] else "unknown"
                      for row in rows.values())
-    rounds = {name: number(rows[name].get("round")) or 0 for name in sorted(rows, key=natural)}
-    return {"issues": len(rows), "by_state": dict(states.most_common()), "rounds": rounds,
-            "more_than_one_round": sum(1 for n in rounds.values() if n > 1)}
+    rounds, metrics = {}, {}
+    for name in sorted(rows, key=natural):
+        metric = rows[name].get("metric")
+        found = {key: number(metric.get(key)) for key in ("tries", "best")} if isinstance(metric, dict) else {}
+        if found and None not in found.values():
+            metrics[name] = found
+        else:
+            rounds[name] = number(rows[name].get("round")) or 0
+    result = {"issues": len(rows), "by_state": dict(states.most_common()), "rounds": rounds,
+              "more_than_one_round": sum(1 for n in rounds.values() if n > 1)}
+    return dict(result, metrics=metrics) if metrics else result
 
 
 def activity(root, since):

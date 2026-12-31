@@ -80,6 +80,15 @@ group('a step, its station and its word', () => {
     expect(stepLine(row({ step: 'BUILD', round: 2 }))).toBe('build, round 2')
     expect(stepLine(row({ step: 'SHAPE', round: 0 }))).toBe('shape')
   })
+  test('an issue improving a metric says its try and the best value in place of the round', () => {
+    const metric = { name: 'size', base: 10, best: 8, tries: 2, kept: 1, max_tries: 30 }
+    expect(stepLine(row({ step: 'BUILD', round: 3, metric }))).toBe('build, try 3 of 30, best 8')
+    expect(stepLine(row({ step: 'BUILD', round: 3, metric: { ...metric, best: 0 } }))).toBe('build, try 3 of 30, best 0')
+    expect(stepLine(row({ step: 'SHAPE', round: 0, metric }))).toBe('shape')
+    expect(laneWords(row({ number: 12, step: 'BUILD', round: 3, metric })).status).toBe('· build, try 3 of 30, best 8')
+    const bad = parseStatus(JSON.stringify({ issues: [{ number: 4, step: 'BUILD', round: 2, metric: { ...metric, best: 'low' } }] }))
+    expect(stepLine(bad!.issues[0]!)).toBe('build, round 2')
+  })
 })
 
 group('the board', () => {
