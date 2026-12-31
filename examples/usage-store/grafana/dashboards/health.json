@@ -396,7 +396,7 @@
             "type": "motherduck-duckdb-datasource",
             "uid": "usage"
           },
-          "rawSql": "-- Health: loop runs that didn't open a pull request, each day, a series for each outcome (blocked, stopped,\n-- skipped). A run's start is its node's own clock.\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, outcome, count(*) AS runs\nFROM loop_runs\nWHERE outcome <> 'pr'\nGROUP BY 1, 2\nORDER BY 1, 2;",
+          "rawSql": "-- Health: loop runs that didn't open a pull request, each day, a series for each outcome (blocked, stopped,\n-- skipped, no-gain). A run's start is its node's own clock.\nSELECT date_trunc('day', CAST(started AS TIMESTAMP)) AS time, outcome, count(*) AS runs\nFROM loop_runs\nWHERE outcome <> 'pr'\nGROUP BY 1, 2\nORDER BY 1, 2;",
           "format": 0,
           "editorMode": "code",
           "rawQuery": true
@@ -441,6 +441,21 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "no-gain"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
                 }
               }
             ]

@@ -87,7 +87,8 @@ HEALTH_PANELS = [
      0, 16, 24, 10, {"lanes": "lane", "colors": {"SHAPE": "purple", "BUILD": "blue", "TEST": "yellow",
                                                  "VALIDATE": "orange", "SCALE": "green"}}),
     ("health-failures-per-day.sql", "Runs that didn't open a pull request, each day, by outcome", "timeseries",
-     "outcome", 0, 33, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text"}}),
+     "outcome", 0, 33, 24, 8, {"colors": {"blocked": "red", "stopped": "orange", "skipped": "text",
+                                          "no-gain": "blue"}}),
     ("health-failed-runs.sql", "Runs that didn't open a pull request, newest first", "table", None, 0, 41, 24, 10,
      {}),
 ]

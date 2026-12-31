@@ -1359,6 +1359,12 @@ if "stream-json" in sys.argv and os.path.exists(os.path.join(state, "session-" +
     real.flush()
 with open(os.path.join(state, "agents-started"), "a") as f:
     f.write(" ".join(sys.argv[1:] + [step]) + "\\n")
+if "stream-json" in sys.argv and os.path.exists(os.path.join(state, "tokens-" + step)):
+    # As claude's assistant event: 100 tokens the loop counts while this step still runs. It comes after the line
+    # above, since the loop may kill this step as soon as it reads the event.
+    real.write(json.dumps({"type": "assistant", "message": {"id": "m1", "content": [],
+                                                            "usage": {"input_tokens": 100}}}) + "\\n")
+    real.flush()
 # Each step's last prompt, and its words whole, as plan-prompt and plan-argv.
 open(os.path.join(state, step + "-prompt"), "w").write(prompt)
 open(os.path.join(state, step + "-catalog-token"), "w").write(os.environ.get("CATALOG_TOKEN", "<unset>"))
@@ -17836,7 +17842,8 @@ class OutsideHost:
     def pr_merge_state(self, number):
         self.calls.append(("pr_merge_state", number))
         return 0, json.dumps({"state": "OPEN", "headRefOid": TestOutsideReview.SHA, "baseRefName": "main",
-                              "isDraft": False, "isCrossRepository": False, "author": {"login": "pat"}})
+                              "isDraft": False, "isCrossRepository": False, "author": {"login": "pat"},
+                              "labels": [], "body": "Closes #12."})
 
     def merge(self, number, method, sha):
         self.calls.append(("merge", number, method, sha))
@@ -24052,7 +24059,8 @@ class TestLadderReview(ReviewFixture, unittest.TestCase):
     def merge_on(self, sha, **settings):
         self.cfg["auto_merge"] = dict({"enabled": True, "bases": ["main"]}, **settings)
         (self.state / "pr-7.json").write_text(json.dumps(dict(
-            self.pr(7, sha), state="OPEN", isCrossRepository=False, author={"login": "pat"})), encoding="utf-8")
+            self.pr(7, sha), state="OPEN", isCrossRepository=False, author={"login": "pat"}, labels=[],
+            body="Closes #12.")), encoding="utf-8")
 
     def merges(self):
         return [c for c in self.calls() if c.startswith("pr merge")]
@@ -24083,6 +24091,11 @@ class TestLadderReview(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
 
 
+# Why merge_held() holds a metric run's pull request, and one it can't tell from one (SPEC-019, REQ-006).
+METRIC_HELD = "a metric run opened it, so a person merges it"
+METRIC_UNREAD = "its labels and description couldn't be read before merging (will retry)"
+
+
 class TestAutoMerge(ReviewFixture, unittest.TestCase):
     """auto_merge: with its owner's say-so, review merges a pull request it graded, and nothing else."""
 
@@ -24102,8 +24115,9 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         (self.state / "statuses.txt").write_text("\n".join(states), encoding="utf-8")
 
     def view(self, number, sha, **changes):
-        """The pull request as gh pr view reads it just before a merge: open, no draft, no fork, by pat."""
-        row = dict(self.pr(number, sha), state="OPEN", isCrossRepository=False, author={"login": "pat"})
+        """The pull request as gh pr view reads it just before a merge: open, no draft, no fork, by pat, no label."""
+        row = dict(self.pr(number, sha), state="OPEN", isCrossRepository=False, author={"login": "pat"}, labels=[],
+                   body="Closes #12.")
         row.update(changes)
         (self.state / "pr-{}.json".format(number)).write_text(json.dumps(row), encoding="utf-8")
 
@@ -24298,6 +24312,13 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
             ({"author": None}, None, "its author (none) isn't in auto_merge.authors"),
             ({"headRefOid": moved}, None, "its head moved after it was graded"),
             ({"baseRefName": "dev"}, None, "its base changed after it was graded"),
+            # A metric run's (SPEC-019): by its label alone, in any case, and by its marker alone, on a line GitHub
+            # ends with \r\n. Labels or a description that can't be read could have said so.
+            ({"labels": [{"name": "bug"}, {"name": "Loop-Metric"}]}, None, METRIC_HELD),
+            ({"body": "Closes #12.\r\n\r\n{}\r\n\r\nMore.".format(loop.METRIC_MARKER)}, None, METRIC_HELD),
+            ({"labels": None}, None, METRIC_UNREAD),
+            ({"labels": ["loop-metric"]}, None, METRIC_UNREAD),
+            ({"body": None}, None, METRIC_UNREAD),
             ({}, ["release"], "its base main isn't in auto_merge.bases"),
             ({}, [], "its base main isn't in auto_merge.bases"),  # empty bases merges nothing
         ]
@@ -24329,6 +24350,21 @@ class TestAutoMerge(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.merges(), [])
         # With every reason gone, it merges.
         self.list_prs(self.pr(7, sha))
+        self.go()
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_a_pull_request_that_only_quotes_the_metric_marker_still_merges(self):
+        # Such as one whose plan is about metric mode: only a line of its own is the marker.
+        sha = self.graded(labels=[{"name": "loop-metrics"}, {"name": "bug"}],
+                          body="Closes #12.\n\nIt adds `{}` to the body.".format(loop.METRIC_MARKER))
+        self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
+
+    def test_with_metric_label_empty_the_marker_still_holds_and_no_label_does(self):
+        self.cfg["metric_label"] = ""
+        sha = self.graded(labels=[{"name": ""}], body=loop.METRIC_MARKER)
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.merge_lines(), ["MERGE #7 {} not merged: {}".format(sha[:7], METRIC_HELD)])
+        self.view(7, sha, labels=[{"name": ""}])
         self.go()
         self.assertEqual(self.merges(), ["pr merge 7 --squash --match-head-commit " + sha])
 
@@ -26435,6 +26471,62 @@ class TestMetricParts(unittest.TestCase):
             with self.subTest(path=path, protected=protected):
                 self.assertIs(loop.is_under(path, protected), expected)
 
+    # -- what a run's end says (T018, T019) ------------------------------------------------------
+
+    @staticmethod
+    def account(tries, summary="Shrank it"):
+        """A run's account of itself, as Loop.metric_run() gives it, with that many tries and none kept but the
+        first."""
+        rows = [{"try": "base", "value": 10.0, "kept": True, "why": None, "cost": None, "summary": "median of 10.0"}]
+        rows += [{"try": n, "value": 9.0, "kept": n == 1, "why": None if n == 1 else "not better", "cost": 0.25,
+                  "summary": summary} for n in range(1, tries + 1)]
+        return {"name": "size", "direction": "lower", "base": 10.0, "best": 9.0, "why": "reached max_tries",
+                "rows": rows}
+
+    def test_the_metric_label_is_the_factorys_to_set(self):
+        self.assertEqual(loop.DEFAULTS["metric_label"], "loop-metric")
+        self.assertIn("metric_label", loop.MACHINE_KEYS)
+        self.assertEqual(self.loaded({}, {"metric_label": "mine"})["metric_label"], "loop-metric")
+        self.assertEqual(self.loaded({"metric_label": "ours"}, {})["metric_label"], "ours")
+
+    def test_a_summary_cannot_break_out_of_its_cell(self):
+        table = loop.record_table(12, self.account(1, "a|b\\|c\n| @someone")["rows"])
+        self.assertEqual(table.splitlines()[-1],
+                         "| 1 | 9.0 | yes |  | 0.25 | a\\|b\\\\\\|c \\| @\u200bsomeone |")
+
+    def test_a_long_record_is_cut_at_a_whole_row_and_names_the_file(self):
+        rows = self.account(1000, "s" * 190)["rows"]
+        table = loop.record_table(12, rows, 5000)
+        self.assertLessEqual(len(table), 5000)
+        shown = [line for line in table.splitlines()[2:] if line.startswith("|")]
+        self.assertGreater(len(shown), 10)
+        self.assertTrue(all(line.endswith(" |") for line in shown))
+        self.assertIn("Cut to its first {} of 1001 rows".format(len(shown)), table)
+        self.assertIn("`.loop/issue-12/results.tsv`", table)
+        self.assertNotIn("Cut to", loop.record_table(12, rows[:20]))
+
+    def test_the_marker_outlives_a_record_and_a_review_too_long_for_a_description(self):
+        body = loop.pr_body(12, 1000, "", "t", None, "R" * 70_000, "", metric=self.account(1000, "s" * 190))
+        self.assertLessEqual(len(body), loop.PR_BODY_CAP)
+        self.assertIn(loop.METRIC_MARKER, body.splitlines())
+        for text in ("after 1000 tries.", "| size | lower | 10.0 | 9.0 |", "`.loop/issue-12/results.tsv`",
+                     "`.loop/issue-12/review.md`"):
+            self.assertIn(text, body)
+        # The record gives way first: a review that fits stays whole.
+        review = "R" * 40_000 + "\nVERDICT: FIX"
+        body = loop.pr_body(12, 1000, "", "t", None, review, "", metric=self.account(1000, "s" * 190))
+        self.assertLessEqual(len(body), loop.PR_BODY_CAP)
+        self.assertIn(review, body)
+        self.assertIn("Cut to its first ", body)
+        # A review too long by itself is cut, and pushes neither a short record nor its own verdict off.
+        body = loop.pr_body(12, 1, "", "t", None, "R" * 70_000 + "\nVERDICT: FIX", "",
+                            metric=dict(self.account(1), verdict="FIX"))
+        self.assertLessEqual(len(body), loop.PR_BODY_CAP)
+        for text in ("after 1 try.", "| 1 | 9.0 | yes |", "## Review\n\n**Verdict: FIX.**\n\nRRR",
+                     "`.loop/issue-12/review.md`"):
+            self.assertIn(text, body)
+        self.assertNotIn("Cut to its first ", body)
+
 
 # A stand-in for a metric's command, kept outside the worktree. Each call takes the next entry of the values file, an
 # object with say (what it prints), code and sleep, and one past the end prints the base's 10. It logs the commit it
@@ -26460,7 +26552,7 @@ REAL_METRIC_PROMPT = loop.metric_prompt
 
 
 class TestMetricMode(unittest.TestCase):
-    """An issue with a ## Metric section, worked from pickup to its end (SPEC-019, T009 to T016). The build agent is
+    """An issue with a ## Metric section, worked from pickup to its end (SPEC-019, T009 to T019). The build agent is
     the stand-in under the name claude, which the guard can hold."""
 
     lines, raw_lines, status, calls, comments, go, started_steps, tearDown = (
@@ -26569,6 +26661,43 @@ class TestMetricMode(unittest.TestCase):
             self.assertIn(text, comments[0])
         return row
 
+    def pull_requests(self):
+        """The description of each pull request the run opened."""
+        text = (self.state / "gh-calls").read_text(encoding="utf-8")
+        return [chunk.split("--body ", 1)[1].split("\nissue edit ", 1)[0] for chunk in text.split("pr create ")[1:]]
+
+    def on_origin(self):
+        """The subject of each commit the run pushed beyond the base, oldest first, or [] with no branch there."""
+        if not git(self.origin, "branch", "--list", "loop/*").stdout.strip():
+            return []
+        return git(self.origin, "log", "--reverse", "--format=%s", "main..loop/issue-12").stdout.splitlines()
+
+    def assert_no_gain(self, *said):
+        """The run kept nothing: off the queue, not blocked, nothing pushed, and one comment that holds the record and
+        each of said."""
+        row = self.status()["issues"][0]
+        self.assertEqual(row["state"], "no-gain", self.lines())
+        self.assertIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertEqual((self.pull_requests(), self.on_origin()), ([], []))
+        comments = self.comments()
+        self.assertEqual(len(comments), 1, comments)
+        for text in ("| Try | Value | Kept | Why not | Cost in dollars | Summary |", "| base | ") + said:
+            self.assertIn(text, comments[0])
+        return row
+
+    def assert_opened(self, *said):
+        """The run opened one pull request, whose description holds each of said. Returns its row and description."""
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["pr"]), ("pr", "https://example.test/pull/1"), self.lines())
+        self.assertIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertNotIn("issue edit 12 --add-label loop:blocked", self.calls())
+        self.assertEqual(self.sha("loop/issue-12", self.origin), self.sha("loop/issue-12"))
+        body, = self.pull_requests()
+        for text in said:
+            self.assertIn(text, body)
+        return row, body
+
     def assert_back_at(self, sha):
         """The branch and its checkout are at sha, with nothing beside it."""
         self.assertEqual(self.sha("loop/issue-12"), sha)
@@ -26584,6 +26713,11 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.status()["issues"][0]["state"], "pr", self.lines())
         self.assertEqual(self.started_steps(), ["plan", "build", "review"])
         self.assertEqual((self.measured(), self.prompts, self.results()), ([], [], []))
+        # Nor is its pull request marked as a metric run's, which auto_merge would never merge.
+        body, = self.pull_requests()
+        self.assertNotIn(loop.METRIC_MARKER, body)
+        self.assertIn("after 1 round.", body)
+        self.assertFalse([call for call in self.calls() if "loop-metric" in call])
 
         self.again()
         self.cfg["max_tries"] = 1
@@ -26599,7 +26733,7 @@ class TestMetricMode(unittest.TestCase):
         self.cfg.update(max_tries=1, app_browser_command="browser")
         with mock.patch.object(loop, "app_problem", return_value=None):
             self.go()
-        self.assert_blocked("reached max_tries, 1")
+        self.assert_no_gain("reached max_tries, 1")
         self.assertEqual(self.started_steps(), ["build"])
 
     def test_an_undeclared_metric_blocks_naming_the_declared_ones(self):
@@ -26844,9 +26978,7 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual(self.before, [(self.sha("origin/main"), "")] + [(first, "")] * 4)
         self.assertEqual([self.sha(entry["head"] + "^") for entry in self.measured()[4:]], [first] * 4)
         self.assert_back_at(last)
-        # Kept commits stay on this machine until a run ends in a pull request.
-        self.assertEqual(git(self.origin, "branch", "--list", "loop/*").stdout, "")
-        self.assertFalse([call for call in self.calls() if call.startswith("pr create")])
+        self.assertEqual(self.on_origin(), self.commits())  # and no undone try reaches the pull request
 
     def test_a_higher_metric_keeps_the_higher_value(self):
         self.cfg["max_tries"] = 2
@@ -26939,6 +27071,10 @@ class TestMetricMode(unittest.TestCase):
         self.assertEqual((self.sha("loop/issue-13"), self.sha("loop/issue-14")), (thirteen, fourteen))
         self.assertEqual(git(beside, "status", "--porcelain").stdout, "?? unsaved.txt\n")
         self.assert_back_at(self.sha("loop/issue-12"))
+        # Nor does the run's end reach them: only issue 12's branch is pushed, and only its labels change.
+        self.assertEqual(git(self.origin, "branch", "--list", "loop/*").stdout.split(), ["loop/issue-12"])
+        self.assertFalse([call for call in self.calls() if call.startswith(("issue edit", "issue comment"))
+                          and call.split()[2] != "12"])
 
     def test_a_ctrl_c_part_way_through_a_try_leaves_the_last_kept_commit(self):
         self.measures(10, 10, 10, 8, 7)
@@ -27336,7 +27472,7 @@ open("deps/a.txt", "w").write("by the metric")
     def test_a_run_stops_at_the_first_of_its_limits(self):
         with self.subTest("max_tries, 30 with no other limit"):
             self.go()
-            row = self.assert_blocked("reached max_tries, 30", "30 tries, 0 kept")
+            row = self.assert_no_gain("reached max_tries, 30", "30 tries, 0 kept")
             self.assertEqual(len(self.results()), 32)
             self.assertEqual((row["round"], row["max_rounds"]), (30, 30))
         with self.subTest("max_issue_cost_usd over every try"):
@@ -27345,16 +27481,17 @@ open("deps/a.txt", "w").write("by the metric")
             self.measures(10, 10, 10, 8)
             self.plans = [{"build-writes": ""}]
             self.go()
-            row = self.assert_blocked("over max_issue_cost_usd $1.00", "from 10.0 at the base to 8.0 at best",
-                                      "5 tries, 1 kept", "not pushed")
-            self.assertTrue(loop.OVER_BUDGET_NOTE.match(row["note"]), row["note"])  # run-one's exit 3
+            # The review runs over the budget too, or a run this limit ends would never reach a person reviewed.
+            self.assert_opened("over max_issue_cost_usd $1.00", "after 5 tries", "VERDICT: PASS")
+            self.assertIn("from 10.0 at the base to 8.0 at best, in 5 tries, 1 kept", self.comments()[0])
+            self.assertEqual(self.started_steps(), ["build"] * 5 + ["review"])
             self.assertEqual(len(self.whys()), 5)
-            self.assertEqual(self.commits(), ["Loop: issue #12, round 1 (try)."])
+            self.assertEqual(self.on_origin(), ["Loop: issue #12, round 1 (try)."])
         with self.subTest("--for, between tries"):
             self.again()
             with mock.patch.object(loop.Loop, "expired", lambda runner: len(self.results()) >= 4):
                 self.go()
-            self.assert_blocked("--for's time is up")
+            self.assert_no_gain("--for's time is up")
             self.assertEqual(len(self.whys()), 2)
         with self.subTest("a STOP file"):
             self.again()
@@ -27386,12 +27523,300 @@ open("deps/a.txt", "w").write("by the metric")
 
                 with mock.patch.object(loop.Loop, "agent", half_done):
                     self.go()
-                row = self.assert_blocked(said)
+                # A budget is a limit, which ends the run. An agent that can't run is a fault, which blocks it.
+                fault = code in (127, loop.REFUSED)
+                row = self.assert_blocked(said) if fault else self.assert_no_gain(said)
                 self.assertEqual(len(self.whys()), tries)
                 self.assertEqual({row[2] for row in self.results()[2:]}, {"no"})
                 self.assertEqual(bool(loop.OVER_BUDGET_NOTE.match(row["note"])), code == loop.OVER_BUDGET)
                 self.assertEqual(len(self.measured()), 3)
                 self.assert_back_at(self.sha("origin/main"))
+
+    # -- how a run ends (T018, T019) ------------------------------------------------------------------
+
+    ONE, THREE = "Loop: issue #12, round 1 (try).", "Loop: issue #12, round 3 (try)."
+
+    def two_kept(self):
+        """Three tries from a base of 10: the first and the last are kept, at 8 and 7."""
+        self.cfg["max_tries"] = 3
+        self.measures(10, 10, 10, 8, 9, 7)
+        self.plans = [{"build-writes": "one.txt", "build-says": "SUMMARY: Shrank the index"},
+                      {"build-writes": "two.txt", "build-says": "SUMMARY: Inlined a|b for @someone"},
+                      {"build-writes": "three.txt"}]
+
+    def review_prompts(self):
+        path = self.state / "review-prompts"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def test_a_fix_review_goes_on_the_pull_request_and_undoes_nothing(self):
+        self.two_kept()
+        (self.state / "verdict").write_text("FIX", encoding="utf-8")
+        (self.state / "review-says").write_text("FINDING-MARKER: the cache is never cleared.", encoding="utf-8")
+        self.go()
+        self.assertEqual(self.started_steps(), ["build", "build", "build", "review"])  # once, after the last try
+        prompt, = self.review_prompts()
+        for text in ("## Metric\n\n`size`", "| 1 | 8.0 | yes |  | 0.25 | Shrank the index |",
+                     "| 2 | 9.0 | no | not better | 0.25 | Inlined a\\|b for @\u200bsomeone |", "| 3 | 7.0 | yes |",
+                     "+++ b/one.txt", "+++ b/three.txt", "(the tests exited 0)"):
+            self.assertIn(text, prompt)
+        self.assertNotIn("two.txt", prompt)  # the final diff has no undone try in it
+        row, _ = self.assert_opened("VERDICT: FIX", "FINDING-MARKER: the cache is never cleared.")
+        self.assertEqual((row["review"], row["tests"]), ("FIX", "passed"))
+        self.assertEqual(self.on_origin(), [self.ONE, self.THREE])
+        self.assert_back_at(self.sha("loop/issue-12"))
+        comment, = self.comments()
+        self.assertIn("The review's verdict is FIX", comment)
+        self.assertNotIn("the review passed", comment)
+
+    def merge(self, labels, body):
+        """What the review watcher does with the run's pull request, graded 10 with every check passing, once GitHub
+        reads it back with labels and body: the pr merge calls made so far, and the last MERGE line."""
+        sha = self.sha("loop/issue-12")
+        run = loop.Loop(self.work, self.cfg)
+        run.status["reviews"] = {"1": {"state": "posted", "grade": 10, "sha": sha, "base": "main",
+                                       "patch_complete": True, "updated": "2026-12-29T10:00:00"}}
+        run.commit_checks = lambda sha: "passing"
+        now = {"state": "OPEN", "headRefOid": sha, "baseRefName": "main", "isDraft": False,
+               "isCrossRepository": False, "author": {"login": "pat"}, "labels": labels, "body": body}
+        with mock.patch.object(loop.GitHubCodeHost, "pr_merge_state", lambda host, number: (0, json.dumps(now))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run.merge_held({"number": 1, "headRefOid": sha, "baseRefName": "main", "isDraft": False},
+                           loop.auto_merge_settings(self.cfg))
+        return ([call for call in self.calls() if call.startswith("pr merge")],
+                [line for line in self.lines() if line.split()[2] == "MERGE"][-1])
+
+    def test_two_kept_tries_open_one_pull_request_that_auto_merge_holds(self):
+        self.two_kept()
+        self.cfg["auto_merge"] = {"enabled": True, "bases": ["main"]}
+        self.go()
+        _, body = self.assert_opened(
+            "| Metric | Better | Base | Best |\n|---|---|---|---|\n| size | lower | 10.0 | 7.0 |",
+            "The run stopped: reached max_tries, 3.",
+            "| base | 10.0 | yes |  |  | median of 10.0, 10.0, 10.0 |\n| 1 | 8.0 | yes |  | 0.25 | Shrank the index |\n"
+            "| 2 | 9.0 | no | not better | 0.25 | Inlined a\\|b for @\u200bsomeone |\n| 3 | 7.0 | yes |  | 0.25 |  |",
+            "| build | ", "| review | ")
+        self.assertTrue(body.startswith("Closes #12.\n\n{}\n\nOpened by the loop after 3 tries. The loop doesn't "
+                                        "merge.\n".format(loop.METRIC_MARKER)), body[:300])
+        self.assertNotIn("<summary>Plan</summary>", body)
+        self.assertNotIn("may merge it", body + self.comments()[0])
+        self.assertIn("The loop doesn't merge it, whatever auto_merge says; a person does.", self.comments()[0])
+        self.assertEqual(self.on_origin(), [self.ONE, self.THREE])
+        self.assertIn("pr edit https://example.test/pull/1 --add-label loop-metric", self.calls())
+        # The label alone holds it, and so does the description alone, where the label couldn't be added.
+        for labels, said in (([{"name": "loop-metric"}], "Closes #12."), ([], body)):
+            merges, line = self.merge(labels, said)
+            self.assertEqual(merges, [])
+            self.assertTrue(line.endswith("not merged: " + METRIC_HELD), line)
+        # With neither, the same pull request merges, so nothing else was holding it.
+        merges, line = self.merge([], "Closes #12.")
+        self.assertEqual(merges, ["pr merge 1 --squash --match-head-commit " + self.sha("loop/issue-12")], line)
+
+    def test_no_kept_try_comments_the_record_and_opens_nothing(self):
+        self.cfg["max_tries"] = 2
+        self.measures(10, 10, 10, 12)
+        self.plans = [{"build-writes": "", "build-says": "SUMMARY: Made it worse for @someone"}, {"build-noop": ""}]
+        self.go()
+        row = self.assert_no_gain(
+            "The run stopped: reached max_tries, 2.", "from 10.0 at the base to 10.0 at best, in 2 tries, 0 kept",
+            "| 1 | 12.0 | no | not better | 0.25 | Made it worse for @\u200bsomeone |",
+            "| 2 |  | no | no change | 0.25 |  |")
+        self.assertEqual((row["note"], row["pr"], row["review"]), ("reached max_tries, 2", None, None))
+        self.assertEqual(self.started_steps(), ["build", "build"])  # there's nothing for a reviewer to read
+        self.assert_back_at(self.sha("origin/main"))
+        history = (self.work / ".loop" / "history.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["outcome"] for line in history], ["no-gain"])
+        # And it leaves the queue as it ends, as any finished issue does.
+        run = loop.Loop(self.work, self.cfg)
+        run.status["queue"] = [{"number": 12, "title": "t"}, {"number": 13, "title": "t"}]
+        run.mark(12, state="no-gain")
+        self.assertEqual([entry["number"] for entry in run.status["queue"]], [13])
+
+    def test_a_reviewer_that_fails_or_is_stopped_still_opens_a_pull_request_that_says_there_is_no_verdict(self):
+        real = loop.Loop.agent
+
+        def timed_out(runner, which, prompt, cwd, **kwargs):
+            if kwargs.get("step") == "review":
+                return 124, "VERDICT: PASS"
+            return real(runner, which, prompt, cwd, **kwargs)
+
+        for name, agent, said in (("fails", real, "didn't finish (exit 3)"),
+                                  ("times out", timed_out, "didn't finish (exit 124)")):
+            with self.subTest(name):
+                self.again()
+                self.two_kept()
+                self.cfg["app_browser_command"] = "browser"
+                (self.state / "review-exit-codes").write_text("3\n", encoding="utf-8")
+                # An earlier run's, none of which is about this one.
+                self.folder.mkdir(parents=True)
+                for file in ("plan.md", "review.md", "evaluation.md"):
+                    (self.folder / file).write_text("AN-EARLIER-RUNS\nVERDICT: PASS\n", encoding="utf-8")
+                with mock.patch.object(loop.Loop, "agent", agent), \
+                        mock.patch.object(loop, "app_problem", return_value=None):
+                    self.go()
+                row, body = self.assert_opened("**No verdict.** The reviewer " + said)
+                self.assertNotIn("VERDICT: PASS", body)
+                self.assertNotIn("AN-EARLIER-RUNS", body)
+                self.assertIsNone(row["review"])
+                self.assertLessEqual(len(self.review_prompts()), 1)  # it isn't run again
+                self.assertIn("The review gave no verdict", self.comments()[0])
+                self.assertEqual(self.on_origin(), [self.ONE, self.THREE])
+
+    def test_a_label_that_is_not_added_is_logged_and_the_pull_request_is_still_held(self):
+        self.two_kept()
+        self.cfg["auto_merge"] = {"enabled": True, "bases": ["main"]}
+        (self.state / "pr-edit-fails").write_text("", encoding="utf-8")
+        self.go()
+        _, body = self.assert_opened()
+        self.assertTrue([line for line in self.lines() if line.split()[2] == "ERROR"
+                         and "label loop-metric was not added to https://example.test/pull/1" in line], self.lines())
+        merges, line = self.merge([], body)
+        self.assertEqual(merges, [])
+        self.assertTrue(line.endswith("not merged: " + METRIC_HELD), line)
+
+    def test_a_no_gain_step_github_refuses_blocks_the_issue_with_the_record(self):
+        for fails, todo in (("edit-fails", ["remove_label", "add_label"]), ("comment-fails", None)):
+            with self.subTest(fails):
+                self.again()
+                self.cfg["max_tries"] = 1
+                self.measures(10, 10, 10, 12)
+                self.plans = [{"build-writes": ""}]
+                (self.state / fails).write_text("", encoding="utf-8")
+                self.go()
+                row = self.status()["issues"][0]
+                self.assertEqual(row["state"], "blocked", self.lines())
+                self.assertTrue(row["note"].startswith("reached max_tries, 1. The metric size went from"), row["note"])
+                self.assertEqual((self.pull_requests(), self.on_origin()), ([], []))
+                comments = self.comments()
+                if todo:
+                    self.assertEqual(row["block_todo"], todo)
+                    self.assertEqual(len(comments), 1, comments)  # the block's own, and no second one
+                block = comments[0 if todo else 1]
+                self.assertIn("The loop stopped on this issue", block)
+                self.assertIn("> | 1 | 12.0 | no | not better | 0.25 |", block)
+                self.assertIn(".loop/issue-12/results.tsv", block)
+
+    def test_run_one_exits_1_where_no_try_was_kept_whatever_ended_the_run(self):
+        real = loop.Loop.agent
+
+        def over(runner, which, prompt, cwd, **kwargs):
+            if kwargs.get("step") == "build":
+                return loop.OVER_BUDGET, ""
+            return real(runner, which, prompt, cwd, **kwargs)
+
+        # A block over a budget exits 3. This is no block, though its note reads the same.
+        for name, agent, kept, state, expected in (("max_tries", real, False, "no-gain", 1),
+                                                   ("max_issue_tokens", over, False, "no-gain", 1),
+                                                   ("a kept try", real, True, "pr", 0)):
+            with self.subTest(name):
+                self.again()
+                self.cfg.update(max_tries=1, max_issue_tokens=100_000)
+                if kept:
+                    self.measures(10, 10, 10, 8)
+                    self.plans = [{"build-writes": "one.txt"}]
+                skip_named_agents_on_windows(self.cfg)  # as go() does
+                sh_on_windows(self.cfg, self.state)
+                with mock.patch.object(loop.Loop, "agent", agent):
+                    code, said = TestRunOne.one(self)
+                row = self.status()["issues"][0]
+                self.assertEqual((row["state"], code), (state, expected), (said, self.lines()))
+                self.assertEqual(bool(loop.OVER_BUDGET_NOTE.match(row["note"] or "")), name == "max_issue_tokens")
+
+    def test_an_issue_closed_during_a_run_that_kept_nothing_is_skipped_and_left_alone(self):
+        self.cfg["max_tries"] = 1
+        (self.state / "issue-state").write_text("CLOSED", encoding="utf-8")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["note"]), ("skipped", "issue is closed"), self.lines())
+        self.assertIn("skipped: issue is closed", self.lines()[-1])
+        self.assertEqual((self.comments(), self.pull_requests(), self.on_origin()), ([], [], []))
+        self.assertNotIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertEqual(self.whys(), ["no change"])  # the record is still in results.tsv
+
+    def test_a_last_try_that_fails_its_tests_leaves_the_last_kept_tries_output(self):
+        self.cfg.update(max_tries=2, test_command="git log -1 --format=%s; test ! -f bad.txt")
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": "one.txt"}, {"build-writes": "bad.txt"}]
+        self.go()
+        self.assertEqual(self.whys(), ["", "tests failed"])
+        _, body = self.assert_opened("~~~~\n{}\n~~~~".format(self.ONE))
+        output = (self.folder / "test-output.txt").read_text(encoding="utf-8")
+        for text in (output, body, self.review_prompts()[0].split("TEST OUTPUT:", 1)[1]):
+            self.assertIn(self.ONE, text)
+            self.assertNotIn("round 2 (try)", text)
+
+    def test_a_try_stopped_over_max_issue_tokens_ends_the_run_with_what_was_kept(self):
+        self.cfg.update(max_tries=5, max_issue_tokens=100_000)
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": "one.txt"}]
+        real = loop.Loop.agent
+
+        def second_stops(runner, which, prompt, cwd, **kwargs):
+            if kwargs.get("step") == "build" and kwargs.get("round_no") == 2:
+                (Path(cwd) / "half.txt").write_text("x", encoding="utf-8")
+                return loop.OVER_BUDGET, ""
+            return real(runner, which, prompt, cwd, **kwargs)
+
+        with mock.patch.object(loop.Loop, "agent", second_stops):
+            self.go()
+        self.assertEqual(self.whys(), ["", "stopped over max_issue_tokens"])
+        self.assert_opened("The run stopped: went over max_issue_tokens 100,000.", "VERDICT: PASS")
+        self.assertEqual(self.on_origin(), [self.ONE])
+        self.assertEqual(self.changed(), ["feature.txt", "one.txt"])
+
+    def over_its_tokens(self):
+        """A run whose first try is kept and takes it over max_issue_tokens, with a reviewer that reports tokens as it
+        works, which is when stream() stops an agent."""
+        self.cfg.update(max_tries=5, max_issue_tokens=150)  # the build reports its 200 once it has ended
+        self.measures(10, 10, 10, 8)
+        self.plans = [{"build-writes": "one.txt"}]
+        (self.state / "tokens-review").write_text("", encoding="utf-8")
+
+    def test_a_run_over_its_token_budget_still_gets_its_one_review(self):
+        self.over_its_tokens()
+        self.go()
+        self.assertEqual(self.started_steps(), ["build", "review"])
+        row, body = self.assert_opened(
+            "The run stopped: used 200 tokens this run, over max_issue_tokens 150.", "VERDICT: PASS")
+        self.assertNotIn("No verdict", body)
+        self.assertEqual(row["review"], "PASS")
+        self.assertEqual(self.on_origin(), [self.ONE])
+
+    def test_only_the_metric_review_is_uncapped(self):
+        self.over_its_tokens()
+        (self.state / "tokens-plan").write_text("", encoding="utf-8")
+        real, codes = loop.Loop.scale, []
+
+        def scale(runner, *args, **kwargs):
+            # The issue's next agent on this thread, once its review is done.
+            codes.append(runner.agent("reader_agent", "You are planning", self.tree, confine=True, number=12,
+                                      step="plan")[0])
+            return real(runner, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "scale", scale):
+            self.go()
+        self.assertEqual(codes, [loop.OVER_BUDGET], self.lines())
+        self.assertEqual(self.started_steps(), ["build", "review", "plan"])
+        self.assert_opened("VERDICT: PASS")
+
+    def test_a_final_diff_git_cannot_read_blocks_and_keeps_the_commits_here(self):
+        self.two_kept()
+        real = loop.Loop.sh
+
+        def no_diff(runner, cmd, *args, **kwargs):
+            return (128, "") if cmd == ["git", "diff", "origin/main...HEAD"] else real(runner, cmd, *args, **kwargs)
+
+        with mock.patch.object(loop.Loop, "sh", no_diff):
+            self.go()
+        self.assert_blocked("couldn't read the kept tries' diff", "3 tries, 2 kept", "not pushed")
+        self.assertEqual((self.commits(), self.on_origin(), self.pull_requests()), ([self.ONE, self.THREE], [], []))
+        self.assertEqual(self.review_prompts(), [])
+
+    def test_a_branch_the_reviewer_moved_is_not_pushed(self):
+        self.two_kept()
+        (self.state / "reviewer-commits").write_text("", encoding="utf-8")
+        self.go()
+        self.assert_blocked("isn't the commit the review read")
+        self.assertEqual((self.on_origin(), self.pull_requests()), ([], []))
 
 
 class TestMetricPartsReview(ReviewFixture, unittest.TestCase):

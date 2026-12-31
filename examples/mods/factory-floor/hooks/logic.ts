@@ -165,6 +165,7 @@ const ENDED: Record<string, { tone: Tone; text: string }> = {
   blocked: { tone: 'fail', text: 'blocked' },
   stopped: { tone: 'quiet', text: 'stopped' },
   skipped: { tone: 'quiet', text: 'skipped' },
+  'no-gain': { tone: 'quiet', text: 'no gain' }, // a metric run that kept no try
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -479,7 +480,7 @@ export function clock(row: Row, isRunning: boolean, now: number): string | null 
   return [line, usage(row), modelName(row)].filter(Boolean).join(' · ')
 }
 
-// A short line for each issue that has just reached an end: a pull request, a block or a stop.
+// A short line for each issue that has just reached an end: a pull request, a block, a stop or no gain.
 // The first look has nothing to compare with, so it says nothing: opening the pane isn't news. A
 // project's line starts with its name, since its loop may not be the one on screen. Another machine's
 // starts with its label too: `spare-mac · app:`, or `spare-mac:` for its factory's.
@@ -493,6 +494,7 @@ export function changes(before: Status | null, after: Status | null, project?: s
     if (row.state === 'pr') out.push(`${from} #${row.number} has a pull request`)
     else if (row.state === 'blocked') out.push(`${from} #${row.number} is blocked`)
     else if (row.state === 'stopped') out.push(`${from} #${row.number} stopped`)
+    else if (row.state === 'no-gain') out.push(`${from} #${row.number} ended with no gain`)
   }
   return out
 }

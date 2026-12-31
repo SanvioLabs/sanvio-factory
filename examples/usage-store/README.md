@@ -83,9 +83,9 @@ the projects chosen, and a step shows when it ended inside the time range, even 
 
 *Alerts now* lists
 the alert rules firing, pending or in error. Below them, the runs that didn't open a pull request (`blocked`,
-`stopped`, `skipped`): a bar each day by outcome, and a list, newest first. Why a run blocked is in the
-issue's block comment on GitHub, since a bundle carries no text. An alert's past firings aren't on a
-dashboard: Grafana 13 keeps each rule's history without a link to one, so a rule's *History* tab, under
+`stopped`, `skipped`, or `no-gain` for a metric run that kept no try): a bar each day by outcome, and a list,
+newest first. Why a run blocked is in the issue's block comment on GitHub, since a bundle carries no text. An
+alert's past firings aren't on a dashboard: Grafana 13 keeps each rule's history without a link to one, so a rule's *History* tab, under
 Alerting, has them.
 
 Three alert rules come with it: a node whose last heartbeat is over 30 minutes old, a loop that died

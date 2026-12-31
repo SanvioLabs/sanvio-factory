@@ -159,10 +159,11 @@
                      number. rounds, tokens and cost_usd are null when they aren't numbers, started
                      and outcome when they aren't text, tests and verdicts when they aren't lists of
                      text. by_day lists every day from --since to today, oldest first, the same days as
-                     loop_spend's, each with its runs, pr, blocked, stopped, skipped and
-                     more_than_one_round, 0 on a day with none.
+                     loop_spend's, each with its runs, pr, blocked, stopped, skipped, no-gain
+                     (a metric run that kept no try) and more_than_one_round, 0 on a day with none.
                      A run ending after today counts in `runs` and `by_outcome` but has no day.
-                     `by_outcome` has `pr`, `blocked`, `stopped` and `skipped`, every key always present.
+                     `by_outcome` has `pr`, `blocked`, `stopped`, `skipped` and `no-gain`, every key always
+                     present.
                      Any other outcome counts only in runs and its day's runs. skipped_lines counts
                      the lines left out, whatever their date: not a JSON object (NaN and Infinity
                      aren't JSON, and a blank line isn't an object), v not the integer 1, or ended
@@ -311,7 +312,7 @@ BILLS = Path("bills.json")  # under names.state_dir(), kept by hand; scripts/bil
 BILL_MONTHS = 3  # how many of the latest billed months bill() shows
 MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")  # a bills.json key, YYYY-MM, matched whole
 SPEND_FIELDS = {"skills": "skill_spend", "agents": "agent_spend", "commands": "command_spend"}
-OUTCOMES = ("pr", "blocked", "stopped", "skipped")  # the states a run ends in; see record_run in loop.py
+OUTCOMES = ("pr", "blocked", "stopped", "skipped", "no-gain")  # the states a run ends in; see record_run in loop.py
 NO_RULE = "no rule"  # loop_rules' row for a run whose history line names no model rule
 STAGE_STEPS = ("SHAPE", "BUILD", "VALIDATE", "SCALE")  # the loop's steps stage_times takes medians of
 VALIDATE_PARTS = ("tests", "app", "evaluate", "review", "security")  # VALIDATE's parts, a history line's validate_seconds keys

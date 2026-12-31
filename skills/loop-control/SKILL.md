@@ -258,9 +258,10 @@ the harness root as above. Name the tmux session after the project,
 
 1. Read `.loop/status.json` for where each issue ended, then that issue's
    folder: `.loop/issue-<N>/plan.md`, `review.md`, and the end of
-   `test-output.txt`.
+   `test-output.txt`. For a `no-gain` row, read what step 5 names instead.
 2. Report, in this order:
-   - how it ended: a pull request (with its link), blocked, stopped or skipped
+   - how it ended: a pull request (with its link), blocked, stopped, skipped or
+     `no-gain` (a metric run that kept no try, so it opened no pull request)
    - how many rounds it took
    - what the review found, most important first
    - what the review couldn't check: the default reviewer reads, it doesn't
@@ -276,6 +277,14 @@ the harness root as above. Name the tmux session after the project,
    lesson into a rule.
 4. **A pull request:** suggest reading its diff before merging. The loop never
    merges, and neither does this skill.
+5. **No gain:** say why the run stopped, from the row's `note`, and what each
+   try measured and why it wasn't kept, from `.loop/issue-<N>/results.tsv`: the
+   base first, then a row per try. No reviewer ran, so say that in place of
+   what the review found. Don't read `plan.md`, `review.md` or
+   `test-output.txt`: this run may not have written them, so any there can be
+   an earlier run's. The loop took the ready label off and didn't add
+   `loop:blocked`, so the issue waits for a person. To try again, they change
+   the ticket or the limit, then put the ready label back.
 
 ## Review pull requests
 
