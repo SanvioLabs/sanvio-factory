@@ -1185,6 +1185,8 @@ ticket and diff. It runs last, so a round that failed anything else never pays f
   `max_issue_cost_usd` like any other round.
 - **Anything smaller** is listed in the pull request, one short line each. The
   full report can hold attack steps, so it stays in `.loop/issue-N/security.md`.
+  When a build that was given the report gets blocked, the issue's comment
+  leaves out that build's reply too, and says where to read it.
 - **A review that fails or gives no verdict** runs once more, then blocks the
   issue. No pull request opens without it.
 

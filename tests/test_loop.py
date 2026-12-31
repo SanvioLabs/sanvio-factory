@@ -25872,6 +25872,37 @@ class TestSecurityReview(unittest.TestCase):
         self.assertNotIn("ATTACK-STEP", calls + "".join(self.comments()))
         self.assertIn("ATTACK-STEP", (self.folder / "security.md").read_text(encoding="utf-8"))
 
+    def quoting(self):
+        """The build agent answers with whatever security report its prompt holds, then a line of its own."""
+        real = loop.Loop.agent
+
+        def agent(self_, key, prompt, *args, **kwargs):
+            code, said = real(self_, key, prompt, *args, **kwargs)
+            if kwargs.get("step") == "build":
+                said = "%s\nI am stuck." % prompt.partition("\n## Security review\n")[2]
+            return code, said
+        return mock.patch.object(loop.Loop, "agent", agent)
+
+    def test_a_build_that_was_given_the_report_never_has_its_reply_posted(self):
+        (self.state / "build-once").write_text("", encoding="utf-8")
+        self.says(self.FOUND, self.FINE)
+        with self.quoting():
+            self.go()
+        self.assertIn("the build added nothing in round 2", self.status()["issues"][0]["note"])
+        comment = self.comments()[-1]
+        self.assertNotIn("ATTACK-STEP", comment)
+        self.assertNotIn("I am stuck.", comment)
+        self.assertIn("The build agent's last reply isn't shown", comment)
+        self.assertIn(".loop/issue-12/agent.log", comment)
+
+    def test_a_build_that_was_given_no_report_still_has_its_reply_posted(self):
+        (self.state / "build-once").write_text("", encoding="utf-8")
+        (self.state / "verdict").write_text("FIX", encoding="utf-8")
+        with self.quoting():
+            self.go()
+        comment = self.comments()[-1]
+        self.assertIn("> I am stuck.", comment)
+
     def test_it_gets_its_own_instructions_and_the_diff_and_read_tools_only(self):
         self.go()
         prompt = self.prompt("security")
